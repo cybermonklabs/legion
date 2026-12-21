@@ -2,13 +2,55 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+func diagnoseBusy(t *testing.T, database *store.Store, err error) {
+	t.Helper()
+	ctx := context.Background()
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		t.Logf("DIAG where=%q internal=%q", pgErr.Where, pgErr.InternalQuery)
+	}
+	for _, statement := range []string{
+		`select 'activity', pid::text, backend_type, coalesce(application_name, '') || ' ' || coalesce(state, '') || ' ' ||
+			coalesce(wait_event_type, '') || '/' || coalesce(wait_event, '') || ' xid=' || coalesce(backend_xid::text, '') ||
+			' xact=' || coalesce(to_char(xact_start, 'HH24:MI:SS.MS'), '') || ' now=' || to_char(clock_timestamp(), 'HH24:MI:SS.MS') || ' ' ||
+			left(coalesce(query, ''), 400)
+		from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`,
+		`select 'lock', l.pid::text, coalesce(c.relname, l.locktype), l.mode || ' granted=' || l.granted::text
+		from pg_locks l left join pg_class c on c.oid = l.relation
+		where l.database = (select oid from pg_database where datname = current_database()) and l.pid <> pg_backend_pid()
+		  and (l.mode not in ('AccessShareLock', 'RowShareLock', 'RowExclusiveLock') or not l.granted)`,
+		`select 'table', relname, coalesce(to_char(last_autovacuum, 'HH24:MI:SS.MS'), '-') || ' ' || coalesce(to_char(last_autoanalyze, 'HH24:MI:SS.MS'), '-'),
+			'vacuums=' || autovacuum_count || ' analyzes=' || autoanalyze_count || ' dead=' || n_dead_tup
+		from pg_stat_user_tables where relname like 'document_search%' or relname in ('artifact_versions', 'artifacts', 'search_items_queue', 'search_term_queue')`,
+	} {
+		rows, qerr := database.Pool.Query(ctx, statement)
+		if qerr != nil {
+			t.Logf("DIAG %v", qerr)
+			continue
+		}
+		for rows.Next() {
+			var a, b, c, d string
+			if serr := rows.Scan(&a, &b, &c, &d); serr != nil {
+				t.Logf("DIAG scan %v", serr)
+				break
+			}
+			t.Logf("DIAG %s %s %s %s", a, b, c, d)
+		}
+		rows.Close()
+	}
+}
+
 
 func buildOwedDocumentSearch(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -19,6 +61,7 @@ func buildOwedDocumentSearch(t *testing.T, database *store.Store) {
 	for range 10000 {
 		build, err := database.BuildOwedDocumentSearch(ctx)
 		if err != nil {
+			diagnoseBusy(t, database, err)
 			t.Fatalf("build the owed document search: %v", err)
 		}
 		if !build.Claimed {
