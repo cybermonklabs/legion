@@ -16,10 +16,10 @@ A validated empty part runs no tests and passes; the result reader itself refuse
 - `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary.
 - `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload.
 - `go-envoy-infra`, on which a test-x86_64 leg's infra restore runs only for a part that holds that entry's host-go reader, which `cmd_restores` names ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)).
-- `go-envoy-test`, on which a test-arm64 leg restores that entry only for a part that holds `//packages/envoy/cmd/dispatch-readme-guard:readme_guard`, and a test-x86_64 leg for any part that holds a label ([the arm64 fill](ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader)).
+- `go-envoy-test`, which `cmd_restores` writes `true` only for a test-x86_64 leg whose part holds a label; no test-arm64 leg restores it ([why](ci-caches.md#why-arm64-tests-read-no-go-envoy-test-entry)).
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
-The arm64 legs restore go-envoy-test where the part holds readme_guard, and the elan home, before tests can write them; they restore no go-daemon entry, since no arm64 test reads the daemon module's build with the host go.
+The arm64 legs restore the elan home before tests can write it; they restore no go-daemon or go-envoy-test entry, since no arm64 test reads either.
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
@@ -40,8 +40,6 @@ A failed graph fails the step before the leg's tests, and the merge bot reads th
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
 Go extracts module files read-only, so a later restore over them reports `Cannot open: File exists` and is treated as a miss.
 A `lookup-only` step extracts nothing and is not subject to that ordering.
-The arm64 go-envoy-test restore precedes setup-bazel and every module download; the frozen rc passes its fixed cache path to the tests.
-A step before it makes the module cache writable, since an earlier restore's modules are read-only and the next restore would otherwise read as a miss.
 
 ## The images pulled in the background
 

@@ -81,9 +81,8 @@ module installs; go-envoy-infra also keys on the hash of its module files. A fam
 the jobs that restore it. This command prints each `actions/cache/restore` step of go-envoy-test,
 and the fill's save, whose key ends in `${{ github.sha }}`:
 `git grep -n 'key: go-envoy-test-${{ runner.os' -- .github/workflows .github/actions`.
-The step's name or the comment above it says what of its job reads the entry, and a YAML alias of
-such a step (`*restore-go-envoy-test`) restores it in another job of the same file. This note
-keeps no list of them.
+The step's name or the comment above it says what of its job reads the entry.
+This note keeps no list of them.
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
