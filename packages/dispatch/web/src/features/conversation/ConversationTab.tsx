@@ -143,8 +143,15 @@ export const ConversationTab = memo(function ConversationTab({
   state,
   visible,
 }: ConversationTabProps): ReactNode {
-  const { key: issueKey, closed_at, priority, priority_from, resolved_priority, status, title } =
-    issue;
+  const {
+    key: issueKey,
+    closed_at,
+    priority,
+    priority_from,
+    resolved_priority,
+    status,
+    title,
+  } = issue;
   const isClosed = closed_at !== null;
   const queryClient = useQueryClient();
   // Every composer this tab shows names its send with `sendKey`, or beneath it: the docked one

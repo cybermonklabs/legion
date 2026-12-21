@@ -5,8 +5,8 @@ import { issueAskThreadsQuery, whoAmIQuery } from "../../api/queries";
 import type { IssueAskThreadRow, IssueDetails } from "../../api/types";
 import { rowText, textMarks } from "../dashboard/row-text";
 import { AskCard } from "../inbox/AskCard";
-import { setAnswerPick } from "../inbox/answer-drafts";
 import { AskAssignWritesProvider } from "../inbox/AssignToMe";
+import { setAnswerPick } from "../inbox/answer-drafts";
 import { ApprovalLines } from "../inbox/ReadingPaneHead";
 import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import { CachedNaming } from "../refs/agent-registry";
@@ -20,12 +20,12 @@ export function useIssueRowAsk(issueKey: string, askId: string | undefined) {
     ...issueAskThreadsQuery(issueKey),
     ...EVENT_FRESH,
     enabled: askId !== undefined,
-    select: (rows) =>
-      askId === undefined
-        ? undefined
-        : rows.find(
-            (row) => row.id === askId && row.thread != null && typeof row.question === "string"
-          ),
+    select: (rows) => {
+      if (askId === undefined) return undefined;
+      return rows.find(
+        (row) => row.id === askId && row.thread != null && typeof row.question === "string"
+      );
+    },
   });
 }
 

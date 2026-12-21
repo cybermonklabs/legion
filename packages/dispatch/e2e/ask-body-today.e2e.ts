@@ -1028,9 +1028,7 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(documentBody).toBeVisible();
   await expect(documentBody).not.toContainText(ASK_TODAY.blockQuestion);
   await expect(documentBody.getByText(KIND)).toHaveCount(0);
-  await expect(
-    documentByline.getByText(data.plannerName, { exact: true })
-  ).toBeVisible();
+  await expect(documentByline.getByText(data.plannerName, { exact: true })).toBeVisible();
   await expect(documentByline.locator("time")).toHaveAttribute("datetime", /.+/);
   await documentHead.locator("[data-ask-more]").click();
   const blockCopy = documentHead.getByRole("menuitem", { name: copyName, exact: true });
@@ -1598,6 +1596,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  const issueAskThreads = `${issue}/asks?state=all&thread=1`;
   // The person's decision is an answered ask block of the spec (the seed's `person` case), which
   // the Conversation and the reader's Answers draw with its answer. That answer cites the ask it
   // settles and the statement it shaped, so each link reads its target as main's `RefLink` does
@@ -1655,6 +1654,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       );
     }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
+    if (decisionsTab && path === issueAskThreads) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
@@ -1683,7 +1683,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
-      (path === `${issue}/asks?state=all&thread=1` ||
+      (path === issueAskThreads ||
         path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
@@ -1693,6 +1693,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     paths.filter((path) => !allowed(path)),
     `${surface} sent reads absent on main`
   ).toEqual([]);
+  if (decisionsTab) {
+    expect(paths.filter((path) => path === issueAskThreads).length).toBeLessThanOrEqual(1);
+  }
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming
   // them all and never one alone, and a surface that draws no decision card sends none. Every

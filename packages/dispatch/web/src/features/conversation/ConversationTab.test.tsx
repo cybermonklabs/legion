@@ -3356,9 +3356,7 @@ const NO_ARTIFACTS: ReadonlyMap<string, Artifact> = new Map();
  *  (`IssuePage`), so a write into that read reaches the tab as it does on the page. */
 function ConversationUnderReadStates(): ReactNode {
   const state = useQuery(userStateQuery()).data;
-  return (
-    <ConversationTab issue={issue} issueArtifacts={NO_ARTIFACTS} state={state} visible />
-  );
+  return <ConversationTab issueArtifacts={NO_ARTIFACTS} issue={issue} state={state} visible />;
 }
 
 // A read of the viewer's issue states that was out when the read mark answered was answered from

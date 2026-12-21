@@ -1120,7 +1120,9 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
     node: askNode({ urgency: "high" }),
   });
   try {
-    const meta = (await card.header.findByText("asked")).closest("[data-ask-byline]") as HTMLElement;
+    const meta = (await card.header.findByText("asked")).closest(
+      "[data-ask-byline]"
+    ) as HTMLElement;
     await waitFor(() => expect(meta).toHaveTextContent("3 minutes ago"));
     expect(meta.textContent?.startsWith("asked")).toBe(true);
   } finally {

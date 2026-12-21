@@ -192,7 +192,9 @@ function ApprovalState({
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-approval-state="">
       <div className="contents" data-request-state="">
         {artifact === undefined ? null : !showChip ? (
-          waiting ? <RequestAwaits documents={documents} /> : null
+          waiting ? (
+            <RequestAwaits documents={documents} />
+          ) : null
         ) : (
           <div className="contents" {...page?.authorText}>
             <ApprovalChip

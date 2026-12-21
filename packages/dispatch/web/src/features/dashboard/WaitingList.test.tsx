@@ -52,21 +52,23 @@ const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHE
 function holdThreads(client: QueryClient, items: readonly WaitingItem[]): void {
   const rows: IssueAskThreadRow[] = items.flatMap((item) =>
     item.kind === "question" || item.kind === "approval"
-      ? [{
-          ...item.ask,
-          mark: { id: item.id, kind: "ask", snoozed_until: null },
-          thread: {
-            answers: [],
-            claimant: null,
-            edits: [],
-            followers: [],
-            replies: [],
-            route: null,
-            route_holder: null,
-            route_status: null,
-            route_status_reason: null,
+      ? [
+          {
+            ...item.ask,
+            mark: { id: item.id, kind: "ask", snoozed_until: null },
+            thread: {
+              answers: [],
+              claimant: null,
+              edits: [],
+              followers: [],
+              replies: [],
+              route: null,
+              route_holder: null,
+              route_status: null,
+              route_status_reason: null,
+            },
           },
-        }]
+        ]
       : []
   );
   client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, rows);

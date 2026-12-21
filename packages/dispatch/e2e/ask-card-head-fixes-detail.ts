@@ -211,7 +211,9 @@ export function registerCardHeadDetailStubTests(): void {
     const head = own.locator("[data-ask-card-head]").first();
     await expect(head.locator("[data-ask-kind]")).toHaveCount(1);
     await expect(head.locator("[data-ask-kind]")).toContainText("Question");
-    await expect(head.locator("[data-ask-head-priority], [data-ask-priority]").first()).toBeVisible();
+    await expect(
+      head.locator("[data-ask-head-priority], [data-ask-priority]").first()
+    ).toBeVisible();
     const issueUnit = scope
       .locator(`[data-issue-unit="${issue}"]`)
       .filter({ visible: true })
@@ -311,7 +313,9 @@ export function registerCardHeadDetailStubTests(): void {
         await expect(answered.locator("textarea[data-ask-answer]").first()).toHaveValue(
           "The first floor holds."
         );
-        await expect(answered.getByRole("button", { name: "Save answer", exact: true })).toBeVisible();
+        await expect(
+          answered.getByRole("button", { name: "Save answer", exact: true })
+        ).toBeVisible();
       }
     }
   );
@@ -697,7 +701,11 @@ export function registerCardHeadDetailRealTests(): void {
       for (const width of [1440, 390]) {
         const open = await createAsk(
           issue.key,
-          { options, question: `Which new floor should the mirror take at ${width}?`, urgency: "high" },
+          {
+            options,
+            question: `Which new floor should the mirror take at ${width}?`,
+            urgency: "high",
+          },
           writer
         );
         const answered = await createAsk(
@@ -726,7 +734,10 @@ export function registerCardHeadDetailRealTests(): void {
         await expect(openRow).toContainText(answer);
 
         const answeredRow = nodeRow(page, answered.id).first();
-        await expect(answeredRow, `the answered question is a Decisions row at ${width}`).toBeVisible();
+        await expect(
+          answeredRow,
+          `the answered question is a Decisions row at ${width}`
+        ).toBeVisible();
         const answeredCard = card(answeredRow, answered.id);
         await answeredCard.getByRole("button", { name: "Change answer", exact: true }).click();
         const field = answeredCard.locator("textarea[data-ask-answer]").first();
@@ -736,7 +747,9 @@ export function registerCardHeadDetailRealTests(): void {
         await field.fill(changed);
         await answeredCard.getByRole("button", { name: "Save answer", exact: true }).click();
         await expect.poll(async () => (await getAsk(answered.id)).ask.answer?.text).toBe(changed);
-        expect((await getAsk(answered.id)).ask.answer?.selected).toEqual(["Hold until offers settle"]);
+        expect((await getAsk(answered.id)).ask.answer?.selected).toEqual([
+          "Hold until offers settle",
+        ]);
         await expect(answeredRow).toContainText(changed);
       }
     }

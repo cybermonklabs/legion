@@ -20,8 +20,8 @@ import {
   expectHeadOrder,
   HEAD_WIDTHS,
   openCardHead,
-  seedCardHeads,
   STUB_HEAD_SURFACES,
+  seedCardHeads,
 } from "./ask-card-head-surfaces";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
@@ -235,8 +235,8 @@ for (const surface of [...STUB_HEAD_SURFACES, ...DOCUMENT_HEAD_SURFACES]) {
         .first();
       const question =
         surface === "block"
-        ? frame.locator("[data-proof-block-content]").first()
-        : frame.locator("[data-ask-question]").first();
+          ? frame.locator("[data-proof-block-content]").first()
+          : frame.locator("[data-ask-question]").first();
       const firstControl = frame.locator("[data-ask-option]").first();
       const badge = frame.locator("[data-ask-rewrite]").first();
       const resting = { question: await position(question), control: await position(firstControl) };

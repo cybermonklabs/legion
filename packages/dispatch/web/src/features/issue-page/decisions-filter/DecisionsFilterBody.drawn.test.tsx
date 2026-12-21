@@ -53,10 +53,10 @@ import { useFollowingReaderActs } from "../reader-acts";
 import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import { targetNaming } from "../target-naming";
+import asksThreadBody from "../threads/fixtures/asks-thread.json";
 import { decisionBehind, nodesInOrder } from "../tree-keys";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
-import asksThreadBody from "../threads/fixtures/asks-thread.json";
 import { DecisionsFilterBody } from "./DecisionsFilterBody";
 import {
   AGENT,
@@ -359,6 +359,7 @@ function renderBody(
   // The reads the page's tree is built from, under the keys it reads them by.
   if (made !== null) client.setQueryData(["decisions", KEY], decisionsRead(made), answered);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, answered);
+  client.setQueryData(["asks", KEY, "thread"], (asks ?? []).filter((ask) => "thread" in ask));
   client.setQueryData(["comments", KEY], comments, answered);
   // The spec's blocks, the one document of the issue its decisions stand in: none, so a Change is
   // placed by its quote alone, and no case makes a request for them.

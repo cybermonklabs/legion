@@ -361,12 +361,10 @@ export function WaitingList({
     ...issueAskThreadsQuery(issue?.key ?? ""),
     ...EVENT_FRESH,
     enabled:
-      issue !== undefined && shown.some((item) => item.kind === "question" || item.kind === "approval"),
+      issue !== undefined &&
+      shown.some((item) => item.kind === "question" || item.kind === "approval"),
   });
-  const askById = useMemo(
-    () => new Map(threads.data?.map((ask) => [ask.id, ask])),
-    [threads.data]
-  );
+  const askById = useMemo(() => new Map(threads.data?.map((ask) => [ask.id, ask])), [threads.data]);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
       <div className="flex items-baseline gap-3">
