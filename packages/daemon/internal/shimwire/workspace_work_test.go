@@ -111,6 +111,35 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 	}
 }
 
+// A new reader may answer an old daemon, whose JSON decoder ignores fields it does not know. The
+// new daemon must distinguish an old reader's absent affirmation from a new reader's affirmation.
+func TestAWorkspaceWorkAnswerCrossesOldAndNewReaders(t *testing.T) {
+	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
+	type oldAnswer struct {
+		ID      string `json:"id"`
+		OK      bool   `json:"ok"`
+		Head    string `json:"head"`
+		Changed bool   `json:"changed"`
+		Count   int    `json:"count"`
+	}
+	current := WorkspaceWorkResult{ID: "read", OK: true, Head: head, SideHeads: true}
+	line, err := json.Marshal(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old oldAnswer
+	if err := json.Unmarshal(line, &old); err != nil || old.ID != "read" || !old.OK || old.Head != head {
+		t.Fatalf("old decoder read %s as %+v, %v", line, old, err)
+	}
+	frame, err := Decode([]byte(`{"type":"workspace-work-result","id":"old","ok":true,"head":"` + head + `"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer := frame.(WorkspaceWorkResult); answer.SideHeads || answer.AllHeads {
+		t.Fatalf("old answer acquired a scope affirmation: %+v", answer)
+	}
+}
+
 // The daemon is the request's only sender and the shim the answer's, so a frame either end could
 // not act on is refused by name: a request with no id, no issue key or no budget, or that carries
 // more merged heads than the wire carries or a merged head that is no commit id, which the read

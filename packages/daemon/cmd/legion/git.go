@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // gitUsage is the help of `legion git`, which reads its own arguments (passThrough), --help among
@@ -40,15 +42,9 @@ as true, or GIT_CONFIG_GLOBAL=/dev/null.
 // nor GIT_: fixtureenv.Isolated drops both prefixes, and git reserves GIT_.
 const wrappedGitAt = "WRAPPED_GIT_AT"
 
-// runGit is `legion git`. Both of Legion's git wrappers run it: the pod's /opt/legion/bin/git
-// hands it a commit with --real /usr/bin/git, and the git first on a tmux pane's PATH hands it
-// every command with --after and its own directory. It reads its arguments and puts back the
-// signals' actions (startWrapper), finds the subcommand as the pod's wrapper does
-// (gitSubcommand), chooses the git to run (pickAfter for --after), and replaces itself with that
-// git (execWrapped). It changes the arguments of a commit only (commitWithTrailers). For every
-// other command it prints nothing and starts no other process. An interrupt or a terminate ends
-// a read of the commit's that waits (`-F -` from a pipe that stays open, a FIFO with no writer),
-// so a cancelled commit is never made.
+// The worker points this command at its compiled Git; a host wrapper delegates to the
+// next Git on PATH. The worker keeps the pre-push hook's GitHub destination independent
+// of the pod's fetch route.
 func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	if status, runs := startWrapper(ctx, "git", gitUsage, args, stderr); !runs {
 		return status
@@ -58,6 +54,14 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	commit := sub >= 0 && gitArgs[sub] == "commit"
 	env := os.Environ()
 	if args[0] == "--real" {
+		if sub >= 0 && (gitArgs[sub] == "push" || gitArgs[sub] == "send-pack") {
+			var err error
+			env, err = workspace.GitPushEnvironment(env)
+			if err != nil {
+				fmt.Fprintf(stderr, "legion git: %v\n", err)
+				return 2
+			}
+		}
 		if !commit {
 			return execWrapped("legion git", args[1], gitArgs, env, nil, stderr)
 		}
