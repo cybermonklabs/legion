@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
@@ -70,10 +72,15 @@ func TestCompletionGivesItsReceiptAsTheReportsSourceTime(t *testing.T) {
 	}
 }
 
-// givenEvents is a completion runner that keeps each event it is given and applies none.
+// givenEvents is a completion runner that keeps each event it is given, applies none and loads no
+// state.
 type givenEvents struct{ events []composed.WorkflowEvent }
 
 func (g *givenEvents) Apply(_ context.Context, _, _ string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
 	g.events = append(g.events, e)
 	return corerun.Result[composed.WorkflowEffect]{}, nil
+}
+
+func (g *givenEvents) Load(context.Context, pgx.Tx, string, composed.WorkflowEvent) (composed.WorkflowState, error) {
+	return composed.WorkflowState{}, nil
 }

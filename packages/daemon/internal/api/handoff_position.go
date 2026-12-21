@@ -108,13 +108,6 @@ func (p completionPosition) standsAt() phase.Phase {
 	return record.StandsAtOf(p.phase, p.hold)
 }
 
-// waitsForJoin says the completing task's step waits for the join of its task's needs
-// (record.StepWaitJoin), the wait the workflow core's rule 9b reads (coreworkflow.WaitJoin).
-func (p completionPosition) waitsForJoin() bool {
-	task, ok := p.plan.TaskOf(p.task)
-	return ok && task.StepWait == record.StepWaitJoin
-}
-
 // stepRole is the immutable role of the completing claim's stored run. A claim that has not
 // worked a run retains its own role, as the architect does at sign-off.
 func (p completionPosition) stepRole(role claim.Role) claim.Role {

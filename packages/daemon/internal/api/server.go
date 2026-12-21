@@ -364,6 +364,13 @@ type Options struct {
 	// ahead of Handlers. Nil, a server built with no workflow, applies the completion through
 	// Handlers alone.
 	Completions workflowcore.CompletionRunner
+	// JoinWaits is the workflow core's rule 9b condition of a completion, read in tx: whether the
+	// core refuses it for its task's join wait (workflowcore.JoinWaits). The completion route asks
+	// it in the completion's own transaction, under the fact lock, before it writes the completion's
+	// handoff record, and in the transaction of each fact its read of GitHub applies
+	// (judgedRecord, joinGate). Nil reads it from Completions, and a server with neither has no
+	// rule 9b to ask.
+	JoinWaits func(ctx context.Context, tx pgx.Tx, key string, f intake.HandoffComplete) (bool, error)
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
 	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
@@ -537,6 +544,9 @@ type server struct {
 	acceptance AcceptanceJudge
 	// completions is Options.Completions, nil for a server built with no workflow.
 	completions workflowcore.CompletionRunner
+	// joinWaits is Options.JoinWaits, else workflowcore.JoinWaits over completions; nil for a
+	// server with no workflow.
+	joinWaits func(ctx context.Context, tx pgx.Tx, key string, f intake.HandoffComplete) (bool, error)
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
 	issueLocks *issuelock.Locks
 	// reviewSubmissions serializes all submissions to one repository and pull request. Requests
@@ -653,6 +663,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
 		completions:              opts.Completions,
+		joinWaits:                joinWaitsOf(opts),
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
 		p0BoundConfigured:        opts.P0BoundConfigured,

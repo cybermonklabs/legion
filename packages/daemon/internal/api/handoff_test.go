@@ -99,6 +99,9 @@ type handoffGitHub struct {
 	bearers []string
 	// served is each path the stand-in was asked for, relative to the repository.
 	served []string
+	// onServe, where a test sets it, runs with each path the stand-in is asked for, relative to the
+	// repository, before it answers and outside its lock: the moment a read of GitHub is under way.
+	onServe func(path string)
 }
 
 func newHandoffGitHub(t *testing.T) *handoffGitHub {
@@ -109,6 +112,12 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 		pullHead:  headSHA, pullBase: "main", mergeableState: "clean", pullState: "open", pullUpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC),
 	}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		hook, repo := g.onServe, g.repo
+		g.mu.Unlock()
+		if hook != nil {
+			hook(strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/"))
+		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.bearers = append(g.bearers, r.Header.Get("Authorization"))

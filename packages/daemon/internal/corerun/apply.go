@@ -75,6 +75,29 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 	return result, nil
 }
 
+// Load is the state r's core builds for subject in tx as Apply builds it to step e: from the
+// subject's recorded time and last minted id and the effects r keeps for subject. It reads only:
+// it takes no lock, steps nothing and writes nothing, so a caller under the fact lock reads the
+// state the next apply in its transaction steps. A subject with no row loads as a fresh one.
+func (r *Runner[S, E, F]) Load(ctx context.Context, tx pgx.Tx, subject string, e E) (S, error) {
+	var zero S
+	var h held
+	err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`,
+		r.core.Name(), subject).Scan(&h.now, &h.minted)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return zero, fmt.Errorf("load %s state of %s: read the subject: %w", r.core.Name(), subject, err)
+	}
+	kept, err := r.kept(ctx, tx, subject)
+	if err != nil {
+		return zero, fmt.Errorf("load %s state of %s: %w", r.core.Name(), subject, err)
+	}
+	state, err := r.core.Load(r.core.OpenFact(ctx), tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
+	if err != nil {
+		return zero, fmt.Errorf("load %s state of %s: %w", r.core.Name(), subject, err)
+	}
+	return state, nil
+}
+
 // factTurn mirrors intake's pool turn for a composed transaction that is not
 // already inside a fact. Releasing at commit prevents a later commit hook from
 // holding the pool's next fact; defer also releases on rollback or unknown outcome.

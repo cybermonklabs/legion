@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -571,32 +573,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	var proof *intake.AttestationRead
-	githubUnread := false
-	// A current completion of a task whose step waits for its join is one the workflow core refuses
-	// whatever GitHub shows and whatever it carries: its rule 9b refuses each that the rules before it
-	// pass, and no rule takes one (doc.go). The report is of a run from before the join, so the route
-	// reads no pull request for it where its position says the step waits (snapshotWaits); the core
-	// still judges it, so every refusal keeps its code and its order. Whether the daemon writes its
-	// handoff record is decided again under the fact lock, on the state the core judges
-	// (judgedRecord), since a join wait can begin or end after this read.
-	snapshotWaits := of == stands && position.waitsForJoin()
-	readsPull := role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != ""
-	if works {
-		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
-			return
-		}
-		// A completion the route could not read GitHub for says so on its fact
-		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
-		// implementer's completion of implementing that carries no report is one the core refuses
-		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
-		if readsPull && !snapshotWaits {
-			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
-				return
-			}
-		}
-	}
 	// The rating rides the fact as the completion named it, beside whether the claim must rate,
 	// and the workflow core judges both (PlanRatingContract). It is left out of the key as the
 	// summary is: the first completion the core took is what stands, so a retry that rates again is
@@ -604,16 +580,61 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// its rating leaves the key unspent, so the same completion, corrected, applies.
 	fact := intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
-		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
+		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit,
 		Report: req.Report, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
-	judged := &judgedRecord{session: c.Session, pullUnread: works && readsPull && snapshotWaits}
+		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, Received: receivedAt}
+	// A completion the workflow core refuses for its task's join wait is one it refuses whatever
+	// GitHub shows and whatever it carries: its rule 9b refuses each that the rules before it pass,
+	// and no rule takes one (doc.go). So the route asks the core's own condition of this fact
+	// (server.joinWaitsRead, workflowcore.JoinWaits) before its read of GitHub, and where it holds,
+	// reads nothing of GitHub; the core still judges the completion, so every refusal keeps its code
+	// and its order. A join wait can begin or end after that read, so each write is judged again in
+	// its own transaction, under the fact lock, by the same read: each fact the read of GitHub
+	// applies (joinGate) and the handoff record (judgedRecord). A refusal the read of GitHub answers
+	// is held (heldResponse) and asked of the core again, and where the core now refuses the
+	// completion for its join wait, the completion goes on to the core instead.
+	readsPull := role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != ""
+	waitsAtRead, err := s.joinWaitsRead(r.Context(), eventID, fact)
+	if err != nil {
+		// The read decides only what the route reads of GitHub; each write is judged again.
+		s.logRequestFailure(r, err, "api: read whether the workflow core refuses a completion for its join wait", "issue", issue.Key)
+	}
+	unread := waitsAtRead
+	if works && !waitsAtRead {
+		held := &heldResponse{}
+		var gate *joinGate
+		if s.joinWaits != nil {
+			gate = &joinGate{waits: func(ctx context.Context, tx pgx.Tx) (bool, error) { return s.joinWaitsIn(ctx, tx, eventID, fact) }}
+		}
+		proof, goesOn := s.readAttestation(held, r, position, req.Commit, role)
+		// A completion the route could not read GitHub for says so on its fact
+		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
+		// implementer's completion of implementing that carries no report is one the core refuses
+		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
+		githubUnread := false
+		if goesOn && readsPull {
+			goesOn, githubUnread = s.implementationPullRequest(held, r, position, req.Commit, eventID, gate)
+		}
+		switch {
+		case gate != nil && gate.waited:
+			unread = true
+		case !goesOn:
+			if waits, err := s.joinWaitsRead(r.Context(), eventID, fact); err != nil || !waits {
+				held.sendTo(w)
+				return
+			}
+			unread = true
+		default:
+			fact.AttestationRead, fact.GitHubUnread = proof, githubUnread
+		}
+	}
+	judged := &judgedRecord{session: c.Session, pullUnread: unread && works && readsPull}
 	if s.completions != nil {
 		judged.ahead = workflowcore.Completion(s.completions, eventID)
 	}
 	if recordBacked {
-		judged.waits = func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return s.joinWaitsNow(ctx, tx, issue.Key, grant.Claim, position.task, of)
+		judged.waits = func(ctx context.Context, tx pgx.Tx, f intake.HandoffComplete) (bool, error) {
+			return s.joinWaitsIn(ctx, tx, eventID, f)
 		}
 		judged.write = func(ctx context.Context) (dispatch.Handoff, *intake.Refusal) {
 			return s.writeHandoffRecord(r.WithContext(ctx), issue.Key, word, c.Session, req.Report, eventID)
@@ -725,23 +746,24 @@ func (s *server) writeHandoffRecord(r *http.Request, issue, word, session, repor
 // judgedRecord is the handler a completion applies through (server.apply hands it the server's
 // handlers, chain, and applies it alone): in the fact's own transaction, under the fact lock every
 // writer of the workflow's tables takes (intake.ApplyFact), where waits is set, it asks waits
-// whether the completion is a current report of a task whose step waits for its join, on the state
-// the workflow core then judges (server.joinWaitsNow). Where it is not, it writes the completion's
-// handoff record (write) and names it on the fact; where it is, it writes none, and the core
-// refuses the completion by its rule 9b or a rule before it, since no rule takes such a report. So
-// no join wait can begin or end between the decision and the core's judgment, and a refusal for the
-// join wait leaves no record behind it, while a completion the core can take carries its record.
-// The fact lock is held across the write: every other fact waits for it, at most the Dispatch
-// client's bound per request (dispatch.HTTPClient). A write refused (HANDOFF_RETRY_CHANGED,
-// DISPATCH_WRITE_FAILED) is the answer, with nothing applied and the fact's key left unspent.
-// Where pullUnread is set, the route read no pull request because its read of the position said
-// the step waits; a completion the decision finds no longer waiting carries GitHubUnread, which the
-// core holds to the pull request the record holds. ahead is the workflow core's completion handler,
-// which runs before chain; nil in a daemon without a workflow. wrote is the record written.
+// whether the workflow core refuses the completion for its task's join wait, on the state the core
+// then steps (server.joinWaitsIn: the core's own rule 9b condition, workflowcore.JoinWaits). Where
+// it does not, it writes the completion's handoff record (write) and names it on the fact; where it
+// does, it writes none, and the core refuses the completion by its rule 9b or a rule before it,
+// since no rule takes such a report. So no join wait can begin or end between the decision and the
+// core's judgment, and a refusal for the join wait leaves no record behind it, while a completion
+// the core can take carries its record. The fact lock is held across the write: every other fact
+// waits for it, at most the Dispatch client's bound per request (dispatch.HTTPClient). A write
+// refused (HANDOFF_RETRY_CHANGED, DISPATCH_WRITE_FAILED) is the answer, with nothing applied and
+// the fact's key left unspent. Where pullUnread is set, the route read no pull request because
+// the core's condition held at its earlier read; a completion the decision finds no longer refused
+// for its join wait carries GitHubUnread, which the core holds to the pull request the record holds.
+// ahead is the workflow core's completion handler, which runs before chain; nil in a daemon
+// without a workflow. wrote is the record written.
 type judgedRecord struct {
 	*handlerChain
 	ahead      intake.Handler
-	waits      func(ctx context.Context, tx pgx.Tx) (bool, error)
+	waits      func(ctx context.Context, tx pgx.Tx, f intake.HandoffComplete) (bool, error)
 	write      func(ctx context.Context) (dispatch.Handoff, *intake.Refusal)
 	session    string
 	pullUnread bool
@@ -752,10 +774,13 @@ type judgedRecord struct {
 func (j *judgedRecord) chain(c *handlerChain) { j.handlerChain = c }
 
 func (j *judgedRecord) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if f, ok := fact.(intake.HandoffComplete); ok && j.waits != nil {
-		waits, err := j.waits(ctx, tx)
-		if err != nil {
-			return intake.Result{}, err
+	if f, ok := fact.(intake.HandoffComplete); ok && j.write != nil {
+		waits := false
+		if j.waits != nil {
+			var err error
+			if waits, err = j.waits(ctx, tx, f); err != nil {
+				return intake.Result{}, err
+			}
 		}
 		if !waits {
 			written, refusal := j.write(ctx)
@@ -774,21 +799,121 @@ func (j *judgedRecord) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (
 	return intake.ApplyHandlers(ctx, tx, fact, []intake.Handler{j.ahead, j.handlerChain})
 }
 
-// joinWaitsNow says, through tx, whether a completion of the phase of, by the claim completing of
-// the task of key, is a current report of a task whose step waits for its join: the task stands in
-// of (record.StandingOfTask) and its step waits for the join of its needs (record.StepWaitJoin), as
-// the route reads a position (completionStanding, completionPosition.waitsForJoin), read again in
-// the fact's transaction (judgedRecord).
-func (s *server) joinWaitsNow(ctx context.Context, tx pgx.Tx, key string, completing claim.Token, task string, of phase.Phase) (bool, error) {
-	issue, err := s.records.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return false, err
-	}
-	now, err := s.completionStanding(ctx, tx, issue, completing)
+// joinGate is the handler each fact the completion route's read of GitHub applies runs through
+// (server.apply hands it the server's handlers, chain, and applies it alone): the open pull request
+// of the completing implementer's task, and each other one its branch shows. In that fact's own
+// transaction, under the fact lock, it asks waits, the read judgedRecord makes (server.joinWaitsIn)
+// of the completion the read was made for; where the core refuses that completion for its join
+// wait, it applies nothing, leaves the fact's key unspent and notes it (waited), and the route goes
+// on to the completion, which the core then refuses; else it applies the fact through the server's
+// handlers.
+type joinGate struct {
+	*handlerChain
+	waits  func(ctx context.Context, tx pgx.Tx) (bool, error)
+	waited bool
+}
+
+// chain sets the server's handlers joinGate runs after its decision (server.apply).
+func (g *joinGate) chain(c *handlerChain) { g.handlerChain = c }
+
+func (g *joinGate) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	waits, err := g.waits(ctx, tx)
 	if err != nil {
-		return false, err
+		return intake.Result{}, err
 	}
-	return now.task == task && now.phase == of && now.waitsForJoin(), nil
+	if waits {
+		g.waited = true
+		return intake.Result{Unspent: true}, nil
+	}
+	return g.handlerChain.Apply(ctx, tx, fact)
+}
+
+// applyGated applies fact under source and id (server.apply) through gate, where the route has one:
+// nil for a server with no rule 9b to ask.
+func (s *server) applyGated(ctx context.Context, source, id string, fact intake.Fact, gate *joinGate) (intake.Result, error) {
+	if gate == nil {
+		return s.apply(ctx, source, id, fact)
+	}
+	return s.apply(ctx, source, id, fact, gate)
+}
+
+// joinWaitsOf is the rule 9b condition a server asks (Options.JoinWaits): opts' own, else the
+// workflow core's over its runner (workflowcore.JoinWaits), nil for a server with neither.
+func joinWaitsOf(opts Options) func(ctx context.Context, tx pgx.Tx, key string, f intake.HandoffComplete) (bool, error) {
+	if opts.JoinWaits != nil || opts.Completions == nil {
+		return opts.JoinWaits
+	}
+	runner := opts.Completions
+	return func(ctx context.Context, tx pgx.Tx, key string, f intake.HandoffComplete) (bool, error) {
+		return workflowcore.JoinWaits(ctx, tx, runner, key, f)
+	}
+}
+
+// joinWaitsIn says, through tx, whether the workflow core refuses f, the completion applied under
+// key, for its task's join wait (Options.JoinWaits); false for a server with no rule 9b.
+func (s *server) joinWaitsIn(ctx context.Context, tx pgx.Tx, key string, f intake.HandoffComplete) (bool, error) {
+	if s.joinWaits == nil {
+		return false, nil
+	}
+	return s.joinWaits(ctx, tx, key, f)
+}
+
+// joinWaitsRead is joinWaitsIn in a read-only transaction of its own: the route's reads before the
+// fact's, which decide only what it reads of GitHub and which refusal of that read it answers, each
+// judged again where it writes (judgedRecord, joinGate).
+func (s *server) joinWaitsRead(ctx context.Context, key string, f intake.HandoffComplete) (bool, error) {
+	if s.joinWaits == nil {
+		return false, nil
+	}
+	var waits bool
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		waits, err = s.joinWaits(ctx, tx, key, f)
+		return err
+	})
+	return waits, err
+}
+
+// heldResponse holds what the completion route's read of GitHub writes, a refusal, until the route
+// decides whether it is the answer (answerCompletion): its header, status and body, and the
+// refusal's code (refusalNoter).
+type heldResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+	code   string
+}
+
+func (h *heldResponse) Header() http.Header {
+	if h.header == nil {
+		h.header = http.Header{}
+	}
+	return h.header
+}
+
+func (h *heldResponse) WriteHeader(status int) {
+	if h.status == 0 {
+		h.status = status
+	}
+}
+
+func (h *heldResponse) Write(p []byte) (int, error) {
+	if h.status == 0 {
+		h.status = http.StatusOK
+	}
+	return h.body.Write(p)
+}
+
+func (h *heldResponse) noteRefusal(code string) { h.code = code }
+
+// sendTo writes to w what h holds, telling w the refusal's code where w asks for it.
+func (h *heldResponse) sendTo(w http.ResponseWriter) {
+	if noter, ok := w.(refusalNoter); ok && h.code != "" {
+		noter.noteRefusal(h.code)
+	}
+	maps.Copy(w.Header(), h.header)
+	w.WriteHeader(h.status)
+	_, _ = w.Write(h.body.Bytes())
 }
 
 // completionAlreadyRecorded answers a completion whose key was already applied, naming the phase
@@ -1009,11 +1134,14 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     its commit (the workflow core's pull_request event).
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
-// for one that is not already applied (eventID, its key, read with intake.Applied) and whose tree
-// does not linger. It answers whether the completion goes on, false when it wrote the
-// answer, and whether it goes on with GitHub unread. Its mint and its read count as
-// handoffPullRequestCaller's (githubrate.WithCaller).
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {
+// for one that is not already applied (eventID, its key, read with intake.Applied), whose tree
+// does not linger, and that the workflow core did not refuse for its join wait at the route's read
+// before (server.joinWaitsRead). Each fact it applies runs through gate, the route's read of that
+// condition in the fact's own transaction (joinGate); where the condition holds there, the fact
+// applies nothing and this returns at once, the completion going on to the core. It answers whether
+// the completion goes on, false when it wrote the answer, and whether it goes on with GitHub
+// unread. Its mint and its read count as handoffPullRequestCaller's (githubrate.WithCaller).
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string, gate *joinGate) (goesOn, unread bool) {
 	issue, branch, recorded := position.issue, position.branch, position.pullRequest
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
@@ -1135,19 +1263,22 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return false, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
-		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
+		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at, gate), false
 	}
 	// The completion that follows in this request decides the issue, so the opened its read
 	// stands for tells nothing of a completion held at another head: OpenedRead marks it for the
 	// completion (intake.PullRequestOpened.ForCompletion).
 	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
 	fact.StreamAt = at
-	if _, err := s.apply(ctx, "github", read, fact); err != nil {
+	if _, err := s.applyGated(ctx, "github", read, fact, gate); err != nil {
 		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err, "could not apply the open pull request read from GitHub", "this completion changed nothing"))
 		return false, false
 	}
-	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
+	if gate != nil && gate.waited {
+		return true, false
+	}
+	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at, gate), false
 }
 
 // taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists
@@ -1185,9 +1316,10 @@ func taskPullRequest(pulls []githubrest.PullRequest, base string) githubrest.Pul
 // task's own alone, and answers whether the completion goes on, false where it wrote a failure:
 // RECORD_UNAVAILABLE where the record could not be read, FACT_APPLY_FAILED where an apply failed,
 // each with the completion not applied. at is the stream's position the read began at, each
-// opened's recording point (intake.PullRequestOpened.StreamAt).
+// opened's recording point (intake.PullRequestOpened.StreamAt). Each applies through gate
+// (joinGate), and a gate that finds the completion refused for its join wait stops the rest.
 func (s *server) recordOtherPullRequests(ctx context.Context, w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, pulls []githubrest.PullRequest, own int,
-	at intake.StreamPoint) bool {
+	at intake.StreamPoint, gate *joinGate) bool {
 	if len(pulls) < 2 {
 		return true
 	}
@@ -1218,11 +1350,14 @@ func (s *server) recordOtherPullRequests(ctx context.Context, w http.ResponseWri
 		_, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, other, issue.Generation, nil)
 		opened := intake.OpenedOn(issue.GitHubRepo, branch, other)
 		opened.StreamAt = at
-		if _, err := s.apply(ctx, "github", read, opened); err != nil {
+		if _, err := s.applyGated(ctx, "github", read, opened, gate); err != nil {
 			s.logRequestFailure(r, err, "api: apply an open pull request a completing implementer's branch shows beside the task's own", "issue", issue.Key, "pullRequest", other.Number)
 			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err,
 				fmt.Sprintf("could not apply the open pull request #%d read from GitHub", other.Number), "the completion was not applied"))
 			return false
+		}
+		if gate != nil && gate.waited {
+			return true
 		}
 	}
 	return true

@@ -17,11 +17,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -49,6 +51,10 @@ const (
 	// to the pull request GitHub shows on c's branch (implementationPullRequest); the issue in
 	// implementing. A report the workflow judges current.
 	joinWaitingImplementer joinWaitingLine = "implementer"
+	// joinWaitingPlannerSibling: c's planner's step, as joinWaitingPlanner, beside task b, which
+	// stands at a planner's step of its own: the same claim can start b's run while c waits for its
+	// join (startSiblingRun).
+	joinWaitingPlannerSibling joinWaitingLine = "planner-sibling"
 )
 
 // dispatchHandoffs is a stand-in of Dispatch's handoff route, POST
@@ -151,6 +157,12 @@ func joinWaitingFixtureOn(t *testing.T, key string, workflowDecides, attests, wa
 	} else {
 		h, facts = newHandoffHarnessWith(t, github, nil, nil, func(o *Options) {
 			o.Log = slog.New(slog.NewTextHandler(logged, nil))
+			// The stand-in decides each fact, and the route asks the workflow core's own rule 9b
+			// condition of the completion (Options.JoinWaits), as a daemon's route asks it.
+			judge := coreRunner(o.Pool, o.Record, handoffEngine())
+			o.JoinWaits = func(ctx context.Context, tx pgx.Tx, key string, f intake.HandoffComplete) (bool, error) {
+				return workflowcore.JoinWaits(ctx, tx, judge, key, f)
+			}
 			writer(o)
 		})
 	}
@@ -170,6 +182,10 @@ func joinWaitingFixtureOn(t *testing.T, key string, workflowDecides, attests, wa
 	case joinWaitingImplementer:
 		role, ran, stands, word = claim.RoleImplementer, phase.Implementing, phase.Implementing, "implement"
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RoleImplementer), Type: plan.TypeImplementation, Agent: claim.Agent(claim.RoleImplementer)})
+	case joinWaitingPlannerSibling:
+		steps = append(steps,
+			record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RolePlanner), Type: plan.TypePlanning, Agent: claim.Agent(claim.RolePlanner)},
+			record.PlanStep{Issue: key, Generation: 1, Task: "b", Position: 1, Role: string(claim.RolePlanner), Type: plan.TypePlanning, Agent: claim.Agent(claim.RolePlanner)})
 	default:
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RolePlanner), Type: plan.TypePlanning, Agent: claim.Agent(claim.RolePlanner)})
 	}
@@ -181,6 +197,9 @@ func joinWaitingFixtureOn(t *testing.T, key string, workflowDecides, attests, wa
 		tasks := []record.PlanTask{
 			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, State: record.TaskPassed, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 			{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		}
+		if line == joinWaitingPlannerSibling {
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		}
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
@@ -275,6 +294,37 @@ func endJoinWait(h *harness, key string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("end c's join wait: %w", err)
+	}
+	return nil
+}
+
+// startSiblingRun starts the run of task b's planner's step of key at generation 1 by the claim
+// token, at entry 2, in one transaction under the fact lock, as the workflow's start of a run
+// commits it: the claim's newest run is then b's, while the completion it sends is of c's run at
+// entry 1.
+func startSiblingRun(h *harness, key string, token claim.Token) error {
+	records := record.NewStore()
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`); err != nil {
+			return err
+		}
+		b, err := recordtest.TaskOf(ctx, tx, records, key, 1, "b")
+		if err != nil {
+			return err
+		}
+		started := time.Now()
+		_, err = records.StartRun(ctx, tx, b, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
+			Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: 2, Task: "Work step 1 of b."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+					Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RolePlanner),
+					Agent: string(token), Generation: ref.Generation(), StartedAt: &started}
+			},
+		})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("start b's run by %s: %w", token, err)
 	}
 	return nil
 }
@@ -511,6 +561,10 @@ func TestAJoinWaitingCompletionThroughTheWorkflowWritesNothing(t *testing.T) {
 //     that does not attest, where it reads no attestation): the core refuses the completion 409
 //     HANDOFF_JOIN_WAITING, and Dispatch takes no request, the key stays unspent (no core_events
 //     row) and one answer line names the issue, task c and the code.
+//   - The wait begins after the read, and the same claim then starts task b's run at entry 2 (the
+//     planner's step, beside b's): the claim's newest run is b's, while the completion is of c's
+//     run at entry 1, and the core still refuses it for c's join wait. The route asks the core's own
+//     condition of the completion, not the claim's newest run, so Dispatch takes no request.
 //   - The wait ends after the read (the planner's step, its run open, waiting at the read): the core
 //     takes the completion and Dispatch takes exactly one handoff write; on the plan that does not
 //     attest, c's planner row names the record written (on the plan that attests, the taken pass's
@@ -520,8 +574,9 @@ func TestAJoinWaitingCompletionThroughTheWorkflowWritesNothing(t *testing.T) {
 //
 // Every case checks that the barrier ran. The faults it catches are a route that decides from its
 // own read whether to write the record: one that writes the record of a completion the core then
-// refuses for a wait that began, and one that lets the core take a completion with no record
-// because its read saw a wait that ended.
+// refuses for a wait that began, one that reads the claim's newest run rather than the completion's
+// own task and entry, and one that lets the core take a completion with no record because its read
+// saw a wait that ended.
 func TestAJoinWaitThatChangesAfterTheRoutesReadIsJudgedBeforeTheRecord(t *testing.T) {
 	const key = "LEGION-208"
 	for _, attests := range []bool{true, false} {
@@ -534,11 +589,13 @@ func TestAJoinWaitThatChangesAfterTheRoutesReadIsJudgedBeforeTheRecord(t *testin
 				name string
 				line joinWaitingLine
 				// begins: the wait begins after the read; ends: it ends after it; neither: control.
-				begins, ends bool
-				word         string
+				// sibling: the same claim then starts task b's run.
+				begins, ends, sibling bool
+				word                  string
 			}{
 				{name: "a wait that begins after the read, the planner's step", line: joinWaitingPlanner, begins: true, word: "plan"},
 				{name: "a wait that begins after the read, the reviewer's step", line: joinWaitingReviewer, begins: true, word: "review"},
+				{name: "a wait that begins after the read, and the same claim then starts task b", line: joinWaitingPlannerSibling, begins: true, sibling: true, word: "plan"},
 				{name: "a wait that ends after the read, the planner's step", line: joinWaitingPlanner, ends: true, word: "plan"},
 				{name: "control: nothing changes after the read", line: joinWaitingPlanner, word: "plan"},
 			} {
@@ -571,7 +628,10 @@ func TestAJoinWaitThatChangesAfterTheRoutesReadIsJudgedBeforeTheRecord(t *testin
 					step := func() error {
 						switch {
 						case tc.begins:
-							return beginJoinWait(rig.h, key, rig.worker.token)
+							if err := beginJoinWait(rig.h, key, rig.worker.token); err != nil || !tc.sibling {
+								return err
+							}
+							return startSiblingRun(rig.h, key, rig.worker.token)
 						case tc.ends:
 							return endJoinWait(rig.h, key)
 						}
@@ -616,6 +676,98 @@ func TestAJoinWaitThatChangesAfterTheRoutesReadIsJudgedBeforeTheRecord(t *testin
 						t.Fatalf("c's planner row after the taken completion is %+v; want it naming the record written, handoff-%s-%s-v1", row, key, tc.word)
 					}
 				})
+			}
+		})
+	}
+}
+
+// A join wait that begins while the route reads GitHub for the implementer's completion: c's
+// implementer's step, its run open and waiting for nothing at the route's read before (so the
+// route reads GitHub), and the wait committed under the fact lock, as a rejoin commits it, at the
+// first request the GitHub stand-in serves (handoffGitHub.onServe). The workflow decides every
+// fact (newWorkflowHandoffHarness); Dispatch's handoff route is the stand-in the real Dispatch
+// client writes to.
+//   - The plan that does not attest, c's pull request open at the completion's commit against c's
+//     base: the route would apply the opened its read found; that fact runs through the core's own
+//     condition in its own transaction (joinGate), which now holds, so it applies nothing.
+//   - The plan that does not attest, no pull request open: the read would refuse
+//     HANDOFF_NO_PULL_REQUEST; the route asks the core's condition again before it answers, finds
+//     it holds, and gives the completion to the core instead.
+//   - The plan that attests, c's pull request open: the route's read of c's input against the
+//     commit (the stand-in answers no comparison) would refuse ATTESTATION_READ_FAILED; the same
+//     second ask gives the completion to the core.
+//
+// In each the core refuses the completion 409 HANDOFF_JOIN_WAITING; Dispatch takes no request;
+// no fact of GitHub is applied and the key stays unspent (no processed_events row is left).
+// The controls are the same completions with no wait begun: the open pull request on the plan
+// that does not attest is taken, with exactly one handoff write; with no pull request the answer
+// is HANDOFF_NO_PULL_REQUEST; on the plan that attests it is ATTESTATION_READ_FAILED. Each case
+// checks that the stand-in served a request.
+func TestAJoinWaitThatBeginsDuringTheImplementersGitHubReadWritesNothing(t *testing.T) {
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name    string
+		attests bool
+		open    bool
+		begins  bool
+		code    string
+	}{
+		{"a plan that does not attest, its pull request open, a wait begun during the read", false, true, true, "HANDOFF_JOIN_WAITING"},
+		{"a plan that does not attest, no pull request, a wait begun during the read", false, false, true, "HANDOFF_JOIN_WAITING"},
+		{"a plan that attests, its pull request open, a wait begun during the read", true, true, true, "HANDOFF_JOIN_WAITING"},
+		{"control: a plan that does not attest, its pull request open, no wait", false, true, false, ""},
+		{"control: a plan that does not attest, no pull request, no wait", false, false, false, "HANDOFF_NO_PULL_REQUEST"},
+		{"control: a plan that attests, its pull request open, no wait", true, true, false, "ATTESTATION_READ_FAILED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := joinWaitingFixtureOn(t, key, true, tc.attests, false, joinWaitingImplementer)
+			var ran atomic.Bool
+			var failed atomic.Pointer[error]
+			rig.github.set(func(g *handoffGitHub) {
+				g.pullState, g.pullHead, g.pullBase = "closed", "head-c", "legion/LEGION-208"
+				if tc.open {
+					g.pullState = "open"
+				}
+				g.onServe = func(string) {
+					if !ran.CompareAndSwap(false, true) || !tc.begins {
+						return
+					}
+					if err := beginJoinWait(rig.h, key, rig.worker.token); err != nil {
+						failed.Store(&err)
+					}
+				}
+			})
+			before := testdb.TableRows(t, rig.h.store.Pool())
+			answer := rig.h.complete(rig.req)
+			if !ran.Load() {
+				t.Fatal("the GitHub stand-in served no request: the route read nothing of GitHub")
+			}
+			if err := failed.Load(); err != nil {
+				t.Fatalf("begin the wait: %v", *err)
+			}
+			changed := testdb.ChangedTables(before, testdb.TableRows(t, rig.h.store.Pool()))
+			taken := rig.handoffs.taken()
+			t.Logf("answer %d %s; Dispatch took %q; GitHub served %q; changed %q", answer.Code, answer.Body.String(), taken, rig.github.serves(), changed)
+			switch tc.code {
+			case "":
+				completion(t, answer)
+				if want := []string{"POST /api/v1/issues/" + key + "/handoffs/implement"}; !slices.Equal(taken, want) {
+					t.Fatalf("the taken completion sent Dispatch %q; want %q", taken, want)
+				}
+				return
+			case "HANDOFF_JOIN_WAITING":
+				refusal := joinWaitingRefusalOf(key)
+				refusedSaying(t, answer, refusal.Status, refusal.Code, refusal.Message)
+				if slices.Contains(changed, "processed_events") || slices.Contains(changed, "core_events") {
+					t.Fatalf("the refused completion changed the rows of %q; want no processed_events and no core_events row: no fact of GitHub applied, the key unspent", changed)
+				}
+			default:
+				if !strings.Contains(answer.Body.String(), `"code":"`+tc.code+`"`) {
+					t.Fatalf("the completion answered %d %s; want %s", answer.Code, answer.Body.String(), tc.code)
+				}
+			}
+			if len(taken) != 0 {
+				t.Fatalf("the refused completion sent Dispatch %q; want nothing", taken)
 			}
 		})
 	}

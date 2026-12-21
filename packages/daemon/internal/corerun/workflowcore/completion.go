@@ -13,9 +13,29 @@ import (
 )
 
 // CompletionRunner is the workflow core's runner (Runner), which decides what a phase worker's
-// completion advances.
+// completion advances, and loads the state it decides on (corerun.Runner.Load).
 type CompletionRunner interface {
 	Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+	Load(ctx context.Context, tx pgx.Tx, subject string, e composed.WorkflowEvent) (composed.WorkflowState, error)
+}
+
+// JoinWaits says whether the workflow core's rule 9b condition holds of f, the completion runner
+// applies under key (Completion), on the state runner loads in tx for the report of it ReportOf
+// makes (workflow.JoinWaits): a completion it holds of is refused, by rule 9b or a rule before it,
+// whatever it carries. Read in the fact's own transaction, under the fact lock, it is the state the
+// completion's apply then steps. False where the loaded state holds no issue f names.
+func JoinWaits(ctx context.Context, tx pgx.Tx, runner CompletionRunner, key string, f intake.HandoffComplete) (bool, error) {
+	r := ReportOf(key, f)
+	state, err := runner.Load(ctx, tx, f.Issue, Event(f.Issue, workflow.NewReport(TimeOf(f.Received), r)))
+	if err != nil {
+		return false, err
+	}
+	for _, issue := range state.Issues {
+		if issue.Issue == f.Issue {
+			return workflow.JoinWaits(issue, r), nil
+		}
+	}
+	return false, nil
 }
 
 // Completion is the handler a completion is applied through: the runner's apply of the core's
