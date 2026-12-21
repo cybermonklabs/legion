@@ -87,7 +87,7 @@ func placeRun(ctx context.Context, tx pgx.Tx, self string, plan Plan) (Placed, e
 		bound = rank.Between(bound, limit)
 		placed.Rewritten[i].Rank = bound
 	}
-	placed.Rank = rank.Between(value, placed.Rewritten[0].Rank)
+	placed.Rank = rank.Between(min(value, plan.self.Rank), placed.Rewritten[0].Rank)
 	return placed, nil
 }
 
