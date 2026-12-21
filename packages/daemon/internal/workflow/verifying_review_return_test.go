@@ -337,6 +337,52 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 	}
 }
 
+// Closing a member on its checks ends the whole verification, whether its merging task
+// sorts first or last in the plan's bulk close.
+func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		other string
+	}{
+		{name: "m sorts first", other: "z"},
+		{name: "m sorts last", other: "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, retro, gen := walkedMergeBesideTasks(t, []planTask{
+				{id: tc.other, steps: []string{"implementer"}, agents: []claim.Agent{"impl-side"}, state: record.TaskPassed, place: stepPlace(1)},
+			}, []string{tc.other})
+			mergeOwnPullRequest(rig)
+			mustTake(t, "m's retro report", reportRetro(rig, retro, gen))
+			member := rig.issue(waitRoot)
+			if member.OwnState != record.IssueVerifying || member.Phase != phase.Verifying {
+				t.Fatalf("before the checks read the issue stands in %s with own state %q, want verifying", member.Phase, member.OwnState)
+			}
+
+			tree := "LEGION-207"
+			until := rig.now.Add(time.Hour)
+			seedAt(t, rig.pool, record.Issue{Key: tree, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: tree,
+				Project: member.Project, Title: "root", Generation: gen, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
+				Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+			member.Tree, member.Parent = tree, &tree
+			seedIssue(t, rig.pool, member)
+			rig.engine.cfg.ProductionCheckRole = ""
+			mustTake(t, "the member's checks read", applyFactsRaw(t, rig.pool, rig.engine)("member-checks", passingRead(waitRoot, gen)))
+			closedOnChecks(t, rig, waitRoot)
+			if issue := rig.issue(waitRoot); issue.OwnState != record.IssueDone {
+				t.Fatalf("after the checks close the member's own state = %q, want done", issue.OwnState)
+			}
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "m", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
+			assertTask(t, tasks, tc.other, record.TaskDone, stepPlace(1))
+			if got := noticesOfKind(t, rig.pool, waitRoot, "child-closed"); len(got) != 1 {
+				t.Fatalf("the close queued %d child-closed notices, want one from the lingering close", len(got))
+			}
+		})
+	}
+}
+
 // The control of TestARestartedReviewerWhileATaskVerifiesReturnsNoInput: a person's todo on a root
 // whose one task the owner stopped at testing (stoppedAtTesting), where nothing verifies. The
 // restart leaves the own state the move writes, none, as it does today, and the issue stands at
@@ -377,6 +423,7 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := reviewerBesideA(t, merged)
+			rig.engine.cfg.Clock = func() time.Time { return rig.now }
 			review := func(id string, n int64, body string) {
 				mustTake(t, "the request for changes "+id, applyFactsRaw(t, rig.pool, rig.engine)(id, intake.PullRequestReview{Repo: waitRepo,
 					Number: 45, ID: n, SubmittedAt: stepClock.Add(time.Duration(n) * time.Second), State: "changes_requested",
@@ -408,6 +455,7 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 				t.Fatalf("after the first request for changes r's row holds the decision %q, want the first review's", got)
 			}
 
+			rig.now = rig.now.Add(time.Second)
 			review("r-rejects-a-again", 2, "A fails its review again.")
 			after := tasksOf(t, rig.pool, rig.engine, waitRoot)
 			got := decided()
