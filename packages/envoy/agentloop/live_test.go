@@ -35,6 +35,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -236,6 +237,76 @@ func liveCallProof(t *testing.T, kind Kind) {
 	}
 	t.Logf("the first reply's output items: %s", first.Step.Native)
 	t.Logf("the reply: %s", second.Value)
+}
+
+// A live anthropic-messages Call takes tool changes: a withdrawal of every tool keeps the model
+// from calling the tool it calls without the withdrawal, and a limit to one of two tools under a
+// required choice makes it call that one where it calls the other without the limit.
+func TestLiveCallToolChangeAnthropicMessages(t *testing.T) { liveToolChangeProof(t, AnthropicMessages) }
+
+// A live openai-responses Call does the same with allowed tools.
+func TestLiveCallToolChangeOpenAIResponses(t *testing.T) { liveToolChangeProof(t, OpenAIResponses) }
+
+// liveToolChangeProof is two real tool changes on kind, each beside its control, the same request
+// with no change, which must do what the change then stops: without a control that does it, a
+// reply that makes no call, or calls the kept tool, would prove nothing. The gateway must pass the
+// change through for the provider to take it, so a refusal here is a fact about the deployment.
+func liveToolChangeProof(t *testing.T, kind Kind) {
+	t.Helper()
+	base, keyFile, id := liveInputs(t, liveBaseURLEnv, liveKeyFileEnv, liveModelEnv)
+	inventory := (&liveInventory{}).register()
+	req := CallRequest{
+		Model: Model{
+			Endpoint: Endpoint{Kind: kind, BaseURL: liveBaseURL(base, kind), Token: fileToken(keyFile)},
+			ID:       id, Price: livePrice, ToolChanges: true,
+		},
+		System:       "You answer questions about what a warehouse holds. Call the inventory tool for the item the question names before you answer. Never guess.",
+		Input:        []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "How many " + liveItem + "s are in stock, and in which aisle are they?"}}}},
+		Tools:        []ToolSpec{{Name: inventory.Name, Description: inventory.Description, Schema: inventory.Schema}},
+		OutputTokens: 2000, Time: liveTime(t),
+	}
+	call := func(t *testing.T, what string, req CallRequest) []string {
+		t.Helper()
+		result, err := Call(context.Background(), req)
+		if err != nil || result.Fault != "" {
+			t.Fatalf("%s answered %v, fault %s (status %d): %s", what, err, result.Fault, result.Status, result.Detail)
+		}
+		var called []string
+		for _, block := range result.Step.Blocks {
+			if block.Kind == ToolCallBlock {
+				called = append(called, block.Name)
+			}
+		}
+		t.Logf("%s: served by %s, finish %s (raw %q), calls %v, usage %+v", what, result.Step.Model, result.Step.Finish,
+			result.FinishRaw, called, result.Step.Usage)
+		return called
+	}
+
+	t.Run("withdraw every tool", func(t *testing.T) {
+		if called := call(t, "the control", req); !slices.Contains(called, inventory.Name) {
+			t.Fatalf("the control calls %v; want a call of %s, which the withdrawal must then stop", called, inventory.Name)
+		}
+		withdrawn := req
+		withdrawn.ToolChanges = []ToolChange{{After: 0, Allowed: []string{}}}
+		if called := call(t, "the withdrawal", withdrawn); len(called) != 0 {
+			t.Errorf("the reply after every tool was withdrawn calls %v; want no call", called)
+		}
+	})
+
+	t.Run("limit to one under required", func(t *testing.T) {
+		limited := req
+		limited.System = "You answer questions about what a warehouse holds. Read the item's shelf label with the shelf_label tool; use the inventory tool only where you cannot read the label. Never guess."
+		limited.Tools = append([]ToolSpec{{Name: "shelf_label",
+			Description: "The count and the aisle printed on an item's shelf label.", Schema: inventory.Schema}}, req.Tools...)
+		limited.ToolChoice = ToolChoice{Type: ToolChoiceRequired}
+		if called := call(t, "the control", limited); !slices.Contains(called, "shelf_label") {
+			t.Fatalf("the control calls %v; want a call of shelf_label, which the limit must then stop", called)
+		}
+		limited.ToolChanges = []ToolChange{{After: 0, Allowed: []string{inventory.Name}}}
+		if called := call(t, "the limit", limited); len(called) == 0 || slices.ContainsFunc(called, func(name string) bool { return name != inventory.Name }) {
+			t.Errorf("the reply limited to %s calls %v; want calls of %s alone", inventory.Name, called, inventory.Name)
+		}
+	})
 }
 
 // A live decision puts one noul question about a short state to System One and reads the answer

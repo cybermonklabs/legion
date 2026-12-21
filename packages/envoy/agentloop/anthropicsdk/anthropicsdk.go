@@ -68,6 +68,17 @@ func (SDK) IsCacheMark(option provider.ProviderOption) bool {
 	return marked
 }
 
+func (SDK) ToolChanges(removed, added []string) provider.ProviderOption {
+	changes := make([]anthropic.ToolChange, 0, len(removed)+len(added))
+	for _, name := range removed {
+		changes = append(changes, anthropic.ToolChange{Type: anthropic.ToolRemoval, ToolName: name})
+	}
+	for _, name := range added {
+		changes = append(changes, anthropic.ToolChange{Type: anthropic.ToolAddition, ToolName: name})
+	}
+	return anthropic.AnthropicSystemMessageOptions{ToolChanges: changes}
+}
+
 // Content reads a stream's content blocks with Anthropic's own SDK, whose Accumulate puts each
 // delta into the wire JSON of the block it belongs to and leaves every other byte of that JSON as
 // the start event carried it.

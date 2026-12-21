@@ -274,16 +274,22 @@ func TestModelReadsItsTokenFileOnEachCall(t *testing.T) {
 	}
 	deploy := Deployment{Providers: map[string]Provider{
 		"gw": {API: agentloop.AnthropicMessages, BaseURL: "http://127.0.0.1:1", TokenFile: token,
-			Account: "team-a", Models: map[string]ModelEntry{"m": {Price: agentloop.Price{Input: 1}, Vision: true, ImageLimit: 20, RemoteCompaction: true}}},
+			Account: "team-a", Models: map[string]ModelEntry{
+				"m":     {Price: agentloop.Price{Input: 1}, Vision: true, ImageLimit: 20, RemoteCompaction: true, ToolChanges: true},
+				"plain": {},
+			}},
 	}}
 	model, err := deploy.Model(Route{Provider: "gw", Model: "m", Effort: "high"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if model.ID != "m" || model.Effort != "high" || model.Endpoint.Kind != agentloop.AnthropicMessages || model.Price.Input != 1 {
+	if model.ID != "m" || model.Effort != "high" || model.Endpoint.Kind != agentloop.AnthropicMessages || model.Price.Input != 1 || !model.ToolChanges {
 		t.Errorf("model %+v", model)
 	}
-	if e := deploy.Entry(Route{Provider: "gw", Model: "m"}); !e.Vision || e.ImageLimit != 20 || !e.RemoteCompaction {
+	if plain, err := deploy.Model(Route{Provider: "gw", Model: "plain"}); err != nil || plain.ToolChanges {
+		t.Errorf("the model of an entry without tool changes %+v, %v; want ToolChanges false", plain, err)
+	}
+	if e := deploy.Entry(Route{Provider: "gw", Model: "m"}); !e.Vision || e.ImageLimit != 20 || !e.RemoteCompaction || !e.ToolChanges {
 		t.Errorf("the model's entry %+v", e)
 	}
 	read := func() string {

@@ -29,16 +29,16 @@ import (
 // modelTransport carries every model call of a run. It puts the endpoint's token, read again for
 // the attempt, on each request; adds the endpoint's own query parameters to it; takes the run's
 // Final schema out of a Messages API body that offers the model a tool and puts it in every other
-// body back in the order its caller wrote it (inFinalOrder); and makes the run's one retry: at
-// once with the token read again after a 401, and on an outage status (a 408, a 429, a 5xx) or a
-// transport error within the run's time. It logs each 429 at WARN, once for the attempt it
-// answered (rateLimited), which is the one place a caller's 429 is logged; and it tells the run's
-// OnWait of each wait on a 429 it waits out before the retry (pause). It keeps the status of the
-// last response it handed back, which is how a provider error is given the HTTP status the
-// provider answered with and the wait an outage's response named, whether that response's body
-// names the provider's content filter and what the body says of the refusal; it cuts a response
-// past streamLimit bytes; and it fails an Anthropic stream that ends before its message_stop
-// (stopCheckedBody).
+// body back in the order its caller wrote it (inFinalOrder); renders a Call's tool changes in the
+// request (toolRewrite); and makes the run's one retry: at once with the token read again after a
+// 401, and on an outage status (a 408, a 429, a 5xx) or a transport error within the run's time.
+// It logs each 429 at WARN, once for the attempt it answered (rateLimited), which is the one place
+// a caller's 429 is logged; and it tells the run's OnWait of each wait on a 429 it waits out
+// before the retry (pause). It keeps the status of the last response it handed back, which is how
+// a provider error is given the HTTP status the provider answered with and the wait an outage's
+// response named, whether that response's body names the provider's content filter and what the
+// body says of the refusal; it cuts a response past streamLimit bytes; and it fails an Anthropic
+// stream that ends before its message_stop (stopCheckedBody).
 type modelTransport struct {
 	base  http.RoundTripper
 	kind  Kind
@@ -86,6 +86,9 @@ type modelTransport struct {
 	// onWait is the run's Request.OnWait, which the retry's pause tells of a wait on a 429
 	// (pause), and nil for a run with none and for a decision.
 	onWait func(until time.Time)
+	// tools is what a Call's tool changes do to its body and its anthropic-beta header
+	// (toolchange.go); the zero value for a Run and a decision.
+	tools toolRewrite
 }
 
 // filterPeek is how many bytes of a refused response's body the transport reads for whether it
@@ -261,6 +264,14 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	// Once for the call, so the retry sends the very bytes the first attempt sent.
 	body = t.inFinalOrder(body)
+	body, err := t.tools.apply(body)
+	if err != nil {
+		return nil, &ownFailure{err}
+	}
+	betas, err := t.tools.betas(req.Header)
+	if err != nil {
+		return nil, &ownFailure{err}
+	}
 	ctx := req.Context()
 	// unauthorized is whether the endpoint answered the first attempt 401, so this attempt is the
 	// call's one resend, which carries the token read again.
@@ -299,6 +310,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			if unauthorized {
 				r.Header.Set("Authorization", "Bearer "+key)
 			}
+		}
+		if betas != "" {
+			r.Header.Set("anthropic-beta", betas)
 		}
 		if len(t.query) > 0 {
 			q := r.URL.Query()

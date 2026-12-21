@@ -268,19 +268,22 @@ type Provider struct {
 	// APIVersion is recorded on each reply, which is replayed only to the same API and model.
 	APIVersion string
 	// Models holds what the deployment knows of each of the provider's models, by model id; a
-	// model it does not list calls at no price and with no image or remote compaction.
+	// model it does not list calls at no price, with no image, remote compaction or tool changes.
 	Models map[string]ModelEntry
 }
 
 // ModelEntry is what a deployment knows of one model: what it charges, whether it reads images and
-// how many one request may carry, whether its provider compacts its context remotely, and its
-// context window in tokens, 0 where the deployment does not know it.
+// how many one request may carry, whether its provider compacts its context remotely, its context
+// window in tokens, 0 where the deployment does not know it, and whether it takes tool changes
+// (agentloop.Model.ToolChanges), which depends on the platform as well as the model: Bedrock and
+// Google-managed Google Cloud serve Claude without the header agentloop sends.
 type ModelEntry struct {
 	Price            agentloop.Price
 	Vision           bool
 	ImageLimit       int
 	RemoteCompaction bool
 	ContextWindow    int
+	ToolChanges      bool
 }
 
 // Entry is the deployment's entry for the route's model.
@@ -356,9 +359,10 @@ func (d Deployment) Model(r Route) (agentloop.Model, error) {
 				return strings.TrimSpace(string(data)), nil
 			},
 		},
-		ID:     r.Model,
-		Effort: r.Effort,
-		Price:  p.Models[r.Model].Price,
+		ID:          r.Model,
+		Effort:      r.Effort,
+		Price:       p.Models[r.Model].Price,
+		ToolChanges: p.Models[r.Model].ToolChanges,
 	}, nil
 }
 

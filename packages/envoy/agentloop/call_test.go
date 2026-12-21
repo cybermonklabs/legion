@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -248,32 +250,39 @@ func TestACallCutMidReplyIsAFaultWithNoPartialResult(t *testing.T) {
 
 // A Call sends the tool choice its caller gave, in each protocol's own words, and offers every
 // tool it was given: auto, none, required, and one tool by its name. A model that answers a
-// forced choice with a 400 is sent auto instead: offered every tool for required, and the named
-// tool alone for a named one. Each reply but none's calls the named tool, as a forced choice
-// makes it.
+// forced choice with a 400 is sent auto instead and offered every tool: for required as they are,
+// and for a named tool with the others withdrawn after the newest message where the model takes
+// tool changes, and not at all where it does not. Each reply but none's calls the named tool, as
+// a forced choice makes it.
 func TestACallSendsItsCallersToolChoice(t *testing.T) {
 	t.Parallel()
 	list := ToolSpec{Name: "list", Description: "List files.", Schema: json.RawMessage(`{"type":"object","properties":{},"required":[],"additionalProperties":false}`)}
 	for _, c := range []struct {
-		kind   Kind
-		model  string
-		choice ToolChoice
-		// sent is the request's tool_choice as JSON, and offered the tools it offers.
-		sent    string
-		offered []string
+		kind        Kind
+		model       string
+		toolChanges bool
+		choice      ToolChoice
+		// sent is the request's tool_choice as JSON, offered the tools it offers, and withdrawn
+		// the tools its system messages withdraw.
+		sent      string
+		offered   []string
+		withdrawn []string
+		// refused is the error Call returns before any request.
+		refused error
 	}{
 		{kind: AnthropicMessages, choice: ToolChoice{}, sent: `{"type":"auto"}`, offered: []string{"read", "list"}},
 		{kind: AnthropicMessages, choice: ToolChoice{Type: ToolChoiceNone}, sent: `{"type":"none"}`, offered: []string{"read", "list"}},
 		{kind: AnthropicMessages, choice: ToolChoice{Type: ToolChoiceRequired}, sent: `{"type":"any"}`, offered: []string{"read", "list"}},
 		{kind: AnthropicMessages, choice: ToolChoice{Type: ToolChoiceTool, Name: "list"}, sent: `{"type":"tool","name":"list"}`, offered: []string{"read", "list"}},
 		{kind: AnthropicMessages, model: "claude-opus-5-5", choice: ToolChoice{Type: ToolChoiceRequired}, sent: `{"type":"auto"}`, offered: []string{"read", "list"}},
-		{kind: AnthropicMessages, model: "claude-opus-5-5", choice: ToolChoice{Type: ToolChoiceTool, Name: "list"}, sent: `{"type":"auto"}`, offered: []string{"list"}},
+		{kind: AnthropicMessages, model: "claude-opus-5-5", toolChanges: true, choice: ToolChoice{Type: ToolChoiceTool, Name: "list"}, sent: `{"type":"auto"}`, offered: []string{"read", "list"}, withdrawn: []string{"read"}},
+		{kind: AnthropicMessages, model: "claude-opus-5-5", choice: ToolChoice{Type: ToolChoiceTool, Name: "list"}, refused: ErrToolChangeUnsupported},
 		{kind: OpenAIResponses, choice: ToolChoice{}, sent: `"auto"`, offered: []string{"read", "list"}},
 		{kind: OpenAIResponses, choice: ToolChoice{Type: ToolChoiceNone}, sent: `"none"`, offered: []string{"read", "list"}},
 		{kind: OpenAIResponses, choice: ToolChoice{Type: ToolChoiceRequired}, sent: `"required"`, offered: []string{"read", "list"}},
 		{kind: OpenAIResponses, choice: ToolChoice{Type: ToolChoiceTool, Name: "list"}, sent: `{"type":"function","name":"list"}`, offered: []string{"read", "list"}},
 	} {
-		t.Run(string(c.kind)+"/"+c.model+"/"+string(c.choice.Type)+c.choice.Name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/%s/%s%s/tool changes %t", c.kind, c.model, c.choice.Type, c.choice.Name, c.toolChanges), func(t *testing.T) {
 			t.Parallel()
 			answer := anthropicStream("tool_use", anthropicUsage{Input: 5, Output: 2}, anthropicToolUse("toolu_1", "list", map[string]any{}))
 			if c.kind == OpenAIResponses {
@@ -290,7 +299,17 @@ func TestACallSendsItsCallersToolChoice(t *testing.T) {
 			if c.model != "" {
 				req.Model.ID = c.model
 			}
+			req.Model.ToolChanges = c.toolChanges
 			req.Tools, req.ToolChoice = append(req.Tools, list), c.choice
+			if c.refused != nil {
+				if _, err := Call(context.Background(), req); !errors.Is(err, c.refused) {
+					t.Errorf("Call returned %v, want %v", err, c.refused)
+				}
+				if n := len(s.attempts()); n != 0 {
+					t.Errorf("%d requests, want none", n)
+				}
+				return
+			}
 			if result, err := Call(context.Background(), req); err != nil || result.Fault != "" {
 				t.Fatalf("Call answered %+v, %v", result, err)
 			}
@@ -310,6 +329,17 @@ func TestACallSendsItsCallersToolChoice(t *testing.T) {
 			want := slices.Sorted(slices.Values(c.offered))
 			if !slices.Equal(offered, want) {
 				t.Errorf("the request offers %v, want %v", offered, want)
+			}
+			var withdrawn []string
+			for _, blocks := range systemsIn(t, got[0].body) {
+				for _, block := range blocks {
+					if name, ok := strings.CutPrefix(block, "tool_removal "); ok {
+						withdrawn = append(withdrawn, name)
+					}
+				}
+			}
+			if !slices.Equal(withdrawn, c.withdrawn) {
+				t.Errorf("the request withdraws %v, want %v", withdrawn, c.withdrawn)
 			}
 		})
 	}
