@@ -75,15 +75,18 @@ export type UnconfirmedWrite =
   | { readonly kind: "refused"; readonly refusal: string }
   | { readonly kind: "stopped" };
 
+/** Dispatch's own refusal where it gave one, and `whenSilent` for whatever else ended the write:
+ *  a reader told only "could not" has nothing to act on. */
+export function refusalText(error: unknown, whenSilent: string): string {
+  return error instanceof Error && error.message !== "" ? error.message : whenSilent;
+}
+
 /** The state a write of an offer is left in by `error`, the write's (`UnconfirmedWrite`). */
 export function unconfirmedWrite(error: unknown, whenSilent: string): UnconfirmedWrite {
   if (error instanceof SendStoppedError) {
     return { kind: "stopped" };
   }
-  // Dispatch's own refusal where it gave one, and `whenSilent` for whatever else ended the write:
-  // a reader told only "could not" has nothing to act on.
-  const refusal = error instanceof Error && error.message !== "" ? error.message : whenSilent;
-  return { kind: "refused", refusal };
+  return { kind: "refused", refusal: refusalText(error, whenSilent) };
 }
 
 /** Where an offer's press of `words` stands once its create or its send threw
