@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -267,14 +268,17 @@ type gateHead struct {
 // read. unread holds each check a read that failed decided, with that read, for the gate's line.
 //
 // While no check of the issue names branches, NoBranchNoResult names each failing check whose
-// answer at head is no result (no, no_result) and that has no CI side there (no `ci`) or whose
-// `ci` case is absent: the listener's record of the head is whole and holds no run of the name
-// that counts, a ci-ok run that proves no check (cichecks) among them. The owner's interim keeps
-// no pull request out for such a check while the repository's switch is off, as Ready reads it
+// answer at head is no result (no, no_result) and that has no CI side there (no `ci`), or whose
+// ci_check names ci-ok and whose `ci` case is absent: its runs of ci-ok's at the head all prove no
+// check (cichecks). The owner's interim keeps no pull request out for such a check while the
+// repository's switch is off, as Ready reads it
 // (dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d). Failing still names it, as
 // the results route still answers it. A fail, a pass and a fail at one commit, a read that failed,
 // a record the gate cannot decide (record_undecided), a run that has not finished
-// (not_completed) and a head the gate read no run at (not_derived_at, no_head) are no part of it.
+// (not_completed), any other name absent at the head (no run in its whole record, or only another
+// App's) and a head the gate read no run at (not_derived_at, no_head) are no part of it: the
+// window's snapshot, which the gate read before the record, read a name it held no run of as
+// undecided.
 func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) (mergebot.IssueResults, []gateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
@@ -328,7 +332,7 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) (mergebo
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
 			if interim && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == ciCaseAbsent) {
+				(check.CI == nil || check.CI.Case == ciCaseAbsent && contracts.NamesCIOK(check.CICheck)) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}
 		}

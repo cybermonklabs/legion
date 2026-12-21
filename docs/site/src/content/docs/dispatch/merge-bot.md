@@ -168,10 +168,12 @@ facts unread and the head out. These fixed reasons contain no private step, test
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,
-and either CI proves no part of it or the CI read of it at the head is the case `absent`. This is
+and either CI proves no part of it or its runs at the head are ci-ok runs that prove no check (the
+CI read's case `absent`). This is
 the owner's interim of INFRA-7964, until checks name their branches. A fail at the head, a pass
 and a fail at one commit, a read that failed, a CI run that has not finished, a head whose CI
-record the gate cannot decide (`record_undecided`), and a head at which Dispatch read no run of the
+record the gate cannot decide (`record_undecided`), any other name with no counting run at the head
+(none in its whole record, or only another App's), and a head at which Dispatch read no run of the
 check still keep the pull request out. The interim ends for an issue once any of its checks names branches. The results
 routes still answer such a check.
 
