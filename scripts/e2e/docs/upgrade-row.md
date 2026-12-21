@@ -133,7 +133,7 @@ It records the plugin once the wrapper has exec'd `bun`, so the record names `bu
 | :--- | :--- | :--- |
 | `UPGRADE_ROW_CASES` | `A,W,R` | the cases, comma-separated |
 | `UPGRADE_ROW_PIN` | required | Claude Code `2.1.310` or `2.1.311` |
-| `UPGRADE_ROW_OLD_ROOT` | required, but for T | a checkout of the old daemon's commit; for C, D, N and O, of `main`'s merge base with this checkout; for B0, B1 and B2, of a `claude-bridge` that takes no receipts |
+| `UPGRADE_ROW_OLD_ROOT` | required, but for T | a checkout of the old daemon's commit; for C, D, N and O, of `main`'s merge base with this checkout; for B0, B1 and B2, of a `claude-bridge` that takes no receipts and names no attempt rows |
 | `UPGRADE_ROW_LEGACY_TGZ` | required for A, M, P, R, W, E and F | the published claude-envoy package: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2 for F |
 | `UPGRADE_ROW_EVIDENCE` | a fresh directory under `TMPDIR` | where the evidence is kept |
 | `UPGRADE_ROW_TMUX_SRC` | unset | tmux sources for `lib/build-tmux.sh`, read only where no tmux is on `PATH` |

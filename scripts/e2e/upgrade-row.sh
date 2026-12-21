@@ -68,9 +68,10 @@
 #
 # Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT (for C, D, N and O, a checkout
 # of main's merge base with HEAD; for B0, B1 and B2, a checkout whose claude-bridge takes no
-# receipts; T needs none), UPGRADE_ROW_LEGACY_TGZ (a published claude-envoy package held to
-# its sha256: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2 for F), UPGRADE_ROW_EVIDENCE (kept),
-# UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read only where no tmux is on PATH),
+# receipts and names no attempt rows; T needs none), UPGRADE_ROW_LEGACY_TGZ (a published
+# claude-envoy package held to its sha256: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2 for F),
+# UPGRADE_ROW_EVIDENCE (kept), UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read only
+# where no tmux is on PATH),
 # LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and drops its databases on).
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
@@ -189,9 +190,10 @@ for name in "${wanted[@]}"; do
     A | C | D | E | F | M | N | O | P | R | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
     B0 | B1 | B2)
       [ -d "$old_root/packages/daemon/internal/claudebridge" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the claude-bridge that runs the pane"
-      # The plugin writes a line under its message's tag only to a bridge that takes no receipts.
-      ! grep -q -s LEGION_CLAUDE_INBOX_RECEIPTS "$old_root"/packages/daemon/internal/claudebridge/*.go ||
-        fail "case $name needs a claude-bridge that takes no receipts; the one at UPGRADE_ROW_OLD_ROOT names LEGION_CLAUDE_INBOX_RECEIPTS"
+      # The plugin writes a line under its message's tag only to a bridge that takes no receipts and
+      # names no attempt rows, as every released bridge does.
+      ! grep -q -s -E 'LEGION_CLAUDE_INBOX_(RECEIPTS|ATTEMPT_ROWS)' "$old_root"/packages/daemon/internal/claudebridge/*.go ||
+        fail "case $name needs a claude-bridge that takes no receipts and names no attempt rows; the one at UPGRADE_ROW_OLD_ROOT names LEGION_CLAUDE_INBOX_RECEIPTS or LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
       ;;
     T) ;;
     *) fail "'$name' is no case; the cases are A, B0, B1, B2, C, D, E, F, M, N, O, P, R, T and W" ;;
@@ -533,7 +535,7 @@ accepted() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
     jq -e '.message.deliveries[-1].accepted_as == "user_turn"' >/dev/null
 }
-# A case with no claim (T, B1, B2) has no claim to be at rest.
+# A case with no claim (T, B0, B1, B2) has no claim to be at rest.
 at_rest() { [ -z "$token" ] || claim_is '(.state == "idle" or .state == "ready") and .pending == null'; }
 delay() { printf '{"token":"%s","ms":%s}' "$1" "$2" | curl -fsS -X POST -H 'content-type: application/json' --data @- "$provider_url/__ur/delay" >/dev/null; }
 spec() {
@@ -1116,13 +1118,14 @@ run_case_P() {
   end_case P_daemon_head
 }
 
-# ---- the R2 cases: a Send written before a restart that came before its write receipt posted ----
-# T, B1 and B2 run no daemon. Each case's claude-envoy reaches Dispatch through a proxy of the
-# case's own (upgrade-row-r2.ts dispatch-proxy, DISPATCH_URL), whose receipt fault holds every
+# ---- the R2 cases: a Send written before a restart ------------------------------------------------
+# T, B0, B1 and B2 run no daemon. Each case's claude-envoy reaches Dispatch through a proxy of the
+# case's own (upgrade-row-r2.ts dispatch-proxy, DISPATCH_URL); in T its receipt fault holds every
 # write-receipt post at the request until the restart, which drops them unanswered, so none reaches
-# Dispatch. A restart kills Claude Code and every process below it (the claude-envoy server among
-# them) and starts Claude Code again with --resume on the same configuration directory, so on the
-# same plugin data and turn file; restart.json records each with what the fault held.
+# Dispatch. A restart kills Claude Code (T) or the bridge (B0, B1, B2) and every process below it
+# (the claude-envoy server among them) and starts it again with --resume on the same configuration
+# directory, so on the same plugin data and turn file; restart.json records each with what the
+# fault held.
 written() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
     jq -e '.message.deliveries[-1].write_receipt == "written"' >/dev/null
@@ -1312,7 +1315,8 @@ run_case_T() {
 # the stand-in, and B2's S3 queued behind S2's turn and never written; B1 restarts twice, B0 and B2
 # once.
 bridge_start() {
-  start_process case_bridge sh -c 'in=$1 out=$2; shift 2; exec "$@" <"$in" >>"$out" 2>&1' _ "$cdir/shim" "$cev/bridge.log" \
+  start_process case_bridge sh -c 'in=$1 out=$2 dir=$3; shift 3; cd "$dir" && exec "$@" <"$in" >>"$out" 2>&1' _ \
+    "$cdir/shim" "$cev/bridge.log" "$cdir/cwd" \
     env -i "${case_env[@]}" LEGION_ROLE=implementer LEGION_ISSUE=UPG-R2 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
     "$work/old/legion" claude-bridge -- "$claude_bin" -p --input-format stream-json --output-format stream-json --verbose \
     --replay-user-messages --thinking-display summarized --strict-mcp-config --mcp-config "$cdir/mcp.json" \
