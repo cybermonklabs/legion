@@ -108,6 +108,10 @@ var errLaunchOriginUnset = errors.New("the launch names no origin: the try start
 //     held to this;
 //   - a workflow start's own row is above the stored stop fence. A legacy launch has no known
 //     row and cannot pass any nonzero fence. Asked and automatic launches are not fenced;
+//   - Dispatch backlog does not stop the claim's issue: Dispatch shows it in backlog
+//     (issues.dispatch_status), shows an ancestor of it there (issues.ancestor_in_backlog), or its
+//     backlog stop has not ended in the issue's return (issues.backlog_at). Every origin is held to
+//     this; the project controller's claim names no issue, so no backlog stops it;
 //   - a workflow launch's own work still holds. A phase start is judged in the claim read at its
 //     own task, role and entry; a special launch uses the exact check, retro or wake read. A
 //     different pending task cannot keep that launch alive.
@@ -118,9 +122,12 @@ var errLaunchOriginUnset = errors.New("the launch names no origin: the try start
 // A try it refuses starts nothing and ends the claim's session (ended), queued: a fenced start
 // answers ErrStartStopped, which its outbox row finishes without acting on, and an issue that
 // left the workflow answers ErrStartLeft, as every start whose work its issue left does
-// (startLeft). A read that fails starts nothing either and is tried again at the probe interval,
-// unless the try's own context ended (relaunchAtProbe, as tryUnwritten does), and answers the
-// store's failure as one it did not answer (storeUnanswered).
+// (startLeft). An issue Dispatch backlog stops answers ErrLaunchWaits, a wait that charges the
+// claim nothing and ends no start (endsItsStart): the start that asked for the launch tries it
+// again on its own backoff, and the issue's return from backlog starts the claims it ended again
+// (workflow's ReturnFromBacklog). A read that fails starts nothing either and is tried again at
+// the probe interval, unless the try's own context ended (relaunchAtProbe, as tryUnwritten does),
+// and answers the store's failure as one it did not answer (storeUnanswered).
 //
 // The latch of a launch the previous daemon left unfinished (Deps.BootReconciled) is not asked
 // here: the boot relaunches such a claim only once its reconciliation has set the latch, the
