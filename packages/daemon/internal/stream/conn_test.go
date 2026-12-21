@@ -668,6 +668,53 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 	}
 }
 
+// A prompt whose wait ran out before any answer came may still be answered: OMP took it late and
+// refused it. That refusal is the prompt's own answer, and says it ran no turn, so it is one event
+// naming the delivery and marked unanswered; a repeat of it is no longer late for anything. A late
+// success for such a prompt is no event either, since the turn it starts is read from the turn's
+// own frames.
+func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		success bool
+	}{
+		{name: "the prompt is refused late", success: false},
+		{name: "the prompt is acknowledged late", success: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{rpcTimeout: 300 * time.Millisecond})
+			p := h.connect(testToken)
+			frame, result := h.prompt(p, "delivery-1", "verify #41")
+			if err := awaitResult(t, result); !errors.Is(err, runtime.ErrPromptUnanswered) {
+				t.Fatalf("Prompt with no answer within its wait = %v, want runtime.ErrPromptUnanswered", err)
+			}
+			conn := h.conn()
+			answer := shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: test.success}
+			if !test.success {
+				answer.Error = "Agent is busy"
+			}
+			p.send(answer)
+			p.send(answer)
+			p.conn.Close()
+			want := []Event{Closed{Claim: testClaim}}
+			if !test.success {
+				want = append([]Event{LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy",
+					Outcome: runtime.OutcomeUnrecognised, Unanswered: true, ConnSequence: conn.Sequence(), Request: frame.ID}}, want...)
+			}
+			var got []Event
+			for range want {
+				got = append(got, h.next())
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("events = %#v, want %#v", got, want)
+			}
+			if rest := h.stop(); len(rest) != 0 {
+				t.Fatalf("further events = %#v, want none", rest)
+			}
+		})
+	}
+}
+
 // A refusal that belongs to no acknowledged prompt this connection sent — an id no prompt carried,
 // a prompt whose turn already ended (worker-rpc.test.ts:320-347), or one a later prompt
 // superseded — reverses nothing: no event, one log line.
