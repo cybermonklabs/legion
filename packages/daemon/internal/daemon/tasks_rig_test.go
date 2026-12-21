@@ -1122,13 +1122,14 @@ func (r *tasksRig) taskRows() map[string]taskRow {
 	return tasks
 }
 
-// joinConflicts is each need of task that GitHub refused to join, as the store holds it now.
-func (r *tasksRig) joinConflicts(task string) []string {
+// joinConflicts is each need of task of issue that GitHub refused to join, as the store holds it
+// now.
+func (r *tasksRig) joinConflicts(issue, task string) []string {
 	r.t.Helper()
 	var conflicts []string
 	if err := r.st.Pool().QueryRow(context.Background(), `select join_conflicts from plan_tasks where issue = $1 and task = $2
-		and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key, task).Scan(&conflicts); err != nil {
-		r.t.Fatalf("read the join conflicts of task %s of %s: %v", task, r.key, err)
+		and generation = (select max(generation) from plan_tasks where issue = $1)`, issue, task).Scan(&conflicts); err != nil {
+		r.t.Fatalf("read the join conflicts of task %s of %s: %v", task, issue, err)
 	}
 	return conflicts
 }
@@ -1150,7 +1151,7 @@ func (r *tasksRig) observe() {
 // take does. It keeps the step with the agent that took it and every task as the store holds it
 // then (walked), runs the `legion working-copy` its task's first line names (runWorkingCopy), and
 // keeps the working copy a task's first step names (told) and the needs GitHub refused to join for
-// it then (conflictsAtStart).
+// it then (conflictsAtStart), read on the issue c works, the walk's own or a child's.
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -1169,7 +1170,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = step.copy()
-			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
+			r.conflictsAtStart[step.task] = r.joinConflicts(c.issue, step.task)
 		}
 	}
 }
