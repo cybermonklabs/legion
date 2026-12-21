@@ -9,6 +9,7 @@ import {
   oldImplementer,
   oldReviewer,
   pollAgentListEvery,
+  seedCollaboratorHolderSources,
   seedCollaboratorsFixture,
   setListsState,
   setLiveSessions,
@@ -102,6 +103,63 @@ for (const [witness, identity] of omittedCollaborators) {
     }
   });
 }
+
+const holderSourceControls = [
+  ["current", "current holders", "session:e2e-current-holder-only"],
+  ["holders", "event Holders", "session:e2e-event-holder-only"],
+  ["previous_holders", "event PreviousHolders", "session:e2e-previous-holder-only"],
+] as const;
+const expectedHolderSourceIdentities = [
+  "person:alice",
+  "session:e2e-current-holder-only",
+  "session:e2e-event-holder-only",
+  "session:e2e-previous-holder-only",
+  "session:e2e-holder-in-all-sources",
+].sort();
+
+function expectCompleteHolderSources(actual: string[]): void {
+  expect(actual, "complete holder-source identities").toEqual(expectedHolderSourceIdentities);
+}
+
+for (const [source, label, uniqueIdentity] of holderSourceControls) {
+  test(`the Collaborators tab detects omission of ${label}`, async ({ browser }) => {
+    const issueKey = await seedCollaboratorHolderSources(source);
+    const alice = await asUser(browser, "alice");
+
+    try {
+      const page = await alice.newPage();
+      await page.goto(`/issues/${issueKey}/collaborators`);
+      const tab = page.getByRole("tabpanel", { name: "Collaborators" });
+      await expect(tab.getByRole("listitem")).toHaveCount(4);
+      const actual = await collaboratorIdentities(tab);
+      expect(actual).toEqual(
+        expectedHolderSourceIdentities.filter((identity) => identity !== uniqueIdentity)
+      );
+      expect(() => expectCompleteHolderSources(actual)).toThrow(
+        /complete holder-source identities/
+      );
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+test("the Collaborators tab merges all three holder sources without duplicate rows", async ({
+  browser,
+}) => {
+  const issueKey = await seedCollaboratorHolderSources();
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issueKey}/collaborators`);
+    const tab = page.getByRole("tabpanel", { name: "Collaborators" });
+    await expect(tab.getByRole("listitem")).toHaveCount(5);
+    expectCompleteHolderSources(await collaboratorIdentities(tab));
+  } finally {
+    await alice.close();
+  }
+});
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
 // itself, so under `iphone` it would start from the wrong layout.

@@ -34,6 +34,8 @@ import {
 import { control, controlRow, openFilterPanel } from "./filters";
 import { harnessPorts } from "./harness-ports";
 import { type KeyedWrite, keyedWrite, watchWrites } from "./keyed-writes";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { sessionIds } from "./session-ids";
 import { clickExpandedControl, expandedState, setExpanded } from "./settled";
 
@@ -539,6 +541,66 @@ export async function seedCollaboratorsFixture(
       tester: token("tester"),
     },
   };
+}
+
+/** A publication normally puts the same pairs into the current set and both sides of nearby
+ *  events. Seed the two real stores independently so every read source has an exclusive witness.
+ *  The same tester also occurs in every source, including under another historical role.
+ */
+export async function seedCollaboratorHolderSources(
+  omit?: "current" | "holders" | "previous_holders"
+): Promise<string> {
+  await createProject({ key: "E2E", name: "Collaborator holder sources" });
+  const { key } = await createIssue({
+    assignee: "alice",
+    project: "E2E",
+    title: "One collaborator from each holder source",
+  });
+  const issue = sqlLiteral(key);
+  const shared = "e2e-holder-in-all-sources";
+  const now = new Date();
+  const recordedAt = now.toISOString();
+  const previousAt = new Date(now.getTime() - 1_000).toISOString();
+  const payload = sqlLiteral(
+    JSON.stringify({
+      holders:
+        omit === "holders"
+          ? []
+          : [
+              { recorded_at: recordedAt, role: "reviewer", session: "e2e-event-holder-only" },
+              { recorded_at: recordedAt, role: "architect", session: shared },
+            ],
+      key,
+      previous_holders:
+        omit === "previous_holders"
+          ? []
+          : [
+              { recorded_at: previousAt, role: "reviewer", session: "e2e-previous-holder-only" },
+              { recorded_at: previousAt, role: "tester", session: shared },
+            ],
+    })
+  );
+  await sql(
+    "begin",
+    `with bumped as (
+       update issues set last_seq = last_seq + 1, last_event_at = now() where key = ${issue}
+       returning last_seq
+     )
+     insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+     select ${issue}, last_seq, 'issue.role_holders_changed',
+       '{"kind":"session","id":"legion-daemon:E2E"}'::jsonb, ${payload}::jsonb, false, now()
+     from bumped`,
+    ...(omit === "current"
+      ? []
+      : [
+          `insert into issue_role_session_holders (issue_key, role, session, recorded_at)
+           values
+             (${issue}, 'implementer', 'e2e-current-holder-only', ${sqlLiteral(recordedAt)}),
+             (${issue}, 'tester', ${sqlLiteral(shared)}, ${sqlLiteral(previousAt)})`,
+        ]),
+    "commit"
+  );
+  return key;
 }
 
 /** The selector for an agent's own row name in the collaborators list: the name `Row` marks
