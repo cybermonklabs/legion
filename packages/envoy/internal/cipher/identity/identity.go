@@ -248,6 +248,10 @@ type PodProvider interface {
 	PodVerifier(audiences []string) PodVerifier
 	// Registration refuses what a pod-session registration must refuse before it is written.
 	Registration(account, podUID, session string) error
+	// IssuerNamed refuses a pod of account whose token the issuer at the URL issuer signed
+	// wherever the pod's own trade refuses such a token for its issuer, so a registered-session
+	// delegation holds a registration's recorded issuer to the account's current entry.
+	IssuerNamed(account, issuer string) error
 }
 
 // Use names what a caller verifier authenticates callers of.
