@@ -244,12 +244,18 @@ post-settle answer cannot pass.
   many list answers. Every `old` and `both` row must be listed until the read's completed
   `cache warm-up` line, a delivered row never goes back, and the list is exactly the bucket after
   it.
-- `interrupt`: on a 41,000-record session bucket, stops NATS the moment the read of the new bucket
+- `interrupt`: on a 21,000-record session bucket, stops NATS the moment the read of the new bucket
   begins (its `bucket was recreated; its cache is re-read` line), either with `SIGSTOP` until the
   scan times out (or the watcher ends) and then `SIGCONT`, or with `SIGKILL` and a restart
   (`--interrupt-by stop|restart`, both by default). Nothing may be removed until a later read,
   which the listener starts itself, completes and sweeps; the verdict names which incomplete
-  outcome the log shows.
+  outcome the log shows. The bucket is three times what NATS sends before the listener
+  acknowledges more (2 MB, about 6,700 of these records), so the scan cannot end on what arrived
+  before the stop. The `SIGSTOP` mode starts `listener-quick-reread`, a test build of the listener
+  whose session registry ends a read that delivers nothing for 2 s as timed out and reads the
+  bucket again 500 ms later (`-X main.sessionScanIdleBuild=2s -X main.sessionRereadDelayBuild=500ms`),
+  in place of the production 10 s and 5 s, so the phase fits its 20 s before the next tick on a slow
+  machine.
 - `recreate-live`: recreates the session bucket under a running listener before the next possible
   self-health tick, so the tick cannot be what reads it, in two shapes: an old stream shorter than
   the new one, and one longer (the old bucket's records written three times). The old bucket has a
@@ -303,11 +309,13 @@ Each shard claims its own NATS loopback address; shard 1 uses the listener base 
 default), and shard 2 uses the next port, or the preceding port when the base is 65535. A direct
 script invocation still runs all selected scenarios.
 
-`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
+`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener, `listener-quick-reread` and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
 Without it the script builds each with the host `go` into `<out>/bin`.
 With it, the script refuses, before it creates or removes anything, an `--out` that shares a tree with that directory: the same directory, one inside the other, or either reached through a link to the other.
 `e2e-refill.test.sh` (`e2e_refill_test`) checks each of those refusals, and that disjoint directories pass, with stand-in programs and no NATS or listener.
-`--listener-bin` and `--natsd-bin` run other builds, such as a listener with a planted fault.
+`--listener-bin` and `--natsd-bin` run other builds, such as a listener with a planted fault. A
+listener given with `--listener-bin` also runs the `SIGSTOP` mode of `interrupt`, at that build's
+own waits (a 10 s scan idle timeout and a 5 s wait to read again in a production build).
 The listener must log `self-health monitor started` after arming its monitor; an older binary that
 does not emit it cannot supply the tick bound and the run fails.
 A natsd given with `--natsd-bin` must honor `-a` and `-p`:
