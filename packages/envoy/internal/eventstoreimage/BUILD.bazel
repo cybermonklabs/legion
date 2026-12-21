@@ -30,10 +30,10 @@ go_library(
 
 # The helper the event store's fixture (internal/dispatch/telemetry/telemetrytest, storeimage.go)
 # starts once per test binary for its containers: data of each target whose tests start the store,
-# or Dispatch's Postgres, in containers (telemetry_containers_test, cmd/dispatch's
-# event_store_containers_test, cmd/listener's event_store_containers_test), named to the test by
-# TELEMETRY_STORE_IMAGE_HELPER. Built without the race detector, as a fixture the tests run rather
-# than code they test.
+# or Dispatch's Postgres, in containers (internal/dispatch/telemetry's telemetry_containers_*_test
+# parts, cmd/dispatch's event_store_containers_test, cmd/listener's event_store_containers_test),
+# named to the test by TELEMETRY_STORE_IMAGE_HELPER. Built without the race detector, as a fixture
+# the tests run rather than code they test.
 # keep
 go_binary(
     name = "eventstoreimage",
