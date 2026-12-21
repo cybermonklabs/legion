@@ -1,4 +1,20 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+
+# The tests that read the checkout's module (realEnvoy): they read the module notes, and walk
+# packages/envoy through tables.TreePackages and tables.LintPackages (its go.mod,
+# cmd/dispatch-modules' baseline.txt, internal/dispatch/tables/lint-packages.txt,
+# .golangci-boundaries.yml and each Go file's name, build constraint and imports), and the real
+# notes' proof copies its every tracked file (git ls-files). dispatch-modules_real_test runs them,
+# the one target that holds every file of the module.
+# keep
+REAL = [
+    "TestABaselineLineMatchesOnlyItsImport",
+    "TestNoRuleOfTheRealNotesIsWrittenWithoutAFile",
+    "TestPatternsPrintsTheCoveringPatternsOfTheRealCheckout",
+    "TestTheBaselineHoldsEachRefusedPairAtTheHeadOfTheRealCheckout",
+    "TestTheProofRowsCoverEveryPairAndEveryFixedRuleOfTheRealNotes",
+    "TestWriteKeepsEveryLineOutsideTheMarkersOfTheRealLintFile",
+]
 
 go_library(
     name = "dispatch-modules_lib",
@@ -46,29 +62,44 @@ go_test(
         "prove_test.go",
         "write_test.go",
     ],
-    # Its tests read the module (testcheckout) and run the declared go (go list) and the runner's
-    # git (LEGION_RUNNER_TOOLS) over fixture trees in their temporary directories, with the declared
-    # module proxy. They read the tree of the files declared here, made a git repository of one
-    # commit (source_tree_git), whose tracked files the real notes' proof lists (git ls-files):
-    # the module's every file (packages/envoy:tree), the module notes and the workspace and module
-    # files (the go tool's //:go_work), so they run in the sandbox and Bazel can reuse their result.
-    data = glob(["testdata/**"]) + [
-        # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
-        # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
-        # baseline.txt, internal/dispatch/tables/lint-packages.txt, .golangci-boundaries.yml and
-        # each Go file's name, build constraint and imports.
-        "//:dispatch_architecture",  # keep
-        "//packages/envoy:tree",  # keep
-    ],
-    embed = [":dispatch-modules_lib"],
-    tools = [
-        "go",
-        "source_tree_git",
+    # Every test but REAL, which dispatch-modules_real_test runs.
+    args = [
+        "-test.skip",
+        anchored(REAL),
     ],  # keep
+    # Its tests run the declared go (go list) and the runner's git (LEGION_RUNNER_TOOLS) over
+    # fixture trees in their temporary directories, with the declared module proxy, and read
+    # testdata; they read no file of the checkout, so they run in the sandbox and Bazel can reuse
+    # their result.
+    data = glob(["testdata/**"]),
+    embed = [":dispatch-modules_lib"],
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+    ],
+)
+
+# REAL, with every file of the module (packages/envoy:tree), the module notes and the workspace and
+# module files (the go tool's //:go_work), in the tree of the files declared here made a git
+# repository of one commit (source_tree_git), whose tracked files the real notes' proof lists: the
+# one dispatch-modules target a change to any file of packages/envoy reruns.
+# keep
+go_test_part(
+    name = "dispatch-modules_real_test",
+    of = "dispatch-modules_test",
+    args = [
+        "-test.run",
+        anchored(REAL),
+    ],
+    data = [
+        "//:dispatch_architecture",
+        "//packages/envoy:tree",
+    ],
+    tools = [
+        "go",
+        "source_tree_git",
     ],
 )
 
