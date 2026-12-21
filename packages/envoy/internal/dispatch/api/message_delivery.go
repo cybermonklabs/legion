@@ -464,26 +464,20 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 			return
 		}
 	}
-	var accepted model.MessageDelivery
-	if fresh {
-		accepted, err = scanMessageDelivery(tx.QueryRow(ctx, `
-			update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
-			where message_id = $1 and attempt = $2
-			returning `+messageDeliveryColumns,
-			message.ID, number, acceptedAsUserTurn, actor.ID,
-		))
-	} else {
-		accepted, err = scanMessageDelivery(tx.QueryRow(ctx, `
-			update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
-			where message_id = $1 and attempt = $2
-			  and $5::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp()
-			returning `+messageDeliveryColumns,
-			message.ID, number, acceptedAsUserTurn, actor.ID, receipt.receivedAt,
-		))
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
-			return
-		}
+	var receivedAt *time.Time
+	if !fresh {
+		receivedAt = &receipt.receivedAt
+	}
+	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
+		update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
+		where message_id = $1 and attempt = $2
+		  and ($5::timestamptz is null or $5::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
+		returning `+messageDeliveryColumns,
+		message.ID, number, acceptedAsUserTurn, actor.ID, receivedAt,
+	))
+	if !fresh && errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
+		return
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

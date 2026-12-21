@@ -3322,15 +3322,18 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
-	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
-	token := replyLastToken(reply)
+	attempt, publication := bus.DirectSendOnFrame(run.sessionID, streamID, msg)
+	proofReply := m.proofForFrame(ctx, run, relayReceiptPublication{attempt: attempt, publication: publication})
+	replySession := run.sessionID
+	if proofReply != "" {
+		replySession += "." + replyLastToken(proofReply)
+	}
+	reply := bus.SessionReplySubject(m.inbox, replySession)
+	token := reply[len(m.inbox)+len(run.sessionID)+2:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, delivered: msg.Delivered, gapMark: owed,
 		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
-	attempt, publication := bus.DirectSendOnFrame(run.sessionID, streamID, msg)
-	if proofReply := m.proofForFrame(ctx, run, relayReceiptPublication{attempt: attempt, publication: publication}); proofReply != "" {
+	if proofReply != "" {
 		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
-		token = replyLastToken(proofReply) + "." + token
-		frame.reply = m.inbox + "." + run.sessionID + "." + token
 	}
 	frame.sentAt, frame.sentMark = m.clk().Now(), m.delivery.mark()
 	m.framesMu.Lock()
