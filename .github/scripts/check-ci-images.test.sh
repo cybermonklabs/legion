@@ -914,7 +914,7 @@ check "and the pgvector-textsearch row" \
 check "with the branch dispatch as their remedy" \
   "$(contains "$out" 'Dispatch .github/workflows/image-publish.yaml on this branch')"
 
-echo "case: rule 12 — the worker's tar stage builds on the tar-build row alone"
+echo "case: rule 13 — the worker's tar stage builds on the tar-build row alone"
 # Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
 # row. The package mode holds that stage to the tar-build row, whose image alone main builds.
 root=$(fixture tar-stage-other-row)
