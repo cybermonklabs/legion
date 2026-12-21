@@ -456,18 +456,20 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	// A restored review can have an open run with no entry. Its verdict needs a real assignment.
-	if step, ok := standingStep(work); entry.Entry.Entry == 0 && ok && step.typ == plan.TypeReview {
-		raised, resume, err := e.enter(ctx, tx, &work, role, resume, at, false, nil, decidedPull(pull.row))
-		if err != nil {
-			return err
+	if step, ok := standingStep(work); ok && step.typ == plan.TypeReview {
+		// A restored review can have an open run with no entry. Its verdict needs a real assignment.
+		if entry.Entry.Entry == 0 {
+			raised, resume, err := e.enter(ctx, tx, &work, role, resume, at, false, nil, decidedPull(pull.row))
+			if err != nil {
+				return err
+			}
+			return e.started(ctx, tx, work, role, resume, raised, startMarks{roundNamed: true, reasserts: true})
 		}
-		return e.started(ctx, tx, work, role, resume, raised, startMarks{roundNamed: true, reasserts: true})
-	}
-	if entry.Entry.Entry != 0 && entry.Ref.Generation() == issue.Generation && entry.Mark == record.RunOpen &&
-		entry.Claim == token && entry.Entry.Given == "" {
-		if err := e.store.GiveRunTask(ctx, tx, entry.Ref, resume, pull.snapshot()); err != nil {
-			return err
+		if entry.Ref.Generation() == issue.Generation && entry.Mark == record.RunOpen &&
+			entry.Claim == token && entry.Entry.Given == "" {
+			if err := e.store.GiveRunTask(ctx, tx, entry.Ref, resume, pull.snapshot()); err != nil {
+				return err
+			}
 		}
 	}
 	resume, err = e.withBaseMergeRun(ctx, tx, issue, work.workPhase(), resume+attestationPullLine(entry.AttestationPulls))
