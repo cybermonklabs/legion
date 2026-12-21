@@ -16,6 +16,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -156,10 +157,14 @@ export function useHeldThroughAnswer(pending: boolean, press?: WritePress): bool
     return () => setAnswering(false);
   }, [pending]);
   const held = pending || answering;
-  // Whether the period now held was already running when this control was first drawn.
+  // Whether the period now held was already running when this control was first drawn. It starts
+  // as the first render's `pending`, so the first commit's hold reads it, and is cleared in the
+  // commit that ends the period rather than in a render, which React may discard.
   const begunBefore = useRef(pending);
-  if (!held) begunBefore.current = false;
-  const holds = press !== undefined ? press : begunBefore.current ? null : undefined;
+  useLayoutEffect(() => {
+    if (!held) begunBefore.current = false;
+  }, [held]);
+  const holds = press !== undefined ? press : held && begunBefore.current ? null : undefined;
   useEffect(() => (held ? holdHandOff(holds) : undefined), [held, holds]);
   return held;
 }

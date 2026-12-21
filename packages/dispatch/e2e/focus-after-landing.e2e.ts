@@ -21,6 +21,7 @@ import {
   snoozeAsk,
   withOpenedAsk,
 } from "./api";
+import { row } from "./dismissed-view";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import {
   afterPress,
@@ -434,11 +435,6 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
 /** The words typed into the change form's box, where the recorded answer has none. */
 const CHANGED_WORDS = "Hold it for the mirror review.";
 
-/** A row of the list, by the id it is drawn under (`data-inbox-row`). */
-function listedRow(page: Page, id: string): Locator {
-  return inboxList(page).locator(`[data-inbox-row="${id}"]`);
-}
-
 /** The list's scroll and the window's, which a hand-off leaves where they were. */
 interface InboxScroll {
   readonly list: number;
@@ -500,8 +496,8 @@ async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange>
   const thread = replyRowId(askId);
   if (at === "done") await dismissThreadsOf(issue.key);
   await page.goto(at === "done" ? DONE : "/");
-  await expect(listedRow(page, thread), "the list holds the ask under its thread").toHaveCount(1);
-  await expect(listedRow(page, askId)).toHaveCount(0);
+  await expect(row(page, thread), "the list holds the ask under its thread").toHaveCount(1);
+  await expect(row(page, askId)).toHaveCount(0);
   const form = await pressThreadChange(page, at, askId);
   const box = form.getByLabel("Your answer");
   await box.fill(CHANGED_WORDS);
@@ -532,7 +528,7 @@ async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange>
 async function pressThreadChange(page: Page, at: ChangeIn, askId: string): Promise<Locator> {
   const thread = replyRowId(askId);
   if (at === "done") {
-    await listedRow(page, thread).locator(`button[data-done-change="${askId}"]`).press("Enter");
+    await row(page, thread).locator(`button[data-done-change="${askId}"]`).press("Enter");
   } else {
     await selectRow(page, thread);
     // Off the row, which the Inbox keeps drawn under the pointer after the list drops it.
@@ -556,10 +552,10 @@ async function keepChange(page: Page, change: ThreadChange) {
   if (at === "done") await dismissInbox({ restore: true, threads: [thread] });
   else await dismissThreadsOf(issue);
   await expect(
-    listedRow(page, askId),
+    row(page, askId),
     "Done lists the ask under its own id, and the Inbox lists no answered ask"
   ).toHaveCount(at === "done" ? 1 : 0);
-  await expect(listedRow(page, thread), "the thread's row leaves the list").toHaveCount(0);
+  await expect(row(page, thread), "the thread's row leaves the list").toHaveCount(0);
   await expect(form, "the column keeps the change form of the dropped row").toBeVisible();
   await expect(box).toHaveValue(CHANGED_WORDS);
   await expect(moveToInbox, "the kept row draws no Move to Inbox").toHaveCount(0);
@@ -601,13 +597,11 @@ async function keepAskChange(
       .press("Enter");
     await box.fill(CHANGED_WORDS);
     if (saveFocused === "listed") await save.focus();
-    await expect(listedRow(page, ask.id), "the held read still lists the answered ask").toHaveCount(
-      1
-    );
+    await expect(row(page, ask.id), "the held read still lists the answered ask").toHaveCount(1);
   } finally {
     await read.release();
   }
-  await expect(listedRow(page, ask.id), "the read leaves the answered ask out").toHaveCount(0);
+  await expect(row(page, ask.id), "the read leaves the answered ask out").toHaveCount(0);
   await expect(form, "the column keeps the change form of the dropped row").toBeVisible();
   await expect(box).toHaveValue(CHANGED_WORDS);
   await expect(
@@ -639,7 +633,7 @@ async function keepAskDraftChange(
   await page.mouse.move(0, 0);
   await card.getByLabel("Your answer").fill(UNSENT_WORDS);
   await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Ship it." });
-  await expect(listedRow(page, ask.id), "the read leaves the answered ask out").toHaveCount(0);
+  await expect(row(page, ask.id), "the read leaves the answered ask out").toHaveCount(0);
   const pane = inboxPane(page);
   await expect(
     pane.getByTestId("ask-unsent-answer"),
@@ -710,7 +704,7 @@ async function expectMovedOn(
   await expectHandoffInPlace(
     page,
     before,
-    to === "row" ? listedRow(page, change.movesTo) : paneScroller(page),
+    to === "row" ? row(page, change.movesTo) : paneScroller(page),
     to === "row" ? "the row the column moved to" : "the reading pane scroller of the row moved to"
   );
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(change.movesTo);
@@ -738,10 +732,9 @@ async function expectSaved(askId: string) {
 /** The change's Save dismissed the reader's thread again, as any answer of theirs does, so Done
  *  lists the ask under the thread's id once more: the row its change moves to in the end. */
 async function movedBackUnderThread(page: Page, change: ThreadChange): Promise<ThreadChange> {
-  await expect(
-    listedRow(page, change.thread),
-    "Done lists the ask under its thread again"
-  ).toHaveCount(1);
+  await expect(row(page, change.thread), "Done lists the ask under its thread again").toHaveCount(
+    1
+  );
   return { ...change, movesTo: change.thread };
 }
 
@@ -768,7 +761,7 @@ test("Cancel of Change answer pressed from the keyboard in a listed Done row who
 
   await expect(form).toHaveCount(0);
   await expect(card, "the row stays in the column").toHaveCount(1);
-  await expect(listedRow(page, thread)).toHaveCount(1);
+  await expect(row(page, thread)).toHaveCount(1);
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", thread);
   await expect(moveToInbox).toHaveCount(1);
   expect(await connected()).toBe(false);
@@ -849,7 +842,7 @@ test("Save answer of Change answer pressed from the keyboard in an Inbox ask row
     "the column still shows the kept row"
   ).toBeVisible();
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(askId);
-  await expect(listedRow(page, askId)).toHaveCount(0);
+  await expect(row(page, askId)).toHaveCount(0);
   await expectSaved(askId);
 });
 
@@ -1027,6 +1020,6 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
 
   await expect(field).toHaveValue("");
   expect(await connected()).toBe(false);
-  await expect(listedRow(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
+  await expect(row(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
   await expectHandoffInPlace(page, before, field, "the thread box's field");
 });

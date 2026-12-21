@@ -943,17 +943,22 @@ export function useAskAnswerForm({
   const answerWriting = inboxHold?.writing ?? mutation.isPending;
   // The hold keeps the hand-off of the press live as long, so a form that leaves with its row
   // hands the focus on as the press's doing (`causedByReader`). A form drawn again attaches to
-  // the Inbox a commit after its first draw (`inInbox`), so an answer already out then would look
-  // like one that began there: it holds no press (`answerOutAtAttach`), as a control first drawn
-  // while its write is out holds none (`useHeldThroughAnswer`).
+  // the Inbox a commit after its first draw (`inInbox`), so the attempt already out then would
+  // look like one that began there: while it is the newest attempt, the form holds no press, as a
+  // control first drawn while its write is out holds none (`useHeldThroughAnswer`). A later
+  // attempt, a Retry among them, is one the form saw begin, so it holds the press that began it.
   const answerHeld = mutation.variables?.ask.id === ask.id && answerPending;
-  const answerOutAtAttach = useRef(false);
-  if (answerHeld && !inInbox) answerOutAtAttach.current = true;
-  const answerHoldOn = useHeldThroughAnswer(
-    inInbox && answerHeld,
-    answerOutAtAttach.current ? null : undefined
-  );
-  if (!answerHeld && !answerHoldOn) answerOutAtAttach.current = false;
+  // The newest attempt of the Inbox's answer of the ask, by its order, which a Retry renews.
+  const answerAttempt = useContext(AskAnswerWritesContext)?.of(ask.id).order;
+  // Recorded at each commit before the form attaches, and kept from then on.
+  const attemptOutAtAttach = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!inInbox) attemptOutAtAttach.current = answerHeld ? answerAttempt : undefined;
+  }, [answerAttempt, answerHeld, inInbox]);
+  const outAtAttach = attemptOutAtAttach.current;
+  const sawAnswerBegin =
+    outAtAttach === undefined || (answerAttempt !== undefined && answerAttempt !== outAtAttach);
+  useHeldThroughAnswer(inInbox && answerHeld, sawAnswerBegin ? undefined : null);
   // A kept answer's Retry leaves with the notice that drew it as its write goes out again, so no
   // held control keeps its press live: this hold does, until the write and its commit are drawn,
   // where the change it ends is the reader's (`endChange`).

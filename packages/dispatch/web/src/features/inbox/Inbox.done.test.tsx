@@ -1523,9 +1523,15 @@ function focusCancel(pane: HTMLElement): HTMLElement {
   return cancel;
 }
 
-/** Presses the focused control with Enter, then waits for `until` and for the page to settle.
- *  Answers the scrolls made from the press on. */
-async function pressEnter(user: UserEvent, until: () => void): Promise<WatchedScroll[]> {
+/** Presses the change's Cancel in `pane` with Enter, given the focus as the keyboard reaches it
+ *  (`focusCancel`), then waits for `until` and for the page to settle. Answers whether Cancel is
+ *  still in the page, and the scrolls made from the press on. */
+async function pressCancel(
+  user: UserEvent,
+  pane: HTMLElement,
+  until: () => void
+): Promise<{ readonly cancel: boolean; readonly scrolls: WatchedScroll[] }> {
+  const cancel = focusCancel(pane);
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -1535,7 +1541,7 @@ async function pressEnter(user: UserEvent, until: () => void): Promise<WatchedSc
   } finally {
     stopWatching();
   }
-  return scrolls;
+  return { cancel: cancel.isConnected, scrolls };
 }
 
 /** The change's form is gone from the column. */
@@ -1621,11 +1627,11 @@ test("in Done, Cancel of a change pressed from the keyboard in a row kept for it
     await typeAndLeave(user, box);
     await reads.back(queryClient);
     keptInDone(pane, box);
-    const cancel = focusCancel(pane);
-
-    const scrolls = await pressEnter(user, () => expect(address()).toBe("/?item=ask-1&show=done"));
+    const { cancel, scrolls } = await pressCancel(user, pane, () =>
+      expect(address()).toBe("/?item=ask-1&show=done")
+    );
     expect({
-      cancel: cancel.isConnected,
+      cancel,
       onRow: document.activeElement === row("ask-1"),
       scrolls,
     }).toEqual({ cancel: false, onRow: true, scrolls: [] });
@@ -1657,13 +1663,11 @@ test.each([
       await reads.back(queryClient);
       keptInDone(pane, box, reads.listed);
       if (listedCancel !== null) expect(listedCancel).toHaveFocus();
-      const cancel = listedCancel ?? focusCancel(pane);
-
-      const scrolls = await pressEnter(user, () =>
+      const { cancel, scrolls } = await pressCancel(user, pane, () =>
         expect(address()).toBe("/?item=ask-2&show=done")
       );
       expect({
-        cancel: cancel.isConnected,
+        cancel,
         focused: document.activeElement?.getAttribute("data-inbox-row") ?? null,
         scrolls,
       }).toEqual({ cancel: false, focused: "ask-2", scrolls: [] });
@@ -1685,12 +1689,10 @@ test("in Done, Cancel of a change pressed from the keyboard in a listed row whos
   try {
     const { box, pane } = await reads.open(user);
     await typeAndLeave(user, box);
-    const cancel = focusCancel(pane);
-
-    const scrolls = await pressEnter(user, changeClosed);
+    const { cancel, scrolls } = await pressCancel(user, pane, changeClosed);
     expect({
       address: address(),
-      cancel: cancel.isConnected,
+      cancel,
       onChangeAnswer: onChangeAnswer(),
       rows: rowIds(),
       scrolls,
@@ -1723,13 +1725,11 @@ test("in Done, Cancel of a change pressed from the keyboard in a row a written r
     await typeAndLeave(user, box);
     await reads.back(queryClient);
     keptInDone(pane, box);
-    const cancel = focusCancel(pane);
-
-    await pressEnter(user, changeClosed);
+    const { cancel } = await pressCancel(user, pane, changeClosed);
     const column = screen.getByTestId("inbox-pane");
     expect({
       address: address(),
-      cancel: cancel.isConnected,
+      cancel,
       onChangeAnswer: onChangeAnswer(),
       reply: within(column).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
     }).toEqual({
@@ -1767,11 +1767,11 @@ test("in Done, Cancel of a change pressed from the keyboard after Dispatch refus
     await user.click(within(pane).getByRole("button", { name: "Save answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await within(pane).findByRole("alert");
-    const cancel = focusCancel(pane);
-
-    await pressEnter(user, () => expect(address()).toBe("/?item=ask-1&show=done"));
+    const { cancel } = await pressCancel(user, pane, () =>
+      expect(address()).toBe("/?item=ask-1&show=done")
+    );
     expect({
-      cancel: cancel.isConnected,
+      cancel,
       onRow: document.activeElement === row("ask-1"),
     }).toEqual({ cancel: false, onRow: true });
   } finally {
@@ -1869,8 +1869,7 @@ test("in Done, a row once kept for a change and listed again follows its ask, wi
     keptInDone(pane, box, reads.listed);
     await reads.dismiss(queryClient);
     expect(rowIds()).toEqual(["ask-0", "reply:ask-1", "ask-2"]);
-    focusCancel(pane);
-    await pressEnter(user, () => expect(onChangeAnswer()).toBe(true));
+    await pressCancel(user, pane, () => expect(onChangeAnswer()).toBe(true));
 
     await reads.back(queryClient);
     await afterFrameAndTasks();
