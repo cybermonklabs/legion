@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The example operator route in `deploy/kubernetes/operator-route/` runs the cross-check roles on
   GPT and keeps the roles that write on Claude: `overlay.yml` sets `review` and `oracle` to
-  `openai/gpt-6.2-sol:high`, so plan-reviewer, fresh-reader, goal-red-team, the thermonuclear
+  `openai/gpt-6.1-sol:high`, so plan-reviewer, fresh-reader, goal-red-team, the thermonuclear
   reviewers, spec-reviewer, design-outsider, plan-gap-analyst and oracle read work on another
   vendor's model than the `default`, `plan` and `deep` roles that wrote it, and it no longer
   disables `openai`. `models.yml` adds an `openai` provider (`openai-responses`) through the same
