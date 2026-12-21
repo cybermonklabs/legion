@@ -111,8 +111,8 @@ func ageBuildsPastKeepNewest(t *testing.T, ctx context.Context, pool *store.Pool
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
-		insert into dashboard_builds (build, entry, last_started_at)
-		select 'filler-' || n, '', now() - make_interval(mins => n) from generate_series(1, $1) n`, KeepNewest); err != nil {
+		insert into dashboard_builds (build, entry, last_started_at, owner_lock_protocol)
+		select 'filler-' || n, '', now() - make_interval(mins => n), $2 from generate_series(1, $1) n`, KeepNewest, store.OwnerLockProtocol); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -191,12 +191,12 @@ func TestPublishWritesNoServerCommitAndKeepsTheColumns(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		insert into dashboard_builds (build, entry, commit, owner_lock_protocol)
-		values ('older-build', '/assets/index-old.js', 'older-server-commit', 0)`); err != nil {
+		values ('older-build', '/assets/index-old.js', 'older-server-commit', $1)`, store.OwnerLockProtocol); err != nil {
 		t.Fatalf("publish through the older columns: %v", err)
 	}
 }
 
-func TestPublishPassesTheOwnerLockProtocolAndStampsNoLegacyMark(t *testing.T) {
+func TestPublishPassesTheOwnerLockProtocol(t *testing.T) {
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	dist := writeDist(t, map[string][]byte{"index.html": page("/assets/index-new.js", "new")})
@@ -206,9 +206,6 @@ func TestPublishPassesTheOwnerLockProtocolAndStampsNoLegacyMark(t *testing.T) {
 	}
 	if got := count(t, pool, `select owner_lock_protocol from dashboard_builds where build = $1`, published.Build); got != store.OwnerLockProtocol {
 		t.Errorf("owner_lock_protocol = %d, want %d", got, store.OwnerLockProtocol)
-	}
-	if n := count(t, pool, `select count(*) from owner_lock_legacy_mark`); n != 0 {
-		t.Errorf("Publish wrote %d owner lock legacy marks", n)
 	}
 }
 

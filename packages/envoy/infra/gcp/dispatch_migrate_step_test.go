@@ -44,8 +44,6 @@ func dispatchPodFixtures(t *testing.T) []dispatchPodFixture {
 		{dispatchGitHubLinkGolden, "example-dispatch", dispatchArgsWith(setGitHubLink), 0},
 		{"dispatch-pod-with-azure-key.golden", "example-dispatch", dispatchArgsWith(setAzureKey), 0},
 		{"dispatch-pod-with-azure-federation.golden", "example-dispatch", dispatchArgsWith(setAzureFederation), 0},
-		{"dispatch-pod-with-azure-answerer.golden", "example-dispatch", dispatchArgsWith(setAzureChat), 0},
-		{"dispatch-pod-with-chat-endpoint.golden", "example-dispatch", dispatchArgsWith(setChatEndpoint), 0},
 		{dispatchPublicOriginGolden, "example-dispatch", dispatchPublicOriginArgs, 0},
 		{dispatchIAPGolden, "example-dispatch", dispatchIAPArgs, 0},
 		{dispatchServiceIdentityGolden, "example-dispatch", dispatchServiceIdentityArgs, 0},
@@ -402,7 +400,7 @@ func TestTheMigrateJobsEnvironmentIsTheAppsEnvironment(t *testing.T) {
 	t.Parallel()
 	m := runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) {
 		a.PriorityClassName = pulumi.StringRef("example-priority")
-		setAzureChat(a)
+		setAzureFederation(a)
 	})
 	job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
 	app := deploymentPodTemplate(t, m, "example-dispatch")

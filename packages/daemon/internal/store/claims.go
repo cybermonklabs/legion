@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 var _ supervise.Store = (*Store)(nil)
@@ -103,8 +104,8 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
-	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
-	c.start_obligation, d.shim_record`
+	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
+	c.answered_model, c.start_obligation, d.shim_record`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -674,6 +675,21 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			return fmt.Errorf("put claim %s: encode its re-admissions: %w", c.Token, err)
 		}
 	}
+	var wakePlace []byte
+	if c.WakePlace != nil {
+		wakePlace, err = json.Marshal(storedWakePlace{SavedPlace: *c.WakePlace, ClaimState: string(c.State), ClaimGeneration: int64(c.Generation)})
+		if err != nil {
+			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its wake position: %w", c.Token, err)
+		}
+	}
+	var answeredModel []byte
+	if c.AnsweredModel != "" {
+		answeredModel, err = json.Marshal(storedAnswer{Model: c.AnsweredModel, ClaimSession: c.Session,
+			ClaimState: string(c.State), ClaimGeneration: int64(c.Generation)})
+		if err != nil {
+			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its answered model: %w", c.Token, err)
+		}
+	}
 	startObligation := []byte("{}")
 	if c.Start.Obligation != (supervise.StartObligation{}) {
 		if !c.Start.Obligation.Valid() {
@@ -712,14 +728,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase, start_generation, start_plan_task, session_agent, role_entries, step_suspended, launch_failure_times, readmissions,
 		retired_at_write_mark, stopped_at, starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
-		start_owed_since, process_ended_incarnation, start_owed_generation, start_obligation)
+		start_owed_since, process_ended_incarnation, start_owed_generation, wake_place, answered_model, start_obligation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
-		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb)
+		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -820,6 +836,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		step_suspended = excluded.step_suspended,
 		launch_failure_times = excluded.launch_failure_times,
 		readmissions = excluded.readmissions,
+		wake_place = excluded.wake_place,
+		answered_model = excluded.answered_model,
 		-- The record of the end of the process the claim records and the start the claim is owed
 		-- (supervise.Claim.ProcessEnded, StartOwedSince): the claim's own, as its machine holds
 		-- them, which NormalizeClaim has held to the process and the state this write records.
@@ -891,7 +909,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		launchFailureTimes, readmissions, unreadyStates(),
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
-		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, startObligation,
+		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, wakePlace,
+		answeredModel, startObligation,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -954,23 +973,6 @@ func unfitInt4(columns []int4Column) (int4Column, bool) {
 
 // ClaimsPageLimit is the most claims one operator page holds (ClaimsPage).
 const ClaimsPageLimit = 1000
-
-// EveryClaimOfProject reads every claim of project with its pending delivery, in token order, in
-// one statement through claims_project: EveryClaimOfProjectTx through a read-only transaction of
-// its own. A stored locator that does not validate refuses the whole read, naming the claim: a
-// daemon that loaded it would believe in a process it has no way to act on.
-//
-// Only the boot calls this read.
-func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
-	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-		return s.EveryClaimOfProjectTx(ctx, tx, project)
-	})
-}
-
-// EveryClaimOfProjectTx is the boot read through its read-only transaction.
-func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
-	return readClaims(ctx, tx, " where c.project = $1", project)
-}
 
 // ShownClaims reads live claims and retired claims of open or lingering trees.
 func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
@@ -1374,15 +1376,24 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 	return running, nil
 }
 
-// HasLegacySandboxClaims is a raw JSON census used before the daemon start's read of every claim
-// (EveryClaimOfProject, scanClaim) decodes locators. A legacy per-claim Sandbox locator lacks
-// podUid/container/generation, so the normal strict locator decoder would refuse first without
-// naming the layout migration that is needed.
+// HasLegacySandboxClaims checks the live claims whose locators boot will decode.
+// Before the claims_reads migration, the state column supplies the same predicate.
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
 	var legacy bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var hasRetired bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from pg_attribute where attrelid = to_regclass($1)
+			and attname = 'retired' and not attisdropped
+		)`, "claims").Scan(&hasRetired); err != nil {
+			return err
+		}
+		predicate := "state <> 'retired'"
+		if hasRetired {
+			predicate = "not retired"
+		}
 		return tx.QueryRow(ctx, `select exists (
-			select 1 from claims where project = $1 and locator->>'runtime' = 'sandbox'
+			select 1 from claims where project = $1 and `+predicate+` and locator->>'runtime' = 'sandbox'
 			and (locator->'sandbox'->>'podUid' is null or locator->'sandbox'->>'container' is null
 				or locator->'sandbox'->>'generation' is null)
 		)`, project).Scan(&legacy)
@@ -1405,10 +1416,8 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
-// ReadClaim is the claim of token with its pending delivery, read as EveryClaimOfProject reads each
-// claim at a daemon start (claimSelect, scanClaim), and false with no error where no row holds
-// token: the read a machine makes after a claim write the store refused, to build itself again
-// over the row the store holds (supervise.Store.ReadClaim).
+// ReadClaim reads token's claim and pending delivery; a missing token returns found=false.
+// A machine uses it after the store refuses a claim write.
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	c, found, err := s.claimWhere(ctx, "c.token = $1", string(token))
 	if err != nil {
@@ -1417,9 +1426,7 @@ func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Cla
 	return c, found, nil
 }
 
-// claimWhere is the one claim, with its pending delivery, that the condition where holds for with
-// arg as its $1, read in a read-only transaction as EveryClaimOfProject reads each claim
-// (claimSelect, scanClaim), and false with no error where no row does.
+// claimWhere reads one claim with its pending delivery in a read-only transaction.
 func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervise.Claim, bool, error) {
 	var c supervise.Claim
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1700,6 +1707,28 @@ func fencedRefusal(ctx context.Context, tx pgx.Tx, token claim.Token, write stri
 	}
 }
 
+// storedWakePlace is a claim's wake_place column: the saved position, stamped with the state and
+// generation the same write gave the claim (upsertClaim). A release before the column leaves it as
+// it stands when it moves a claim to another state or generation, so a read drops a position whose
+// stamp no longer matches its row (scanClaim). The check is on the read, so a claim write reads
+// nothing more for it.
+type storedWakePlace struct {
+	wakepace.SavedPlace
+	ClaimState      string `json:"claim_state"`
+	ClaimGeneration int64  `json:"claim_generation"`
+}
+
+// storedAnswer is a claim's answered_model column: the model, stamped with the session, the state
+// and the generation the same write gave the claim (upsertClaim). A release before the column
+// leaves it as it stands when it moves a claim to another session, state or generation, so a read
+// drops a model whose stamp no longer matches its row (scanClaim), as it drops a wake position.
+type storedAnswer struct {
+	Model           string `json:"model"`
+	ClaimSession    string `json:"claim_session"`
+	ClaimState      string `json:"claim_state"`
+	ClaimGeneration int64  `json:"claim_generation"`
+}
+
 func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	var (
 		c                                                    supervise.Claim
@@ -1779,6 +1808,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startOwedGeneration                                  int64
 		endedTurnClosed, turnBefore                          *time.Time
 		startOwed                                            *time.Time
+		wakePlace, answeredModel                             []byte
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
@@ -1809,7 +1839,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &startObligation, &shimRecord)
+		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1818,6 +1848,24 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	}
 	c.WorkRevision = supervise.WorkRevision(workRevision)
 	c.CompletedPhase.Revision = supervise.WorkRevision(completionRevision)
+	if len(wakePlace) != 0 {
+		var stored storedWakePlace
+		if err := json.Unmarshal(wakePlace, &stored); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s wake position: %w", token, err)
+		}
+		if stored.ClaimState == state && stored.ClaimGeneration == generation {
+			c.WakePlace = &stored.SavedPlace
+		}
+	}
+	if len(answeredModel) != 0 {
+		var stored storedAnswer
+		if err := json.Unmarshal(answeredModel, &stored); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s answered model: %w", token, err)
+		}
+		if stored.ClaimSession == c.Session && stored.ClaimState == state && stored.ClaimGeneration == generation {
+			c.AnsweredModel = stored.Model
+		}
+	}
 	// An empty array is a claim no row has given a task, which the supervisor holds as no slice at
 	// all: the two read the same everywhere, and a restored claim equals the one that was written.
 	if len(c.DeliveredRows) == 0 {

@@ -17,6 +17,10 @@ import (
 // keeps it from starting the display tree fill.
 const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; this process fills and drops no display tree"
 
+// textTreeFillStartLine is the line a process logs as it starts the display tree fill
+// (startTextTreeFill).
+const textTreeFillStartLine = "dispatch: starting the display tree fill"
+
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	boot, decisionStep := startup.boot, startup.decisionStep
@@ -28,7 +32,6 @@ func (startup *startupState) startStoreLoops() {
 	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
-	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -207,9 +210,8 @@ func (startup *startupState) startStoreLoops() {
 	// still reads the markdown and stores the tree, as it does with the fill on.
 	if boot.TextTreeFillOff {
 		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
-	} else {
-		// Timer that stays.
-		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
+	} else if !boot.MigrateStep {
+		startup.startTextTreeFill()
 	}
 	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
 	// The worker owns one counted direct connection, not a shared request connection.
@@ -250,6 +252,17 @@ func (startup *startupState) startStoreLoops() {
 		// Timer that stays.
 		go decisionStep.Run(ctx, decisionsStepInterval(boot))
 	}
+}
+
+// startTextTreeFill starts the display tree fill and its retention (texttreefill.Run): a step-off
+// boot with the store loops, a step-on process in serve once its readiness gate has opened. Each
+// pass begins with the partition ensure (store.EnsureTextTreePartition), which makes a missing
+// partition of this version or repairs a detach-pending one, and retention detaches and drops
+// partitions: DDL, which a step-on process runs none of before it is ready.
+func (startup *startupState) startTextTreeFill() {
+	slog.Info(textTreeFillStartLine)
+	// Timer that stays.
+	go texttreefill.Run(startup.ctx, startup.database.Pool, startup.leases.textTreeFill, buildCommit)
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

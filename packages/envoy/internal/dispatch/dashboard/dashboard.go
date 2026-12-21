@@ -136,8 +136,8 @@ func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, 
 	}); err != nil {
 		return Published{}, fmt.Errorf("read build %s's assets: %w", build, err)
 	}
-	// The protocol is the only server fact written here, for the trigger that takes the owner lock
-	// gate on an earlier build's insert (migration 20261115200014_owner_lock_legacy_gate).
+	// The protocol is the only server fact written here: a publish must name a supported owner lock
+	// protocol, and the column's default 0 is refused.
 	if _, err := tx.Exec(ctx, `
 		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)
 		on conflict (build) do update set last_started_at = now()`, build, entry, store.OwnerLockProtocol); err != nil {

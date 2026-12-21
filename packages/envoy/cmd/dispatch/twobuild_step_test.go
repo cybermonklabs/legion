@@ -19,12 +19,34 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// forEachEarlierBuild uses both builds of the mixed lane. The same-build lane sets only
-// DISPATCH_PREVIOUS_BUILD and still exercises both transitions against that binary.
+// rollbackFloorBuildVariable names the directory build-dispatch-build.sh wrote for the rollback
+// floor, rollbackFloorRelease, which the step rows run as the earlier build that has no migrate
+// step (twobuild_migrate_step_test.go, and forEachEarlierBuild below).
+const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
+
+// rollbackFloorRelease is the commit of the rollback floor, the release tagged
+// legion-envoy-v35.59.0, the oldest build the deployment may roll back to. It registers owner lock
+// protocol 1 (store.OwnerLockProtocol), and its migrations do not include
+// 20261125163550_asks_node, so the asks rows it writes name no node. The tag is lightweight and can
+// be moved, so the pin is the commit. ROLLBACK_FLOOR_COMMIT in
+// packages/envoy/scripts/dispatch-build-pins.txt, which the targets build it from, holds the same
+// commit.
+const rollbackFloorRelease = "91be99d7ce574e3befc05583bf6e5f4df7208314"
+
+func openRollbackFloorBuild(t *testing.T) previousBuild {
+	t.Helper()
+	return openPinnedBuild(t, rollbackFloorBuildVariable, rollbackFloorRelease, "rollback floor", "rollbackFloorRelease")
+}
+
+// forEachEarlierBuild runs check beside the previous release and beside the rollback floor, a build
+// with no migrate subcommand, so the step's upgrade and rollback rows still meet an earlier build
+// without the step once the previous release carries it. The same-build lane sets
+// DISPATCH_PREVIOUS_BUILD to this tree's own build and still exercises both transitions against
+// that binary; where DISPATCH_ROLLBACK_FLOOR_BUILD is unset, the floor's row skips.
 func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
 	t.Helper()
 	t.Run("previous-release", func(t *testing.T) { check(t, openPreviousBuild(t)) })
-	t.Run("first-rollout", func(t *testing.T) { check(t, openFirstRolloutBuild(t)) })
+	t.Run("rollback-floor", func(t *testing.T) { check(t, openRollbackFloorBuild(t)) })
 }
 
 // unmigratedPair gives the earlier build an empty database to migrate by serving on it.
