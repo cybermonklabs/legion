@@ -8,9 +8,10 @@ REGISTRY_MODE (merged-range on a run that checks a merged range) and REGISTRY_HE
 leg tests; a run with no base carries CI_COMPARISON_KIND=none (bazel/change_base.bzl says more). A
 repository rule sees Bazel's whole client environment, so a developer names a base the same way,
 `LEGION_BASE_SHA=<commit> bazel test <target>`, and Bazel fetches the repository again whenever one
-of those variables, the server README, the Dispatch store's migrations or revisions.sh changes: a
-run of one change compares the base with the working tree's README and migrations. (A merged range
-reads HEAD's entries, which CI's checkout holds as REGISTRY_HEAD_SHA names them.) revisions.sh picks
+of those variables, the server README, the Dispatch store's migrations, the Git index or
+revisions.sh changes: a run of one change compares the base with the working tree's README and
+migrations. (A merged range reads HEAD's entries, which CI's checkout holds as REGISTRY_HEAD_SHA
+names them.) revisions.sh picks
 the changes as the guard would and writes, for each revision a change reads, its packages/envoy as a
 tar of the files alone, named by its key, the sha256 of that tar, and its go.mod and go.sum under
 its module key, a sha256 of the two. The repository holds:
@@ -46,6 +47,21 @@ def _dispatch_readme_revisions_impl(rctx):
     workspace = rctx.path(rctx.attr._workspace).dirname
     rctx.watch(rctx.path(rctx.attr._readme))
     rctx.watch_tree(workspace.get_child("packages/envoy/internal/dispatch/store/migrations"))
+    # git diff against the working tree only lists tracked paths. Staging a new migration
+    # changes the comparison without changing the bytes in the watched migrations directory.
+    if environment.get("LEGION_BASE_SHA") and "CI_COMPARISON_KIND" not in environment:
+        index = rctx.execute([
+            "env",
+            "-u", "GIT_DIR",
+            "-u", "GIT_WORK_TREE",
+            "-u", "GIT_INDEX_FILE",
+            "-u", "GIT_COMMON_DIR",
+            "git", "-C", workspace,
+            "rev-parse", "--path-format=absolute", "--git-path", "index",
+        ])
+        if index.return_code != 0:
+            fail("dispatch_readme_revisions: could not find the checkout's Git index: %s" % index.stderr.strip())
+        rctx.watch(rctx.path(index.stdout.strip()))
     script = rctx.path(rctx.attr._script)
     rctx.watch(script)
     result = rctx.execute(
