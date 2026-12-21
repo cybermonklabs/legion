@@ -1400,7 +1400,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 	return access.VisibilityArgument(viewer), nil
 }
 
-func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, page *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
+func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
 	// An access change can race a read. A snapshot that saw the old grant must not see new
 	// rows that were written after that grant ended, including replies added to old roots.
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -1415,9 +1415,9 @@ func (s *server) agentConversations(ctx context.Context, actor model.Actor, sess
 	statement := agentConversationWindow
 	args := append(unreadDirectRepliesArgs(actor.ID, &session), visibility)
 	var total int
-	if page != nil {
+	if query != nil {
 		statement = agentConversationPage
-		args = append(args, page.Unread, page.Limit, page.Offset)
+		args = append(args, query.Unread, query.Limit, query.Offset)
 		if err := tx.QueryRow(ctx, agentConversationRootsCTE+`
 			select count(*) from roots where not $5::boolean or unread
 		`, args[:5]...).Scan(&total); err != nil {

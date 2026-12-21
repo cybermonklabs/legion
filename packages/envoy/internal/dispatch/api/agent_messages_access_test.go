@@ -254,7 +254,7 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 			const early, late = "Public draft", "Private draft"
 			message := createIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": early, "target": "session:s1", "delivery": "btw",
-			}, "alice")
+			}, "bob")
 			before := func() {
 				makeMessageProjectPrivate(t, deps)
 				seedExec(t, database, "messages written after the project became private", `
@@ -263,6 +263,15 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 					union all
 					select $3, '{"kind":"user","id":"alice"}', $2, 'session:s1', null
 				`, message.ID, late, issue.Key)
+				seedExec(t, database, "late delivery and request key on Bob's existing message", `
+					with delivery as (
+						insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+						values ($1, 2, 'btw', 's1', 'sent')
+						returning message_id
+					)
+					insert into message_send_request_keys (message_id, send_request_key)
+					select message_id, 'late-request-key' from delivery
+				`, message.ID)
 			}
 			probe.before.Store(&before)
 			path := "/api/" + version + "/agents/s1/messages"
@@ -273,17 +282,28 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("read as Bob: %d %s", answer.Code, answer.Body.String())
 			}
+			var root agentConversationMessage
 			switch version {
 			case "v1":
 				rows := decodeBody[[]agentConversationRead](t, answer)
 				if len(rows) != 1 || rows[0].Message.ID != message.ID || len(rows[0].Replies) != 0 {
-					t.Errorf("v1 exposed a row or reply written after the visibility read: %s", answer.Body.String())
+					t.Fatalf("v1 exposed a row or reply written after the visibility read: %s", answer.Body.String())
 				}
+				root = rows[0].Message
 			case "v2":
 				read := decodeBody[page[agentMessageV2]](t, answer)
 				if read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != message.ID || len(read.Items[0].Replies) != 0 {
-					t.Errorf("v2 exposed a row, count, or reply written after the visibility read: %s", answer.Body.String())
+					t.Fatalf("v2 exposed a row, count, or reply written after the visibility read: %s", answer.Body.String())
 				}
+				root = read.Items[0].agentConversationMessage
+			}
+			if len(root.Deliveries) != len(message.Deliveries) || slices.ContainsFunc(root.Deliveries, func(delivery model.MessageDelivery) bool {
+				return delivery.Attempt == 2
+			}) {
+				t.Errorf("the delivery list included a late attempt or lost an existing one: %s", answer.Body.String())
+			}
+			if root.SendRequestKey != nil {
+				t.Errorf("the read included the late request key %q", *root.SendRequestKey)
 			}
 		})
 	}
