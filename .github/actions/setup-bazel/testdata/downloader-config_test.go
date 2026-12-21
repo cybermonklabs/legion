@@ -185,12 +185,13 @@ func (f *fixture) run(workspace string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fetch runs `bazel fetch` of repos with the case's own output base and repository cache; every
-// other option comes from the fixture home's ~/.bazelrc, which --announce_rc prints.
+// fetch runs `bazel fetch` of repos with the case's own output base and repository cache.
 func (f *fixture) fetch(workspace, caseDir string, repos ...string) (string, error) {
 	args := []string{
 		"--batch", "--output_base=" + filepath.Join(caseDir, "output-base"),
 		"fetch", "--announce_rc", "--lockfile_mode=off",
+		// Stand-in responses do not change on retry; keep the attempts, not the wait.
+		"--http_connector_retry_max_timeout=1ms",
 		"--repository_cache=" + filepath.Join(caseDir, "repository-cache"),
 		"--registry=" + f.registry, "--registry=https://bcr.bazel.build",
 	}
