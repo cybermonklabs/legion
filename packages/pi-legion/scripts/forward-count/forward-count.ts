@@ -1400,7 +1400,7 @@ interface EventRead {
 interface ResultsRead {
   checks: {
     block_id: string;
-    ci_check?: string | null;
+    ci_check?: string;
     pass_stands: { answer: string; reason?: string };
   }[];
 }
@@ -1685,7 +1685,10 @@ async function lineOf(input: {
       );
       checks = read.checks.map((check) => ({
         blockId: check.block_id,
-        ciCheck: check.ci_check?.trim() || null,
+        ciCheck:
+          check.ci_check === undefined || check.ci_check.trim() === ""
+            ? null
+            : check.ci_check.trim(),
         passStands: (check.pass_stands.answer === "yes"
           ? "yes"
           : check.pass_stands.answer === "no"

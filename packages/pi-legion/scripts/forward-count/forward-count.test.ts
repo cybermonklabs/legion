@@ -1994,7 +1994,7 @@ describe("collect and resolve with local readers", () => {
             case `/api/v1/issues/${id}/results`:
               return Response.json({
                 checks: [
-                  { block_id: "manual-proof", ci_check: null, pass_stands: { answer: "yes" } },
+                  { block_id: "manual-proof", pass_stands: { answer: "yes" } },
                   {
                     block_id: "required-health",
                     ci_check: "required-health",
@@ -2030,9 +2030,14 @@ describe("collect and resolve with local readers", () => {
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
+        expect(resolved.map((row) => row.task).sort(), control).toEqual(
+          control === "suppress-task" ? ["mixed", "retro"] : ["mixed", "own", "retro"]
+        );
         const byTask = new Map(resolved.map((row) => [row.task, row]));
         const mixedRow = byTask.get("mixed");
         const summary = readFileSync(path.join(out, "summary.txt"), "utf8");
+        expect(summary.split("\n")).toContain("pending: 0");
+        expect(summary.split("\n")).toContain("unexplained: 0");
         const failed: string[] = [];
         if (
           byTask.get("retro")?.class !== "against-R23" ||
