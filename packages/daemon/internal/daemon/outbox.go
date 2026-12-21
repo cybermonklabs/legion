@@ -4413,19 +4413,15 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 	return nil
 }
 
-// awaitFirstMessageTurn holds a first-message start's row (record.SuperviseRequest.FirstMessage),
-// once the start ran, until its message starts a turn of the claim, c's turn after the row was
-// made: until then the claim's starts that carry a phase or a task wait behind the row (store's
-// outboxInOrder), so the message is the first thing the role reads. The wait is routine
-// (routineWaiting): the turn ends it. It ends too once the message can no longer arrive, past
-// firstMessageKeepBound from the row's making, whatever the claim's state: a reviewer whose pull
-// request was recorded after the keep, or a launch the pause or the wake pacing held past it,
-// starts with nothing to read, and its phase start must not wait for a turn that never comes. That
-// release is logged at INFO, naming the row, the claim and its state, so an operator reads why the
-// role's phase work went ahead without its first message.
+// awaitFirstMessageTurn keeps a message-started claim wanted through its first turn. The
+// queued row also orders any phase or task start behind the message. The keep bounds the wait
+// for a turn to begin, not the length of a turn already in progress.
 func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token claim.Token, c supervise.Claim) error {
-	if c.LastTurnStart.After(row.CreatedAt) {
+	if c.LastTurnEnd.After(row.CreatedAt) {
 		return nil
+	}
+	if c.LastTurnStart.After(row.CreatedAt) {
+		return routineWaiting{err: wait.Errorf("first message for %s started a turn that has not ended", token)}
 	}
 	if ends := row.CreatedAt.Add(firstMessageKeepBound); r.now().Before(ends) {
 		return routineWaiting{err: wait.Errorf("first message for %s has not started a turn; its keep ends by %s",
