@@ -513,14 +513,15 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 // database seeded at ten times production's size, the probes cost 4 buffers a node: 42,324 of the
 // read of 10,581 comments.
 //
-// It answers a common table expression to open the loader's statement with, `with` and then
-// with, as well as the two columns of the stored state and visibility and the predicate. The
-// expression gathers the rows it reads into one jsonb object keyed by the node's id, and each
-// column and the predicate look the node up in it, by a scalar subquery Postgres runs once for the
-// statement (an InitPlan): so the index is read once, and each node costs a lookup in that object,
-// whatever plan Postgres makes. A join to the rows was read again for each node under a generic
-// plan: a subquery's index scan 1,000 times for 1,000 nodes, each time by the whole list, and a
-// materialized expression's rows once for each node, so the read cost the nodes times the rows.
+// It answers the opening of the loader's statement, `with` and a common table expression, or ""
+// where it reads none, as well as the two columns of the stored state and visibility and the
+// predicate. The expression gathers the rows it reads into one jsonb object keyed by the node's
+// id, and each column and the predicate look the node up in it, by a scalar subquery Postgres runs
+// once for the statement (an InitPlan): so the index is read once, and each node costs a lookup in
+// that object, whatever plan Postgres makes. A join to the rows was read again for each node under
+// a generic plan: a subquery's index scan 1,000 times for 1,000 nodes, each time by the whole list,
+// and a materialized expression's rows once for each node, so the read cost the nodes times the
+// rows.
 //
 // A kind whose row alone does not decide its visibility, a standing kind or one the registry does
 // not hold (rowAloneRefuses), and a kind the store keys as a block, whose rows the index leaves
@@ -533,27 +534,18 @@ func visibleStoredRows(kind, address, idsExpr, param string) (with, join, column
 		return "", join, columns, predicate
 	}
 	const alias, row = "stored_visible", "stored_visible_node"
-	with = alias + ` as materialized (
+	with = `with ` + alias + ` as materialized (
 			select jsonb_object_agg(listed.id, jsonb_build_array(listed.stored_state, listed.stored_visibility, listed.seen)) as rows
 			from (
 				select ` + row + `.id, ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
 				from graph_nodes ` + row + `
 				where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = any(` + idsExpr + `) and ` + unlikeAbsentRow(kind, row) + `
 			) listed
-		)`
+		)
+		`
 	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
 	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
 	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
-}
-
-// withStored is the opening of a loader's statement that reads the common table expression
-// visibleStoredRows answered, with: `with` and the expression, and nothing where it answered none.
-func withStored(with string) string {
-	if with == "" {
-		return ""
-	}
-	return `with ` + with + `
-		`
 }
 
 // unlikeAbsentRow is the test that the `graph_nodes` row a read holds as alias, of a node of kind,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,9 +58,9 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
-	// onlyEdges and viewer restrict the read for the paged Referenced by list (referenced_by.go),
-	// the one caller that sets them; unset, the statement and its arguments are the read's own,
-	// byte for byte (edgeRowsStatement).
+	// onlyEdges, viewer and blocks restrict the read for the paged Referenced by list
+	// (referenced_by.go), the one caller that sets them; unset, the statement and its arguments
+	// are the read's own, byte for byte (edgeRowsStatement), and so are its block loader's.
 	//
 	// onlyEdges keeps the edges it names, each by its kind and its other end's kind and id as the
 	// read answers them (inEdgeKey).
@@ -67,6 +68,9 @@ type Query struct {
 	// viewer holds an in read's sources to the reader's access rule (sourceReadable). A viewer
 	// that reads every project (All) restricts nothing.
 	viewer *model.Viewer
+	// blocks is the scope the read's blocks are answered in, the whole read's where the read
+	// names only some of its blocks (loadBlockNodesIn); nil answers them in the read's own.
+	blocks *blockScope
 }
 
 // inEdgeKey names one edge of a read by the columns its row answers it by, beside its time: its
@@ -494,7 +498,16 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			lookups = append(lookups, edgeRow{otherKind: atKind, otherID: *row.atBlock})
 		}
 	}
-	nodes, err := resolveNodes(ctx, q, who, query.Direction == "out", lookups)
+	registry := nodeRegistry
+	if query.blocks != nil {
+		registry = maps.Clone(nodeRegistry)
+		scope, block := *query.blocks, registry[BlockNodeKind]
+		block.load = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+			return loadBlockNodesIn(ctx, q, who, ids, scope, nodes)
+		}
+		registry[BlockNodeKind] = block
+	}
+	nodes, err := resolveNodesWith(ctx, q, who, query.Direction == "out", lookups, registry)
 	if err != nil {
 		return nil, err
 	}
@@ -1312,7 +1325,7 @@ func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 // reads the store's rows of its keys once for the list, as loadCommentNodes reads a comment's.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("issue", "i.key", "$1::text[]", "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	rows, err := q.Query(ctx, storedWith+`
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
 		       `+storedColumns+`
 		from issues i
@@ -1395,7 +1408,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		listed = `array(select named.ref_key from artifacts named where named.id::text = any(` + listed + `))`
 	}
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("artifact", "a.ref_key", listed, "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	rows, err := q.Query(ctx, storedWith+`
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
 		from artifacts a
@@ -1500,7 +1513,14 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 //
 // Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	held, owned, args := blockNodesAddressed(ids, who)
+	return loadBlockNodesIn(ctx, q, who, ids, blockScopeOf(ids), nodes)
+}
+
+// loadBlockNodesIn is loadBlockNodes answering ids as a read of every block of scope answers
+// them: a read that names some of a list's blocks answers each as the read of the whole list does
+// (blockNodesAddressed), which its own ids alone would not where a document moved.
+func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids []string, scope blockScope, nodes map[[2]string]resolvedNode) error {
+	held, owned, args := blockNodesAddressed(ids, scope, who)
 	if owned != "" {
 		owned = "\n\t\t\t\tand " + owned
 	}
@@ -1566,10 +1586,11 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	return rows.Err()
 }
 
-// blockNodesAddressed is how loadBlockNodes names the blocks it reads, and the arguments that
-// go with it: the node ids bound as $1, the acting credential as $2 and, for two or more ids, the
-// ref_key of each document they name as $3 (blockDocuments); and, for two or more ids, owned, the
-// test of each block's document row that keeps a block to those documents.
+// blockNodesAddressed is how loadBlockNodesIn names the blocks it reads, and the arguments that
+// go with it: the node ids bound as $1, the acting credential as $2 and, for a read of two or more
+// blocks, the documents of its scope as $3 (blockScope); and, for such a read, owned, the test of
+// each block's document row that keeps a block to those documents. A read of some of a list's
+// blocks is of two or more where the list is, and kept to the list's documents.
 //
 // One block is bound as itself. That is what every read of one node asks for - the node a
 // `dispatch://...#b-...` address names, and the far end of a chain step's one edge - and a
@@ -1621,11 +1642,11 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 // paying to plan it again. That plan reads the ids through the node_id index, as the plan made with
 // the values does for so few: the far ends of the edges into one node, the 7 blocks citing a node
 // of the read-cost corpus, are read in 0.4 ms against 2.3 ms planned each time.
-func blockNodesAddressed(ids []string, who model.Actor) (held, owned string, args []any) {
-	if len(ids) == 1 {
+func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, owned string, args []any) {
+	if scope.alone {
 		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}
 	}
-	documents := blockDocuments(ids)
+	documents := scope.documents
 	byDocument := len(documents) > 0 && len(ids) >= blockNodesPerDocument*len(documents)
 	kept := len(ids) <= blockNodesKeptPlan
 	idsExpr, documentsExpr := `$1::text[]`, `$3::text[]`
@@ -1660,6 +1681,22 @@ const blockNodesPerDocument = 8
 // read-cost corpus, the kept plan read 2, 20 and 50 blocks in 0.3, 0.7 and 2.4 ms against 1.7, 4.6
 // and 6.0 ms planned each time, and the two met at 100: 5.9 ms against 5.6.
 const blockNodesKeptPlan = 100
+
+// blockScope is the blocks of a list as loadBlockNodesIn keeps each block it reads to them: alone
+// where the list holds one block, read by its node id alone, and else documents, the ref_key of
+// the document each block of the list names (blockDocuments).
+type blockScope struct {
+	alone     bool
+	documents []string
+}
+
+// blockScopeOf is the scope of a read of ids alone, which loadBlockNodes reads them in.
+func blockScopeOf(ids []string) blockScope {
+	if len(ids) == 1 {
+		return blockScope{alone: true}
+	}
+	return blockScope{documents: blockDocuments(ids)}
+}
 
 // blockDocuments is the ref_key of the document each block node id of ids names, each once: the
 // part of the id before its first '#', since a ref_key holds none.
@@ -1721,7 +1758,7 @@ func anchorVersion(alias string) string {
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("ask", "k.id::text", "$1::uuid[]::text[]", "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	rows, err := q.Query(ctx, storedWith+`
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
@@ -1805,7 +1842,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 // each of 12,519 comments read 125,190 of the read's 194,759 buffers.
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	rows, err := q.Query(ctx, storedWith+`
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
@@ -1869,7 +1906,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 // and the store's rows of its ids once for the list, as loadCommentNodes reads a comment's.
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	rows, err := q.Query(ctx, storedWith+`
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block, `+storedColumns+`
 		from messages m

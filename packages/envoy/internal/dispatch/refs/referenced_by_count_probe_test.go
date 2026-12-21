@@ -87,7 +87,9 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 // source, the plan's reads of document_blocks run at most once for each of the 1,700 blocks that
 // mention PROBE-1, in the plan Postgres builds for the statement's values and in its generic plan.
 // With the access rule a case of its own beside the test (sourceReadable), each block's row is
-// read twice.
+// read twice. No block of the fixture is of a document that moved, so the plan never runs the
+// whole read's block scope (block_scope, referencedByBlockTest), which reads every block row of the
+// statement again.
 func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -104,11 +106,21 @@ func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
 		reads := 0.0
 		var scans []string
+		scoped := false
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Relation == "document_blocks" && node.Loops > 0 {
 				reads += node.Loops
 				scans = append(scans, fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
 			}
+			if node.SubplanName == "CTE block_scope" {
+				scoped = true
+				if node.Loops > 0 {
+					t.Errorf("under %s the count reads the whole read's block scope (%s, %.0f loops) where no block of the list moved", mode, node, node.Loops)
+				}
+			}
+		}
+		if !scoped {
+			t.Errorf("under %s the count's plan holds no block_scope:\n%s", mode, explaintest.Outline(t, plan))
 		}
 		if reads == 0 || reads > probeIssueCiters {
 			t.Errorf("under %s the count reads document_blocks %.0f times for %d blocks; want once each:\n  %s",

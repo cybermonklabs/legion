@@ -199,14 +199,17 @@ func referencedByComponentTest(_ func() string, seen string, viewer func() strin
 }
 
 // referencedByBlockTest is the test of a document's block (loadBlockNodes): a current block of a
-// document its delete has not marked.
+// document its delete has not marked, answered in the scope the whole read reads its blocks in
+// (blockNodesAddressed): held to its document's ref_key, which its node id names, else where the
+// whole read's statement names one block, else where it names that ref_key in a block's node id
+// (the count statement's block_scope, referencedByCountStatement). The scope is read only for a
+// block whose node id names another ref_key, a block of a document that moved: Postgres evaluates
+// each subquery of block_scope, which reads no outer column, the first time the test reaches it.
 func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {
-	document := ""
-	if viewer != nil {
-		document = ` join artifacts source_document on source_document.id = x.artifact_id`
-	}
-	return `exists (select 1 from document_blocks x` + document + ` where x.node_id = e.other_id
-			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)` +
+	return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id where x.node_id = e.other_id
+			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)
+			and (source_document.ref_key = split_part(e.other_id, '#', 1) or (select alone from block_scope)
+				or source_document.ref_key = any((select documents from block_scope)::text[]))` +
 		loaderVisible(BlockNodeKind, "x.node_id", seen) + documentAccess("source_document", viewer) + `)`
 }
 

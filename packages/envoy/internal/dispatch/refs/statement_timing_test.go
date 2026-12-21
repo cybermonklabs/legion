@@ -574,7 +574,7 @@ func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []s
 // what blockNodesAddressed names.
 func (loader timedLoader) wants(ids []string) []any {
 	if loader.kind == BlockNodeKind {
-		_, _, want := blockNodesAddressed(ids, model.Actor{})
+		_, _, want := blockNodesAddressed(ids, blockScopeOf(ids), model.Actor{})
 		return want
 	}
 	return []any{ids, VisibilityArg(model.Actor{})}

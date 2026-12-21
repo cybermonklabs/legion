@@ -214,7 +214,9 @@ func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, quer
 // rows of the whole read's own statement (edgeRowsStatement for Query{Direction: "in", Kind:
 // "issue", ID: query.Issue}, with every arm and predicate it binds) that the surface lists
 // (countedRows.condition). It binds no access rule of the rows' own (Query.viewer): each counted
-// kind's test holds the row's source to it, over the row the test reads.
+// kind's test holds the row's source to it, over the row the test reads. It names the scope the
+// whole read answers its blocks in as block_scope (blockScopeSelect), which a block's test reads
+// only for a block of a document that moved (referencedByBlockTest).
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
 	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
@@ -236,7 +238,8 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 		}
 	}
 	// The statement is built before args is read: condition appends to args through bind.
-	statement := `select count(*) from (` + rows + `) as e where ` + query.counted().condition(bind, seen, viewer)
+	statement := `with block_scope (alone, documents) as (` + blockScopeSelect(rows) + `)
+		select count(*) from (` + rows + `) as e where ` + query.counted().condition(bind, seen, viewer)
 	return statement, args, nil
 }
 
@@ -256,8 +259,8 @@ type BatchSender interface {
 // today's whole read gives footnotes to (api's readGraphFootnotes and footnoteDocumentsMax), each
 // counted at the first such edge of it, but for a document of a source the reader may not read,
 // which takes no place. It reads only the candidates whose stored excerpt calls a footnote
-// (footnoteCandidatesStatement), checks them as a page's rows are checked, and stops at max
-// documents.
+// (footnoteCandidatesStatement), checks them as a page's rows are checked, its blocks answered as
+// the whole read answers them (referencedByMovedBlocks), and stops at max documents.
 func ReferencedByFootnoteDocuments(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, max int) ([]string, error) {
 	documents := []string{}
 	if max < 1 {
@@ -267,6 +270,16 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q store.Queryer, who mod
 		return nil, errors.New("read the footnote documents of an issue: no issue named")
 	}
 	candidates, err := readReferencedByCandidates(ctx, q, footnoteCandidatesStatement, query.Issue)
+	if err != nil {
+		return nil, err
+	}
+	var blocks []string
+	for _, candidate := range candidates {
+		if candidate.key.fromKind == BlockNodeKind {
+			blocks = append(blocks, candidate.key.fromID)
+		}
+	}
+	scope, _, err := referencedByMovedBlocks(ctx, q, who, query.Issue, blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +293,7 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q store.Queryer, who mod
 		}
 		start, batch = end, min(2*batch, referencedByMostChecks)
 		checked := whole
-		checked.onlyEdges, checked.viewer = only, &query.Viewer
+		checked.onlyEdges, checked.viewer, checked.blocks = only, &query.Viewer, scope
 		edges, err := Edges(ctx, q, who, checked)
 		if err != nil {
 			return nil, err
@@ -295,6 +308,74 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q store.Queryer, who mod
 		}
 	}
 	return documents, nil
+}
+
+// referencedByMovedBlocks is, for a read of issue's list that names the blocks ids of it, the scope
+// it answers its blocks in, which is the whole read's (readBlockScope), and the ref_keys each
+// block of ids is held under that its node id does not name (movedBlocksStatement): a block of a
+// document that moved keeps its node id, which names the document's old ref_key. It is nil and
+// none where no block of ids is so held, the read answering each block as the whole read does in
+// its own scope: a block whose document's ref_key is its node id's prefix is answered in any
+// scope that names it (blockNodesAddressed), so only a moved block can be answered otherwise. The
+// scope is read only then, since it reads every block row of the whole read's statement.
+func referencedByMovedBlocks(ctx context.Context, q store.Queryer, who model.Actor, issue string, ids []string) (*blockScope, map[string][]string, error) {
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	rows, err := q.Query(ctx, movedBlocksStatement, ids)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the moved blocks of %s's list: %w", issue, err)
+	}
+	moved := map[string][]string{}
+	for rows.Next() {
+		var id, refKey string
+		if err := rows.Scan(&id, &refKey); err != nil {
+			rows.Close()
+			return nil, nil, fmt.Errorf("scan a moved block of %s's list: %w", issue, err)
+		}
+		moved[id] = append(moved[id], refKey)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read the moved blocks of %s's list: %w", issue, err)
+	}
+	if len(moved) == 0 {
+		return nil, nil, nil
+	}
+	scope, err := readBlockScope(ctx, q, who, issue)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &scope, moved, nil
+}
+
+// movedBlocksStatement reads, of the block node ids bound as $1, each that a row of
+// document_blocks holds under a document whose ref_key is not the part of the id before its '#',
+// with that ref_key.
+const movedBlocksStatement = `select x.node_id, a.ref_key from document_blocks x join artifacts a on a.id = x.artifact_id
+	where x.node_id = any($1::text[]) and a.ref_key <> split_part(x.node_id, '#', 1)`
+
+// readBlockScope is the scope the whole read of issue's list answers its blocks in, for who: the
+// blocks of its statement's rows, whatever their edge kind, as resolveNodes hands them to
+// loadBlockNodes in one call. A block the reader may not see is one of them: the statement spares
+// a document block's predicate (gatedEnd), and the loader leaves the block out.
+func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, issue string) (blockScope, error) {
+	rows, args, _, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: issue})
+	if err != nil {
+		return blockScope{}, err
+	}
+	var scope blockScope
+	if err := q.QueryRow(ctx, blockScopeSelect(rows), args...).Scan(&scope.alone, &scope.documents); err != nil {
+		return blockScope{}, fmt.Errorf("read the blocks of %s's list: %w", issue, err)
+	}
+	return scope, nil
+}
+
+// blockScopeSelect is a select of the blockScope of rows, the whole read's statement: whether
+// its rows name one block, and the ref_key each block they name names (blockDocuments).
+func blockScopeSelect(rows string) string {
+	return `select count(distinct b.other_id) = 1, coalesce(array_agg(distinct split_part(b.other_id, '#', 1)), '{}')
+		from (` + rows + `) as b where b.other_kind = '` + BlockNodeKind + `'`
 }
 
 // referencedByFirstChecks is how many candidates the walk's first batch checks at the least, and
@@ -627,6 +708,9 @@ type referencedByWalk struct {
 	rows    [][]referencedByRow
 	// ofSource is the places of the checked candidates with rows of each resolved source key.
 	ofSource map[string][]int
+	// blocks is the scope each check answers its blocks in (Query.blocks): the whole read's where a
+	// block among the candidates is of a document that moved, and else nil (referencedByMovedBlocks).
+	blocks *blockScope
 }
 
 // referencedByRow is one listed row and its source key.
@@ -671,6 +755,7 @@ func newReferencedByWalk(ctx context.Context, q store.Queryer, who model.Actor, 
 	for _, kind := range query.counted().sourceKinds {
 		drawnSourceKinds[kind] = true
 	}
+	var blocks []string
 	for at, candidate := range candidates {
 		// A candidate of a kind the page does not draw, or of a source kind this build resolves
 		// no node of, is no row: it is checked as it stands, with no read.
@@ -678,9 +763,63 @@ func newReferencedByWalk(ctx context.Context, q store.Queryer, who model.Actor, 
 			walk.checked[at] = true
 			continue
 		}
-		walk.ofCandidateKey[candidate.source] = append(walk.ofCandidateKey[candidate.source], at)
+		if candidate.key.fromKind == BlockNodeKind {
+			blocks = append(blocks, candidate.key.fromID)
+		}
+	}
+	scope, moved, err := referencedByMovedBlocks(ctx, q, who, query.Issue, blocks)
+	if err != nil {
+		return nil, err
+	}
+	walk.blocks = scope
+	aliases := referencedByKeyAliases(moved)
+	for at := range candidates {
+		if walk.checked[at] {
+			continue
+		}
+		if alias, found := aliases[candidates[at].source]; found {
+			candidates[at].source = alias
+		}
+		walk.ofCandidateKey[candidates[at].source] = append(walk.ofCandidateKey[candidates[at].source], at)
 	}
 	return walk, nil
+}
+
+// referencedByKeyAliases is the candidate source key each key a moved block joins to another is
+// filed under (moved: each moved block's node id and the ref_keys it is held under,
+// referencedByMovedBlocks). A moved block's candidate key names the old ref_key its node id
+// holds, while its resolved node, and so its source, is the document its row is held under, whose
+// other candidates have the key of the document's ref_key: the walk completes a source by the keys
+// of the rows it found of it (complete), so both keys must be one for it to check every candidate
+// of the source. Each set of keys so joined is filed under the least of them.
+func referencedByKeyAliases(moved map[string][]string) map[string]string {
+	parent := map[string]string{}
+	root := func(key string) string {
+		for {
+			next, found := parent[key]
+			if !found {
+				return key
+			}
+			key = next
+		}
+	}
+	for id, refKeys := range moved {
+		for _, refKey := range refKeys {
+			left, right := root(referencedByCandidateKey(BlockNodeKind, id, "")), root(referencedByCandidateKey("artifact", "", refKey))
+			if left == right {
+				continue
+			}
+			if right < left {
+				left, right = right, left
+			}
+			parent[right] = left
+		}
+	}
+	aliases := make(map[string]string, len(parent))
+	for key := range parent {
+		aliases[key] = root(key)
+	}
+	return aliases
 }
 
 // place places the list's sources in order, each with all of its rows, until they hold need rows
@@ -813,7 +952,7 @@ func (w *referencedByWalk) check(places []int) error {
 		w.checked[at] = true
 	}
 	edges, err := resolveEdges(w.ctx, w.q, w.who, Query{
-		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, onlyEdges: only, viewer: &w.query.Viewer,
+		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, onlyEdges: only, viewer: &w.query.Viewer, blocks: w.blocks,
 	})
 	if err != nil {
 		return err

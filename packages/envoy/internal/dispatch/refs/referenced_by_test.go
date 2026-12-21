@@ -86,6 +86,13 @@ func referencedByQueryFor(issue string, surface ReferencedBySurface, reader refe
 	}
 }
 
+// withoutDependsOn is query drawing every edge kind it draws but depends_on, the kind of the
+// moved document's block under its new ref_key (newMovedDocumentSeeds).
+func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
+	query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "depends_on" })
+	return query
+}
+
 // The pages of each surface, read one after the other until one says no row follows, join to
 // the rows of the surface's list of the whole read, in its order, and each page names the sources
 // its rows are of, in page order, with each source's key and the count of distinct citing nodes
@@ -95,7 +102,10 @@ func referencedByQueryFor(issue string, surface ReferencedBySurface, reader refe
 // stand on both sides of the first page's end, the issue's own comment, ask and message, a
 // document attached to the issue that also cites it from a block, and a comment reserved for
 // alice. A read that draws fewer edge kinds lists only the edges of those kinds. Each page holds
-// the issue's node as the seed wrote it.
+// the issue's node as the seed wrote it. The pages of the moved-document seeds
+// (newMovedDocumentSeeds), of every kind and of no depends_on, also join to the whole read's
+// rows, and bob's pages of one row on today's page too; the moved document's rows are one source
+// whose count of citing nodes is their number, as the whole read groups them.
 func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
@@ -161,6 +171,40 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 			t.Errorf("an issue that does not exist answers the page %+v; want no node and no row", missing)
 		}
 	})
+	t.Run("a moved document", func(t *testing.T) {
+		for _, seed := range newMovedDocumentSeeds(t) {
+			for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+				for _, reader := range movedDocumentReaders() {
+					for _, kinds := range []struct {
+						name  string
+						query func(ReferencedByQuery) ReferencedByQuery
+					}{{"every kind", func(query ReferencedByQuery) ReferencedByQuery { return query }}, {"no depends_on", withoutDependsOn}} {
+						sizes := []int{20, 3}
+						if reader.name == referencedByBob.name && surface == ReferencedByHeader {
+							sizes = append(sizes, 1)
+						}
+						for _, size := range sizes {
+							t.Run(fmt.Sprintf("%s/%s/%s/%s/%d", seed.name, surface, reader.name, kinds.name, size), func(t *testing.T) {
+								requireMovedShape(t, seed, reader.who)
+								query := kinds.query(referencedByQueryFor("MOV-1", surface, reader))
+								want := referencedByOracle(t, seed.database.Pool, reader.who, query)
+								var moved []ReferencedBySource
+								for index, edge := range want.edges {
+									if strings.HasPrefix(edge.Node.ID, "MOV-1/moved#") || strings.HasPrefix(edge.Node.ID, "MOV-2/moved#") {
+										moved = append(moved, want.sources[index])
+									}
+								}
+								if len(moved) > 0 && (slices.ContainsFunc(moved, func(source ReferencedBySource) bool { return source != moved[0] }) || moved[0].Nodes != len(moved)) {
+									t.Fatalf("the whole read groups the moved document's %d rows as %v; want one source of %d nodes", len(moved), moved, len(moved))
+								}
+								requirePagesJoinTo(t, ctx, seed.database.Pool, reader.who, query, size, want)
+							})
+						}
+					}
+				}
+			}
+		}
+	})
 }
 
 // Three links of one created_at, each from a source of its own, are paged one at a time in the
@@ -212,25 +256,33 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 // The count of each surface's list, for each reader, is the number of rows its pages hold
 // joined, which is the number of rows of the surface's list of the whole read, and it is one
 // statement, which reads no node. Each surface, each reader and a read of every kind the page
-// draws, of fewer edge kinds, of fewer node kinds and of no node kind an ask, a comment, a message
-// or a block of one resolves to are counted over three seeds: the main seed
+// draws, of fewer edge kinds, of no depends_on, of fewer node kinds and of no node kind an ask, a
+// comment, a message or a block of one resolves to are counted over the main seed
 // (newReferencedByFixture), one edge of each arm of graph_edges that can point at an issue
-// (newReferencedByArmsFixture), and the links whose rows a count decided from a row's ids rather
+// (newReferencedByArmsFixture), the links whose rows a count decided from a row's ids rather
 // than from its resolved node could count otherwise than the pages (newReferencedByCountFixture):
 // a source of each kind the registry resolves that names no node, sources a loader finds and still
-// leaves out, deleted posts, and the issue's own comment, ask and message in their own text.
+// leaves out, deleted posts, and the issue's own comment, ask and message in their own text; and
+// the blocks of a document that moved, which the whole read answers by every block of the list
+// (newMovedDocumentSeeds).
 func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture, armsFixture, countFixture := newReferencedByFixture(t, false), newReferencedByArmsFixture(t), newReferencedByCountFixture(t)
-	seeds := []struct {
+	type countSeed struct {
 		name     string
 		database *store.Store
 		issue    string
-	}{
-		{"main", fixture.database, fixture.issue},
-		{"every arm", armsFixture.database, armsFixture.issue},
-		{"rows a node read decides", countFixture.database, countFixture.issue},
+		readers  []referencedByReader
+		moved    *movedDocumentSeed
+	}
+	seeds := []countSeed{
+		{"main", fixture.database, fixture.issue, referencedByReaders, nil},
+		{"every arm", armsFixture.database, armsFixture.issue, referencedByReaders, nil},
+		{"rows a node read decides", countFixture.database, countFixture.issue, referencedByReaders, nil},
+	}
+	for _, moved := range newMovedDocumentSeeds(t) {
+		seeds = append(seeds, countSeed{moved.name, moved.database, "MOV-1", movedDocumentReaders(), &moved})
 	}
 	drawn := []struct {
 		name  string
@@ -241,6 +293,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "child_of" || kind == "attached_to" })
 			return query
 		}},
+		{"no depends_on", withoutDependsOn},
 		{"fewer node kinds", func(query ReferencedByQuery) ReferencedByQuery {
 			query.NodeKinds = slices.DeleteFunc(slices.Clone(query.NodeKinds), func(kind string) bool { return kind == "block" || kind == "comment" })
 			return query
@@ -254,9 +307,12 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	}
 	for _, seed := range seeds {
 		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
-			for _, reader := range referencedByReaders {
+			for _, reader := range seed.readers {
 				for _, kinds := range drawn {
 					t.Run(seed.name+"/"+string(surface)+"/"+reader.name+"/"+kinds.name, func(t *testing.T) {
+						if seed.moved != nil {
+							requireMovedShape(t, *seed.moved, reader.who)
+						}
 						query := kinds.query(referencedByQueryFor(seed.issue, surface, reader))
 						count, err := ReferencedByCount(ctx, seed.database.Pool, reader.who, query)
 						if err != nil {
@@ -463,7 +519,9 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 // the order of the whole read's edges of every kind, among the edges whose excerpt is cut from a
 // document's block and calls a footnote (`[^`), a document's own mention carrying the excerpt the
 // route stores on it (StoredExcerptsOf). The seed holds 21 such documents, past the bound of 16,
-// their links interleaved in time with other sources', one of them a document's own mention.
+// their links interleaved in time with other sources', one of them a document's own mention. Over
+// the moved-document seeds (newMovedDocumentSeeds), the moved document's footnoted blocks under
+// its old ref_key give it footnotes where the whole read answers them.
 func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
@@ -482,6 +540,24 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 				}
 				if !slices.Equal(got, want) {
 					t.Errorf("the page read's footnote documents are %v; the whole read's first %d are %v", got, max, want)
+				}
+			})
+		}
+	}
+	for _, seed := range newMovedDocumentSeeds(t) {
+		for _, reader := range movedDocumentReaders() {
+			t.Run(seed.name+"/"+reader.name, func(t *testing.T) {
+				requireMovedShape(t, seed, reader.who)
+				want := oracleFootnoteDocuments(t, seed.database.Pool, reader.who, "MOV-1", 16)
+				if len(want) != seed.footnotes {
+					t.Fatalf("the whole read gives footnotes to %d documents; the seed means %d", len(want), seed.footnotes)
+				}
+				got, err := ReferencedByFootnoteDocuments(ctx, seed.database.Pool, reader.who, referencedByQueryFor("MOV-1", ReferencedByDetails, reader), 16)
+				if err != nil {
+					t.Fatalf("read the footnote documents: %v", err)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("the page read's footnote documents are %v; the whole read's are %v", got, want)
 				}
 			})
 		}

@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -647,5 +648,164 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	if links != firstPageDocuments*firstPageBlocks || tuples != links+2*firstPageRemoved {
 		t.Fatalf("the seed holds %d block links and %d tuples into ACME-1; it wrote %d and %d",
 			links, tuples, firstPageDocuments*firstPageBlocks, firstPageDocuments*firstPageBlocks+2*firstPageRemoved)
+	}
+}
+
+// movedDocumentSeed is MOV-1's list after one of its documents moved to MOV-2 (seedMovedDocument),
+// in a shape where a read that answers a block by the other blocks of its own call to
+// loadBlockNodes can answer otherwise than the whole read, which hands it every block of the list
+// in one call. stated is the block ids of the whole read's statement, which are every reader's,
+// and listed the block ids the whole read answers for the reader who, so that a seed which lost
+// its shape fails (requireMovedShape) rather than passing over a list with no moved block;
+// footnotes is how many documents the whole read gives footnotes to.
+type movedDocumentSeed struct {
+	name      string
+	database  *store.Store
+	stated    []string
+	listed    func(who model.Actor) []string
+	footnotes int
+}
+
+// movedDocumentEpoch is referencedByEpoch as SQL, the minute 0 of the moved-document seeds.
+const movedDocumentEpoch = `timestamptz '2026-11-01 00:00:00+00'`
+
+// newMovedDocumentSeeds writes the moved-document seeds, each over seedMovedDocument:
+//
+//   - its blocks as written, and 98 more documents attached to MOV-1: the moved document's three
+//     blocks are rows of the statement that the whole read drops, since no block of the list names
+//     the document's new ref_key;
+//   - a fourth block of the moved document, under its new ref_key and the list's oldest link, of
+//     the kind depends_on, which a read may leave out, and 50 more documents attached to MOV-1
+//     between it and the three: the whole read answers all four, since its list names MOV-2/moved,
+//     as one source; the three's excerpts call a footnote;
+//   - one block of the moved document alone, which the whole read answers by its node id;
+//   - that block beside a block of the other document reserved for alice: the statement holds both
+//     for every reader, so the whole read drops the moved document's block for every reader, and
+//     answers the reserved block to alice alone.
+func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
+	t.Helper()
+	moved := []string{"MOV-1/moved#b1", "MOV-1/moved#b2", "MOV-1/moved#b3"}
+	stays := []string{"MOV-1/stays#b1", "MOV-1/stays#b2", "MOV-1/stays#b3"}
+	every := func(ids ...[]string) func(model.Actor) []string {
+		listed := slices.Concat(ids...)
+		return func(model.Actor) []string { return listed }
+	}
+	return []movedDocumentSeed{
+		{
+			name: "the moved document's blocks among 98 more documents",
+			database: shapeMovedDocument(t, nil,
+				`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+				select md5('mov-fill-' || n)::uuid, 'MOV-1', 'MOV', 'fill-' || n, 'fill ' || n, 'doc', '{"kind":"user","id":"alice"}',
+				       `+movedDocumentEpoch+` + make_interval(mins => n)
+				from generate_series(1, 98) n`),
+			stated: slices.Concat(moved, stays), listed: every(stays),
+		},
+		{
+			name: "the moved document's blocks in other batches than its block under its new ref_key",
+			database: shapeMovedDocument(t, nil,
+				`update block_refs set created_at = `+movedDocumentEpoch+` + make_interval(mins =>
+					case when from_node like 'MOV-1/moved#%' then 300 else 200 end + substr(block_id, 2)::int)
+				where to_id = 'MOV-1'`,
+				`update document_blocks set excerpt = 'Block ' || block_id || ' [^1]' where node_id like 'MOV-1/moved#%'`,
+				`update artifacts set created_at = `+movedDocumentEpoch+` + interval '150 minutes' where project_key = 'MOV'`,
+				`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+				select md5('mov-fill-' || n)::uuid, 'MOV-1', 'MOV', 'fill-' || n, 'fill ' || n, 'doc', '{"kind":"user","id":"alice"}',
+				       `+movedDocumentEpoch+` + make_interval(mins => 100 + n)
+				from generate_series(1, 50) n`,
+				`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				select id, 'b9', ref_key || '#b9', 'paragraph', 'sha', 'Block 9', 1, now() from artifacts where project_key = 'MOV' and slug = 'moved'`,
+				`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
+				select id, 'b9', ref_key || '#b9', 'issue', 'MOV-1', 'depends_on', 1, `+movedDocumentEpoch+`
+				from artifacts where project_key = 'MOV' and slug = 'moved'`),
+			stated: slices.Concat(moved, stays, []string{"MOV-2/moved#b9"}), listed: every(moved, stays, []string{"MOV-2/moved#b9"}),
+			footnotes: 1,
+		},
+		{
+			name:     "a block of the moved document alone",
+			database: shapeMovedDocument(t, nil, `delete from block_refs where from_node <> 'MOV-1/moved#b1'`),
+			stated:   moved[:1], listed: every(moved[:1]),
+		},
+		{
+			name:     "a block of the moved document beside a block reserved for alice",
+			database: shapeMovedDocument(t, stays[:1], `delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`),
+			stated:   []string{moved[0], stays[0]},
+			listed: func(who model.Actor) []string {
+				if who == privateAuthor {
+					return stays[:1]
+				}
+				return nil
+			},
+		},
+	}
+}
+
+// shapeMovedDocument opens a database, writes seedMovedDocument into it, runs statements and reserves
+// each block of reserved for alice.
+func shapeMovedDocument(t *testing.T, reserved []string, statements ...string) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedMovedDocument(t, database.Pool)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the moved document's shape: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("shape the moved document: %v\n%s", err, statement)
+		}
+	}
+	for _, block := range reserved {
+		reserveForAuthor(t, tx, BlockNodeKind, block)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the moved document's shape: %v", err)
+	}
+	return database
+}
+
+// movedDocumentReaders is referencedByReaders, each reading MOV too, the project of
+// seedMovedDocument.
+func movedDocumentReaders() []referencedByReader {
+	readers := slices.Clone(referencedByReaders)
+	for index := range readers {
+		readers[index].viewer.Sees = append(slices.Clone(readers[index].viewer.Sees), "MOV")
+	}
+	return readers
+}
+
+// requireMovedShape fails t unless the whole read of MOV-1 holds seed's shape for who: its
+// statement's block ids are seed.stated, and its answer's block ids seed.listed(who).
+func requireMovedShape(t *testing.T, seed movedDocumentSeed, who model.Actor) {
+	t.Helper()
+	ctx := context.Background()
+	query := Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: "MOV-1"}
+	rows, err := readEdgeRows(ctx, seed.database.Pool, who, query)
+	if err != nil {
+		t.Fatalf("read the statement's rows of MOV-1: %v", err)
+	}
+	stated := []string{}
+	for _, row := range rows {
+		if row.otherKind == BlockNodeKind {
+			stated = append(stated, row.otherID)
+		}
+	}
+	edges, err := Edges(ctx, seed.database.Pool, who, query)
+	if err != nil {
+		t.Fatalf("read the whole list of MOV-1: %v", err)
+	}
+	listed := []string{}
+	for _, edge := range edges {
+		if edge.Node.Kind == BlockNodeKind {
+			listed = append(listed, edge.Node.ID)
+		}
+	}
+	sorted := func(ids []string) []string { return slices.Sorted(slices.Values(append([]string{}, ids...))) }
+	if want := sorted(seed.stated); !slices.Equal(sorted(stated), want) {
+		t.Fatalf("the statement of MOV-1 holds the blocks %v; the seed means %v", sorted(stated), want)
+	}
+	if want := sorted(seed.listed(who)); !slices.Equal(sorted(listed), want) {
+		t.Fatalf("the whole read of MOV-1 lists the blocks %v; the seed means %v", sorted(listed), want)
 	}
 }
