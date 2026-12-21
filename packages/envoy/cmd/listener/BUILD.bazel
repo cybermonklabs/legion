@@ -414,6 +414,7 @@ go_test(
         "edge_proof_retry_test.go",
         "edge_record_binding_test.go",
         "edge_record_renewal_test.go",
+        "edge_release_one_frames_test.go",
         "edge_replica_claim_test.go",
         "edge_repositories_test.go",
         "edge_repository_outage_test.go",

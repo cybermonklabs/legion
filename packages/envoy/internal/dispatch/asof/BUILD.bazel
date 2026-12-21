@@ -27,6 +27,7 @@ go_test(
         "absent_fields_test.go",
         "bind_test.go",
         "cut_test.go",
+        "direct_posts_shadow_test.go",
         "events_shadow_test.go",
         "indexes_test.go",
         "issue_needs_test.go",
