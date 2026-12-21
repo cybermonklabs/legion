@@ -36,7 +36,7 @@ func TestDispatchGetNamesTheReadByItsPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &apiClient{http: server.Client(), dispatch: tc.url, dispatchToken: tc.token}
 			var journal struct {
-				Entries []journalEntry `json:"entries"`
+				Entries []writerJournalRow `json:"entries"`
 			}
 			err := c.dispatchGet(t.Context(), "journal", "acme/widgets", "2026-12-07", &journal)
 			if got := errorText(err); got != tc.want {

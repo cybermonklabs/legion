@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// at is a time of the day 2026-12-07 the tests below read, hh:mm UTC.
-func at(clock string) time.Time {
+// verdictDayAt returns the fixture day's time, hh:mm UTC.
+func verdictDayAt(clock string) time.Time {
 	t, err := time.Parse(time.RFC3339, "2026-12-07T"+clock+":00Z")
 	if err != nil {
 		panic(err)
@@ -38,14 +38,14 @@ func contexts(required requiredSet) []string {
 // the time it reads, the last one written at or before it, and to no ruleset made after it.
 func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 	t.Parallel()
-	day := at("00:00")
+	day := verdictDayAt("00:00")
 	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", Rulesets: []dayRuleset{
 		{ID: 1, SourceType: "Repository", CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{
 			{VersionID: 1, UpdatedAt: day.AddDate(0, 0, -6), State: requiring("ci-ok")},
-			{VersionID: 2, UpdatedAt: at("12:00"), State: requiring("ci-ok", "lint")},
+			{VersionID: 2, UpdatedAt: verdictDayAt("12:00"), State: requiring("ci-ok", "lint")},
 		}},
-		{ID: 2, SourceType: "Repository", CreatedAt: at("15:00"), Versions: []rulesetVersion{
-			{VersionID: 3, UpdatedAt: at("15:00"), State: requiring("e2e")},
+		{ID: 2, SourceType: "Repository", CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{
+			{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: requiring("e2e")},
 		}},
 	}}
 	for _, tc := range []struct {
@@ -58,7 +58,7 @@ func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 		{"14:59", []string{"ci-ok", "lint"}},
 		{"15:00", []string{"ci-ok", "lint", "e2e"}},
 	} {
-		if got := contexts(r.requiredAt(at(tc.clock))); !slices.Equal(got, tc.want) {
+		if got := contexts(r.requiredAt(verdictDayAt(tc.clock))); !slices.Equal(got, tc.want) {
 			t.Errorf("required at %s = %v, want %v", tc.clock, got, tc.want)
 		}
 	}
@@ -71,17 +71,17 @@ func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 // the one in force when it began, and each one written during it.
 func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
 	t.Parallel()
-	day := at("00:00")
+	day := verdictDayAt("00:00")
 	end := day.AddDate(0, 0, 1)
 	for _, tc := range []struct {
 		name    string
 		history []time.Time
 		want    []time.Time
 	}{
-		{"older versions, one during the day and one after", []time.Time{end, at("05:00"), day.AddDate(0, 0, -6), day.AddDate(0, 0, -17)},
-			[]time.Time{day.AddDate(0, 0, -6), at("05:00")}},
+		{"older versions, one during the day and one after", []time.Time{end, verdictDayAt("05:00"), day.AddDate(0, 0, -6), day.AddDate(0, 0, -17)},
+			[]time.Time{day.AddDate(0, 0, -6), verdictDayAt("05:00")}},
 		{"a version written as the day began", []time.Time{day, day.AddDate(0, 0, -6)}, []time.Time{day}},
-		{"a ruleset made during the day", []time.Time{at("15:00")}, []time.Time{at("15:00")}},
+		{"a ruleset made during the day", []time.Time{verdictDayAt("15:00")}, []time.Time{verdictDayAt("15:00")}},
 		{"a ruleset made after the day", []time.Time{end}, nil},
 	} {
 		var history []rulesetVersion
@@ -142,13 +142,13 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 // version with no state, and conditions the check cannot apply.
 func TestRulesetFaultsNameWhatTheDayCannotRead(t *testing.T) {
 	t.Parallel()
-	day := at("00:00")
+	day := verdictDayAt("00:00")
 	cannot := requiring("ci-ok")
 	cannot.Conditions.RepositoryID = json.RawMessage(`{"repository_ids":[1]}`)
 	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", Rulesets: []dayRuleset{
-		{ID: 1, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 1, UpdatedAt: at("05:00"), State: requiring("ci-ok")}}},
+		{ID: 1, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 1, UpdatedAt: verdictDayAt("05:00"), State: requiring("ci-ok")}}},
 		{ID: 2, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 2, UpdatedAt: day.AddDate(0, 0, -1)}}},
-		{ID: 3, CreatedAt: at("15:00"), Versions: []rulesetVersion{{VersionID: 3, UpdatedAt: at("15:00"), State: cannot}}},
+		{ID: 3, CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: cannot}}},
 	}}
 	want := []string{
 		"ruleset 1 stood when 2026-12-07 began, and the record holds no version of it in force then",
