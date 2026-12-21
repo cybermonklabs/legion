@@ -10,19 +10,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldStepRole finds the worker of this task, not another task at the same phase.
-func heldStepRole(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (claim.Role, error) {
+// heldStepRole is the role of the step that works s's task at the phase it stands at: the step of
+// this task that runs there, not another task's at the same phase, else the first role the issue
+// records there (record.Issue.RolesAt), else the role the task's walk ends there.
+func heldStepRole(s TaskScope) claim.Role {
 	at := s.standsAt()
 	for _, step := range s.issue.RunningAt(at) {
 		if step.Task == s.walk.Task {
-			return step.Role, nil
+			return step.Role
 		}
 	}
-	roles := workingRoles(s, at)
-	if len(roles) == 0 {
-		return s.walk.endingRole(at), nil
+	if roles := s.issue.RolesAt(at); len(roles) > 0 {
+		return roles[0]
 	}
-	return roles[0], nil
+	return s.walk.endingRole(at)
 }
 
 // waitAtNoAct keeps the reason and readmission of a retry whose first step has not started.

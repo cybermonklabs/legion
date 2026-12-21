@@ -61,7 +61,7 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, nil
 	}
 	// A role that still works this phase has left no phase.
-	works := workingRoles(s, at)
+	works := issue.RolesAt(at)
 	if len(works) == 0 || slices.Contains(works, role) {
 		return false, nil
 	}

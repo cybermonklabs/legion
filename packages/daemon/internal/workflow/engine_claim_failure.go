@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,11 +22,11 @@ import (
 
 // phaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
 // held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
-// tree, the phase it was held from, the role and the reason. The other three moves into held write
-// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), a parent's hold
-// before its retro `workflow: a parent is held before its retro` (holdBeforeRetro), and the move of
-// a task that leaves the issue held for another task's hold `workflow: phase changed` (arrive),
-// which names the phase the issue stands in beside the task's (issuePhase).
+// tree, the phase it was held from, the role and the reason. The other two moves into held write
+// lines of their own: a parent's hold before its retro `workflow: a parent is held before its
+// retro` (holdBeforeRetro), and the move of a task that leaves the issue held for another task's
+// hold `workflow: phase changed` (arrive), which names the phase the issue stands in beside the
+// task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
 // claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
@@ -205,11 +206,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	working := s.standsAt()
 	failure := noticeFailure(fact)
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !works {
+	if !slices.Contains(s.issue.RolesAt(working), fact.Role) {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, and only for the claim that failed.
@@ -321,8 +318,8 @@ func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue
 			if err != nil {
 				return nil, err
 			}
-			works, err := e.worksAt(ctx, tx, s, s.standsAt(), fact.Role)
-			if err == nil && works {
+			works := slices.Contains(s.issue.RolesAt(s.standsAt()), fact.Role)
+			if works {
 				works, err = e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim)
 			}
 			if err != nil {
