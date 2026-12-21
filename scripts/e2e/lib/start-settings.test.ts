@@ -2335,7 +2335,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:1310: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
           "scripts/e2e/claude-backend-tmux.sh:1440: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
-          "scripts/e2e/lib/tmux-deployment.sh:116: sh \"docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'\": a command string that is not literal text, which this reader does not read",
+          "scripts/e2e/lib/tmux-deployment.sh:121: sh \"docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
           "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
           ...[1244, 372].map(
@@ -2619,7 +2619,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "until_true shifts the seconds and description at rig.sh:106, then runs the readiness command at :112 and :122. Its sh -c callers inspect NATS logs (tmux-deployment.sh:116), admission and claim generation (claude-backend-tmux.sh:1310-1311, :1440-1442), or Dispatch health (dispatch-session-settings.sh:320). These command strings contain no secret-named NAME= setting; the claim token passed to jq --arg at :1442 is outside this rule. Their separate command-string refusals remain above; these two refusals retain the shell taint at the forwarding sites.",
+        why: "until_true shifts the seconds and description at rig.sh:106, then runs the readiness command at :112 and :122. Its sh -c callers inspect NATS logs (tmux-deployment.sh:121), admission and claim generation (claude-backend-tmux.sh:1310-1311, :1440-1442), or Dispatch health (dispatch-session-settings.sh:320). These command strings contain no secret-named NAME= setting; the claim token passed to jq --arg at :1442 is outside this rule. Their separate command-string refusals remain above; these two refusals retain the shell taint at the forwarding sites.",
         refused: [
           ...[112, 122].map(
             (line) =>

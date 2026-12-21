@@ -28,25 +28,29 @@
 
 # ---- the caller's own environment, which no process of the run inherits ------------------------
 # drop_role_environment takes out of this shell, before anything else runs, what of its caller's own
-# environment every process the run starts would inherit, the daemon and its panes among them.
-# In every run it drops the caller's Oh My Pi session and profile (PI_*, OMP_*, OMPCODE), its Envoy,
-# Dispatch and NATS (ENVOY_*, DISPATCH_*, NATS_*), and its Legion variables (LEGION_*), all but the
-# run's own inputs (LEGION_E2E_*, LEGION_OMP_PATH). An operator's own session carries its session
-# file (PI_SESSION_FILE), its config overlays (PI_CONFIG_FILES) and its session id, which a pane
-# would take for its own; its production Envoy and Dispatch (ENVOY_CONFIG_FILE, DISPATCH_HOST); and
+# environment every process the run starts would otherwise inherit, the daemon and its panes among
+# them. In every run it drops the caller's Oh My Pi session and profile (PI_*, OMP_*, OMPCODE) and its
+# NATS settings (NATS_*). An operator's own session carries its session file (PI_SESSION_FILE), its
+# config overlays (PI_CONFIG_FILES) and its session id, which a pane would take for its own, and
 # NATS_AUTH=broker, with which a pane's plugin asks the secrets broker for a NATS credential its
 # machine identity cannot prove, and exits at its claim's boot, as every architect pane of a run on a
-# devbox did. The run gives the daemon, the listener and the panes its own NATS, Envoy and Dispatch.
-# When LEGION_ROLE says the script runs inside a role's process, as in an issue pod, it also drops
-# the role's GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, and GIT_CONFIG_COUNT with its
-# GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), whose credential helper hands out the role's own App
-# tokens. A role's Oh My Pi session store (OMP_SESSION_SQL_DSN_FILE) holds every agent's
-# conversation of the deployment and its agent directory (PI_CODING_AGENT_DIR) is the role's live
-# one. Everything else stays: HOME, PATH, TMPDIR, the XDG and mise directories, the secrets broker's
-# client (AGENT_SECRETS_*), which the run's agent-secrets calls need, proxies and CA files, and the
-# Go and Bun caches; and with LEGION_ROLE unset, as in an operator's own session on a devbox, its
-# GitHub routing, since the devbox's proof human is that session's gh (require_proof_human).
-# role_environment_dropped holds the names it dropped, which prerequisites notes, never their
+# devbox did; the run gives the daemon, the listener and the panes its own NATS. When LEGION_ROLE says
+# the script runs inside a role's process, as in an issue pod, it also drops the role's production
+# Envoy and Dispatch (ENVOY_*, DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, and
+# GIT_CONFIG_COUNT with its GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), whose credential helper
+# hands out the role's own App tokens; and its Legion role (LEGION_*), all but the run's own inputs
+# (LEGION_E2E_*, LEGION_OMP_PATH). A role's Oh My Pi session store (OMP_SESSION_SQL_DSN_FILE) holds
+# every agent's conversation of the deployment and its agent directory (PI_CODING_AGENT_DIR) is the
+# role's live one. Everything else stays: HOME, PATH, TMPDIR, the XDG and mise directories, the
+# secrets broker's client (AGENT_SECRETS_*), which the run's agent-secrets calls need, proxies and CA
+# files, and the Go and Bun caches; and with LEGION_ROLE unset, as in an operator's own session on a
+# devbox, its GitHub routing, since the devbox's proof human is that session's gh
+# (require_proof_human), and its Envoy and Dispatch variables: on the proxy route the daemon's token
+# command's nested agent-secrets run must trade in the same broker session as the daemon's own proxy
+# run, and a run on a devbox that dropped DISPATCH_* and ENVOY_* had every workspace fetch refused by
+# the airlock ("this request still carries a placeholder after the swap"). The daemon gives no pane
+# another agent's session variables, and the watcher holds every pane's Dispatch and listener to the
+# rig. role_environment_dropped holds the names it dropped, which prerequisites notes, never their
 # values; the names are read from the exported environment, so a variable a later release adds goes
 # too.
 drop_role_environment() {
@@ -55,7 +59,8 @@ drop_role_environment() {
   for name in $(compgen -e); do
     case $name in
       LEGION_E2E_* | LEGION_OMP_PATH) ;;
-      PI_* | OMP_* | OMPCODE | ENVOY_* | DISPATCH_* | NATS_* | LEGION_*) role_environment_dropped+=("$name") ;;
+      PI_* | OMP_* | OMPCODE | NATS_*) role_environment_dropped+=("$name") ;;
+      ENVOY_* | DISPATCH_* | LEGION_*) [ -z "$role" ] || role_environment_dropped+=("$name") ;;
       GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*) [ -z "$role" ] || role_environment_dropped+=("$name") ;;
     esac
   done

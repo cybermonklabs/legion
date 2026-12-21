@@ -186,12 +186,13 @@ every `gh` call of the driver and its libraries, under `timeout` too, then acts 
 The run's notes name the profile and the real `gh`.
 The daemon, the listener and Dispatch are given the `PATH` from before, so none of them, and no pane, finds that `gh`: each keeps its own credentials.
 A value that is not letters, digits and underscores, at most 64 and not beginning with a digit, is refused without being printed.
-The script first drops what of its caller's own environment every process the run starts would otherwise inherit:
-its Oh My Pi session and profile (`PI_*`, `OMP_*`, `OMPCODE`), in an issue pod among them the deployment's live session store, which holds every agent's conversation, and the role's own agent directory;
-its Envoy, Dispatch and NATS (`ENVOY_*`, `DISPATCH_*`, `NATS_*`), since the run gives its daemon, listener and panes their own;
-and its Legion variables (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs and `LEGION_OMP_PATH`.
-An operator's own session holds them too: a pane that inherited its `PI_SESSION_FILE` and config overlays would take them for its own, and one that inherited its `NATS_AUTH=broker` asked the secrets broker for a NATS credential the devbox's identity cannot prove, and exited at its claim's boot.
-Run inside a Legion role's process (`LEGION_ROLE` set), as in an issue pod, it drops the role's GitHub routing too (`GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, and `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`), whose credential helper hands out the role's own App tokens;
-in an operator's own session that routing stays, since its `gh` is the proof human.
+In every run the script first drops its caller's Oh My Pi session and profile (`PI_*`, `OMP_*`, `OMPCODE`) and its NATS variables (`NATS_*`), which every process the run starts would otherwise inherit:
+a pane that inherited an operator's `PI_SESSION_FILE` and config overlays would take them for its own, and one that inherited `NATS_AUTH=broker` asked the secrets broker for a NATS credential the devbox's identity cannot prove, and exited at its claim's boot.
+Run inside a Legion role's process (`LEGION_ROLE` set), as in an issue pod, it drops the rest of the role's own environment too:
+among the Oh My Pi variables the deployment's live session store, which holds every agent's conversation, and the role's own agent directory;
+its GitHub routing (`GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, and `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`), whose credential helper hands out the role's own App tokens;
+its production Envoy and Dispatch (`ENVOY_*`, `DISPATCH_*`);
+and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs and `LEGION_OMP_PATH`.
+In an operator's own session those stay: its `gh` is the proof human, and on the proxy route the daemon's token command trades in the operator's broker session, which a run that dropped `DISPATCH_*` and `ENVOY_*` lost, so the airlock refused every workspace fetch.
 Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.

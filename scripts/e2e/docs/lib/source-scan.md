@@ -155,7 +155,7 @@ The row that asks for no finding matches this table by file and finding, not by 
 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
-| `scripts/e2e/lib/tmux-deployment.sh:215` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:213`) holds that text, which `single_quoted` quotes for `:215`'s bare `printf`. |
+| `scripts/e2e/lib/tmux-deployment.sh:220` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:218`) holds that text, which `single_quoted` quotes for `:220`'s bare `printf`. |
 | `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
 | `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
 | `scripts/e2e/pack-memory-probe.sh:1498` | `JJ_RANDOMNESS_SEED` | `$seed` is `shim_rows`'s fifth argument (`:1493`), which its two callers give as `104` (`:1530`) and `203` (`:1635`). |

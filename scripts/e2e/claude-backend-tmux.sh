@@ -105,11 +105,11 @@
 # The NATS container publishes its port, and the built nats-server binds, on a loopback
 # address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
 # Linux).
-# The script first drops its caller's Oh My Pi session and profile, Envoy, Dispatch, NATS and Legion
-# variables, which every process the run starts would otherwise inherit, all but the run's own
-# LEGION_E2E_* inputs and LEGION_OMP_PATH, and, run inside a Legion role's process, as in an issue pod
-# (LEGION_ROLE is set), that role's GitHub routing too, which hands out the role's own App tokens
-# (drop_role_environment). The notes name what it dropped.
+# The script first drops its caller's Oh My Pi session and profile and its NATS variables, which
+# every process the run starts would otherwise inherit, and, run inside a Legion role's process, as
+# in an issue pod (LEGION_ROLE is set), that role's Envoy, Dispatch and Legion variables and its
+# GitHub routing too, which hands out the role's own App tokens, all but the run's own LEGION_E2E_*
+# inputs and LEGION_OMP_PATH (drop_role_environment). The notes name what it dropped.
 # In an issue pod no
 # operator's session is there to make
 # the proof human, so LEGION_E2E_PROOF_HUMAN_SECRET (optional, no default) names a broker proxy

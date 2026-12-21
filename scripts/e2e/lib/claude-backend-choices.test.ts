@@ -395,20 +395,21 @@ fact path "$PATH"`;
   );
 
   test(
-    "with LEGION_ROLE unset, as in an operator's own session: the session's Oh My Pi, Envoy, Dispatch, NATS and Legion variables are gone, named, and its GitHub routing stays",
+    "with LEGION_ROLE unset, as in an operator's own session: the session's Oh My Pi and NATS variables are gone, named, and its Envoy, Dispatch, Legion and GitHub variables stay",
     () => {
-      const routing = /^(GH_CONFIG_DIR|GH_TOKEN|GH_HOST|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/;
       const session = Object.fromEntries(
-        Object.entries(role).filter(([name]) => name !== "LEGION_ROLE" && !routing.test(name))
+        Object.entries(role).filter(([name]) => /^(PI_|OMP_|OMPCODE$|NATS_)/.test(name))
       );
-      const github = Object.fromEntries(Object.entries(role).filter(([name]) => routing.test(name)));
-      const r = run(scrub, [hostBin], { ...session, ...github, ...kept });
+      const own = Object.fromEntries(
+        Object.entries(role).filter(([name]) => !/^(PI_|OMP_|OMPCODE$|NATS_|LEGION_ROLE$)/.test(name))
+      );
+      const r = run(scrub, [hostBin], { ...own, ...session, ...kept });
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
       expect(r.code).toBe(0);
       expect((r.facts.get("dropped") ?? "").split(" ").sort()).toEqual(Object.keys(session).sort());
       const left = (r.facts.get("left") ?? "").split(" ");
       for (const name of Object.keys(session)) expect(left).not.toContain(name);
-      for (const name of [...Object.keys(github), ...Object.keys(kept), "PATH"]) expect(left).toContain(name);
+      for (const name of [...Object.keys(own), ...Object.keys(kept), "PATH"]) expect(left).toContain(name);
     },
     slow
   );
