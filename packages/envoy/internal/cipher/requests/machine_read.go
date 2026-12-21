@@ -1536,8 +1536,9 @@ func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 
 // OwnerAndState reads whose request requestID is, its state, and whether the model judge holds it
 // (pending with judge_until ahead), in one statement. The owner is the owner of the enrollment
-// the request hangs off now (Machine.owner). An enrollment of the same owner (EnrollmentOwner)
-// may read and cancel the request. An enrollment with no owner does not share its requests.
+// the request hangs off now (Machine.owner). The read and cancel routes compare owners.
+// Cancel also checks the session when the caller sends a body and has a session ID.
+// An enrollment with no owner does not share its requests.
 // A person's pod shares its person's owner only while it acts for that person (unmappedPersonPod):
 // while BROKER_POD_OPERATORS maps its account to them, or its role namespace's roster group admits
 // them. It reads the request's enrollment as it stands, which an adoption rewrites, so a

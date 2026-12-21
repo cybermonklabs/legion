@@ -2117,9 +2117,9 @@ namespace's roster group lists them.
 Once it does not, the pod reads and cancels its own requests alone, and the person's sessions read
 and cancel none of them.
 
-A person or machine's other session can read and cancel a pending request, but a grant still
-follows the session that asked. A session that resumes on another box gets its own grant back even after another
-session of that person enrolled first.
+A person or machine's other session can read a pending request, but a grant still follows the
+session that asked. A session that resumes on another box gets its own grant back even after
+another session of that person enrolled first.
 A claim is the one owner a grant follows.
 A role's next pod resumes the claim's session, and the carry follows it there.
 A claim that comes back in a new session is one the carry cannot follow.
