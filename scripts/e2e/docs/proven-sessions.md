@@ -11,7 +11,6 @@
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/proven-sessions.sh     # → "proven sessions e2e: PASS in <n>s", exit 0
-LEGION_TEST_PG_DSN=... bash scripts/e2e/proven-sessions.sh --control         # → "proven sessions control e2e: FAIL at proof after <n>s", exit 1
 ```
 
 The live proof that the daemon's role holders carry its session's proof and that Dispatch judges a managing architect from that proof, not from a name, run before the change merges.
@@ -23,16 +22,17 @@ A run takes four to ten minutes, most of it building Dispatch and the driver.
 The script's own checks come first: `prerequisites`, as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), with the `nats-server` from `LEGION_E2E_NATS_BIN` or built at `packages/envoy`'s pin, and `driver`, one test binary of `TestProvenSessionsLive` (`internal/daemon/proven_sessions_live_test.go`, `-tags e2e`).
 Both runs take that binary and that `nats-server`.
 Then `control` makes the control's run in a subshell, so its exit trap and end mark are the subshell's ([`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh)).
+Before that run it removes any `proof.log` an earlier run left in `control/`, so the judgment below reads this run's alone.
 That run must end with status 1, its `proof.log` must hold `FAIL forged-role-holders-refused: Dispatch took the forged write: ` and `FAIL forged-architect-todo-refused: Dispatch took the forged write: `, no other `FAIL` line, and the `ok` line of every other step.
-A control that ends any other way fails the script at `control`, before the proof's run starts; `--control` makes the control's run alone.
+A control that ends any other way fails the script at `control`, before the proof's run starts.
 Then `proof` makes the proof's run.
 Each run's checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s:
 
 | check | what it holds |
 | :--- | :--- |
 | `prerequisites` | as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh) |
-| `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
-| `driver` | the script's driver binary, which this check builds only for `--control` alone |
+| `broker` | that `nats-server`, with JetStream, listening on a loopback address of the run's own and ready |
+| `driver` | the script's driver binary, handed over: this check builds nothing |
 | `proof` | the steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>`, or `FAIL <name>: <why>`; every step runs whatever the one before answered |
 
 The driver sets the run up as `provenSessionsRun` (`internal/daemon/proven_sessions_scratch_dispatch_test.go`) does, over the walk's rig of the package's whole-daemon tests (`stepRecordsRig`).

@@ -36,21 +36,20 @@
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/proven-sessions.sh [--control]
-# --control runs the control alone, which ends FAIL by design. The script takes no other argument,
-# and refuses one with exit 2. LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemon
-# migrates and runs on; the driver also creates Dispatch's database on the same server (its role
-# must be allowed to create and drop databases, and the server must offer the pgvector extension,
-# which Dispatch's migrations create) and drops it on exit. That server must be this machine's:
-# prerequisites reads the DSN with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host
-# that is not 127.0.0.1, localhost or ::1 with exit 2, before it builds or starts anything. This
-# script starts no database. Each run's broker is its own: a nats-server from LEGION_E2E_NATS_BIN,
-# or the one built at packages/envoy's pin. PROVEN_SESSIONS_EVIDENCE_DIR (default a fresh directory
-# under TMPDIR, or /tmp when it is unset, kept and printed) keeps the script's transcript and,
-# under control/ and run/, each run's transcript, the nats-server's log, the daemon's, Dispatch's
-# (dispatch.log) and the driver's output. Nothing reaches github.com or a deployed Dispatch. A run
-# takes four to ten minutes, most of it building Dispatch and the driver. The run around each
-# driver is lib/live-daemon-proof.sh's.
+#     bash scripts/e2e/proven-sessions.sh
+# The script takes no argument, and refuses one with exit 2. LEGION_TEST_PG_DSN is required and
+# names the PostgreSQL the daemon migrates and runs on; the driver also creates Dispatch's database
+# on the same server (its role must be allowed to create and drop databases, and the server must
+# offer the pgvector extension, which Dispatch's migrations create) and drops it on exit. That
+# server must be this machine's: prerequisites reads the DSN with lib/loopback-dsn.sh's
+# require_loopback_dsn and refuses a host that is not 127.0.0.1, localhost or ::1 with exit 2,
+# before it builds or starts anything. This script starts no database. Each run's broker is its
+# own: a nats-server from LEGION_E2E_NATS_BIN, or the one built at packages/envoy's pin.
+# PROVEN_SESSIONS_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is unset,
+# kept and printed) keeps the script's transcript and, under control/ and run/, each run's
+# transcript, the nats-server's log, the daemon's, Dispatch's (dispatch.log) and the driver's
+# output. Nothing reaches github.com or a deployed Dispatch. A run takes four to ten minutes, most
+# of it building Dispatch and the driver. The run around each driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -59,10 +58,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-case "$*" in
-  '' | --control) ;;
-  *) refuse "unknown arguments '$*': the one argument this script takes is --control, which runs the control alone" ;;
-esac
+[ "$#" -eq 0 ] || refuse "unknown arguments '$*': this script takes no argument"
 # The library keeps its own `evidence`, which sourcing it resets, so the run's root is another name.
 evidence_root=${PROVEN_SESSIONS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-proven-sessions-evidence.XXXXXXXX")}
 
@@ -83,54 +79,56 @@ control_failed_at_the_forged_writes() {
   [ "$failed" -eq 2 ] || fail "the control's run printed $failed FAIL lines, want the two forged writes' alone; see $log"
 }
 
-if [ "$*" = --control ]; then
-  export LEGION_E2E_PROVEN_SESSIONS=off
-  live_daemon_proof 'proven sessions control' proven-sessions-control TestProvenSessionsLive "$evidence_root/control"
-else
-  proven_sessions_started=$SECONDS
-  mkdir -p "$evidence_root"
-  transcript_to "$evidence_root/transcript.log"
-  # Each run sets its own work directory, broker and EXIT trap in a subshell, so this shell's work
-  # stays the shared driver's directory, which only this shell removes.
-  finish() {
-    local status=$?
-    [ -z "$work" ] || rm -rf "$work"
-    run_verdict "$status" \
-      "proven sessions e2e: PASS in $((SECONDS - proven_sessions_started))s (evidence: $evidence_root)" \
-      "proven sessions e2e: FAIL at $check after $((SECONDS - proven_sessions_started))s (evidence: $evidence_root)"
-  }
-  trap finish EXIT
+proven_sessions_started=$SECONDS
+mkdir -p "$evidence_root"
+transcript_to "$evidence_root/transcript.log"
+# Each run sets its own work directory, broker and EXIT trap in a subshell, so this shell's work
+# stays the shared driver's directory, which only this shell removes.
+finish() {
+  local status=$?
+  [ -z "$work" ] || rm -rf "$work"
+  run_verdict "$status" \
+    "proven sessions e2e: PASS in $((SECONDS - proven_sessions_started))s (evidence: $evidence_root)" \
+    "proven sessions e2e: FAIL at $check after $((SECONDS - proven_sessions_started))s (evidence: $evidence_root)"
+}
+trap finish EXIT
 
-  begin prerequisites
-  require_test_pg_dsn go awk python3
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-proven-sessions-driver.XXXXXXXX")
-  require_nats_server
-  export LEGION_E2E_NATS_BIN=$nats_bin
-  pass
+begin prerequisites
+require_test_pg_dsn go awk python3
+work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-proven-sessions-driver.XXXXXXXX")
+require_nats_server
+export LEGION_E2E_NATS_BIN=$nats_bin
+pass
 
-  begin driver
-  proven_sessions_driver=$work/proven-sessions.test
-  build_daemon_driver "$proven_sessions_driver" || fail "the driver did not build"
-  note "built $proven_sessions_driver with -tags e2e; the control and the proof both run it"
-  pass
+begin driver
+proven_sessions_driver=$work/proven-sessions.test
+build_daemon_driver "$proven_sessions_driver" || fail "the driver did not build"
+note "built $proven_sessions_driver with -tags e2e; the control and the proof both run it"
+pass
 
-  begin control
-  status=0
-  export LEGION_E2E_PROVEN_SESSIONS=off
-  (
-    live_daemon_proof 'proven sessions control' proven-sessions-control TestProvenSessionsLive \
-      "$evidence_root/control" '' "$proven_sessions_driver"
-  ) || status=$?
-  control_failed_at_the_forged_writes "$status"
-  note "with proven sessions off, Dispatch took the forged role holders and the forged architect's todo, and every other check held"
-  pass
+begin control
+export LEGION_E2E_PROVEN_SESSIONS=off
+# The judge below reads this run's proof.log, never one an earlier run left in a named evidence
+# directory.
+rm -f "$evidence_root/control/proof.log"
+# The run keeps errexit inside its subshell: a `( … ) || status=$?` would turn it off there.
+set +e
+(
+  set -e
+  live_daemon_proof 'proven sessions control' proven-sessions-control TestProvenSessionsLive \
+    "$evidence_root/control" '' "$proven_sessions_driver"
+)
+status=$?
+set -e
+control_failed_at_the_forged_writes "$status"
+note "with proven sessions off, Dispatch took the forged role holders and the forged architect's todo, and every other check held"
+pass
 
-  begin proof
-  export LEGION_E2E_PROVEN_SESSIONS=on
-  (
-    live_daemon_proof 'proven sessions' proven-sessions TestProvenSessionsLive \
-      "$evidence_root/run" '' "$proven_sessions_driver"
-  )
-  pass
-  run_end
-fi
+begin proof
+export LEGION_E2E_PROVEN_SESSIONS=on
+(
+  live_daemon_proof 'proven sessions proof' proven-sessions TestProvenSessionsLive \
+    "$evidence_root/run" '' "$proven_sessions_driver"
+)
+pass
+run_end
