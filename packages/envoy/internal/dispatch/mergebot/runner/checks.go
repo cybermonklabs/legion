@@ -212,12 +212,8 @@ var RequiredChecks = func() []Check {
 	checks = append(checks,
 		owed("prepare", "test-x86_64", "Resolve the earlier Dispatch builds", true, runnerPrepare))
 	for _, step := range []string{
-		"uses actions/cache/restore dispatch-previous-build- #retry-rollback",
-		"Keep the restored rollback build apart from the previous release",
 		"uses actions/cache/restore dispatch-previous-build-",
 		"uses actions/cache/restore dispatch-first-rollout-build-",
-		"uses actions/cache/restore dispatch-base-build-",
-		"uses actions/cache/restore dispatch-rank-first-build-",
 		"uses ./.github/actions/setup-bun",
 		"uses actions/setup-node",
 		"uses ./.github/actions/install-jj",

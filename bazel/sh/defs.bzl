@@ -418,7 +418,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
 
 def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], **kwargs):
     """The shell script runner, with args, under a rules_itest service_test that starts services
-    (bazel/go/services.bzl): harness_test's service owners and bazel/bun/defs.bzl's bun_test's.
+    (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
+    packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
     The manual `<name>_inner` sh_test, tagged ci-service-inner and inner_tags (a tag a graph check
     reads off every test whose src is runner), holds the runner and data. The
