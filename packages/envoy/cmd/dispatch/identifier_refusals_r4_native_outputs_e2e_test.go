@@ -4949,6 +4949,57 @@ func TestIdentifierR4OutputsWindowAttemptsReadsTheCopysRow(t *testing.T) {
 	}
 }
 
+// TestIdentifierR4OutputsFallbackAnswerHoldsEachSidesPasses holds the answer that fallback's wake
+// issue creation gives its pass window (r4ObserveWindow puts that window's delta on it) to each
+// side's own passes of the decide copy, as the comparison binds the copy's row: the same attempt
+// count, each next attempt its own side's write time inside its window plus that attempt's back-off,
+// binds; counts that differ fail, as the wake's own short window held 3 on B and 2 on H in run
+// 20261221T103050Z-fb733720feb4-2e28; and a fifth attempt whose next attempt no write inside its
+// window plus the fifth attempt's back-off gives, a pass the row does not record, fails.
+func TestIdentifierR4OutputsFallbackAnswerHoldsEachSidesPasses(t *testing.T) {
+	t.Parallel()
+	const lComment, rComment = "0195d1a0-3242-7000-8000-00000000d301", "0195d1a0-3242-7000-8000-00000000d302"
+	const dest = "notifications.agent.FBCTRL..BSAA\\rFBCTRL..BSBB.decide"
+	start := time.Date(2026, 12, 21, 11, 6, 9, 0, time.UTC)
+	// side is one side's pass window of 16 s from start plus from, whose decide copy holds attempts
+	// and next attempt next past the window's start.
+	side := func(role, comment string, from time.Duration, attempts int, next time.Duration) r4OutputsBackground {
+		win := identifierTimeWindow{Start: start.Add(from), End: start.Add(from + 16*time.Second)}
+		row := r4TableRow{Key: "comment_id=" + comment + ",destination=" + dest, Columns: map[string]any{"operation": "added", "after": map[string]any{
+			"comment_id": comment, "destination": dest, "attempt_count": json.Number(strconv.Itoa(attempts)),
+			"next_attempt_at": win.Start.Add(next).Format(time.RFC3339Nano),
+		}}}
+		delta := wtobFxDelta(win, map[string][]r4TableRow{"comment_fallback_copies": {row}}, nil, nil)
+		answer := identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{}, Body: []byte(`{}`), Window: win, RequestEffects: delta}
+		return r4OutputsBackground{
+			obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"fallback": answer}, Window: win},
+			ids: map[string][]string{"comments.id": {comment}},
+		}
+	}
+	equal := func(b, h r4OutputsBackground) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		r4OutputsBackgroundConfig(t, &cfg, b, h, map[string]string{"comment_id": "comments.id"}, nil)
+		return compareR4BToH(b.obs, h.obs, cfg)
+	}
+	// Each fifth pass writes at 15 s into its window and waits 16 s.
+	b := side("B", lComment, 0, r4OutputsDecidePasses, 31*time.Second)
+	if res := equal(b, side("H", rComment, time.Minute, r4OutputsDecidePasses, 30*time.Second)); !res.Equal {
+		t.Fatalf("each side's fifth pass, its next attempt its own write time plus the fifth attempt's back-off, must bind: %v", res.Differences)
+	}
+	for name, h := range map[string]r4OutputsBackground{
+		"the-head's-fourth-pass-where-b-ran-five":               side("H", rComment, time.Minute, r4OutputsDecidePasses-1, 23*time.Second),
+		"the-wake-window's-count-of-two-against-five":           side("H", rComment, time.Minute, 2, 17*time.Second),
+		"a-fifth-attempt-whose-next-attempt-no-fifth-pass-gave": side("H", rComment, time.Minute, r4OutputsDecidePasses, 10*time.Second),
+	} {
+		if equal(b, h).Equal {
+			t.Errorf("%s compared equal", name)
+		}
+	}
+	if equal(side("B", lComment, 0, 3, 7*time.Second), side("H", rComment, time.Minute, 2, 3*time.Second)).Equal {
+		t.Error("the wake's own window's counts, 3 on B and 2 on H, compared equal")
+	}
+}
+
 func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 	for _, form := range r4NativeOutputForms("FBCTRL..", "FBCOPYAA\rFBCOPYBB") {
 		t.Run(form.name, func(t *testing.T) { r4NativeOutputsFallbackForm(t, h, form) })
