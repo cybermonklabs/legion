@@ -42,6 +42,9 @@ go_test(
     name = "ci-repair-sim_test",
     srcs = [
         "progress_test.go",
+        "query_test.go",
+        "report_test.go",
+        "run_test.go",
         "standin_test.go",
         "world_test.go",
     ],
