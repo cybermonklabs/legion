@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testtmp"
@@ -90,12 +91,16 @@ func runRemovingTheStandins(m *testing.M) int {
 }
 
 // requireTmux is the tmux of this host, which a real-tmux test runs and a runtime of one is told
-// boot resolved (Options.TmuxPath); a run without one is skipped.
+// boot resolved (Options.TmuxPath), as hosttool.Path names it. A run with no tmux on PATH is
+// skipped; one whose tmux hosttool.Path cannot name fails.
 func requireTmux(t *testing.T) string {
 	t.Helper()
-	path, err := exec.LookPath("tmux")
-	if err != nil {
+	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not on PATH: the real-tmux runtime tests need a tmux binary")
+	}
+	path, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
 	}
 	return path
 }
@@ -181,12 +186,12 @@ func randomHex(t *testing.T, n int) string {
 // running it unconditionally once this process dies is safe whether or not a server ever existed.
 // newRig's Cleanup kills the watchdog outright once its own kill-server returns, so the watchdog
 // never outlives both the test and the server it guards.
-func armOrphanWatchdog(t *testing.T, session string, env []string) *exec.Cmd {
+func armOrphanWatchdog(t *testing.T, tmuxPath, session string, env []string) *exec.Cmd {
 	t.Helper()
 	script := fmt.Sprintf(
 		"while kill -0 %d 2>/dev/null; do sleep 3; done\n"+
-			"tmux -L %s kill-server 2>/dev/null",
-		os.Getpid(), session,
+			"%s -L %s kill-server 2>/dev/null",
+		os.Getpid(), shellprefix.Literal(tmuxPath), session,
 	)
 	cmd := exec.Command("setsid", "sh", "-c", script)
 	cmd.Env = env
@@ -547,6 +552,7 @@ type rig struct {
 	instructions string
 	legion, omp  string
 	project      string
+	tmuxPath     string
 	environ      []string
 	daemon       *fakeDaemon
 	stream       *streamStub
@@ -557,8 +563,7 @@ type rig struct {
 
 func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 	t.Helper()
-	requireTmux(t)
-	r := &rig{t: t, clock: clocktest.New(time.Now())}
+	r := &rig{t: t, clock: clocktest.New(time.Now()), tmuxPath: requireTmux(t)}
 	r.legion, r.omp = standins(t)
 	r.project = "t" + randomHex(t, 4)
 	// The directory is the server's TMUX_TMPDIR itself, with no subdirectory: tmux binds
@@ -592,7 +597,7 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 		}
 	}
 	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
-	watchdog := armOrphanWatchdog(t, "legion-"+r.project, r.environ)
+	watchdog := armOrphanWatchdog(t, r.tmuxPath, "legion-"+r.project, r.environ)
 	r.daemon = newFakeDaemon()
 	r.stream = newStreamStub(t, filepath.Join(dir, "stream.sock"), r.daemon)
 	r.rt = r.newRuntime(adjust...)
@@ -610,7 +615,7 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 	r.t.Helper()
 	opts := Options{
-		TmuxPath:      requireTmux(r.t),
+		TmuxPath:      r.tmuxPath,
 		Project:       r.project,
 		StateDir:      r.stateDir,
 		StreamAddress: "unix://" + filepath.Join(r.dir, "stream.sock"),
@@ -675,7 +680,7 @@ func rigPaneEnvPath(stateDir string, dirs ...string) string {
 // passes `-u`, as utf8Argv does, since a test reads some listings split on tabs and tmux prints a
 // tab as `_` to a client with neither TMUX nor a UTF-8 locale in its environment.
 func (r *rig) tmux(args ...string) (string, error) {
-	cmd := exec.Command("tmux", append([]string{"-u", "-L", "legion-" + r.project}, args...)...)
+	cmd := exec.Command(r.tmuxPath, append([]string{"-u", "-L", "legion-" + r.project}, args...)...)
 	cmd.Env = r.environ
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
@@ -1670,7 +1675,7 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
 	}
 	session := rt.Socket()
-	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep 300")
+	fork := exec.Command(r.tmuxPath, "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep 300")
 	fork.Env = forked
 	if out, err := fork.CombinedOutput(); err != nil {
 		t.Fatalf("fork a server under an older environment: %v: %s", err, out)

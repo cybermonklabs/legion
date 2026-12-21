@@ -211,7 +211,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.from-the-table" {
 			t.Errorf("the cancel App's JWT names %q, want Iv1.from-the-table", issuer)
 		}
-		t.Run("refusals", TestCancelSettingsRefusePartialCredentials)
 	},
 	"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
 		key, pemText := githubtest.Key(t)
@@ -227,7 +226,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.cancel" {
 			t.Errorf("the cancel App's JWT names %q, want Iv1.cancel", issuer)
 		}
-		t.Run("the dev sign-in fence", TestCancelCredentialsRespectDevSignInFence)
 	},
 	"DISPATCH_GITHUB_API_BASE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": " http://127.0.0.1:9022 "}); boot.GitHubAPIBase != "http://127.0.0.1:9022" {

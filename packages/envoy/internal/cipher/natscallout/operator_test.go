@@ -529,8 +529,6 @@ func succeeds(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	return answer
 }
 
-type streamRequester func(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error)
-
 // createsStream creates config's named stream with a raw create on subject, sent on nc until the
 // cluster answers it (testnats.SendCreate). A create can land while its reply is lost, and the
 // same create sent again is answered with the stream it made. Any refusal fails the test at once
@@ -540,15 +538,8 @@ type streamRequester func(t *testing.T, nc *nats.Conn, subject string, body any)
 // answer alone decides.
 func createsStream(t *testing.T, nc *nats.Conn, subject string, config map[string]any) {
 	t.Helper()
-	createsStreamWith(t, nc, subject, config, requestAnswer)
-}
-
-// createsStreamWith is createsStream with the request function the test uses. Its caller can make
-// a reply unavailable after the server created the stream, the loss the send again recovers.
-func createsStreamWith(t *testing.T, nc *nats.Conn, subject string, config map[string]any, ask streamRequester) {
-	t.Helper()
 	err := testnats.SendCreate(t, nc, subject, answerWait, []string{subject}, func() error {
-		answer, err := ask(t, nc, subject, config)
+		answer, err := requestAnswer(t, nc, subject, config)
 		if err != nil {
 			return err
 		}

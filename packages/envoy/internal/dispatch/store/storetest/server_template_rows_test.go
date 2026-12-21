@@ -16,10 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Shared support for server_template_children_test.go. Each row makes its templates under a
-// scheme of its own (rowScheme), with a fake migrate that creates one table (rowMigrate), so it
-// never holds, waits on or sweeps a real template, and no real build or listing meets one of its
-// own; and it drops every database it made once it ends (rowAdmin).
+// Shared support for server_template_children_test.go. A row that calls serverTemplate in this
+// process (askRowTemplate) does so on connections of its own: a connection is a session to
+// Postgres, as a process's template connection is, and Postgres never makes a session wait on an
+// advisory lock it holds itself, so a row's "other process" is another connection. Each row makes
+// its templates under a scheme of its own (rowScheme), with a fake migrate that creates one table
+// (rowMigrate), so it never holds, waits on or sweeps a real template, and no real build or listing
+// meets one of its own; and it drops every database it made once it ends (rowAdmin).
 
 // rowScheme is a scheme of the row's own: the prefix storetest_row_ and 8 random hex, and a build
 // lock class and a hold class that carry the same hex, so the row's templates, builds, build lock

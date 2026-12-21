@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "storetest",
@@ -27,19 +26,12 @@ go_test(
     srcs = [
         "helpers_test.go",
         "lockwait_test.go",
-        "login_test.go",
         "main_test.go",
         "ownserver_linux_test.go",
         "ownserver_other_test.go",
         "ownserver_test.go",
-        "storetest_test.go",
         "url_test.go",
     ],
-    # TestStoretestLinksNoContainerRuntime runs in storetest_go_list_test below.
-    args = [
-        "-test.skip",
-        anchored(["TestStoretestLinksNoContainerRuntime"]),
-    ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     # The pinned PostgreSQL 18 its own-server tests run (BROKER_TEST_POSTGRES), and the migrations
@@ -58,44 +50,9 @@ go_test(
     deps = [
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/lockwaittest",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testservicetiming",
         "//packages/envoy/testskip",
         "//packages/envoy/testtmp",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-# TestStoretestLinksNoContainerRuntime lists the package's dependencies with go list -deps, the
-# declared go and module proxy, in the tree of the files declared here (source_tree, testcheckout):
-# in the sandbox, in a part of its own that reads no database and needs no BROKER_TEST_POSTGRES
-# (env).
-# keep
-go_test_part(
-    name = "storetest_go_list_test",
-    of = "storetest_test",
-    args = [
-        "-test.run",
-        anchored(["TestStoretestLinksNoContainerRuntime"]),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    data = [
-        ":commands_go_srcs",
-        "//:go_work",
-    ],
-    env = {},
-    services = [],
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# The package storetest_go_list_test lists with the host go, as its sources (bazel/go:srcs.bzl).
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [":storetest"],
 )

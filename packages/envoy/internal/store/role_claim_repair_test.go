@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -193,6 +194,47 @@ func TestRolesOfMatchesTheRoleViewForNamedSessions(t *testing.T) {
 	got, err := rig.reg.RolesOf(ids)
 	if err != nil || !maps.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("RolesOf(%v) = %v, %v; want %v", ids, got, err, want)
+	}
+}
+
+// A repairing read counts what its scan delivered and nothing delivered after its scan ended: a
+// read waits past its scan's end for its consumer to deliver the newest record of the bucket
+// (kvwatch's completeRead), and a claim it delivers then was written during the read, not drift
+// the read repairs (roleCache.EndScan). The hooks are called here as the watcher calls them, in
+// its order; the watcher itself is following and its bucket gets no write.
+func TestARepairCountsNoRecordDeliveredAfterItsScanEnded(t *testing.T) {
+	t.Parallel()
+	const (
+		scanned = "scanned-role"
+		written = "written-during-the-read"
+	)
+	rig := newRepairRig(t, nil)
+	before := rig.reg.RoleClaimRepair()
+	rig.reg.holdersMu.RLock()
+	epoch := rig.reg.roleRepair.completedEpoch
+	rig.reg.holdersMu.RUnlock()
+	claim := func(holder string) []byte {
+		value, err := json.Marshal(RoleClaim{HolderSessionID: holder, ClaimedAt: repairBase.UnixMilli()})
+		if err != nil {
+			t.Fatalf("encode the claim of %s: %v", holder, err)
+		}
+		return value
+	}
+	cache := roleCache{r: rig.reg}
+	read := kvwatch.Read{Epoch: epoch}
+	cache.BeginRead(read)
+	cache.Apply(kvwatch.Entry{Key: scanned, Op: kvwatch.OpPut, Value: claim("ses_scanned"), Revision: 1}, read)
+	cache.EndScan(read)
+	cache.Apply(kvwatch.Entry{Key: written, Op: kvwatch.OpPut, Value: claim("ses_written"), Revision: 2}, read)
+	cache.CompleteRead(read)
+	report := rig.reg.RoleClaimRepair()
+	if report.Completed != before.Completed+1 || report.PutBack != 1 || report.TookOut != 0 {
+		t.Fatalf("after a repairing read whose scan delivered %s's claim and whose wait delivered %s's, the report = %+v; want one more read completed, one claim put back, none taken out",
+			scanned, written, report)
+	}
+	if logged := rig.logs.String(); !strings.Contains(logged, scanned) || strings.Contains(logged, written) {
+		t.Fatalf("the repair's line names %s %t and %s %t, want only the scanned role:\n%s",
+			scanned, strings.Contains(logged, scanned), written, strings.Contains(logged, written), logged)
 	}
 }
 

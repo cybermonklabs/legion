@@ -381,9 +381,8 @@ func waitedRelease(t *testing.T, rig *idleRig, pass func(), beside commitBeside)
 }
 
 // The idle release decides again under the fact lock and writes what that second decision gives:
-// a quiet pod whose first decision releases it, while the release waits for the lock, has a pause
-// committed beside it (the second decision writes nothing) or a turn started (nothing); with no
-// change it queues main's rows, the workspace check, the role stop and the teardown.
+// a quiet pod whose first decision releases it, while the release waits for the lock, has a turn
+// started (the second decision writes nothing); with no change it queues the release's rows.
 func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -391,7 +390,6 @@ func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 		beside commitBeside
 		want   []string
 	}{
-		{name: "a pause committed while the release waits", beside: pauseLegion},
 		{name: "a turn started while the release waits", beside: turnStarts},
 		{name: "nothing changed", want: []string{"issue_bundle", "supervise:release", "issue_release"}},
 	} {

@@ -967,7 +967,7 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	address := r.built.address
 	r.built.mu.Unlock()
 	_, name, _ := spec.Claim.Cut()
-	session := "ses_" + string(name) + "_" + randomSuffix(t)[:6]
+	session := r.newSession(string(name))
 	if resumed := resumedSession(spec); resumed != "" {
 		session = resumed
 	}

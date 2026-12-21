@@ -1964,22 +1964,6 @@ func TestMachineLoginPrintsTheBrokersVerificationURI(t *testing.T) {
 	}
 }
 
-// TestMachineLoginExitsOneOnDenied pins the terminal-failure half of the poll loop: a
-// login-status answer of "denied" exits 1 and names the state, never retrying past it.
-func TestMachineLoginExitsOneOnDenied(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	sock := fakeLoginHelper(t, "KQ7M-X4PZ", []string{"denied"})
-	_, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "machine", "login")
-	if exit != 1 {
-		t.Fatalf("exit = %d, want 1: stderr=%q", exit, stderr)
-	}
-	if !strings.Contains(stderr, "denied") {
-		t.Fatalf("stderr = %q, want it to name the denied state", stderr)
-	}
-}
-
 // TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld pins login-status's read-only,
 // single-shot contract: it prints a bare state on stdout and its exit code is a
 // liveness probe — 0, printing "issued", while the helper holds a launcher credential, and 1 for

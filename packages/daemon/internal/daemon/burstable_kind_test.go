@@ -13,7 +13,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 
@@ -36,81 +35,11 @@ import (
 
 // The Burstable issue pod live proof (scripts/e2e/burstable-kind.sh, whose driver is
 // burstable_live_test.go, built with -tags e2e) writes its legion.yaml files and builds its Sandbox
-// runtime with the functions here. They are untagged so `go test` holds them to the loader's and
-// the runtime's current contracts on every run: a change that refuses the proof's files or its
-// runtime's options fails this package's tests, not the live proof the next time a kind cluster
-// runs it.
-
-// burstableLiveRepository is a public repository, so the pod's workspace-init and repository
-// cache clone it without GitHub asking for the placeholder provisioning token; its default branch
-// is master.
-var burstableLiveRepository = ghrepo.MustParse("octocat/Hello-World")
+// runtime with the functions here.
 
 // burstableLiveStub is the agent every launched shim wraps: it sleeps, so the pod stays up for
 // kubectl to read and nothing dials a model, Dispatch or NATS.
 var burstableLiveStub = []string{"/bin/sh", "-c", "exec sleep infinity", "burstable-stub"}
-
-// The two stop-eviction annotation keys the proof reads off the pod the API server holds. They are
-// spelled out here, as an operator reading a live pod spells them, because the renderer's own
-// constants (internal/runtime/sandbox/manifest.go) are unexported: a rename there that did not
-// reach the cluster would show as a proof that reads no annotation.
-const (
-	liveDoNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
-	liveSafeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
-)
-
-// burstableLiveCases are the two deployments the proof launches: the issue pod requesting 8Gi of
-// memory under a 32Gi limit, which must be Burstable and must ask for no extended run time, and a
-// file with no `resources` block, whose issue pod must stay Guaranteed at the daemon's defaults
-// and ask for it. extendedRunTime is whether that pod carries the Cluster Autoscaler's
-// safe-to-evict annotation, which GKE Autopilot answers with a node of the pod's own; Karpenter's
-// do-not-disrupt is on both pods, since it is the AWS scheduler's and this rule is Autopilot's.
-var burstableLiveCases = []struct {
-	name, project, resources string
-	qos                      corev1.PodQOSClass
-	extendedRunTime          bool
-	issue                    corev1.ResourceRequirements
-}{
-	{
-		name: "burstable", project: "BURST", qos: corev1.PodQOSBurstable, extendedRunTime: false,
-		resources: "    resources:\n      issue: {memory: 32Gi, memory_request: 8Gi}\n",
-		issue: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("32Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("80Gi")},
-		},
-	},
-	{
-		name: "guaranteed", project: "GUARD", qos: corev1.PodQOSGuaranteed, extendedRunTime: true,
-		issue: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("80Gi")},
-		},
-	},
-}
-
-// checkBurstableLiveStopEviction holds the pod the API server returned to the case's stop-eviction
-// annotations: Karpenter's on every pod, and the Cluster Autoscaler's only where the case's
-// reservation asks GKE Autopilot for extended run time. A Burstable issue pod carrying
-// safe-to-evict would be a pod Autopilot still gives a node of its own, which is what lowering a
-// request is meant to stop. It lives in this untagged file with the case table it reads, so `go
-// vet ./internal/daemon/...` and `go build` hold it to the API types on every run, as the proof's
-// configurations are held.
-func checkBurstableLiveStopEviction(t *testing.T, name string, pod *corev1.Pod, extendedRunTime bool) {
-	t.Helper()
-	if got := pod.Annotations[liveDoNotDisruptAnnotation]; got != "true" {
-		t.Errorf("%s: pod %s carries %s=%q, want \"true\": every Legion pod carries Karpenter's annotation, whatever it requests",
-			name, pod.Name, liveDoNotDisruptAnnotation, got)
-	}
-	got, carried := pod.Annotations[liveSafeToEvictAnnotation]
-	switch {
-	case extendedRunTime && got != "false":
-		t.Errorf("%s: pod %s carries %s=%q (present %v), want \"false\": a Guaranteed issue pod asks GKE Autopilot for extended run time",
-			name, pod.Name, liveSafeToEvictAnnotation, got, carried)
-	case !extendedRunTime && carried:
-		t.Errorf("%s: pod %s carries %s=%q, want no such annotation: an issue pod requesting less than its limit asks for no extended run time, so Autopilot may share its node",
-			name, pod.Name, liveSafeToEvictAnnotation, got)
-	}
-}
 
 // writeBurstableLiveConfig writes the case's legion.yaml, and the token files it names, under
 // dir: the worker stream bound at streamHost, the worker image, the cluster as kubeconfig's
@@ -348,16 +277,9 @@ func requireLiveProvidersSecret(t *testing.T, cfg config.Config) {
 	}
 }
 
-// burstableLiveSpec is the root architect's launch of issue as the proof makes it, on
-// burstableLiveRepository, with prompt as its role prompt.
-func burstableLiveSpec(project, issue string, token claim.Token, bootToken, prompt string) runtime.SpawnSpec {
-	return liveRootSpec(project, issue, token, bootToken, prompt, burstableLiveRepository, "master")
-}
-
 // liveRootSpec is the root architect's launch of issue on repo, whose default branch is
-// defaultBranch, with prompt as its role prompt: burstableLiveSpec on another public repository.
-// It carries the answer the architect's machine gives its launch of whether it commits in its
-// phase (builtinCommits).
+// defaultBranch, with prompt as its role prompt. It carries the answer the architect's machine
+// gives its launch of whether it commits in its phase (builtinCommits).
 func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt string, repo ghrepo.Repository, defaultBranch string) runtime.SpawnSpec {
 	return runtime.SpawnSpec{
 		Claim: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleArchitect, Generation: 1, BootToken: bootToken,

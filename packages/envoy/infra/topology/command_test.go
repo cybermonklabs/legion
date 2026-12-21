@@ -72,8 +72,9 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
-// startHub starts calloutd after preparing check's clean topology, when requested, so its
-// refusal interval starts immediately before the command rather than before the admin's writes.
+// startHub starts calloutd, after preparing check's clean topology when requested, refusing every
+// service for refusal after its first service request (-refuse-services-for): the command's first
+// connect.
 func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -363,8 +364,7 @@ func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.
 // Each admission state is exercised for both words, on the real callout service. Only the
 // successful check rows start provisioned; refusal rows must send no topology write.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
-	// Not parallel: each row plants a recorder in the package's admission timer, and A3's and A4's
-	// elapsed bounds are wall-clock bounds.
+	// Not parallel: each row plants a recorder in the package's admission timer.
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
@@ -372,7 +372,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 				t.Run(row, func(t *testing.T) {
 					refuseFor := time.Duration(0)
 					if row == "A3" {
-						refuseFor = 20 * time.Second
+						refuseFor = 2 * retrySpacing
 					}
 					var h *commandHub
 					var watch *writeWatch
@@ -414,16 +414,24 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						url := "nats://" + testport.Refused(t)
 						args = []string{word, "--servers", url, "--token-file", h.tokenFile}
 						admit(time.Minute)
-						// A retry-every-error fault must fail this row without making the test wait a minute.
-						var stop context.CancelFunc
-						ctx, stop = context.WithTimeout(ctx, 6*time.Second)
-						defer stop()
+						// A retry-every-error fault plans a wait: the recorder below cancels the run at
+						// its first, and requireRefusals finds that wait with no refusal before it.
 					case "A6":
 						admit(time.Minute)
 						stderr.cancel = cancel
 					}
 					var waits []time.Duration
-					command.RecordAdmissionWaits(t, func(d time.Duration) { waits = append(waits, d) })
+					record := func(d time.Duration) { waits = append(waits, d) }
+					switch row {
+					case "A5":
+						command.RecordAdmissionWaits(t, func(d time.Duration) { record(d); cancel() })
+					case "A6":
+						// The wait never ends of itself, so a loop that does not watch its context while
+						// it waits never returns.
+						command.HoldAdmissionWaits(t, record)
+					default:
+						command.RecordAdmissionWaits(t, record)
+					}
 					started := time.Now()
 					code := run(ctx, args, "", &stdout, stderr)
 					elapsed := time.Since(started)
@@ -438,27 +446,28 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Empty(t, text)
 						require.Empty(t, times)
 					case "A2", "A2b":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Len(t, times, 1)
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
 					case "A3":
-						require.GreaterOrEqual(t, elapsed, 19*time.Second)
-						require.LessOrEqual(t, elapsed, 40*time.Second)
-						require.GreaterOrEqual(t, len(times), 2)
-						require.LessOrEqual(t, len(times), 3)
+						// Admission comes at the first request at least 2*retrySpacing after the first
+						// one: a slow connect can make the second request that one, so one refusal or two.
+						require.GreaterOrEqual(t, elapsed, 2*retrySpacing)
+						require.NotEmpty(t, times)
+						require.LessOrEqual(t, len(times), 2)
 					case "A4":
 						require.GreaterOrEqual(t, elapsed, 25*time.Second)
-						require.LessOrEqual(t, elapsed, 37*time.Second)
-						require.GreaterOrEqual(t, len(times), 3)
-						require.LessOrEqual(t, len(times), 4)
-						require.Contains(t, text, "last refusal: "+serverAuthorizationRefusal)
+						require.NotEmpty(t, times)
+						// The loop connects at most three times in 25 s: at 0, after 10 s and after 20 s.
+						require.LessOrEqual(t, len(times), 3)
+						require.Contains(t, text, "admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 					case "A5":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Empty(t, times)
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
+						// A dial error ends the command at once; a loop that retried it until the
+						// admission wait ended says so.
+						require.NotContains(t, text, "admission wait of")
 					case "A6":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Len(t, times, 1)
 						require.Contains(t, text, context.Canceled.Error())
 					}

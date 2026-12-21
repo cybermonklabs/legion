@@ -31,7 +31,8 @@ type relayProxy struct {
 	holding  atomic.Bool
 	delay    atomic.Int64
 	refuse   atomic.Bool
-	// held receives once for each connection the relay holds or delays.
+	// held receives for each connection the relay holds or delays while its buffer has room
+	// (report).
 	held   chan struct{}
 	opened chan struct{}
 	open   func()
@@ -103,12 +104,7 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.links = append(p.links, link)
 	p.mu.Unlock()
 	if p.holding.Load() {
-		select {
-		case p.held <- struct{}{}:
-		case <-p.done:
-			_ = client.Close()
-			return
-		}
+		p.report()
 		select {
 		case <-p.opened:
 		case <-p.done:
@@ -117,12 +113,7 @@ func (p *relayProxy) relay(client net.Conn) {
 		}
 	}
 	if delay := time.Duration(p.delay.Load()); delay > 0 {
-		select {
-		case p.held <- struct{}{}:
-		case <-p.done:
-			_ = client.Close()
-			return
-		}
+		p.report()
 		select {
 		case <-time.After(delay):
 		case <-p.done:
@@ -147,6 +138,16 @@ func (p *relayProxy) relay(client net.Conn) {
 		_ = client.Close()
 	}()
 	p.forward(link)
+}
+
+// report records a connection the relay holds or delays: it tells held when held's buffer has
+// room. It never waits for a reader of held, so a row that holds more connections than that buffer
+// and reads none of them still has each one dialled once it opens the relay or the delay ends.
+func (p *relayProxy) report() {
+	select {
+	case p.held <- struct{}{}:
+	default:
+	}
 }
 
 // forward copies what the client sends to the server until either side ends, holding it back

@@ -43,7 +43,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
-
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -1287,7 +1287,11 @@ github_apps:
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.env = append(archivedDaemonEnv(r.home, r.stateDir, r.in.legion, wrapper, proxy, ca),
+	tmuxPath, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxOnlyDir(t, tmuxPath), r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
 	if broker != "" {
@@ -1296,7 +1300,7 @@ github_apps:
 	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
-		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
+		cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
 		cleanup.Env = r.env
 		_ = cleanup.Run()
 	})

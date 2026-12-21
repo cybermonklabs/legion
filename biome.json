@@ -94,6 +94,7 @@
       "!packages/contracts/schemas/dispatch-openapi-v2/**",
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
+      "!packages/daemon/internal/modelfake/testdata/captured/**",
       "!packages/envoy/githubtest/testdata/access-tokens-216.json",
       "!packages/envoy/githubtest/testdata/app-closed-event.json",
       "!packages/envoy/githubtest/testdata/check-suites-recorded.json",

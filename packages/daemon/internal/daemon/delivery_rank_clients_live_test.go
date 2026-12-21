@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -161,7 +162,11 @@ func (p *deliveryRankProof) codexToolTest() {
 		p.t.Fatal(err)
 	}
 	args := []string{"test", "--timeout=150000", "--preload", "@legion/test-fixtures/row-deadline", "tests/codex-dispatch-tool.test.ts"}
-	cmd := exec.CommandContext(p.t.Context(), "bun", args...)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		p.t.Fatalf("packages/claude-envoy's tests/codex-dispatch-tool.test.ts runs under bun: %v", err)
+	}
+	cmd := exec.CommandContext(p.t.Context(), bun, args...)
 	cmd.Dir = filepath.Join(p.root, "packages", "claude-envoy")
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),

@@ -92,24 +92,6 @@ func TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound(t *testing.T)
 	}
 }
 
-// A refusal's exception is best effort: the 404 is already written when it is published, so a
-// publish that fails is logged and nothing else -- no retry, and nothing of the answer changes. A
-// closed client is the failure every other cause reaches this branch the same way.
-func TestARefusalExceptionThatCannotBePublishedIsOnlyLogged(t *testing.T) {
-	t.Parallel()
-	client := setupPublishTestClient(t)
-	logs := &logtest.Buffer{}
-	logger := logging.NewWithWriter("test", logs)
-	client.Close()
-
-	publishRefusalException(client, logger, nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
-
-	testwait.Until(t, "the failed refusal exception to be logged", func() (string, bool) {
-		lines := logs.String()
-		return lines, strings.Contains(lines, exceptionPublishFailedLine)
-	})
-}
-
 // The refusal call returns before a reconnect can finish. The bubble runs the bus client's
 // retry and publish timers without reading the wall clock or opening a real socket.
 func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {

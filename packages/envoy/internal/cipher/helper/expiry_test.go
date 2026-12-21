@@ -53,15 +53,6 @@ func logRecords(t *testing.T, out *logtest.Buffer) []map[string]any {
 	return records
 }
 
-func recordTime(t *testing.T, rec map[string]any) time.Time {
-	t.Helper()
-	at, err := time.Parse(time.RFC3339Nano, rec["time"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return at
-}
-
 const expiredMsg = dropExpired + "; cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it"
 
 // expiryWatch drives the timers watchExpiry arms on the helper's own clock: each one is armed

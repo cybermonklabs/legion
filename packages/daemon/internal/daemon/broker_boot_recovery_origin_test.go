@@ -7,11 +7,8 @@ import (
 	"errors"
 	"io"
 	"net"
-	"sync"
 	"sync/atomic"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // bootSidecarDialer changes only the TCP destination. The request URL, TLS name and headers
@@ -38,75 +35,6 @@ func (d *bootSidecarDialer) DialContext(ctx context.Context, network, address st
 	n := d.next.Add(1) - 1
 	index := int(n % int64(len(d.sidecars)))
 	return d.diagnostics.dialSidecar(ctx, network, d.sidecars[index], index, n+1)
-}
-
-// bootOriginGuard keeps the origin's port bound, but no measured caller should reach it.
-// Each accepted connection is evidence that a caller bypassed the direct sidecar dialer.
-type bootOriginGuard struct {
-	front       net.Listener
-	diagnostics *bootDiagnostics
-	closing     atomic.Bool
-	closeOnce   sync.Once
-	drained     chan struct{}
-}
-
-func newBootOriginGuard(front net.Listener, diagnostics *bootDiagnostics) *bootOriginGuard {
-	g := &bootOriginGuard{front: front, diagnostics: diagnostics, drained: make(chan struct{})}
-	go func() {
-		defer close(g.drained)
-		g.accept()
-	}()
-	return g
-}
-
-func (g *bootOriginGuard) accept() {
-	for {
-		connection, err := g.front.Accept()
-		if err != nil {
-			intentional := g.closing.Load() && errors.Is(err, net.ErrClosed)
-			g.diagnostics.record(bootDiagnostic{Component: "origin-guard", Operation: "accept", Side: "harness",
-				Direction: "caller-to-origin", Intentional: intentional}, err)
-			if !intentional {
-				g.diagnostics.drainFailed()
-			}
-			return
-		}
-		g.diagnostics.bypassed()
-		g.diagnostics.record(bootDiagnostic{Component: "origin-guard", Operation: "bypass", Side: "harness",
-			Direction: "caller-to-origin", RemoteTCPPort: bootTCPPort(connection.RemoteAddr())}, nil)
-		_ = connection.Close()
-	}
-}
-
-func (g *bootOriginGuard) closeAndWait(ctx context.Context) bool {
-	g.closeOnce.Do(func() {
-		g.closing.Store(true)
-		if err := g.front.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			g.diagnostics.drainFailed()
-		}
-	})
-	select {
-	case <-g.drained:
-		return true
-	case <-ctx.Done():
-		g.diagnostics.drainFailed()
-		return false
-	}
-}
-
-func bootTestOriginGuard(t *testing.T, diagnostics *bootDiagnostics) *bootOriginGuard {
-	t.Helper()
-	front, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	guard := newBootOriginGuard(front, diagnostics)
-	t.Cleanup(func() {
-		if !guard.closeAndWait(testwait.Context(t)) {
-			t.Error("the origin guard did not drain")
-		}
-	})
-	return guard
 }
 
 func bootReadDiagnostics(t *testing.T, output []byte) []bootDiagnostic {

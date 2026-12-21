@@ -79,8 +79,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -269,13 +269,15 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if backend == runtime.BackendClaude {
 		claude.Binary = testbin.Claude(t)
 	}
-	for _, tool := range []string{"bun", "jj", "git"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Fatalf("%s is not on PATH: %v", tool, err)
-		}
-		if tool == "bun" {
-			claude.Bun = path
+	// The Claude Code panes run this bun.
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude.Bun = bun
+	for _, tool := range []string{"jj", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatal(err)
 		}
 	}
 	var proof liveProof
@@ -307,7 +309,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			claim.RoleImplementer: backend, claim.RoleTester: backend, claim.RoleReviewer: backend, claim.RoleMerger: backend,
 		}
 	}
-	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}

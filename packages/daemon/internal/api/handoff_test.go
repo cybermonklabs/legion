@@ -1515,6 +1515,28 @@ func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *te
 	}
 }
 
+func TestAMergersPhaseCompletionRequiresACommit(t *testing.T) {
+	h, _, _ := statusHarness(t)
+	merger := unreadMergeTaskHeldAtTheMerge(t, h, 1)
+	before := mergerRetryStateOf(t, h, merger)
+	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged"}
+
+	refused(t, h.complete(request), http.StatusBadRequest, "MISSING_FIELD")
+	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the record after the refusal = %+v, want it unchanged: %+v", after, before)
+	}
+
+	request.GrantID = merger.grant(t)
+	request.Commit = defectHead
+	completion(t, h.complete(request))
+	if row := phaseRowOf(t, h, statusRoot, claim.RoleMerger); row == nil || !row.Completed() || row.Claim != merger.token || row.HandoffCommit != defectHead {
+		t.Fatalf("the merger's row = %+v, want the completion from %s at %s", row, merger.token, defectHead)
+	}
+	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
+		t.Fatalf("recorded merger completions = %d, want 1", got)
+	}
+}
+
 func TestHandoffCompleteRefusesAnUnrecordedIssue(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)

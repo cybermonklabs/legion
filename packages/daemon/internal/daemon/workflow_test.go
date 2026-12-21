@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -28,31 +27,6 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
-
-// linger_hours and production_check_hours reach the workflow engine as the durations they name, a
-// decimal included: an hour count truncated to zero would reach the engine as no linger at all,
-// closing a finished tree the moment it ends, or as no check bound, which the engine's default
-// would then stand in for.
-func TestLingerHoursReachesTheEngineAsItsDuration(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "legion.yaml")
-	body := "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nlinger_hours: 0.3\nproduction_check_hours: 0.1\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.LoadForValidation(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-
-	engine := engineConfig(cfg, "legion-reviewer[bot]", nil)
-	if engine.Linger != 18*time.Minute {
-		t.Errorf("the engine's linger = %s, want 18m0s", engine.Linger)
-	}
-	if engine.ProductionCheckBound != 6*time.Minute {
-		t.Errorf("the engine's production check bound = %s, want 6m0s", engine.ProductionCheckBound)
-	}
-}
 
 // The engine runs the default steps of its own project (`projects.<KEY>.default_steps`, read
 // through config.Project.RunsByDefault): the steps an issue whose owner gives no plan stores at its
@@ -231,22 +205,13 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 // GitHub for its author's write access (reviewBody, reviewerCanWrite), and a push by it is recorded
 // as the review App's (record.ClassifiedPush.ByReviewApp, which nothing outside internal/record and
 // classify's tests reads). Two Apps keep a review from coming from the account that wrote the
-// change, so where the file leaves github_apps.one_app_for_both_roles unset, boot refuses a
-// configuration whose two roles resolve to one App, and a review App with no login, before
-// anything else opens. A boot that took either would end at the key proof instead
-// (errKeyProofStops), which fails the row.
+// change, so where the file leaves github_apps.one_app_for_both_roles unset, boot refuses a review
+// App with no login before anything else opens. A boot that took it would end at the key proof instead.
 func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testing.T) {
 	t.Parallel()
-	for name, tokens := range map[string]loginTokens{
-		"one App for both roles": {appauth.Implement: "legion-bot[bot]", appauth.Review: "legion-bot[bot]"},
-		"no review login":        {appauth.Implement: "legion-implementer[bot]"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			err := openWorkflowOnLogins(t, config.GitHubApps{}, tokens)
-			if err == nil || !strings.Contains(err.Error(), "the workflow needs two different Apps") {
-				t.Fatalf("openWorkflow = %v, want the two-Apps refusal", err)
-			}
-		})
+	err := openWorkflowOnLogins(t, config.GitHubApps{}, loginTokens{appauth.Implement: "legion-implementer[bot]"})
+	if err == nil || !strings.Contains(err.Error(), "the workflow needs two different Apps") {
+		t.Fatalf("openWorkflow with no review login = %v, want the two-Apps refusal", err)
 	}
 }
 

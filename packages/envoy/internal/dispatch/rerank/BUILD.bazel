@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rerank",
+    srcs = [
+        "azure.go",
+        "rerank.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/rerank",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
+    ],
+)
+
+go_test(
+    name = "rerank_test",
+    srcs = [
+        "azure_test.go",
+        "rerank_test.go",
+    ],
+    embed = [":rerank"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testport",
+    ],
+)

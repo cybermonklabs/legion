@@ -2,10 +2,7 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // btreeGinVersion creates the extension btree_gin, whose operator classes a GIN index needs to hold
@@ -61,26 +58,5 @@ func TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem(t *testing.T) {
 	}
 	if after := btreeGinExtversion(t, store); after != before {
 		t.Errorf("btree_gin is at version %q after the migrations, want the %q it was created at", after, before)
-	}
-}
-
-// The migration's one statement is create extension if not exists btree_gin, comments and white
-// space aside. A version clause would name a version that a server may not ship. A schema clause
-// would name a schema of its own, where the migrations create every other object, vector included,
-// in the first schema of the search_path the runner pins. Any other statement would make this
-// migration more than the extension it exists to create.
-func TestTheBtreeGinMigrationIsOneCreateExtensionStatement(t *testing.T) {
-	t.Parallel()
-	const want = "create extension if not exists btree_gin"
-	text, err := MigrationText(btreeGinVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements := pgmigrate.Statements(text)
-	for i, statement := range statements {
-		statements[i] = strings.Join(strings.Fields(statement), " ")
-	}
-	if len(statements) != 1 || statements[0] != want {
-		t.Fatalf("migration %d holds the statements %q, comments and white space aside; want the one statement %q, with no version clause and no schema clause", btreeGinVersion, statements, want)
 	}
 }

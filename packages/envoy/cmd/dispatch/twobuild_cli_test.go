@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testtmp"
 )
@@ -49,9 +50,16 @@ var twoBuildCLI struct {
 	err  error
 }
 
+// currentCLI is this tree's `dispatch` command: the bundle the target declares
+// (currentCLIVariable), or else the one build-dispatch-cli.sh bundles once from the checkout.
 func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	t.Helper()
 	checkout := b.executable.input.Directory
+	builder, directory := "build-dispatch-cli.sh", checkout
+	if path, declared := declaredCurrentFile(t, currentCLIVariable); declared {
+		twoBuildCLI.Do(func() { twoBuildCLI.path = path })
+		builder, directory = bazelBuilder, filepath.Dir(path)
+	}
 	twoBuildCLI.Do(func() {
 		// testtmp can end the row; a completed Once must still leave later rows an error.
 		twoBuildCLI.err = errors.New("the current CLI build did not finish")
@@ -78,9 +86,9 @@ func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	if twoBuildCLI.err != nil {
 		t.Fatal(twoBuildCLI.err)
 	}
-	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, "build-dispatch-cli.sh", checkout, b.executable.input.CheckoutCommit)
+	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, builder, directory, b.executable.input.CheckoutCommit)
 	// The bundle is no control, whichever server this pair runs: its input takes the server's
-	// checkout and commit, never the server's Control.
+	// source and commit, never the server's Control.
 	input := twoBuildInput{Directory: checkout, CheckoutCommit: b.executable.input.CheckoutCommit}
 	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: input}
 }
@@ -95,6 +103,16 @@ func (r cliRun) String() string {
 	return fmt.Sprintf("exit %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
 }
 
+// program is the program a run of the CLI starts: argv's first as hosttool.Path names it.
+func (c cliBuild) program(t *testing.T) string {
+	t.Helper()
+	program, err := hosttool.Path(c.argv[0])
+	if err != nil {
+		t.Fatalf("%s runs under %s: %v", c.name, c.argv[0], err)
+	}
+	return program
+}
+
 // run runs the CLI against server with args. Its environment is written here, never inherited:
 // a Legion pane exports its own Dispatch's URL and token, which the command would otherwise use.
 // HOME and DISPATCH_STATE_DIR are home, so it reads no developer's envoy.json.
@@ -105,7 +123,7 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 		t.Fatalf("measure %s's bundle: %v", c.name, err)
 	}
 	component.requirePath(t, c.argv[1])
-	cmd := exec.CommandContext(testwait.Context(t), c.argv[0], append(slices.Clone(c.argv[1:]), args...)...)
+	cmd := exec.CommandContext(testwait.Context(t), c.program(t), append(slices.Clone(c.argv[1:]), args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),

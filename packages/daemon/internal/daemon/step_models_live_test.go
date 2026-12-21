@@ -39,8 +39,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -857,9 +857,9 @@ func (r *stepModelsLive) writeEvidenceJSON(name string, value any) {
 func newStepModelsLive(t *testing.T) *stepModelsLive {
 	t.Helper()
 	omp, claudeCode := testbin.OMP(t), testbin.Claude(t)
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
-		t.Fatalf("bun is not on PATH, and the chain builds the claude-envoy plugin and reads each record with it: %v", err)
+		t.Fatalf("the chain builds the claude-envoy plugin and reads each record with bun: %v", err)
 	}
 	for _, tool := range []string{"jj", "git"} {
 		if _, err := exec.LookPath(tool); err != nil {

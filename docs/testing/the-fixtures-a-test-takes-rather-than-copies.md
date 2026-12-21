@@ -191,6 +191,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
 
+- A test that starts a host program such as bun, python3 or tmux by its own path, for a child under a HOME of its own or with none, takes that path from `packages/envoy/hosttool`'s `Path`, one body for both modules, as `clitest` is, before the test replaces its own HOME; a Bun test takes `hostTool`, as `docs/testing/bun-tests.md` says.
+  A file that also compiles where `packages/envoy/hosttool` does not exist, as `composed_workflows_capture_test.go` does inside its pinned producer archive, asks `python3` for its own `sys.executable` instead.
+
 - A whole-daemon test that delivers an outbox reply uses the running daemon's configured handlers through `overrides.supervising`.
   `stepRecordsRig.apply` captures that function at each boot.
   Check the returned `intake.Result` as well as the error, then assert the stored read and its consequences.

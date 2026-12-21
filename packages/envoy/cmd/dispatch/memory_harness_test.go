@@ -155,8 +155,6 @@ type memoryServer struct {
 	exited        <-chan struct{}
 	waitCtx       context.Context
 	idle          int64
-	idlePID       int
-	idleAt        time.Time
 	prepareWindow func() error
 	// database is the harness's own handle on the database this server serves, which a measured
 	// window takes the block-index lease on (holdBlockIndexLease).
@@ -211,7 +209,7 @@ func collectOnSignal() {
 func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	t.Helper()
 	server := h.launch(t)
-	if err := server.awaitReady(t, nil); err != nil {
+	if err := server.awaitReady(t); err != nil {
 		t.Fatal(err)
 	}
 	return server
@@ -224,7 +222,7 @@ func (h *memoryHarness) startWriter(t *testing.T) *memoryServer {
 	t.Helper()
 	server := h.launch(t, "GOGC=100")
 	server.writer = true
-	if err := server.awaitReady(t, nil); err != nil {
+	if err := server.awaitReady(t); err != nil {
 		t.Fatal(err)
 	}
 	return server
@@ -333,9 +331,8 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	return server
 }
 
-// awaitReady waits for this server's own health check, collection and resident idle. The
-// ordering test can hold the server before it reads idle without holding launch.
-func (p *memoryServer) awaitReady(t *testing.T, beforeIdle <-chan struct{}) error {
+// awaitReady waits for this server's own health check, collection and resident idle.
+func (p *memoryServer) awaitReady(t *testing.T) error {
 	// The kernel queues a request on the held socket until the server serves it, so each one
 	// carries the shared wait's context, which ends where the wait gives up.
 	ctx := p.waitCtx
@@ -363,11 +360,6 @@ func (p *memoryServer) awaitReady(t *testing.T, beforeIdle <-chan struct{}) erro
 	}); err != nil {
 		return err
 	}
-	if beforeIdle != nil {
-		if err := waitForWindowGate(p, "the idle read gate", beforeIdle); err != nil {
-			return err
-		}
-	}
 	// The idle is read after a collection that gives the heap's free memory back to the system.
 	// Whether a collection had freed what a boot left dead before /healthz answered was the luck of
 	// where the boot's collections fell: read at once, the idle was about 90 MiB on one server and
@@ -377,12 +369,11 @@ func (p *memoryServer) awaitReady(t *testing.T, beforeIdle <-chan struct{}) erro
 	if _, _, err := p.tryCollect(); err != nil {
 		return err
 	}
-	p.idleAt = time.Now()
-	idle, idlePID, err := p.tryResident("VmRSS")
+	idle, err := p.tryResident("VmRSS")
 	if err != nil {
 		return err
 	}
-	p.idle, p.idlePID = idle, idlePID
+	p.idle = idle
 	p.endMu.Lock()
 	p.readyAt = time.Now()
 	p.endMu.Unlock()
@@ -796,45 +787,31 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 	return reported, end, err
 }
 
-// tryResident reads both the memory and its PID from the same status file.
-func (p *memoryServer) tryResident(field string) (int64, int, error) {
+// tryResident reads one memory field of the server's status file.
+func (p *memoryServer) tryResident(field string) (int64, error) {
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.pid))
 	if err != nil {
-		return 0, 0, fmt.Errorf("read the server's memory (has it died?): %w\n%s", err, p.outputTail())
+		return 0, fmt.Errorf("read the server's memory (has it died?): %w\n%s", err, p.outputTail())
 	}
-	var pid int
-	var kibibytes int64
-	var found bool
 	for line := range strings.Lines(string(status)) {
 		key, value, _ := strings.Cut(line, ":")
-		switch key {
-		case "Pid":
-			pid, err = strconv.Atoi(strings.TrimSpace(value))
-			if err != nil {
-				return 0, 0, fmt.Errorf("parse Pid %q: %w", value, err)
-			}
-		case field:
-			kibibytes, err = strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(value), " kB"), 10, 64)
-			if err != nil {
-				return 0, 0, fmt.Errorf("parse %s %q: %w", field, value, err)
-			}
-			found = true
+		if key != field {
+			continue
 		}
+		kibibytes, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(value), " kB"), 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse %s %q: %w", field, value, err)
+		}
+		return kibibytes << 10, nil
 	}
-	if !found {
-		return 0, 0, fmt.Errorf("no %s in the server's status", field)
-	}
-	if pid == 0 {
-		return 0, 0, fmt.Errorf("no Pid in the server's status")
-	}
-	return kibibytes << 10, pid, nil
+	return 0, fmt.Errorf("no %s in the server's status", field)
 }
 
 // peakAboveIdle runs during and reports the most the server's resident memory rose above what it
 // held idle, freshly started, while it ran.
 func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 	t.Helper()
-	peak, err := p.measureWindow(residentPeakWindow, func() error { during(); return nil }, nil)
+	peak, err := p.measureWindow(residentPeakWindow, func() error { during(); return nil })
 	if err != nil {
 		reportMemoryWindowError(t, "", err)
 		t.FailNow()
@@ -844,7 +821,7 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 
 // tryPeakAboveIdle runs inside measureWindow, which holds the block-index lease from before it
 // starts to after it returns.
-func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (int64, error) {
+func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
 	if err := p.refuseWriter(); err != nil {
 		return 0, err
 	}
@@ -856,10 +833,7 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (in
 	}
 	written := p.output.Len()
 	operationErr := during()
-	peak, _, err := p.tryResident("VmHWM")
-	if err == nil && onClose != nil {
-		onClose()
-	}
+	peak, err := p.tryResident("VmHWM")
 	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
 }
 

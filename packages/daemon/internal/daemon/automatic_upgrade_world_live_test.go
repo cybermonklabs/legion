@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 )
 
 // upgradeHoldBound is the longest the stand-in holds an answer open for the driver
@@ -190,9 +191,9 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 			streamAnthropicBlocks(w, model, "end_turn", ends)
 			return
 		}
-		event, _ := anthropicHead(w, model)
-		pingUntil(event, m.hold(r.seq))
-		anthropicTail(event, "end_turn", ends)
+		stream := anthropicHead(w, model)
+		pingUntil(stream, m.hold(r.seq))
+		anthropicTail(stream, "end_turn", ends)
 		return
 	}
 	act, ok := m.next()
@@ -210,12 +211,12 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		streamAnthropicBlocks(w, model, "tool_use", call)
 		return
 	}
-	event, _ := anthropicHead(w, model)
-	if !pingUntil(event, m.hold(r.seq)) {
-		anthropicTail(event, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
+	stream := anthropicHead(w, model)
+	if !pingUntil(stream, m.hold(r.seq)) {
+		anthropicTail(stream, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
 		return
 	}
-	anthropicTail(event, "tool_use", call)
+	anthropicTail(stream, "tool_use", call)
 }
 
 // next takes the first queued act, where it has no gate or its gate answers true now; the gate's
@@ -273,9 +274,9 @@ func (m *upgradeModel) let() {
 	}
 }
 
-// pingUntil writes a ping every fifteen seconds until held is closed, and answers whether it was,
-// or false once upgradeHoldBound has passed.
-func pingUntil(event func(name, data string), held <-chan struct{}) bool {
+// pingUntil writes a ping on stream every fifteen seconds until held is closed, and answers whether
+// it was, or false once upgradeHoldBound has passed.
+func pingUntil(stream *modelfake.Stream, held <-chan struct{}) bool {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	bound := time.After(upgradeHoldBound)
@@ -286,7 +287,7 @@ func pingUntil(event func(name, data string), held <-chan struct{}) bool {
 		case <-bound:
 			return false
 		case <-ticker.C:
-			event("ping", `{"type":"ping"}`)
+			stream.Ping()
 		}
 	}
 }

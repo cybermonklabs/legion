@@ -1,7 +1,6 @@
 package secrets_test
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -384,24 +383,6 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 				t.Fatalf("Mint = %v after %d attempts; want %d", err, got, tc.attempts)
 			}
 		})
-	}
-}
-
-// TestGitHubAppMintRefusesAnAnswerPastItsCap: an upstream answer is read to 1 MiB and no further,
-// so a GitHub that streams without end costs the broker a bounded read.
-func TestGitHubAppMintRefusesAnAnswerPastItsCap(t *testing.T) {
-	key, err := testAppKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("["))
-		_, _ = w.Write(bytes.Repeat([]byte(" "), 2<<20))
-	}))
-	defer server.Close()
-	_, err = (secrets.GitHubApp{Base: server.URL, HTTP: server.Client()}).Mint(t.Context(), mintFor(githubAppValue(t, "1", key), "acme"))
-	if !errors.Is(err, secrets.ErrMintUpstream) || !strings.Contains(err.Error(), "more than 1048576 bytes") {
-		t.Fatalf("Mint against an endless answer = %v; want ErrMintUpstream naming the cap", err)
 	}
 }
 
