@@ -44,11 +44,15 @@ func (s NativeSetup) Validate() error {
 	return nil
 }
 
-// NativeStreamLimits are the byte limits the run's hub sets, with discard new, on the two streams
-// fan-out writes.
+// NativeStreamLimits are the byte limits the run's hub sets, with discard new, on the streams
+// fan-out writes (fanoutStreams).
 type NativeStreamLimits struct {
-	Mailboxes, Notifications int64
+	Mailboxes, Notifications, Control int64
 }
+
+// fanoutStreams are the streams fan-out writes, each with its byte limit among the run's native
+// inputs, in the order the record lists them.
+var fanoutStreams = []string{topology.ControlStream, native.MailboxStream, bus.Stream}
 
 // NativeStoreConnections resolves each stream to its owning store account's connection.
 type NativeStoreConnections func(stream string) *nats.Conn
@@ -59,7 +63,7 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 	if err := setup.Validate(); err != nil {
 		return nil, err
 	}
-	if limits.Mailboxes <= 0 || limits.Notifications <= 0 {
+	if limits.Mailboxes <= 0 || limits.Notifications <= 0 || limits.Control <= 0 {
 		return nil, fmt.Errorf("native setup: the streams' byte limits %+v must each be above 0", limits)
 	}
 	if connection == nil {
@@ -83,8 +87,7 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 		return nil, err
 	}
 	notifications := topology.Store{Stream: new(nativeNotificationsConfig(limits, identity))}
-	control := topology.ControlFixedSettings()
-	control.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: controlIdentity}
+	control := nativeControlStore(limits, controlIdentity)
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: mailboxIdentity}
 	mailboxes.Stream.MaxBytes = limits.Mailboxes
@@ -177,6 +180,17 @@ func nativeNotificationsConfig(limits NativeStreamLimits, identity string) nats.
 		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
 		DenyDelete: true, DenyPurge: true, AllowMsgTTL: false,
 	}
+}
+
+// nativeControlStore is ENVOY_CONTROL as the run provisions it, of identity: production's fixed
+// settings (topology.ControlFixedSettings), which discard new writes at the byte limit, with
+// limits.Control as that limit. The limit is the derived cost of the control state the stream
+// holds over its age, so a write it refuses is a finding of the run.
+func nativeControlStore(limits NativeStreamLimits, identity string) topology.Store {
+	control := topology.ControlFixedSettings()
+	control.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
+	control.Stream.MaxBytes = limits.Control
+	return control
 }
 
 // nativeAPI asks the raw JetStream API, whose source configuration includes fields nats.go cannot

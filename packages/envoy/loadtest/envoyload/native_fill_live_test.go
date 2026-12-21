@@ -72,7 +72,7 @@ func fullStoreRows(t *testing.T, setup NativeSetup) {
 	}
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: setup.Partitions, Sessions: users})
 	operators := rig.ConnectOperators(t, 0)
-	if _, err := ApplyNativeSetup(ctx, operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20}); err != nil {
+	if _, err := ApplyNativeSetup(ctx, operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20, Control: 16 << 20}); err != nil {
 		t.Fatalf("the run's native setup: %v", err)
 	}
 	// fanoutproto dials each server through a recording delay proxy, which keeps its requests, its

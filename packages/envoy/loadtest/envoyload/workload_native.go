@@ -312,8 +312,8 @@ func (n *nativeWorkload) closeStores() {
 }
 
 // provisionNative applies the fixed stores on their owning accounts before any program starts, and
-// keeps for the record the setup, its changes, the configuration of the two streams fan-out writes
-// as their leaders answer it, and fan-out's grant.
+// keeps for the record the setup, its changes, the configuration of the streams fan-out writes as
+// their leaders answer it, and fan-out's grant.
 func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]any) error {
 	for _, account := range nativeaccounts.StoreAccounts {
 		conn, err := w.connectNative(w.native.operators[account], "harness-native-"+strings.ToLower(account))
@@ -329,7 +329,7 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 	var changes []reconcile.Change
 	var err error
 	s := w.native.run.Settings
-	limits := NativeStreamLimits{Mailboxes: s.MailboxesMaxBytes, Notifications: s.NotificationsMaxBytes}
+	limits := NativeStreamLimits{Mailboxes: s.MailboxesMaxBytes, Notifications: s.NotificationsMaxBytes, Control: s.ControlMaxBytes}
 	for {
 		attemptCtx, attemptCancel := context.WithTimeout(ctx, 30*time.Second)
 		changes, err = ApplyNativeSetup(attemptCtx, w.native.storeConnection, w.native.run.Setup, limits)
@@ -342,7 +342,7 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 		}
 	}
 	streams := map[string]any{}
-	for _, stream := range []string{bus.Stream, native.MailboxStream} {
+	for _, stream := range fanoutStreams {
 		js, err := jetstream.New(w.native.storeConnection(stream))
 		if err != nil {
 			return err
@@ -356,6 +356,47 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 	cluster["native_setup"] = map[string]any{"layout": w.native.run.Setup.Layout, "partitions": w.native.run.Setup.Partitions,
 		"stream_limits": limits, "changes": changes, "streams": streams, "fanout_grant": w.native.fanoutGrant()}
 	return nil
+}
+
+// FanoutStreamRead is a stream fan-out writes as its leader answered STREAM.INFO at a native step's
+// end (the record's phases[].fanout_streams): its stored bytes and messages, its byte limit and
+// when it was read, or, where the read failed, its error and no value.
+type FanoutStreamRead struct {
+	Bytes    *uint64   `json:"bytes"`
+	Messages *uint64   `json:"messages"`
+	MaxBytes *int64    `json:"max_bytes"`
+	ReadAt   time.Time `json:"read_at"`
+	Error    *string   `json:"error,omitempty"`
+}
+
+// readFanoutStreams reads each stream fan-out writes at its leader through its owning account's
+// operator connection, keeping a read that failed with its error.
+func (n *nativeWorkload) readFanoutStreams(ctx context.Context) map[string]FanoutStreamRead {
+	reads := make(map[string]FanoutStreamRead, len(fanoutStreams))
+	for _, stream := range fanoutStreams {
+		var info struct {
+			Config struct {
+				MaxBytes int64 `json:"max_bytes"`
+			} `json:"config"`
+			State struct {
+				Bytes    uint64 `json:"bytes"`
+				Messages uint64 `json:"messages"`
+			} `json:"state"`
+		}
+		err := fmt.Errorf("no connection to %s's owning account", stream)
+		if conn := n.storeConnection(stream); conn != nil {
+			err = nativeAPI(ctx, conn, "$JS.API.STREAM.INFO."+stream, nil, &info)
+		}
+		read := FanoutStreamRead{ReadAt: time.Now().UTC()}
+		if err != nil {
+			text := err.Error()
+			read.Error = &text
+		} else {
+			read.Bytes, read.Messages, read.MaxBytes = &info.State.Bytes, &info.State.Messages, &info.Config.MaxBytes
+		}
+		reads[stream] = read
+	}
+	return reads
 }
 
 // nativeFanoutEnv names the run's servers, fan-out's isolated account user, its holder, the broker

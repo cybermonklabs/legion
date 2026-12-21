@@ -160,6 +160,8 @@ func TestANativeRenderNamesEachMeasuredInputItsProfilesLack(t *testing.T) {
 		{"an absent population of no value", []edit{{"absent_contexts: {value: 40,", "absent_contexts: {value: null,"}}, "absent_contexts"},
 		{"no context cap", []edit{{"      context_cap: " + syntheticEntry("4") + "\n", ""}}, "native_inputs.context_cap is missing"},
 		{"no mailbox stream limit", []edit{{"        ENVOY_MAILBOXES: " + syntheticEntry("1000000000") + "\n", ""}}, limits + "ENVOY_MAILBOXES is missing"},
+		{"no control stream limit", []edit{{"        ENVOY_CONTROL: {", "        # ENVOY_CONTROL: {"}}, limits + "ENVOY_CONTROL is missing"},
+		{"a control stream limit of 0", []edit{{"ENVOY_CONTROL: {value: \"397410304\"", "ENVOY_CONTROL: {value: \"0\""}}, limits + "ENVOY_CONTROL \"0\""},
 		{"a notification stream limit of no source", []edit{{"ENVOY_NOTIFICATIONS: {value: \"2000000000\", source: \"synthetic\",", "ENVOY_NOTIFICATIONS: {value: \"2000000000\","}}, limits + "ENVOY_NOTIFICATIONS needs its source"},
 		{"a stream limit of 0", []edit{{"ENVOY_MAILBOXES: {value: \"1000000000\"", "ENVOY_MAILBOXES: {value: \"0\""}}, limits + "ENVOY_MAILBOXES \"0\""},
 		{"a stream limit that is no whole number", []edit{{"ENVOY_NOTIFICATIONS: {value: \"2000000000\"", "ENVOY_NOTIFICATIONS: {value: \"2GB\""}}, limits + "ENVOY_NOTIFICATIONS \"2GB\""},
@@ -286,7 +288,7 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 			if got := eff.Native.RouteRTT; got == nil || !reflect.DeepEqual(*got, *nativeTestRouteRTT) {
 				t.Errorf("the staged route round trip is %+v, want production's reading %+v", got, nativeTestRouteRTT)
 			}
-			want := NativeSettings{ContextCap: 4, Replicas: 2, MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}
+			want := NativeSettings{ContextCap: 4, Replicas: 2, MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000, ControlMaxBytes: 397410304}
 			if eff.Native.Settings != want {
 				t.Errorf("the native settings are %+v, want %+v", eff.Native.Settings, want)
 			}

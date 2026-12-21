@@ -1447,20 +1447,22 @@ type R3Answers struct {
 }
 
 // R3Phase is a phase's offered load, counts, answer times, key-value write rates and stream
-// bytes, under the names of results-v1.schema.json's phase.
+// bytes, and on a native step each stream fan-out writes as its leader answered at the step's end,
+// under the names of results-v1.schema.json's phase.
 type R3Phase struct {
-	Name                    string                   `json:"name"`
-	Offered                 *OfferedMeasures         `json:"offered"`
-	Counts                  *StorageToReceiptSummary `json:"counts"`
-	Answers                 *R3Answers               `json:"answers"`
-	Step                    *int                     `json:"step,omitempty"`
-	StartedAt               *time.Time               `json:"started_at,omitempty"`
-	RampEndAt               *time.Time               `json:"ramp_end_at,omitempty"`
-	EndedAt                 *time.Time               `json:"ended_at,omitempty"`
-	RequestAnswers          *ObservationParts        `json:"request_answers,omitempty"`
-	KVWritesPerS            map[string]float64       `json:"kv_writes_per_s"`
-	StreamBytesRead         *uint64                  `json:"stream_bytes_read"`
-	StreamBytesPerDelivered *float64                 `json:"stream_bytes_per_delivered"`
+	Name                    string                      `json:"name"`
+	Offered                 *OfferedMeasures            `json:"offered"`
+	Counts                  *StorageToReceiptSummary    `json:"counts"`
+	Answers                 *R3Answers                  `json:"answers"`
+	Step                    *int                        `json:"step,omitempty"`
+	StartedAt               *time.Time                  `json:"started_at,omitempty"`
+	RampEndAt               *time.Time                  `json:"ramp_end_at,omitempty"`
+	EndedAt                 *time.Time                  `json:"ended_at,omitempty"`
+	RequestAnswers          *ObservationParts           `json:"request_answers,omitempty"`
+	KVWritesPerS            map[string]float64          `json:"kv_writes_per_s"`
+	StreamBytesRead         *uint64                     `json:"stream_bytes_read"`
+	StreamBytesPerDelivered *float64                    `json:"stream_bytes_per_delivered"`
+	FanoutStreams           map[string]FanoutStreamRead `json:"fanout_streams,omitempty"`
 }
 
 // R3ReconnectAll is a reconnect_all event's time until each session was current again.

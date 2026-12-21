@@ -853,7 +853,7 @@
           }
         },
         "native_setup": {
-          "$comment": "A native run's provisioning: the arm's layout and partitions, the byte limits and changes it applied, the configuration of the two streams fan-out writes as their leaders answered it (ENVOY_NOTIFICATIONS refuses every delete, purge and message TTL), and fan-out's user's grant, which holds no delete of ENVOY_NOTIFICATIONS.",
+          "$comment": "A native run's provisioning: the arm's layout and partitions, the byte limits and changes it applied, the configuration of the streams fan-out writes, ENVOY_CONTROL, ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS, as their leaders answered it (ENVOY_NOTIFICATIONS refuses every delete, purge and message TTL), and fan-out's user's grant, which holds no delete of ENVOY_NOTIFICATIONS.",
           "type": "object",
           "required": ["layout", "partitions", "stream_limits", "changes", "streams", "fanout_grant"],
           "properties": {
@@ -1538,6 +1538,22 @@
         "kv_writes_per_s": { "$ref": "#/$defs/rates_by_name" },
         "stream_bytes_read": { "$ref": "#/$defs/nullable_count" },
         "stream_bytes_per_delivered": { "$ref": "#/$defs/nullable_number" },
+        "fanout_streams": {
+          "$comment": "A native step's: each stream fan-out writes, ENVOY_CONTROL, ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS, as its leader answered STREAM.INFO at the step's end, after its settle (fanout_stream_read); null on a run on the listener. Optional, so a record without it stays valid.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["ENVOY_CONTROL", "ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS"],
+              "additionalProperties": false,
+              "properties": {
+                "ENVOY_CONTROL": { "$ref": "#/$defs/fanout_stream_read" },
+                "ENVOY_MAILBOXES": { "$ref": "#/$defs/fanout_stream_read" },
+                "ENVOY_NOTIFICATIONS": { "$ref": "#/$defs/fanout_stream_read" }
+              }
+            }
+          ]
+        },
         "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "fault": { "type": ["string", "null"] },
         "registration_transcripts": {
@@ -1555,6 +1571,22 @@
           "items": { "$ref": "#/$defs/offered_label" }
         }
       }
+    },
+    "fanout_stream_read": {
+      "$comment": "One stream fan-out writes as its leader answered STREAM.INFO at a native step's end: its stored bytes and messages, its byte limit (max_bytes, -1 for none) and read_at. A read that failed keeps its error, with bytes, messages and max_bytes null.",
+      "type": "object",
+      "required": ["bytes", "messages", "max_bytes", "read_at"],
+      "additionalProperties": false,
+      "properties": {
+        "bytes": { "$ref": "#/$defs/nullable_count" },
+        "messages": { "$ref": "#/$defs/nullable_count" },
+        "max_bytes": { "type": ["integer", "null"] },
+        "read_at": { "$ref": "#/$defs/time" },
+        "error": { "type": "string", "minLength": 1 }
+      },
+      "if": { "required": ["error"] },
+      "then": { "properties": { "bytes": { "type": "null" }, "messages": { "type": "null" }, "max_bytes": { "type": "null" } } },
+      "else": { "properties": { "bytes": { "type": "integer" }, "messages": { "type": "integer" }, "max_bytes": { "type": "integer" } } }
     },
     "offered_label": {
       "type": "object",

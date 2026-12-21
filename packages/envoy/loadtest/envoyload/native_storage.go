@@ -29,9 +29,10 @@ func nativeStoreGiB(limit int64) int64 {
 	return (num + den - 1) / den
 }
 
-// nativeStorage is the disk of a native run of settings.
+// nativeStorage is the disk of a native run of settings, whose store holds every stream fan-out
+// writes at its byte limit.
 func nativeStorage(settings NativeSettings) NativeStorage {
-	store := nativeStoreGiB(settings.MailboxesMaxBytes + settings.NotificationsMaxBytes)
+	store := nativeStoreGiB(settings.MailboxesMaxBytes + settings.NotificationsMaxBytes + settings.ControlMaxBytes)
 	return NativeStorage{MaxFileStoreBytes: store << 30, WorkSizeLimit: fmt.Sprintf("%dGi", nativeWorkHeadroomGiB+int64(len(jobServers))*store),
 		NATSEphemeralStorage: fmt.Sprintf("%dGi", nativeNATSHeadroomGiB+store)}
 }

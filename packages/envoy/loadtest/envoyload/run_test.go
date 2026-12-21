@@ -1053,6 +1053,7 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		whole bool
 	}{
 		{R3Phase{}, []string{"$defs", "phase"}, false},
+		{FanoutStreamRead{}, []string{"$defs", "fanout_stream_read"}, true},
 		{OfferedMeasures{}, []string{"$defs", "offered"}, true},
 		{StorageToReceiptSummary{}, []string{"$defs", "counts"}, true},
 		{LatencySummary{}, []string{"$defs", "latency_summary"}, true},

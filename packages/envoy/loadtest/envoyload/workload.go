@@ -5094,6 +5094,12 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			}
 			kvRates[bucket] = rate
 		}
+		var fanoutStreamReads map[string]FanoutStreamRead
+		if w.native != nil {
+			readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			fanoutStreamReads = w.native.readFanoutStreams(readCtx)
+			readCancel()
+		}
 		profileAxes := map[string]float64{}
 		var profileSteps any
 		for _, source := range w.oc.Run.Run.Phases {
@@ -5155,7 +5161,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"lost_deliveries": lost, "lost_copies": lostCopies, "decision_trace": w.decisionTraceRecord(phase.Name),
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
-			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
+			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
 			"events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		}

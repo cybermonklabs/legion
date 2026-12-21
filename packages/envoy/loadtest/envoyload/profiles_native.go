@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // nativeNotOffered are the axes a native run does not offer, each with its reason: the run starts
@@ -41,12 +42,14 @@ func nativeRoutedFamily(family string) bool {
 }
 
 // NativeSettings are a version's native inputs as the run applies them: fan-out's context cap and
-// replica count, and the byte limit of each stream fan-out writes, which the run's hub sets.
+// replica count, and the byte limit of each stream fan-out writes, which the run's hub sets:
+// ENVOY_MAILBOXES, ENVOY_NOTIFICATIONS and ENVOY_CONTROL.
 type NativeSettings struct {
 	ContextCap            int
 	Replicas              int
 	MailboxesMaxBytes     int64
 	NotificationsMaxBytes int64
+	ControlMaxBytes       int64
 }
 
 // RequireMeasuredNative is the native inputs of version, the version a native run reads, once it
@@ -161,8 +164,9 @@ func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 	read("replicas", inputs.Replicas, whole(&s.Replicas, 1, math.MaxInt32))
 	read("stream_limits."+native.MailboxStream, inputs.StreamLimits[native.MailboxStream], byteLimit(&s.MailboxesMaxBytes))
 	read("stream_limits."+bus.Stream, inputs.StreamLimits[bus.Stream], byteLimit(&s.NotificationsMaxBytes))
+	read("stream_limits."+topology.ControlStream, inputs.StreamLimits[topology.ControlStream], byteLimit(&s.ControlMaxBytes))
 	for _, stream := range slices.Sorted(maps.Keys(inputs.StreamLimits)) {
-		if stream != native.MailboxStream && stream != bus.Stream {
+		if !slices.Contains(fanoutStreams, stream) {
 			errs = append(errs, fmt.Errorf("native_inputs.stream_limits.%s: the run writes no such stream", stream))
 		}
 	}

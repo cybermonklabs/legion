@@ -62,7 +62,7 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 	}
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: setup.Partitions, Sessions: users})
 	operators := rig.ConnectOperators(t, 0)
-	if _, err := ApplyNativeSetup(testwait.Context(t), operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20}); err != nil {
+	if _, err := ApplyNativeSetup(testwait.Context(t), operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20, Control: 16 << 20}); err != nil {
 		t.Fatalf("the run's native setup: %v", err)
 	}
 	control, err := operators.JetStream(topology.ControlStream).Stream(testwait.Context(t), topology.ControlStream)
@@ -157,7 +157,7 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 	if err != nil {
 		t.Fatalf("the recipient's context: %v", err)
 	}
-	for name, want := range map[string]int64{native.MailboxStream: 64 << 20, bus.Stream: 32 << 20} {
+	for name, want := range map[string]int64{native.MailboxStream: 64 << 20, bus.Stream: 32 << 20, topology.ControlStream: 16 << 20} {
 		stream, err := operators.JetStream(name).Stream(testwait.Context(t), name)
 		if err != nil {
 			t.Fatalf("read the setup's stream %s: %v", name, err)
@@ -301,7 +301,7 @@ func TestARefusedConfirmationStandsOnlyWhereAnotherWriterStoredTheSameRegistrati
 	setup := NativeSetup{Layout: NativeLayoutScan, Partitions: 1}
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{scan.Durable(0)}, Partitions: setup.Partitions})
 	operators := rig.ConnectOperators(t, 0)
-	if _, err := ApplyNativeSetup(ctx, operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20}); err != nil {
+	if _, err := ApplyNativeSetup(ctx, operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20, Control: 16 << 20}); err != nil {
 		t.Fatalf("the run's native setup: %v", err)
 	}
 	ops, err := NewNATSNativeOps(NATSNativeOpsConfig{

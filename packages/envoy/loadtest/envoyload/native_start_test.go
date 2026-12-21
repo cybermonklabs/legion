@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -235,6 +236,24 @@ func TestTheNativeNotificationStreamRefusesDeletesPurgesAndTTLs(t *testing.T) {
 	if !config.DenyDelete || !config.DenyPurge || config.AllowMsgTTL || config.MaxBytes != 2<<20 || config.Name != bus.Stream ||
 		config.Metadata[bus.StreamIDMetadataKey] != "stream-1" {
 		t.Errorf("the notification stream is %+v, want deletes and purges denied, no message TTL, its byte limit and its identity", config)
+	}
+}
+
+// The native setup's ENVOY_CONTROL is production's fixed settings with the run's stream identity
+// and its byte limit: kept 48 hours, deletes, purges and message TTLs refused, discarding new
+// writes at the limit, on three replicas.
+func TestTheNativeControlStreamIsProductionsWithItsIdentityAndLimit(t *testing.T) {
+	t.Parallel()
+	control := nativeControlStore(NativeStreamLimits{Mailboxes: 1 << 20, Notifications: 2 << 20, Control: 397410304}, "stream-1")
+	want := topology.ControlFixedSettings()
+	want.Stream.Metadata, want.Stream.MaxBytes = map[string]string{bus.StreamIDMetadataKey: "stream-1"}, 397410304
+	if !reflect.DeepEqual(control, want) {
+		t.Errorf("the control store is %+v, want production's %+v with the run's identity and limit", *control.Stream, *want.Stream)
+	}
+	c := control.Stream
+	if c.Name != topology.ControlStream || c.MaxAge != 48*time.Hour || !c.DenyDelete || !c.DenyPurge || c.AllowMsgTTL ||
+		c.Discard != nats.DiscardNew || c.Replicas != 3 || c.MaxBytes != 397410304 {
+		t.Errorf("the control stream is %+v, want it kept 48 hours, deletes, purges and message TTLs refused, discard new at its limit, three replicas", *c)
 	}
 }
 
