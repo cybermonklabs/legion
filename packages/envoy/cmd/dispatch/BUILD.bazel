@@ -427,6 +427,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
+        "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/ciphertest",
