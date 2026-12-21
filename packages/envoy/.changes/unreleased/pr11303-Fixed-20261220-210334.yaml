@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch refuses a block manifest that makes a type wait on a person without listing it among the parents of `reading`, where the decisions step's restore of an issue holding such a block failed on every pass.
+time: 2026-12-20T21:03:34.848147128Z
+custom:
+    Issue: pr11303
