@@ -30,6 +30,7 @@ import {
   textOf,
 } from "./carry-documents";
 import {
+  type BeforeTheAnswer,
   CAROL_ALICE_BOB,
   caretAt,
   type Page,
@@ -49,6 +50,8 @@ const SEED_AUTHOR = "human:seed";
 const LIST = "- first\n- xbayz\n- last\n";
 /** A list whose second item reads c, a hard break and y. */
 const BREAK_LIST = "- first\n- c\\\n  y\n- last\n";
+/** Two lists, each of two items, with a paragraph between them. */
+const TWO_LISTS = "- first\n- xbayz\n\nbetween\n\n- second\n- ybayz\n";
 /** A plain paragraph, outside any list item or table row, before a list. */
 const PARAGRAPH = "plain\n\n- first\n";
 /** What a reporter whose report throws says. */
@@ -75,17 +78,19 @@ type Trio = Room & { readonly carol: Page };
 /**
  * Opens Alice's, Carol's and Bob's editors on `markdown`, whose text the seed writer typed, in a
  * room that relays each frame as its sender wrote it and broadcasts to a reconnecting page what
- * it missed before the answer, with no marker unless a row writes one. Bob's page hands its
- * reports to `reporter`, where one is given.
+ * `beforeTheAnswer` says before the answer, by default what it missed of the room's last batch,
+ * with no marker unless a row writes one. Bob's page hands its reports to `reporter`, where one is
+ * given.
  */
 async function inRoom(
   markdown: string,
   reporter: DeliberateDeleteReporter | undefined,
-  run: (room: Trio) => Promise<void> | void
+  run: (room: Trio) => Promise<void> | void,
+  beforeTheAnswer: BeforeTheAnswer = "the last batch's updates"
 ): Promise<void> {
   const options = {
     author: SEED_AUTHOR,
-    beforeTheAnswer: "the last batch's updates",
+    beforeTheAnswer,
     bob: { reporter },
     carol: true,
     clients: CAROL_ALICE_BOB,
@@ -477,6 +482,226 @@ describe("a reconnect's join window with tracking off", () => {
       { after: 1, held: 2, ...off },
     ];
     expect(read).toEqual([both, both]);
+  });
+});
+
+/**
+ * Bob types Q at the end of xbayz, which every page gets; he goes offline and `offline` runs on
+ * his page; Alice Tabs the item, which he misses, and `reconnects` brings it to him, with nothing
+ * before an answer. Answers how the frames he applied read, what each test of a frame read alone
+ * answered, what each test of a reading for an element the earlier-copy rule left answered, and
+ * each report his page made, with whether his textblock was deleted as it was made.
+ */
+async function copiedEarlier(
+  offline: (bob: Page, unitId: string) => void,
+  reconnects: (room: Room) => Promise<void>
+) {
+  const spy = spyReporter(true);
+  const reports: unknown[] = [];
+  let deleted: () => unknown = () => undefined;
+  const reporter: DeliberateDeleteReporter = {
+    enabled: () => spy.reporter.enabled(),
+    report: (...report) => reports.push([report[0], deleted()]),
+  };
+  const read: unknown[] = [];
+  const left = spyOn(carryUnits, "leavesACopiedElement");
+  try {
+    const tested = await testedIn(() =>
+      inRoom(
+        LIST,
+        reporter,
+        async (room) => {
+          const { alice, bob } = room;
+          const unitId = textblockId(bob.view.state.doc, "xbayz");
+          typesAs(bob.view, unitId, 5, "Q", "human:bob");
+          room.send(bob);
+          await room.settle();
+          const unit = elementById(bob.doc, unitId)._item;
+          deleted = () => unit?.deleted;
+          const alone = watchBob(room);
+          room.disconnect(bob);
+          offline(bob, unitId);
+          tabsAtTheEnd(alice.view, unitId);
+          room.send(alice);
+          await reconnects(room);
+          await endOfTask();
+          read.push(readingOf(alone));
+        },
+        "nothing"
+      )
+    );
+    return {
+      left: left.mock.results.map(({ value }) => value),
+      read,
+      reports,
+      tested: tested.map(([, answer]) => answer),
+    };
+  } finally {
+    left.mockRestore();
+  }
+}
+
+/**
+ * Bob reconnects to a server process that writes no marker: the bound passes before the answer,
+ * whose first message applies read alone, and his socket drops after it.
+ */
+function dropsPastTheBound(room: Room): void {
+  const { bob } = room;
+  try {
+    room.reconnect(
+      bob,
+      "as ygo cuts it, the socket dropping after one",
+      undefined,
+      () => jest.advanceTimersByTime(ANSWER_BOUND_MS),
+      () => jest.useFakeTimers()
+    );
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+/** Bob reconnects, and the server's marker comes before its answer. */
+function reconnectsMarked(room: Room): void {
+  const { bob } = room;
+  room.reconnect(bob, "as ygo cuts it", undefined, () => bob.series.marked(bob.socket));
+}
+
+describe("a frame read alone that deletes an element whose copy an earlier message brought", () => {
+  test("where the server writes no marker and cuts Bob's answer so that its first message brings Alice's copy of the item that holds his letter and its SyncStep2 the delete of his item: in xbayz Bob types Q, which every page gets, goes offline, puts a break at the end and deletes the x; Alice Tabs the item; his window holds both messages and applies each alone at the SyncStep2; his page tests both, the copy's message deletes nothing, the SyncStep2 deletes an element the carry would plan for whatever brought its copy, and it reports no-marker-reconnect once, after that delete applied", async () => {
+    const read = await copiedEarlier(
+      (bob, unitId) => {
+        const { state } = bob.view;
+        const end = positionIn(state.doc, unitId);
+        bob.view.dispatch(state.tr.insert(end, state.schema.nodes.hardbreak.create()));
+        deletesAt(bob.view, unitId, 0);
+      },
+      async (room) => {
+        room.reconnect(room.bob);
+      }
+    );
+    expect(read).toEqual({
+      left: [],
+      read: ["each of 2 alone"],
+      reports: [["no-marker-reconnect", true]],
+      tested: [false, true],
+    });
+  });
+
+  test("where Bob's socket drops after the first message of a marked answer, which brings Alice's copy of the item that holds his letter, and his next answer, from a server process that writes no marker, brings the delete of his item in its SyncStep2 alone: in xbayz Bob types Q, which every page gets, and goes offline; Alice Tabs the item; what the dropped series kept answers for the copy, his window applies the SyncStep2 alone, his page tests it, which deletes an element the carry would plan for whatever brought its copy, and it reports no-marker-reconnect once, after that delete applied", async () => {
+    const read = await copiedEarlier(
+      () => {},
+      async (room) => {
+        const { bob } = room;
+        const marked = () => bob.series.marked(bob.socket);
+        room.reconnect(bob, "as ygo cuts it, the socket dropping after one", undefined, marked);
+        await endOfTask();
+        room.reconnect(bob);
+      }
+    );
+    expect(read).toEqual({
+      left: [],
+      read: ["some of 2 alone"],
+      reports: [["no-marker-reconnect", true]],
+      tested: [true],
+    });
+  });
+});
+
+describe("a reading the earlier-copy rule leaves as at main", () => {
+  test("where Bob's first answer, from a server process that writes no marker, comes after the bound and its first message brings Alice's copy of the item that holds his letter, read alone, before his socket drops, and his next answer comes after the marker and brings the delete of his item: in xbayz Bob types Q, which every page gets, and goes offline; Alice Tabs the item; the series' reading leaves his item as at main, since its copy came earlier, and his page reports answer-bound once, the case in force as that copy applied, after the delete applied", async () => {
+    const read = await copiedEarlier(
+      () => {},
+      async (room) => {
+        dropsPastTheBound(room);
+        await endOfTask();
+        reconnectsMarked(room);
+      }
+    );
+    expect(read).toEqual({
+      left: [true],
+      read: ["some of 2 alone"],
+      reports: [["answer-bound", true]],
+      tested: [false],
+    });
+  });
+
+  test("where Bob's answer comes after the bound and its first message brings Alice's copy of the item that holds his letter, read alone, before the server's marker comes on that socket, and its SyncStep2, after the marker, brings the delete of his item: in xbayz Bob types Q, which every page gets, and goes offline; Alice Tabs the item; the series' reading leaves his item as at main, since its copy came before the marker, and his page reports answer-bound once, after the delete applied", async () => {
+    const read = await copiedEarlier(
+      () => {},
+      async (room) => {
+        const { bob } = room;
+        try {
+          room.reconnect(
+            bob,
+            "as ygo cuts it",
+            () => bob.series.marked(bob.socket),
+            () => jest.advanceTimersByTime(ANSWER_BOUND_MS),
+            () => jest.useFakeTimers()
+          );
+        } finally {
+          jest.useRealTimers();
+        }
+      }
+    );
+    expect(read).toEqual({
+      left: [true],
+      read: ["some of 2 alone"],
+      reports: [["answer-bound", true]],
+      tested: [false],
+    });
+  });
+
+  test("where one message deletes an item whose copy came earlier and an item whose copy came in its own series: in xbayz and in ybayz, in two lists, Bob types Q, which every page gets, and goes offline; Alice Tabs xbayz; Bob's first answer, from a server process that writes no marker, comes after the bound, its first message brings that copy, read alone, and his socket drops; offline, he types R at the end of ybayz, and Alice Tabs ybayz; his next answer comes after the marker, its first message brings the copy of ybayz, and its SyncStep2 deletes both his items: the series carries his R into her copy of ybayz, leaves xbayz as at main, and his page reports answer-bound once, for the copy that came earlier; with tracking off (a contrast), every page and the server read the same and nothing is reported", async () => {
+    const play = async (tracking: boolean) => {
+      const spy = spyReporter(tracking);
+      const reports: unknown[] = [];
+      let deleted: () => unknown = () => undefined;
+      const reporter: DeliberateDeleteReporter = {
+        enabled: () => spy.reporter.enabled(),
+        report: (...report) => reports.push([report[0], deleted()]),
+      };
+      const texts: string[][] = [];
+      const left = spyOn(carryUnits, "leavesACopiedElement");
+      try {
+        await inRoom(
+          TWO_LISTS,
+          reporter,
+          async (room) => {
+            const { alice, bob, carol, server } = room;
+            const x = textblockId(bob.view.state.doc, "xbayz");
+            const y = textblockId(bob.view.state.doc, "ybayz");
+            typesAs(bob.view, x, 5, "Q", "human:bob");
+            typesAs(bob.view, y, 5, "Q", "human:bob");
+            room.send(bob);
+            await room.settle();
+            const unit = elementById(bob.doc, x)._item;
+            deleted = () => unit?.deleted;
+            room.disconnect(bob);
+            tabsAtTheEnd(alice.view, x);
+            room.send(alice);
+            dropsPastTheBound(room);
+            await endOfTask();
+            typesAs(bob.view, y, 6, "R", "human:bob");
+            tabsAtTheEnd(alice.view, y);
+            room.send(alice);
+            reconnectsMarked(room);
+            await room.settle();
+            for (const doc of [alice.doc, bob.doc, carol.doc, server]) {
+              texts.push([x, y].map((id) => textOf(elementById(doc, id))));
+            }
+          },
+          "nothing"
+        );
+        return { left: left.mock.results.map(({ value }) => value), reports, texts };
+      } finally {
+        left.mockRestore();
+      }
+    };
+    const texts = Array(4).fill(["xbayzQ", "ybayzQR"]);
+    expect([await play(true), await play(false)]).toEqual([
+      { left: [false, true], reports: [["answer-bound", true]], texts },
+      { left: [], reports: [], texts },
+    ]);
   });
 });
 

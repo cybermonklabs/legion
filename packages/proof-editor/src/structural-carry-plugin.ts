@@ -49,7 +49,7 @@ import type {
   CarryPlan,
   Marks,
 } from "./structural-carry-types";
-import { deletesAPlannedElement } from "./structural-carry-units";
+import { deletesAPlannedElement, leavesACopiedElement } from "./structural-carry-units";
 
 /**
  * The Yjs transaction meta of a carry's writes: the `ItemRange`s each deleted, which the log of
@@ -424,9 +424,11 @@ export class StructuralCarry {
    * series names the replacer of each element whose copy it holds, and of no other. Nor does it
    * for an element that a frame deletes which a join window with no marker held, the SyncStep2
    * that ended it, or a frame its socket brought after the bound until its marker or SyncStep2
-   * (`AnswerSeriesReader.suppresses`): once the plan's work is queued, it reports that window's
-   * fallback where such a frame deletes an element the plan would have read (`reportReadAlone`).
-   * An error in that report drops the report alone.
+   * (`AnswerSeriesReader.suppresses`). Once the plan's work is queued, it reports the window's
+   * fallback where such a frame deletes an element the plan would have read (`reportReadAlone`),
+   * and, for any other transaction, the case of each record of earlier copies from which the
+   * first rule left such an element as at `main` (`reportEarlierCopies`). An error in a report drops
+   * that report alone.
    */
   private carry(transaction: Y.Transaction, reading: AnswerReading): void {
     const caret = this.carets.get(transaction);
@@ -447,23 +449,24 @@ export class StructuralCarry {
       suppressed
     );
     if (plan !== undefined) this.queuePlan(plan, caret);
-    if (!suppressed) return;
-    const what = "the report of a join window's reading";
-    dropOnFailure(what, () => this.reportReadAlone(what, transaction, read, earlierCopy));
+    if (suppressed) {
+      const what = "the report of a join window's reading";
+      dropOnFailure(what, () => this.reportReadAlone(what, transaction, read));
+    } else if (earlierCopy !== undefined) {
+      const what = "the report of a reading the earlier-copy rule left";
+      dropOnFailure(what, () => this.reportEarlierCopies(what, transaction, read));
+    }
   }
 
   /**
    * Reports the fallback of the join window whose frame `transaction` applies read alone, as
    * `read`, where the host's monitoring is on and the frame deleted an element the carry would
-   * have planned for had it read the frame unsuppressed (`AnswerSeriesReader.readAlone`). It asks
-   * `enabled` before it reads the frame, so with the monitoring off it reads nothing.
+   * have planned for had it read the frame unsuppressed (`AnswerSeriesReader.readAlone`). It reads
+   * the frame with no earlier copies: the frame gives `main`'s result for such an element even
+   * where an earlier message of its answer, or a series a dropped socket kept, brought its copy.
+   * It asks `enabled` before it reads the frame, so with the monitoring off it reads nothing.
    */
-  private reportReadAlone(
-    what: string,
-    transaction: Y.Transaction,
-    read: Y.Transaction,
-    earlierCopy: ((id: ItemId) => boolean) | undefined
-  ): void {
+  private reportReadAlone(what: string, transaction: Y.Transaction, read: Y.Transaction): void {
     const reporter = this.enabledReporter(what);
     if (reporter === undefined) return;
     const fallback = this.series?.readAlone(transaction, () =>
@@ -472,11 +475,33 @@ export class StructuralCarry {
         this.ownClients,
         this.log,
         this.pendingMoves,
-        this.unwrittenDeletes(),
-        earlierCopy
+        this.unwrittenDeletes()
       )
     );
     if (fallback !== undefined) reporter.report(fallback);
+  }
+
+  /**
+   * Reports the case of each record of earlier copies from which the earlier-copy rule left, in
+   * `transaction` read as `read`, an element the carry would have planned for as at `main`
+   * (`AnswerSeriesReader.leftByEarlierCopies`), where the host's monitoring is on. It asks
+   * `enabled` before it reads the transaction, so with the monitoring off it reads nothing.
+   */
+  private reportEarlierCopies(what: string, transaction: Y.Transaction, read: Y.Transaction): void {
+    const reporter = this.enabledReporter(what);
+    if (reporter === undefined) return;
+    const fallbacks =
+      this.series?.leftByEarlierCopies(transaction, (copied) =>
+        leavesACopiedElement(
+          read,
+          this.ownClients,
+          this.log,
+          this.pendingMoves,
+          this.unwrittenDeletes(),
+          copied
+        )
+      ) ?? [];
+    for (const fallback of fallbacks) reporter.report(fallback);
   }
 
   /**

@@ -110,26 +110,40 @@ interface Recorded {
 }
 
 /**
- * What a series whose socket closed before its last part leaves the next marked series: what it
- * recorded, where a message of it was applied, and what each answer it answers for added, its own
- * record's included.
+ * What frames applied under one cause added, as copies a later reading finds earlier
+ * (`earlierCopies`): the case the page reports where the earlier-copy rule leaves an element the
+ * carry would have planned for as at `main` (`leftByEarlierCopies`), the one in force as the frames
+ * applied, and none for a marked series' own messages; and whether the page reported it, which it
+ * does once. The frames a join window applies read alone share its record, so the window reports
+ * once, whether for a frame read alone (`readAlone`) or for a reading the rule leaves.
  */
-interface Kept {
-  readonly recorded: Recorded | undefined;
-  readonly dropped: readonly Added[];
+interface Copies {
+  readonly added: Added;
+  readonly fallback: AnswerFallback | undefined;
+  reported: boolean;
 }
 
 /**
- * A running series: the socket it came on; what each answer whose socket closed before its last
- * part, and that this series answers for, added, the kept set it began with among them, which its
- * own messages extend, and what its socket's frames added after the bound, before its marker;
- * what it recorded, the kept set included; whether a message of it is being applied, a part or
- * the last part; and the frames the join window of its socket held before its marker, as the
- * connection's apply of each, in the order they came, which wait for its end.
+ * What a series whose socket closed before its last part leaves the next marked series: what it
+ * recorded, where a message of it was applied, and the records of what each answer it answers for
+ * added, its own record's included.
+ */
+interface Kept {
+  readonly recorded: Recorded | undefined;
+  readonly dropped: readonly Copies[];
+}
+
+/**
+ * A running series: the socket it came on; the records of what each answer whose socket closed
+ * before its last part, and that this series answers for, added, the kept set it began with among
+ * them, which its own messages extend, and of what its socket's frames added after the bound,
+ * before its marker; what it recorded, the kept set included; whether a message of it is being
+ * applied, a part or the last part; and the frames the join window of its socket held before its
+ * marker, as the connection's apply of each, in the order they came, which wait for its end.
  */
 interface Running {
   readonly socket: unknown;
-  readonly dropped: readonly Added[];
+  readonly dropped: readonly Copies[];
   readonly recorded: Recorded;
   readonly waiting: readonly (() => void)[];
   applying: "no" | "part" | "last";
@@ -137,16 +151,18 @@ interface Running {
 
 /**
  * The messages of the connection since the page's SyncStep1 while no marker came: the socket the
- * SyncStep1 went out on; what they added up to the answer's SyncStep2; what the messages of each
- * earlier answer with no marker that this record goes on from added, whose sockets each closed
- * before its SyncStep2; whether that SyncStep2 has been applied; and whether the socket closed
- * before it. While neither holds and no SyncStep2 is applying, the page's SyncStep1 on that socket
- * is unanswered (`marked`).
+ * SyncStep1 went out on; the records of what they added up to the answer's SyncStep2, one for the
+ * messages no join window held, which apply as they come, before the bound, and one for each
+ * window whose frames applied read alone; the records of each earlier answer with no marker that
+ * this record goes on from, whose sockets each closed before its SyncStep2; whether that SyncStep2
+ * has been applied; and whether the socket closed before it. While neither holds and no SyncStep2
+ * is applying, the page's SyncStep1 on that socket is unanswered (`marked`).
  */
 interface Unmarked {
   readonly socket: unknown;
-  readonly added: Added;
-  readonly earlier: readonly Added[];
+  readonly unheld: Copies;
+  readonly windows: Copies[];
+  readonly earlier: readonly Copies[];
   ended: boolean;
   dropped: boolean;
 }
@@ -155,19 +171,27 @@ interface Unmarked {
  * A socket's join window: the socket; the frames it holds, as the connection's apply of each, in
  * the order they came, until it ends at the bound: it then holds none, and the page applies each
  * frame of that socket as it comes, read alone, until its marker, its SyncStep2, its close, the
- * next socket's open or the page's close; and whether the series answered its fallback, which it
- * does once (`readAlone`).
+ * next socket's open or the page's close; and the record of what the frames it applied read alone
+ * added, with the fallback in force as they applied, once they begin to apply.
  */
 interface JoinWindow {
   readonly socket: unknown;
   held: (() => void)[] | undefined;
-  reported: boolean;
+  copies: Copies | undefined;
 }
 
-/** Frames a join window applies read alone, and the fallback in force as they apply. */
-interface Alone {
-  readonly window: JoinWindow;
-  readonly fallback: AnswerFallback;
+/**
+ * The record of what `window`'s frames add as they apply read alone, with `fallback` in force: the
+ * one in force as its first frame applied, which no later frame of the window changes.
+ */
+function windowCopies(window: JoinWindow, fallback: AnswerFallback): Copies {
+  window.copies ??= { added: new Map(), fallback, reported: false };
+  return window.copies;
+}
+
+/** The records of an answer with no marker: of the frames no window held, then each window's. */
+function recordsOf(unmarked: Unmarked): Copies[] {
+  return [unmarked.unheld, ...unmarked.windows];
 }
 
 /** Records into `added` the clocks `transaction` added. */
@@ -184,31 +208,34 @@ function recordAdded(added: Added, transaction: Y.Transaction): void {
 }
 
 /**
- * Whether an item that came before `transaction` is one of `records` added; undefined where they
- * hold nothing.
+ * Whether an item that came before `transaction` is one of those `records` added; undefined where
+ * they hold nothing.
  */
 function addedIn(
   transaction: Y.Transaction,
-  records: readonly Added[]
+  records: readonly Copies[]
 ): ((id: ItemId) => boolean) | undefined {
-  const held = records.filter((added) => added.size > 0);
+  const held = records.filter(({ added }) => added.size > 0);
   if (held.length === 0) return undefined;
   return ({ client, clock }) =>
     clock < (transaction.beforeState.get(client) ?? 0) &&
-    held.some((added) =>
+    held.some(({ added }) =>
       (added.get(client) ?? []).some(({ from, to }) => clock >= from && clock < to)
     );
 }
 
 /**
  * A join window whose frames the page read with no carry gave `main`'s result where one of them,
- * read alone, deleted an element the carry would have planned for (`readAlone`). Where its host's
- * monitoring is on, the page reports it once for each window, after that frame applies, by the
- * case in force then: `answer-bound` where the bound ended the window's hold (`overdue`), and
- * `no-marker-reconnect` where the SyncStep2 of an answer that came with no marker ended it first
- * (`takes`). A window none of whose frames deletes such an element reports nothing. A host builds
- * the editor once its connection's first answer has applied, so the editor's carry hears only a
- * reconnect's windows.
+ * read alone, deleted an element the carry would have planned for (`readAlone`), or where a later
+ * reading's earlier-copy rule left such an element as at `main` because a frame of the window
+ * brought its copy (`leftByEarlierCopies`). Where its host's monitoring is on, the page reports it
+ * once for each window, by the case in force as its frames applied: `answer-bound` where the bound
+ * ended the window's hold (`overdue`), and `no-marker-reconnect` where the SyncStep2 of an answer
+ * that came with no marker ended it first (`takes`). The messages of an answer with no marker that
+ * no window held apply before the bound, and report `no-marker-reconnect` once for that answer. A
+ * window none of whose frames gave `main`'s result reports nothing. A host builds the editor once
+ * its connection's first answer has applied, so the editor's carry hears only a reconnect's
+ * windows.
  */
 export type AnswerFallback = "answer-bound" | "no-marker-reconnect";
 
@@ -262,6 +289,16 @@ export interface AnswerSeriesReader {
    * (`AnswerFallback`) for the carry to report: once for each window. Answers undefined otherwise.
    */
   readAlone(transaction: Y.Transaction, gaveMainsResult: () => boolean): AnswerFallback | undefined;
+  /**
+   * Where `transaction` applies no frame the series reads alone, hands `leftAsMain` the copies of
+   * each record of `earlierCopies` that has a case and has reported none, and answers the case of
+   * each for which `leftAsMain` answers that the earlier-copy rule left an element the carry would
+   * have planned for as at `main`, for the carry to report: once for each record.
+   */
+  leftByEarlierCopies(
+    transaction: Y.Transaction,
+    leftAsMain: (copied: (id: ItemId) => boolean) => boolean
+  ): readonly AnswerFallback[];
 }
 
 const seriesOfDoc = new WeakMap<Y.Doc, AnswerSeries>();
@@ -321,8 +358,8 @@ export class AnswerSeries implements AnswerSeriesReader {
   private readonly endListeners = new Set<(kept: boolean) => void>();
   /** The join window of the page's latest socket, while it holds or reads past the bound. */
   private window: JoinWindow | undefined;
-  /** The frames being applied read alone (`suppresses`), with their window's fallback in force. */
-  private alone: Alone | undefined;
+  /** The record of the frames being applied read alone (`suppresses`), with their fallback in force. */
+  private alone: Copies | undefined;
   private destroyed = false;
   /** The timer of `ANSWER_BOUND_MS` that runs from the SyncStep1 of a window's socket. */
   private bound: ReturnType<typeof setTimeout> | undefined;
@@ -406,7 +443,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     if (unmarked !== undefined && unmarked.socket !== socket) this.socketClosed(unmarked.socket);
     const window = this.window;
     if (window !== undefined && window.socket !== socket) this.socketClosed(window.socket);
-    this.window ??= { held: [], reported: false, socket };
+    this.window ??= { copies: undefined, held: [], socket };
   }
 
   /**
@@ -424,14 +461,14 @@ export class AnswerSeries implements AnswerSeriesReader {
     const { held } = window;
     if (held === undefined) {
       if (last) this.window = undefined;
-      this.apply([apply], { fallback: "answer-bound", window });
+      this.apply([apply], windowCopies(window, "answer-bound"));
       return true;
     }
     held.push(apply);
     if (last) {
       this.window = undefined;
       this.stopBound();
-      this.apply(held, { fallback: "no-marker-reconnect", window });
+      this.apply(held, windowCopies(window, "no-marker-reconnect"));
     }
     return true;
   }
@@ -446,11 +483,12 @@ export class AnswerSeries implements AnswerSeriesReader {
     this.closed();
     const last = this.unmarked;
     this.unmarked = {
-      added: new Map(),
       dropped: false,
-      earlier: last?.dropped === true ? [...last.earlier, last.added] : [],
+      earlier: last?.dropped === true ? [...last.earlier, ...recordsOf(last)] : [],
       ended: false,
       socket,
+      unheld: { added: new Map(), fallback: "no-marker-reconnect", reported: false },
+      windows: [],
     };
     const window = this.window;
     if (
@@ -476,7 +514,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     if (window === undefined || window.socket !== socket || window.held === undefined) return;
     const { held } = window;
     window.held = undefined;
-    this.apply(held, { fallback: "answer-bound", window });
+    this.apply(held, windowCopies(window, "answer-bound"));
   }
 
   /**
@@ -519,7 +557,9 @@ export class AnswerSeries implements AnswerSeriesReader {
       const { dropped, recorded } = running;
       const kept = recorded.messages > 0 ? recorded : undefined;
       const answered =
-        kept === undefined || dropped.includes(kept.added) ? dropped : [...dropped, kept.added];
+        kept === undefined || dropped.some(({ added }) => added === kept.added)
+          ? dropped
+          : [...dropped, { added: kept.added, fallback: undefined, reported: false }];
       if (answered.length > 0) this.kept = { dropped: answered, recorded: kept };
       this.end(recorded, kept !== undefined);
     }
@@ -620,7 +660,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     const unmarked = this.unmarked;
     return unmarked === undefined
       ? undefined
-      : addedIn(transaction, [...unmarked.earlier, unmarked.added]);
+      : addedIn(transaction, [...unmarked.earlier, ...recordsOf(unmarked)]);
   }
 
   /**
@@ -631,7 +671,7 @@ export class AnswerSeries implements AnswerSeriesReader {
    * where none is recorded.
    */
   droppedCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
-    return addedIn(transaction, [...(this.kept?.dropped ?? []), ...(this.running?.dropped ?? [])]);
+    return addedIn(transaction, this.droppedRecords());
   }
 
   suppresses(transaction: Y.Transaction): boolean {
@@ -643,10 +683,32 @@ export class AnswerSeries implements AnswerSeriesReader {
     gaveMainsResult: () => boolean
   ): AnswerFallback | undefined {
     const alone = this.alone;
-    if (alone === undefined || transaction.origin !== this.origin || alone.window.reported) return;
+    if (alone === undefined || transaction.origin !== this.origin || alone.reported) return;
     if (!gaveMainsResult()) return;
-    alone.window.reported = true;
+    alone.reported = true;
     return alone.fallback;
+  }
+
+  leftByEarlierCopies(
+    transaction: Y.Transaction,
+    leftAsMain: (copied: (id: ItemId) => boolean) => boolean
+  ): readonly AnswerFallback[] {
+    if (this.suppresses(transaction)) return [];
+    const unmarked = this.unmarked;
+    const records = new Set([
+      ...(unmarked === undefined ? [] : [...unmarked.earlier, ...recordsOf(unmarked)]),
+      ...this.droppedRecords(),
+    ]);
+    const fallbacks: AnswerFallback[] = [];
+    for (const copies of records) {
+      const { fallback } = copies;
+      if (fallback === undefined || copies.reported) continue;
+      const copied = addedIn(transaction, [copies]);
+      if (copied === undefined || !leftAsMain(copied)) continue;
+      copies.reported = true;
+      fallbacks.push(fallback);
+    }
+    return fallbacks;
   }
 
   /** Takes the last transaction to begin while a message's format cleanup may begin (`cleanup`). */
@@ -663,7 +725,11 @@ export class AnswerSeries implements AnswerSeriesReader {
       running?.applying === "part" && (transaction.origin === this.origin || cleanup);
     if (running === undefined) {
       if (unmarked !== undefined && !unmarked.ended && transaction.origin === this.origin) {
-        recordAdded(unmarked.added, transaction);
+        const copies = this.alone ?? unmarked.unheld;
+        if (copies !== unmarked.unheld && !unmarked.windows.includes(copies)) {
+          unmarked.windows.push(copies);
+        }
+        recordAdded(copies.added, transaction);
       }
       return;
     }
@@ -737,25 +803,30 @@ export class AnswerSeries implements AnswerSeriesReader {
   }
 
   /**
-   * What `socket`'s frames added before its marker, as the connection's record holds it
-   * (`Unmarked`): only the frames its join window lets through after the bound apply before a
-   * marker. A copy one of them brought is no part of the series' reading, so the series answers
-   * for it as for a dropped answer's (`droppedCopies`).
+   * The records of what `socket`'s frames added before its marker, as the connection's record
+   * holds them (`Unmarked`): only the frames its join window lets through after the bound apply
+   * before a marker, and frames no window holds. A copy one of them brought is no part of the
+   * series' reading, so the series answers for it as for a dropped answer's (`droppedCopies`).
    */
-  private addedBeforeTheMarker(socket: unknown): Added[] {
+  private addedBeforeTheMarker(socket: unknown): Copies[] {
     const unmarked = this.unmarked;
-    return unmarked !== undefined && unmarked.socket === socket && unmarked.added.size > 0
-      ? [unmarked.added]
+    return unmarked !== undefined && unmarked.socket === socket
+      ? recordsOf(unmarked).filter(({ added }) => added.size > 0)
       : [];
   }
 
+  /** The records of what each dropped answer added, while the kept set waits or the series runs. */
+  private droppedRecords(): Copies[] {
+    return [...(this.kept?.dropped ?? []), ...(this.running?.dropped ?? [])];
+  }
+
   /**
-   * Applies `frames` in the order they came, each read alone where `alone` names their window and
-   * its fallback in force, unless the page closed. A frame whose apply throws throws again from a
-   * microtask, and the frames after it still apply, as each frame from the socket applies on its
-   * own.
+   * Applies `frames` in the order they came, each read alone where `alone` is their window's
+   * record, with its fallback in force, unless the page closed. A frame whose apply throws throws
+   * again from a microtask, and the frames after it still apply, as each frame from the socket
+   * applies on its own.
    */
-  private apply(frames: readonly (() => void)[], alone: Alone | undefined): void {
+  private apply(frames: readonly (() => void)[], alone: Copies | undefined): void {
     if (this.destroyed) return;
     const outer = this.alone;
     this.alone = alone;

@@ -183,25 +183,35 @@ export class ReplacedUnits {
     if (copied === undefined) return false;
     const known = this.copiedEarlierCache.get(type);
     if (known !== undefined) return known;
-    let found = false;
-    for (let current: unknown = type; current instanceof Y.XmlElement && !found; ) {
+    const found = this.copiedBy(type, copied);
+    this.copiedEarlierCache.set(type, found);
+    return found;
+  }
+
+  /**
+   * Whether `type`, or an element this transaction deleted that holds it, has a live twin whose
+   * element or `blockId` entry an earlier message added that `copied` answers for, and this
+   * reading did not (`copiedEarlier`).
+   */
+  copiedBy(type: Y.XmlElement, copied: (id: ItemId) => boolean): boolean {
+    for (let current: unknown = type; current instanceof Y.XmlElement; ) {
       const item: Y.Item | null = current._item;
-      if (item === null || !item.deleted || !shownBefore(this.reading, item)) break;
+      if (item === null || !item.deleted || !shownBefore(this.reading, item)) return false;
       const blockId = this.blockIdBefore(current);
       const twin = blockId === undefined ? undefined : this.twin(blockId, current);
       if (
         blockId !== undefined &&
         twin !== undefined &&
-        !gaveBlockId(this.reading.transaction, twin, blockId)
-      ) {
-        found = [twin._map.get(BLOCK_ID_ATTR), twin._item].some(
+        !gaveBlockId(this.reading.transaction, twin, blockId) &&
+        [twin._map.get(BLOCK_ID_ATTR), twin._item].some(
           (copy) => copy != null && !this.fresh(copy) && copied(copy.id)
-        );
+        )
+      ) {
+        return true;
       }
       current = item.parent;
     }
-    this.copiedEarlierCache.set(type, found);
-    return found;
+    return false;
   }
 
   /**
@@ -681,33 +691,68 @@ export class ReplacedUnits {
  * transaction unsuppressed, by the plan's own conditions: a textblock the plan plans for
  * (`plannedTokens`), aligned with its twin (`alignedTwin`) or the unit of a cut (`isCut`); or an
  * element that held the page's attribute entries, or one it added a block under, aligned with its
- * twin. It walks only the page's own items the transaction deleted, looks each logged unit up and
- * reads the tokens of each such textblock, as the plan does, and aligns and carries nothing.
+ * twin. It reads every twin as one the transaction could have brought, as the plan reads them
+ * with no earlier message's copies (`ReplacedUnits.replaced`). It walks only the page's own items
+ * the transaction deleted, looks each logged unit up and reads the tokens of each such textblock,
+ * as the plan does, and aligns and carries nothing.
  */
 export function deletesAPlannedElement(
   transaction: Y.Transaction,
   own: ReadonlySet<number>,
   log: DeletionLog,
   pending: PendingMoves,
-  unwritten: Iterable<ItemRange>,
-  earlierCopy: ((id: ItemId) => boolean) | undefined
+  unwritten: Iterable<ItemRange>
 ): boolean {
   const reading = { transaction, unwritten: new ItemRangeSet(unwritten) };
-  const units = new ReplacedUnits(reading, own, log, pending, earlierCopy);
+  return deletesPlanned(new ReplacedUnits(reading, own, log, pending), transaction, () => true);
+}
+
+/**
+ * Whether `transaction` deletes an element the carry would have planned for had it read every
+ * twin as one the transaction could have brought (`deletesAPlannedElement`), whose copy an earlier
+ * message that `copied` answers for brought (`ReplacedUnits.copiedBy`): one the earlier-copy rule
+ * leaves as at `main` where the plan reads those copies as earlier. It reads one element at a
+ * time, so a transaction that also deletes an element the plan carries answers for the one left.
+ */
+export function leavesACopiedElement(
+  transaction: Y.Transaction,
+  own: ReadonlySet<number>,
+  log: DeletionLog,
+  pending: PendingMoves,
+  unwritten: Iterable<ItemRange>,
+  copied: (id: ItemId) => boolean
+): boolean {
+  const reading = { transaction, unwritten: new ItemRangeSet(unwritten) };
+  const units = new ReplacedUnits(reading, own, log, pending);
+  return deletesPlanned(units, transaction, (element) => units.copiedBy(element, copied));
+}
+
+/**
+ * Whether `transaction`, which `units` reads, deletes an element `counts` takes that the plan
+ * plans for, by its own conditions (`deletesAPlannedElement`).
+ */
+function deletesPlanned(
+  units: ReplacedUnits,
+  transaction: Y.Transaction,
+  counts: (element: Y.XmlElement) => boolean
+): boolean {
   const planned = (unit: Y.XmlElement) => {
     const blockId = blockIdBefore(transaction, unit);
     return (
       blockId !== undefined &&
+      counts(unit) &&
       (units.alignedTwin(unit) !== undefined || units.isCut(unit)) &&
       units.plannedTokens(unit, blockId) !== undefined
     );
   };
+  const aligned = (element: Y.XmlElement) =>
+    counts(element) && units.alignedTwin(element) !== undefined;
   const { blocks, holders, units: owned } = units.ownDeletions();
   for (const unit of owned) if (planned(unit)) return true;
-  for (const holder of holders) if (units.alignedTwin(holder) !== undefined) return true;
+  for (const holder of holders) if (aligned(holder)) return true;
   for (const block of blocks) {
     const parent = block._item?.parent;
-    if (parent instanceof Y.XmlElement && units.alignedTwin(parent) !== undefined) return true;
+    if (parent instanceof Y.XmlElement && aligned(parent)) return true;
   }
   return units.loggedUnits().some(planned);
 }

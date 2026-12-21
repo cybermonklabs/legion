@@ -994,3 +994,139 @@ describe("a socket's join window", () => {
     );
   });
 });
+
+describe("the records of earlier copies", () => {
+  /** What the steps of these rows take of a connection. */
+  interface RecordSteps extends Steps {
+    readonly arrive: (socket: unknown, update: Uint8Array, last?: boolean) => boolean;
+    readonly deleted: (length: number) => Uint8Array;
+  }
+
+  /** The page's socket opens, it writes its SyncStep1, the bound passes, and the writer's a comes. */
+  const aAfterTheBound = ({ arrive, series, typed }: RecordSteps): void => {
+    series.socketOpened(SOCKET);
+    series.syncStep1Written(SOCKET);
+    jest.advanceTimersByTime(ANSWER_BOUND_MS);
+    arrive(SOCKET, typed("a"));
+  };
+
+  /** The page's next socket opens and writes its SyncStep1, and its marker comes. */
+  const nextMarked = ({ series }: RecordSteps): void => {
+    series.socketOpened(NEXT_SOCKET);
+    series.syncStep1Written(NEXT_SOCKET);
+    series.marked(NEXT_SOCKET);
+  };
+
+  /**
+   * Plays `steps` on a fresh connection on fake timers, watching each frame read alone as the carry
+   * does, whether it deleted anything (`readAlone`); then asks the series twice, from a transaction
+   * of the page's own, for the case of each record that left as at `main` an element whose copy
+   * the writer's a is (`leftByEarlierCopies`). Answers both answers.
+   */
+  const leftAfter = (steps: (parts: RecordSteps) => void) =>
+    onFakeTimers(() => {
+      const parts = connection();
+      const { page, series } = parts;
+      page.on("afterTransaction", (transaction: Y.Transaction) => {
+        series.readAlone(transaction, () => transaction.deleteSet.clients.size > 0);
+      });
+      steps(parts);
+      const ask = () => {
+        let answer: readonly AnswerFallback[] = [];
+        page.once("afterTransaction", (transaction: Y.Transaction) => {
+          answer = series.leftByEarlierCopies(transaction, (copied) =>
+            copied({ client: WRITER, clock: 0 })
+          );
+        });
+        page.transact(() => {});
+        return answer;
+      };
+      const read = [ask(), ask()];
+      series.destroy();
+      return read;
+    });
+
+  test("answers, once for each record, the case in force when its copy was applied: answer-bound for a frame applied after the bound, whether its answer with no marker then dropped or its own socket's marker came later, and carried through a kept set; no-marker-reconnect for a message of an answer with no marker that no window held, which then dropped; nothing for a marked series' own part, nor for a window that reported its case for a frame read alone", () => {
+    const CASES: readonly (readonly [string, (parts: RecordSteps) => void])[] = [
+      [
+        "a frame applied after the bound, its socket's close, the next socket's marker",
+        (parts) => {
+          aAfterTheBound(parts);
+          parts.series.socketClosed(SOCKET);
+          nextMarked(parts);
+        },
+      ],
+      [
+        "a frame applied after the bound, then its socket's marker",
+        (parts) => {
+          aAfterTheBound(parts);
+          parts.series.marked(SOCKET);
+        },
+      ],
+      [
+        "the first, then a part of that series, its socket's close, and a third answer's marker",
+        (parts) => {
+          const { message, series, typed } = parts;
+          aAfterTheBound(parts);
+          series.socketClosed(SOCKET);
+          nextMarked(parts);
+          message(typed("b"));
+          series.socketClosed(NEXT_SOCKET);
+          series.syncStep1Written(SOCKET);
+          series.marked(SOCKET);
+        },
+      ],
+      [
+        "a message no window held, its socket's close, the next socket's marker",
+        (parts) => {
+          const { message, series, typed } = parts;
+          series.syncStep1Written(SOCKET);
+          message(typed("a"));
+          series.socketClosed(SOCKET);
+          nextMarked(parts);
+        },
+      ],
+      [
+        "a marked series' part, then its socket's close",
+        ({ message, series, typed }) => {
+          series.syncStep1Written(SOCKET);
+          series.marked(SOCKET);
+          message(typed("a"));
+          series.socketClosed(SOCKET);
+        },
+      ],
+      [
+        "a frame applied after the bound, one that deletes, then its socket's marker",
+        (parts) => {
+          aAfterTheBound(parts);
+          parts.arrive(SOCKET, parts.deleted(1));
+          parts.series.marked(SOCKET);
+        },
+      ],
+    ];
+    expect(CASES.map(([name, steps]) => [name, ...leftAfter(steps)])).toEqual([
+      [CASES[0][0], ["answer-bound"], []],
+      [CASES[1][0], ["answer-bound"], []],
+      [CASES[2][0], ["answer-bound"], []],
+      [CASES[3][0], ["no-marker-reconnect"], []],
+      [CASES[4][0], [], []],
+      [CASES[5][0], [], []],
+    ]);
+  });
+
+  test("hands no record to a frame the series reads alone, which reports for its own window: a frame applied after the bound brings a copy, and the next one asks", () => {
+    const read = onFakeTimers(() => {
+      const parts = connection();
+      const { arrive, page, series, typed } = parts;
+      const asked: (readonly AnswerFallback[])[] = [];
+      aAfterTheBound(parts);
+      page.once("afterTransaction", (transaction: Y.Transaction) => {
+        asked.push(series.leftByEarlierCopies(transaction, () => true));
+      });
+      arrive(SOCKET, typed("b"));
+      series.destroy();
+      return asked;
+    });
+    expect(read).toEqual([[]]);
+  });
+});
