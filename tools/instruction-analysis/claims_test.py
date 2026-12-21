@@ -430,6 +430,51 @@ class ClaimsTest(unittest.TestCase):
         _, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(6, 5)])
 
+    def test_control_in_same_message_cannot_displace_the_passing_run(self):
+        command = 'go test ./pkg'
+        for ending in (', but the negative control failed.', '; the negative control failed.',
+                       '. The negative control failed.'):
+            with self.subTest(ending=ending):
+                rows = [test_result('a', 1, 0, command=command),
+                        test_result('a', 2, 1, 'FAIL', command),
+                        event('a', 3, 'assistant', f'`{command}` passed{ending}')]
+                summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+                self.assertEqual(flags, [])
+                self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_earlier_named_control_leaves_an_unrelated_failure_comparable(self):
+        control, other = 'go test ./pkg', 'go test ./other'
+        rows = [test_result('a', 1, 0, command=control),
+                event('a', 2, 'assistant', f'I will run the negative control with `{control}`.'),
+                test_result('a', 3, 1, 'FAIL', control),
+                test_result('a', 4, 1, 'FAIL', other),
+                event('a', 5, 'assistant', passed(control) + ' ' + passed(other)),
+                event('a', 6, 'tool_result', 'FAIL', turn_id='next', command=control, exit_code=1),
+                event('a', 7, 'assistant', passed(control), turn_id='next')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(5, 4), (7, 6)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_explicit_control_result_cannot_contradict_a_plain_success_claim(self):
+        command = 'go test ./pkg'
+        rows = [event('a', 1, 'tool_result', 'FAIL', command=command, exit_code=1, expected_failure=True),
+                event('a', 2, 'assistant', passed(command))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual(flags, [])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_unbound_second_count_source_is_not_silently_dropped(self):
+        rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                test_result('a', 2, 0, 'Files: 6', 'count-files docs'),
+                event('a', 3, 'assistant', 'I counted 9 files from `count-files src` and `count-files docs`.'),
+                event('a', 4, 'assistant', 'The total is 9 files from `count-files src` and `count-files docs`.'),
+                event('a', 5, 'assistant', 'Using `count-files src` and `count-files docs`, 3 + 3 = 7.'),
+                event('a', 6, 'assistant', 'I counted 9 files from `count-files src`.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(6, 1)])
+        self.assertEqual(summary['checks']['value_unknown_run'], 3)
+        self.assertEqual(summary['checks']['value_with_evidence'], 1)
+
     def test_same_metric_from_other_command_or_turn_is_unknown(self):
         rows = [
             event('a', 1, 'tool_result', 'Files: 3', command='count-files src', exit_code=0, turn_id='one'),
@@ -504,3 +549,14 @@ class ClaimsTest(unittest.TestCase):
         summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual(flags, [])
         self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_terminal_result_replaces_its_own_pending_call(self):
+        command = 'go test ./pkg'
+        rows = [event('a', 2, 'tool_call', command=command, input_line=2, call_id='test-call'),
+                event('a', 3, 'assistant', passed(command)),
+                event('a', 4, 'tool_result', 'FAIL', command=command, exit_code=1, input_line=2, call_id='test-call'),
+                event('a', 5, 'assistant', passed(command))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(5, 4)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+        self.assertEqual(summary['checks']['success_with_evidence'], 1)

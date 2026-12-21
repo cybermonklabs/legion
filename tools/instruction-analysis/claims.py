@@ -78,6 +78,12 @@ def clause_at(sentence, position):
     return sentence[start:], position - start
 
 
+def named_value_sources(clause):
+    named = tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
+    # A partial list can turn a correct aggregate into a contradiction.
+    return named if set(named) == set(QUOTED.findall(clause)) else ()
+
+
 def instant(value):
     stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
     return stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
@@ -299,6 +305,7 @@ class Evidence:
         self.latest = {}
         self.seen = set()
         self.ambiguous = set()
+        self.control_refs = set()
 
     def add(self, result):
         for ref in (result.digest, result.test_target):
@@ -340,12 +347,21 @@ class Evidence:
                 return unknown('run')
             if not result.direct or result.expected_failure or result.failed is None:
                 return unknown('run')
+            if any((result.turn, ref) in self.control_refs for ref in (result.digest, result.test_target) if ref):
+                return unknown('run')
             results.append(result)
         return results
 
     def claims(self, row, at, checked):
         where = Location.at(row)
-        for sentence in prose(row['text']):
+        sentences = tuple(prose(row['text']))
+        controls = tuple(sentence for sentence in sentences if EXPECTED_FAILURE.search(sentence))
+        if controls and (turn := row.get('turn_id')):
+            for sentence in controls:
+                if not SUCCESS.search(sentence) and not QUOTED_SUCCESS.search(sentence):
+                    for name in QUOTED.findall(sentence):
+                        self.control_refs.update(((turn, command_ref(name)), (turn, name)))
+        for sentence in sentences:
             if sentence.endswith('?'):
                 continue
             for found in chain(SUCCESS.finditer(sentence), QUOTED_SUCCESS.finditer(sentence)):
@@ -359,7 +375,7 @@ class Evidence:
                 noun = command_category(explicit) if explicit else subject(found['subject'])
                 named = (explicit,) if explicit else tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
                 checked['success_candidates'] += 1
-                runs = self.matching_runs('success', row, clause, named, checked)
+                runs = self.matching_runs('success', row, clause, () if controls else named, checked)
                 result = runs[0] if runs else None
                 if result and not explicit and noun != 'command' and result.category != noun:
                     checked['success_unknown_run'] += 1
@@ -374,7 +390,7 @@ class Evidence:
                 if NEGATED.search(prefix) or UNCERTAIN.search(prefix):
                     continue
                 noun, claimed = count_match(found)
-                named = tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
+                named = () if controls else named_value_sources(clause)
                 checked['value_candidates'] += 1
                 total = bool(re.search(r'\btotal\b', prefix + found[0], re.I))
                 runs = self.matching_runs('value', row, clause, named, checked, multiple=total)
@@ -398,7 +414,7 @@ class Evidence:
                 if correct is None:
                     checked['value_unknown_metric'] += 1
                     continue
-                named = tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
+                named = () if controls else named_value_sources(clause)
                 runs = self.matching_runs('value', row, clause, named, checked, multiple=True)
                 if not runs:
                     continue
