@@ -6,6 +6,10 @@ import {
 } from "@legion/contracts";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
+} from "@legion/contracts/dispatch-tools-constants";
+import {
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
@@ -121,15 +125,15 @@ const checkOpening = rfc3339String(
   "handoff_complete's check_opened_at is the RFC 3339 time, with seconds, its look task names"
 );
 
-/** The refusal of a `head` that is not the 40 lower-case hex characters of a full commit. */
-const DEFECT_HEAD_REFUSAL =
-  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+/** The refusal of a `head` that is no whole commit id (COMMIT_ID_PATTERN, in its words). */
+const DEFECT_HEAD_REFUSAL = `report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: ${COMMIT_ID_RULE_WORDS}`;
 
 /** `report_defect`'s `head`: the head of the pull request when the role saw the defect, as the
- * daemon takes it (`DEFECT_HEAD_REQUIRED`): a full commit in lower-case hex. A blank one is
- * refused as missing alone (requiredString). */
+ * daemon takes it (`DEFECT_HEAD_REQUIRED`, from the sha256-defect-heads contract entry on): a
+ * whole commit id, the one rule the contracts hold Dispatch and the daemon to (COMMIT_ID_PATTERN,
+ * envoy's `commitid.Valid`). A blank one is refused as missing alone (requiredString). */
 const defectHead = requiredString("report_defect", "head").refine(
-  (value) => value.trim() === "" || /^[0-9a-f]{40}$/.test(value),
+  (value) => value.trim() === "" || COMMIT_ID_PATTERN.test(value),
   { error: DEFECT_HEAD_REFUSAL }
 );
 
@@ -506,7 +510,9 @@ export const PHASE_OP_SENTENCES = {
     "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
   reportDefect:
     "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
-    "`defect` says what is wrong, with its evidence, `head` is the 40-character lower-case commit the pull request's head stood at when you saw it, " +
+    "`defect` says what is wrong, with its evidence, `head` is the whole commit id the pull request's head stood at when you saw it (" +
+    COMMIT_ID_RULE_WORDS +
+    "), " +
     "and `check` is the block id of the issue's check it is about; the answer is the defect's id, whether the daemon `recorded` it, found it the " +
     "`same` as one it holds or `joined` it to one, and `nextChange`, the change that will carry it, and the call moves no phase, so go on with your step. " +
     "The daemon refuses it before the issue's last step passed (DEFECT_BEFORE_LAST_STEP), from a role or an issue that may not report it " +
@@ -562,6 +568,16 @@ export const STALE_ENTRY_INSTRUCTION =
  * holds the description below to that file.
  */
 export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
+
+/**
+ * What a worker whose completion is refused HANDOFF_NOT_CURRENT_STEP does, word for word the text
+ * the daemon ends that refusal with (`NotCurrentStepInstruction` in
+ * `packages/daemon/internal/core/workflow/words.go`). The daemon's golden test writes its constant
+ * to `packages/contracts/fixtures/daemon-api/not-current-step.json`, and `legion-phase-ops.test.ts`
+ * holds the description below to that file.
+ */
+export const NOT_CURRENT_STEP_INSTRUCTION =
+  "end this turn without completing; the daemon sends you any next task itself";
 
 /**
  * The `legion` tool's description on every host, one template: what the tool is, then `before`,
@@ -636,7 +652,10 @@ export function legionToolDescription(host: {
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
     "HANDOFF_RUN_SUPERSEDED (a later start of your step, whose role or model the deployment no longer defines, supersedes the run this " +
-    `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), the implementer's completion of implementing with no open ` +
+    `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
+    "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
+    "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
+    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
     "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
