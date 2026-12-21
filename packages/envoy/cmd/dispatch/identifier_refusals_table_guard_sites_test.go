@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -2176,34 +2177,34 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		return identifierEffectSnapshot{}, fmt.Errorf("read the rows of schema public: %w", err)
 	}
 	defer rows.Close()
-	for rows.Next() {
-		var at int
-		var line, xmin string
-		var stamp *string
-		if err := rows.Scan(&at, &line, &stamp, &xmin); err != nil {
-			return identifierEffectSnapshot{}, fmt.Errorf("scan a row of schema public: %w", err)
-		}
+	batches, err := identifierDecodeSchemaRows(rows, func(at int, line string) (string, map[string]json.RawMessage, error) {
 		tbl := tables[at]
 		var cols map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(line), &cols); err != nil {
-			return identifierEffectSnapshot{}, fmt.Errorf("decode a row of %s: %w", tbl.name, err)
+			return "", nil, fmt.Errorf("decode a row of %s: %w", tbl.name, err)
 		}
 		key, err := identifierSnapshotRowKey(tbl.pk, cols)
 		if err != nil {
-			return identifierEffectSnapshot{}, fmt.Errorf("key a row of %s: %w", tbl.name, err)
+			return "", nil, fmt.Errorf("key a row of %s: %w", tbl.name, err)
 		}
-		snap.Rows[tbl.name].Rows[key] = cols
-		snap.Rows[tbl.name].XMin[key] = xmin
-		snap.Counts[tbl.name]++
-		if stamp != nil {
-			if snap.RenderStamps == nil {
-				snap.RenderStamps = map[string]string{}
-			}
-			snap.RenderStamps[key] = *stamp
-		}
+		return key, cols, nil
+	})
+	if err != nil {
+		return identifierEffectSnapshot{}, err
 	}
-	if err := rows.Err(); err != nil {
-		return identifierEffectSnapshot{}, fmt.Errorf("read the rows of schema public: %w", err)
+	for _, batch := range batches {
+		for _, row := range batch {
+			tbl := tables[row.at]
+			snap.Rows[tbl.name].Rows[row.key] = row.cols
+			snap.Rows[tbl.name].XMin[row.key] = row.xmin
+			snap.Counts[tbl.name]++
+			if row.stamp != nil {
+				if snap.RenderStamps == nil {
+					snap.RenderStamps = map[string]string{}
+				}
+				snap.RenderStamps[row.key] = *row.stamp
+			}
+		}
 	}
 	// The keyword fill's one cursor row (id 1) is among the rows read: its token is the one each
 	// search_text_versions_spec row of its passes carries (identifierEffectSnapshot.FillToken).
@@ -2225,6 +2226,88 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		return identifierEffectSnapshot{}, err
 	}
 	return snap, nil
+}
+
+// identifierSchemaRow is one row of a whole-schema snapshot's statement (captureSchemaRows): the
+// index of its table there, its xmin and render stamp witness, and its columns under its key.
+type identifierSchemaRow struct {
+	at    int
+	line  string
+	xmin  string
+	stamp *string
+	key   string
+	cols  map[string]json.RawMessage
+}
+
+// identifierSchemaDecodeBatch is how many rows a decoder of identifierDecodeSchemaRows takes at once.
+const identifierSchemaDecodeBatch = 1024
+
+// identifierDecodeSchemaRows reads every row of rows, a whole-schema snapshot's statement, and keys
+// each with decode, which answers the row's key and columns from its table's index and its JSON.
+// Decoding a row costs several times reading it, so one decoder per CPU keys the rows, a batch at
+// a time, while the statement still sends them. It answers the batches in the order the statement
+// sent them, or else the error that order meets first.
+func identifierDecodeSchemaRows(rows pgx.Rows, decode func(at int, line string) (string, map[string]json.RawMessage, error)) ([][]identifierSchemaRow, error) {
+	type batch struct {
+		rows []identifierSchemaRow
+		err  error
+	}
+	workers := runtime.GOMAXPROCS(0)
+	jobs := make(chan *batch, workers)
+	var decoders sync.WaitGroup
+	for range workers {
+		decoders.Add(1)
+		go func() {
+			defer decoders.Done()
+			for b := range jobs {
+				for i := range b.rows {
+					row := &b.rows[i]
+					var err error
+					if row.key, row.cols, err = decode(row.at, row.line); err != nil {
+						b.err = err
+						break
+					}
+					row.line = ""
+				}
+			}
+		}()
+	}
+	var read []*batch
+	scanned := func() error {
+		defer close(jobs)
+		next := &batch{}
+		for rows.Next() {
+			var row identifierSchemaRow
+			if err := rows.Scan(&row.at, &row.line, &row.stamp, &row.xmin); err != nil {
+				return fmt.Errorf("scan a row of schema public: %w", err)
+			}
+			if next.rows = append(next.rows, row); len(next.rows) == identifierSchemaDecodeBatch {
+				read = append(read, next)
+				jobs <- next
+				next = &batch{}
+			}
+		}
+		if len(next.rows) > 0 {
+			read = append(read, next)
+			jobs <- next
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the rows of schema public: %w", err)
+		}
+		return nil
+	}()
+	decoders.Wait()
+	out := make([][]identifierSchemaRow, 0, len(read))
+	for _, b := range read {
+		if b.err != nil {
+			return nil, b.err
+		}
+		out = append(out, b.rows)
+	}
+	if scanned != nil {
+		return nil, scanned
+	}
+	return out, nil
 }
 
 // identifierRouteWordRe is a path segment that names a route, not a resource: `v1`, `issues`,
@@ -6145,4 +6228,100 @@ func TestIdentifierHeldCopyWakesStayOutOfComparedSpans(t *testing.T) {
 			t.Fatalf("a span that leaves its slice out must compare equal to W: %v", res.Differences)
 		}
 	})
+}
+
+// TestIdentifierR4WindowSnapshotsHoldEveryRow holds a whole-schema window's two snapshots
+// (captureSchemaRows), whose rows a pool of decoders keys, to every row of the schema, each as its
+// table's own read gives it, with its xmin, in a keyed and a keyless table of more rows than
+// several decoder batches: a row inserted, one updated and one deleted between the two snapshots
+// are the window's delta, and no other row is.
+func TestIdentifierR4WindowSnapshotsHoldEveryRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	rows := 3*identifierSchemaDecodeBatch + 7
+	for _, statement := range []string{
+		`create table r4_keyed (id integer primary key, body text not null)`,
+		`create table r4_keyless (n integer, body text)`,
+		fmt.Sprintf(`insert into r4_keyed select g, 'keyed ' || g from generate_series(1, %d) g`, rows),
+		fmt.Sprintf(`insert into r4_keyless select g, 'keyless ' || g from generate_series(1, %d) g`, rows),
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	snapshot := func() identifierEffectSnapshot {
+		t.Helper()
+		snap, err := captureSchemaRows(ctx, pool)
+		if err != nil {
+			t.Fatalf("snapshot the schema: %v", err)
+		}
+		return snap
+	}
+	before := snapshot()
+	for _, table := range []string{"r4_keyed", "r4_keyless"} {
+		read, err := pool.Query(ctx, `select row_to_json(r)::text, r.xmin::text from public.`+table+` r`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, xmins := map[string]map[string]json.RawMessage{}, map[string]string{}
+		for read.Next() {
+			var line, xmin string
+			var cols map[string]json.RawMessage
+			if err := read.Scan(&line, &xmin); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(line), &cols); err != nil {
+				t.Fatal(err)
+			}
+			key, err := identifierSnapshotRowKey(before.Rows[table].PrimaryKey, cols)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[key], xmins[key] = cols, xmin
+		}
+		if err := read.Err(); err != nil {
+			t.Fatal(err)
+		}
+		got := before.Rows[table]
+		if before.Counts[table] != rows || len(got.Rows) != len(want) || !maps.Equal(got.XMin, xmins) {
+			t.Fatalf("%s: the snapshot holds %d rows (%d keys), want %d, and its xmins must be the table's", table, before.Counts[table], len(got.Rows), len(want))
+		}
+		for key, cols := range want {
+			if !maps.EqualFunc(got.Rows[key], cols, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+				t.Fatalf("%s row %s: the snapshot holds %v, the table %v", table, key, got.Rows[key], cols)
+			}
+		}
+	}
+	for _, statement := range []string{
+		fmt.Sprintf(`insert into r4_keyed values (%d, 'inserted')`, rows+1),
+		`update r4_keyed set body = 'updated' where id = 1`,
+		`delete from r4_keyless where n = 2`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	delta, err := identifierRequestEffectsDelta(before, snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := map[string]string{}
+	for table, changes := range delta.Tables {
+		for _, row := range changes {
+			image, _ := row.Columns["after"].(map[string]any)
+			if row.Columns["operation"] == "deleted" {
+				image, _ = row.Columns["before"].(map[string]any)
+			}
+			changed[fmt.Sprintf("%s %v %v", table, row.Columns["operation"], image["body"])] = row.Key
+		}
+	}
+	want := []string{"r4_keyed added inserted", "r4_keyed changed updated", "r4_keyless deleted keyless 2"}
+	if !slices.Equal(slices.Sorted(maps.Keys(changed)), want) {
+		t.Fatalf("the window's delta holds %v, want %v alone", slices.Sorted(maps.Keys(changed)), want)
+	}
 }
