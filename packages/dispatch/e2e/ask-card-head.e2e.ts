@@ -61,26 +61,35 @@ test("issue ask cards use their list without reading each ask", async ({ page })
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const { pathname, searchParams } = new URL(request.url());
-    const match = /^\/api\/v1\/asks\/([^/]+)$/.exec(pathname);
-    if (match?.[1] && ids.has(match[1])) individual.push(pathname);
+    const reads =
+      pathname === "/api/v1/reference-reads" ? searchParams.getAll("read") : [pathname];
+    for (const read of reads) {
+      const match = /^\/api\/v1\/asks\/([^/?]+)(?:\?|$)/.exec(read);
+      if (match?.[1] && ids.has(match[1])) individual.push(read);
+    }
     if (pathname === listPath && searchParams.get("state") === "all") {
       lists.push(searchParams.get("thread") ?? "bare");
     }
   });
 
-  await page.setViewportSize({ width: 1440, height: 900 });
+  // Keep today's review sheet closed so the traffic belongs to the page host, not the margin.
+  await page.setViewportSize({ width: 1024, height: 900 });
   for (const route of ["dashboard", "dashboard?issue_page=new", "decisions?issue_page=new"]) {
+    const dashboard = route.startsWith("dashboard");
     lists.length = 0;
     await page.goto(`/issues/${seed.issueKey}/${route}`);
     for (const id of ids) {
-      const card = page.locator(`[data-ask-card="${id}"]`).filter({ visible: true });
+      const host = dashboard
+        ? page.getByTestId(`dashboard-item-question-${id}`)
+        : page.locator(`[data-row-ask-card="${id}"]`);
+      const card = host.locator(`[data-ask-card="${id}"]`);
       await expect(card, route).toBeVisible();
       await card.scrollIntoViewIfNeeded();
       await expect(card.getByRole("button", { name: /^Snooze / })).toBeEnabled();
     }
     expect(individual, route).toEqual([]);
     expect(lists.filter((shape) => shape === "1"), route).toEqual(["1"]);
-    if (route.startsWith("dashboard")) expect(lists, route).toContain("bare");
+    if (dashboard) expect(lists, route).toContain("bare");
   }
 });
 
