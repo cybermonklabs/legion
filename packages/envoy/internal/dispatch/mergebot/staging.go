@@ -146,7 +146,8 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 
 func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
 	mode := b.Modes.Of(repo)
-	if mode == ModeDrain {
+	seen, judged := b.latest[repo]
+	if mode == ModeDrain || !judged || !b.readinessCurrent(repo, &seen) {
 		return false, nil
 	}
 	// Land lands only a staging it started itself (endMode), so it starts none from a half of
@@ -250,7 +251,14 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if hasHalf {
 			staging.HalfOf = split.ID
 		}
-		return b.Stagings.StartStaging(ctx, staging)
+		remaining := b.readinessRemaining(repo, &seen)
+		if remaining <= 0 {
+			return false, nil
+		}
+		start, cancel := context.WithTimeout(ctx, remaining)
+		started, err := b.Stagings.StartStaging(start, staging)
+		cancel()
+		return started, err
 	}
 	return false, ErrStagingHalfSelectionBudget
 }

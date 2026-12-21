@@ -153,6 +153,7 @@ func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 type PullRequestEnd struct {
 	Head         string
 	Base         string
+	BaseSHA      string
 	Merged       bool
 	Closed       bool
 	MergedAt     *time.Time
@@ -172,7 +173,7 @@ func FetchPullRequestEnd(ctx context.Context, waits pageClock, client *githubapp
 	if err != nil {
 		return PullRequestEnd{}, err
 	}
-	end := PullRequestEnd{Head: payload.Head.SHA, Base: payload.Base.Ref, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
+	end := PullRequestEnd{Head: payload.Head.SHA, Base: payload.Base.Ref, BaseSHA: payload.Base.SHA, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
 		ChangedFiles: payload.ChangedFiles}
 	if end.Merged && payload.MergeCommitSHA != nil {
 		end.MergeCommit = *payload.MergeCommitSHA

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,6 +26,7 @@ import (
 // queue cap, and hands each evaluation of a pass that judges a repository to bot
 // (Evaluator.OnEvaluation), which only keeps it.
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
+	var nativeWriterApp atomic.Int64
 	return &mergewindow.Evaluator{
 		Pool:       pool,
 		GitHub:     gitHub,
@@ -35,16 +37,37 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		Log:        slog.Default(),
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
-			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
+			mode := boot.MergeBotModes.Of(repo)
+			if mode != mergebot.ModeOff {
 				load = attributor.LoadEveryWindowSnapshot
 			}
 			snapshot, err := load(ctx, pool, repo, now)
-			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
+			if err != nil {
+				return snapshot, err
+			}
+			if mode != mergebot.ModeOff {
+				snapshot.Producer = mergebot.CheckProducer()
+				snapshot.Admission, snapshot.BotRoute = mergewindow.RequireHeadCIOK, true
+			} else if snapshot.Rules.MergeQueue {
+				id := gitHub.AppID()
+				if id == 0 {
+					id = nativeWriterApp.Load()
+					if id == 0 {
+						id, _, err = gitHub.AppIdentity(ctx)
+						if err != nil {
+							return snapshot, err
+						}
+						nativeWriterApp.Store(id)
+					}
+				}
+				snapshot.Producer = mergewindow.AdmissionProducer{App: id, Check: mergewindow.CheckRunName}
+			}
 			return snapshot, err
 		},
-		OnEvaluation:   bot.OnEvaluation,
-		OnPass:         bot.OnPass,
-		WantsJudgement: bot.WantsJudgement,
+		OnEvaluation:         bot.OnEvaluation,
+		OnPass:               bot.OnPass,
+		OnReadinessConfirmed: bot.OnReadinessConfirmed,
+		WantsJudgement:       bot.WantsJudgement,
 	}
 }
 
@@ -116,17 +139,4 @@ func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
 			return
 		}
 	}
-}
-
-// mergeBotReadSince enables the process barrier when any served repository's bot is enabled.
-// The same zero/nonzero result controls both snapshot interpretation and freshness reads.
-func mergeBotReadSince(ctx context.Context, pool *store.Pool, repos []string, modes mergebot.Modes) (time.Time, error) {
-	for _, repo := range repos {
-		if modes.Of(repo) != mergebot.ModeOff {
-			var since time.Time
-			err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&since)
-			return since, err
-		}
-	}
-	return time.Time{}, nil
 }

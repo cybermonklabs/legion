@@ -31,8 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -182,6 +184,7 @@ type mergeBotRuntime struct {
 	pushBranches                                                           []string          // the branch patterns ci.yaml's push trigger names
 	ciComplete                                                             bool
 	sequence                                                               int
+	publishMu                                                              sync.Mutex
 	lastPublished                                                          uint64
 	ready                                                                  chan struct{}
 	commands                                                               []map[string]any
@@ -356,7 +359,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		file := runtimePullFile(i + 1)
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
-			parent, baseRef = h.pulls[0].Head, "feature-1"
+			parent, baseRef = h.pulls[0].Head, h.pullHeadRef(1)
 		}
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
@@ -371,10 +374,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, h.repo()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank) values
-		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A'),
-		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B'),
-		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C')`); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank,assignee) values
+		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A','alice'),
+		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B','alice'),
+		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C','alice')`); err != nil {
 		t.Fatal(err)
 	}
 	for number := 1; number <= 3; number++ {
@@ -386,6 +389,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			t.Fatal(err)
 		}
 	}
+	h.seedAcceptance()
 	if mode == "off" || mode == "print" {
 		h.seedInactiveIntents()
 	}
@@ -402,13 +406,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		}
 		for i, check := range checks {
 			conclusion := "success"
-			if check == "pr-title" && p.Number == scenario.FailedTitle {
-				conclusion = "failure"
-			}
 			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
 				conclusion = extra
 			}
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, AppID: "15368", CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -532,10 +533,53 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, h.lastPublished), info.AckFloor.Stream >= h.lastPublished
+		h.publishMu.Lock()
+		last := h.lastPublished
+		h.publishMu.Unlock()
+		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, last), info.AckFloor.Stream >= last
 	})
 	close(h.ready)
 	return h
+}
+
+// seedAcceptance records acceptance of each initial head. The server reads
+// these records through its normal gate, including during landing.
+func (h *mergeBotRuntime) seedAcceptance() {
+	t := h.t
+	t.Helper()
+	ctx := t.Context()
+	tx, err := h.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	now := time.Now()
+	for _, p := range h.pulls {
+		issue := fmt.Sprintf("ACME-%d", p.Number)
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		id, task := workflowstore.AcceptanceStepID(issue, h.repo(), p.Number, p.Head), "assignee-acceptance"
+		if h.scenario.Gates != nil {
+			actor = model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}
+			id, task = uuid.NewString(), "build"
+			if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+				ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+				Tasks: []workflowstore.PlanTask{{ID: task, Steps: []string{"acceptance:owner"}}},
+			}, actor, now); err != nil {
+				t.Fatalf("record the plan for %s: %v", issue, err)
+			}
+		}
+		if _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+			ID: id, Issue: issue, Task: new(task), Place: new(1),
+			Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
+			StartedAt: new(now), EndedAt: new(now), Result: new(workflowstore.ResultPassed), EndCommit: new(p.Head),
+			PullRequest: &workflowstore.StepPullRequest{Repo: h.repo(), Number: p.Number},
+		}, actor, now); err != nil {
+			t.Fatalf("record acceptance of pull request #%d (%s): %v", p.Number, issue, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedInactiveIntents journals the writes a live bot owes, which an inactive one must not make:
@@ -634,14 +678,7 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 	owner, name, _ := strings.Cut(h.repo(), "/")
 	repo := map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}}
-	base := h.base
-	for _, lower := range h.pulls {
-		if p.BaseRef == fmt.Sprintf("feature-%d", lower.Number) {
-			base = lower.Head
-			break
-		}
-	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.pullHeadRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": h.pullBaseSHA(p), "repo": repo}}})
 }
 
 // publishApproval publishes alice's approval of p at its head as GitHub delivers a submitted
@@ -653,7 +690,7 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 	h.publish("pull_request_review", map[string]any{
 		"action": "submitted", "repository": map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}},
 		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
-		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number)}, "base": map[string]any{"ref": "main"}},
+		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.pullHeadRef(p.Number)}, "base": map[string]any{"ref": p.BaseRef}},
 	})
 }
 
@@ -705,6 +742,8 @@ func (h *mergeBotRuntime) listings() int {
 }
 
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
+	h.publishMu.Lock()
+	defer h.publishMu.Unlock()
 	h.sequence++
 	id := fmt.Sprintf("runtime-%s-%d", event, h.sequence)
 	// Match the JSON-decoded webhook objects the listener's normalizer receives.
