@@ -41,9 +41,15 @@
 #   held image            an image that a built image holds in its data passes, and fails once that
 #                         image holds it no more;
 #   per-run values        a test without external that takes a per-run value fails, naming it and
-#                         the variable, and passes once tagged external: through env_inherit
-#                         (GITHUB_RUN_ID, RUNNER_NAME), an env key (LEGION_BASE_SHA) or a $(...) or
-#                         ${...} in an env value; a ci-service-inner test that inherits one
+#                         the variable with its reason, and passes once tagged external: each
+#                         per-run name (LEGION_BASE_SHA, REGISTRY_HEAD_SHA, REGISTRY_BASE_SHA,
+#                         REGISTRY_MODE, CI_COMPARISON_KIND, TWO_BUILDS_PREVIOUS, and
+#                         DISPATCH_BUILD_CACHE, whose reason is its own) through env_inherit and an
+#                         env key, GITHUB_RUN_ID and RUNNER_NAME through env_inherit, an env key
+#                         (LEGION_BASE_SHA) or a $(...) or ${...} in an env value; a test that
+#                         inherits CI_COMPARISON_KIND, TWO_BUILDS_PREVIOUS and DISPATCH_BUILD_CACHE
+#                         fails, naming it with each, and its twin tagged external beside it is
+#                         not named; a ci-service-inner test that inherits one
 #                         (REGISTRY_HEAD_SHA, REGISTRY_MODE), and a ci-inner test whose env reads
 #                         one (REGISTRY_HEAD_SHA) in its wrapper's data or in its service runner's,
 #                         fails, naming the public test that runs it, and passes once that test
@@ -498,6 +504,7 @@ plant() {
     <<<"$CAPTURED"
 }
 PER_RUN="a per-run value, which gives a cached test a new key on every run"
+RUNNER_FILES="a per-run value, which points a cached test at runner files its key does not hold"
 # refuses <case> <error>...: the case fails with each error line and no other, and only
 # no-per-run-values fails.
 refuses() {
@@ -538,6 +545,28 @@ per_run base_reference //pkg:base_reference_test \
   "its env's REF reads GITHUB_REF, $PER_RUN, and it is not tagged external"
 per_run runner_name //pkg:runner_name_test 'attr("env_inherit"; .stringListValue += ["RUNNER_NAME"])' \
   "its env_inherit takes RUNNER_NAME, $PER_RUN, and it is not tagged external"
+for variable in LEGION_BASE_SHA REGISTRY_HEAD_SHA REGISTRY_BASE_SHA REGISTRY_MODE CI_COMPARISON_KIND TWO_BUILDS_PREVIOUS \
+  DISPATCH_BUILD_CACHE; do
+  reason=$PER_RUN
+  [ "$variable" != DISPATCH_BUILD_CACHE ] || reason=$RUNNER_FILES
+  per_run "name_${variable,,}" "//pkg:${variable,,}_test" \
+    "attr(\"env_inherit\"; .stringListValue += [\"$variable\"]) | attr(\"env\"; .stringDictValue += [{key: \"$variable\", value: \"0\"}])" \
+    "its env_inherit takes $variable, $reason, and it is not tagged external" \
+    "its env sets $variable, $reason, and it is not tagged external"
+done
+
+echo "per-run values: a run's base, a dispatch's previous build and the runner's build directories"
+BUILDS='attr("env_inherit"; .stringListValue += ["CI_COMPARISON_KIND", "TWO_BUILDS_PREVIOUS", "DISPATCH_BUILD_CACHE"])'
+{
+  plant //pkg:builds_test '[]' "$BUILDS"
+  plant //pkg:builds_external_test '["external"]' "$BUILDS"
+} > "$(case_dir builds)/rules"
+run builds
+refuses builds \
+  "//pkg:builds_test: its env_inherit takes CI_COMPARISON_KIND, $PER_RUN, and it is not tagged external" \
+  "//pkg:builds_test: its env_inherit takes TWO_BUILDS_PREVIOUS, $PER_RUN, and it is not tagged external" \
+  "//pkg:builds_test: its env_inherit takes DISPATCH_BUILD_CACHE, $RUNNER_FILES, and it is not tagged external"
+check "its twin tagged external is not named" "$(is "$(grep -c 'builds_external_test' "$work/builds.out" || true)" 0)"
 
 echo "per-run values: ci-service-inner tests"
 # service_inners <JSON strings of the public tests' tags>: a service_test whose test inherits
