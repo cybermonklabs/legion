@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -441,6 +442,11 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
+	caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper)
+	if hasCaches {
+		// Prime caches after boot reconciliation without waiting for the first tick.
+		s.sweepRepositoryCaches(ctx, caches)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -457,11 +463,26 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
+		if hasCaches {
+			s.sweepRepositoryCaches(ctx, caches)
+		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
 		s.backstopStalledTurns(ctx, claims)
 		s.tellSilentPhaseWorkers(ctx, claims)
+	}
+}
+
+// A pass has one sweep interval to work, so a stuck cache cannot hold up the sweep
+// indefinitely. The runtime logs individual cache failures; a deadline leaves the
+// caches the pass did not reach for the next sweep. Shutdown is not a failure.
+func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
+	pass, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
+	defer cancel()
+	if err := caches.SweepRepositoryCaches(pass); err != nil && ctx.Err() == nil {
+		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound; the caches it did not reach wait for the next pass",
+			"bound", s.plan.orphanSweep, "error", err)
 	}
 }
 
