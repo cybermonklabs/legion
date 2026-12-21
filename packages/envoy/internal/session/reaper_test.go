@@ -438,7 +438,7 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			// The setup's read of the first stored message and the pass's delete, which goes through
 			// the bucket's jetstream handle, wait until the test's shared give-up (bus.WithRequestWait),
 			// not the client's 10 s: under -timeout 0 their contexts have no deadline.
-			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+			client := setupNATS(t)
 			// Publish the project-form message first (seq 1) and the legacy-form message second
 			// (seq 2). storedAfterLastSeen walks the legacy form first; reading seq 2 finishes
 			// that form in two STREAM.MSG.GET requests (seek and count) with count 1, so the
