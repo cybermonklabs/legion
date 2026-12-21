@@ -169,6 +169,13 @@ func TestThePublisherSkipsASupersededSuccess(t *testing.T) {
 			if out.Superseded != 1 || f.GitHub.Attempts() != before {
 				t.Fatalf("superseded success reached GitHub: %+v", out)
 			}
+			var charged int
+			if err := f.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts`).Scan(&charged); err != nil {
+				t.Fatal(err)
+			}
+			if charged != before {
+				t.Fatalf("superseded success changed the installation budget: got %d attempts, want %d", charged, before)
+			}
 		})
 	}
 }
