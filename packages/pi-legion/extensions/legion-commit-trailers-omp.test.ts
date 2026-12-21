@@ -163,12 +163,14 @@ async function startRolePane(role: Role): Promise<RolePane> {
   );
   const { root, home, workspace, sessions } = await ompRoot(binary, "legion-trailers-", cleanup);
   const state = path.join(root, "state");
+  const jjConfig = path.join(root, "jj-base.toml");
   const bin = path.join(root, "bin");
   await mkdir(bin, { recursive: true });
   await mkdir(state, { recursive: true, mode: 0o700 });
+  // Exercise attribution inheritance without depending on a separate user-config discovery process.
+  await writeFile(jjConfig, "");
   // The pane's PATH is the harness's fixed one and `bin`, and CI's jj is in ~/.local/bin
-  // (.github/actions/install-jj). So the jj of this process goes in `bin`: the plugin finds it for
-  // the base of the overlay chain (`userConfigChain`), and the subagent's shell commits with it.
+  // (.github/actions/install-jj). Use the same binary for the pane and the subagent's commit.
   // It is the binary itself (`jjBinary`), not the first `jj` on this process's PATH.
   const jj = await jjBinary(root);
   await symlink(jj, path.join(bin, "jj"));
@@ -277,6 +279,7 @@ async function startRolePane(role: Role): Promise<RolePane> {
         // the subagent commits as a named author.
         JJ_USER: "Legion Test",
         JJ_EMAIL: "legion-test@example.invalid",
+        JJ_CONFIG: jjConfig,
       },
       onFrame: () => undefined,
     },

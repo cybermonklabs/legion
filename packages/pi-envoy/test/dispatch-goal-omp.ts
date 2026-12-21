@@ -48,7 +48,13 @@ interface Observation {
   readonly id?: string;
 }
 
-type GoalReadFault = "missing-session" | "missing-items" | "unavailable" | "hang";
+type GoalReadFault = "missing-session" | "missing-items" | "unavailable" | "hang" | "hang-items";
+
+interface GoalRead {
+  readonly path: string;
+  status?: number;
+  found?: boolean;
+}
 
 export async function goalRig(binary: string, cleanup: Cleanup, nats?: string) {
   const root = await ompRoot(binary, "dispatch-goal", cleanup);
@@ -63,14 +69,24 @@ export async function goalRig(binary: string, cleanup: Cleanup, nats?: string) {
   let seq = 0;
   const provider: Request[] = [];
   const plansRead: string[] = [];
+  const goalReads: GoalRead[] = [];
+  const goalReadsAtRequest: GoalRead[][] = [];
   const localEnds: Record<string, unknown>[] = [];
   const observations: Observation[] = [];
   let seen = 0;
   let model: Reply | undefined;
+  async function holdGoalRead(request: globalThis.Request): Promise<Response> {
+    const released = Promise.withResolvers<void>();
+    request.signal.addEventListener("abort", () => released.resolve(), { once: true });
+    cleanup.push(async () => released.resolve());
+    if (!request.signal.aborted) await released.promise;
+    return new Response(null, { status: 503 });
+  }
   const { base, requests } = serveStandin(cleanup, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const turn = { path: url.pathname, body };
       provider.push(turn);
+      goalReadsAtRequest.push(goalReads.map((read) => ({ ...read })));
       const planned = model;
       model = undefined;
       return new Response(
@@ -87,40 +103,45 @@ export async function goalRig(binary: string, cleanup: Cleanup, nats?: string) {
     const goal = { goal_id: goalId, issue, holder: holder(owner), objective, ended_at: null };
     const goals = /^\/api\/v2\/sessions\/([^/]+)\/goals$/.exec(url.pathname);
     if (goals !== null) {
-      if (request.headers.get("authorization") !== `Bearer ${dispatchToken}`)
+      const read: GoalRead = { path: url.pathname };
+      goalReads.push(read);
+      if (request.headers.get("authorization") !== `Bearer ${dispatchToken}`) {
+        read.status = 403;
         return new Response(null, { status: 403 });
+      }
       const session = decodeURIComponent(goals[1] ?? "");
       plansRead.push(session);
       if (route === "unavailable") {
+        read.status = 503;
         return Response.json(
           { code: "UNAVAILABLE", error: "Dispatch is unavailable" },
           { status: 503 }
         );
       }
       if (route === "missing-session") {
+        read.status = 404;
         return Response.json(
           { code: "NOT_FOUND", error: `no route for GET ${url.pathname}` },
           { status: 404 }
         );
       }
-      if (route === "hang") {
-        const aborted = Promise.withResolvers<void>();
-        request.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
-        if (!request.signal.aborted) await aborted.promise;
-        return new Response(null, { status: 503 });
-      }
+      if (route === "hang") return holdGoalRead(request);
       const relation = session === owner ? "holder" : "item_holder";
+      read.status = 200;
+      read.found = goalOpen && (session === owner || session === assignedItem);
       return Response.json({
-        goals:
-          goalOpen && (session === owner || session === assignedItem)
-            ? [{ goal, relation, item_ids: [itemId] }]
-            : [],
+        goals: read.found ? [{ goal, relation, item_ids: [itemId] }] : [],
       });
     }
     if (url.pathname === `/api/v2/issues/${issue}/items`) {
+      const read: GoalRead = { path: url.pathname };
+      goalReads.push(read);
+      if (route === "hang-items") return holdGoalRead(request);
       if (route === "missing-items") {
+        read.status = 503;
         return Response.json({ code: "NO_ROUTE", error: "Not deployed" }, { status: 503 });
       }
+      read.status = 200;
       return Response.json({
         goal,
         items: [
@@ -234,6 +255,7 @@ export default function(pi) {
   return {
     provider,
     plansRead,
+    goalReadsAtRequest,
     localEnds,
     requests,
     trace,
