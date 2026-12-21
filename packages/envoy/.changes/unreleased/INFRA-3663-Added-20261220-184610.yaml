@@ -12,8 +12,9 @@ body: |-
   mutation must be its document's one operation, each root field a mutation of one repository's
   object named by a node id (gh's writes; a fragment at the root, or any other field, is
   refused), and hold no node id whose repository the broker does not read. In a legacy id,
-  the decoded byte length must select a type name followed by a positive id; a number and
-  colon alone do not make ordinary text an id. GitHub, asked under the token in one read, must
+  the decoded byte length must select a type name followed by a positive id. Both numbers
+  accept the decimal prefix `0d` or `0D`. A number and colon alone do not make ordinary text an
+  id. GitHub, asked under the token in one read, must
   place inside what it serves each mutation target, every other node id the request holds (a
   comment's quoted text among them), the head repository of a branch update
   (`updatePullRequestBranch`, or REST's `PUT /repos/OWNER/REPO/pulls/N/update-branch`, whose `N`

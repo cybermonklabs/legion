@@ -244,9 +244,7 @@ func legacyObject(id string) (string, int64) {
 	return rest[:size], object
 }
 
-// rubyToI is s read as Ruby's String#to_i reads a number: leading whitespace skipped, a sign, then
-// digits, one "_" allowed between two of them, up to the first byte that is none of these. read is
-// false where no digit is read, or the number is past int64.
+// rubyToI reads the leading base-ten integer, including Ruby's 0d or 0D prefix after the sign.
 func rubyToI(s string) (n int64, read bool) {
 	i := 0
 	for i < len(s) && strings.IndexByte(" \t\n\v\f\r", s[i]) >= 0 {
@@ -255,6 +253,9 @@ func rubyToI(s string) (n int64, read bool) {
 	negative := i < len(s) && s[i] == '-'
 	if i < len(s) && (s[i] == '+' || s[i] == '-') {
 		i++
+	}
+	if strings.HasPrefix(s[i:], "0d") || strings.HasPrefix(s[i:], "0D") {
+		i += 2
 	}
 	for ; i < len(s); i++ {
 		if s[i] == '_' && read && i+1 < len(s) && '0' <= s[i+1] && s[i+1] <= '9' {

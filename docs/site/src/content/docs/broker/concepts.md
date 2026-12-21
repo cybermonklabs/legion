@@ -2651,6 +2651,7 @@ lands: the repository of each target and of every other node id the request hold
 request's head repository. The proxy checks strings in the variables and document, including
 comment or title text with a node ID's form. For legacy IDs, it decodes base64 as Ruby's
 `unpack("m")` does and reads the numbers in `<length>:<type><id>` as `String#to_i` does.
+Both numbers are decimal and may start with `0d` or `0D` after an optional sign.
 The declared byte length must select a type name that starts with an uppercase letter
 and contains only letters and digits, followed by a positive ID. A number before a colon
 alone does not make Markdown or other text an ID. A node GitHub does not show the token,
