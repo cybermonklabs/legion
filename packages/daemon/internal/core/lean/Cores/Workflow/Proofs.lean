@@ -10476,7 +10476,7 @@ theorem settleRound_roundSet {st : Stepping} {ti : Nat} {row : Row} {by_ : Strin
   generalize hrd : reviewRound st.s (st.s.tasks.getD ti default) row at' = rd at h1 h2
   obtain ⟨o, c', hd, oth, b⟩ := rd
   cases o <;> simp_all <;> first
-    | exact C5Reach.roundOpens_tasks _ _ _ _
+    | exact C5Reach.roundOpens_tasks _ _ _
     | (split
        · exact roundSet_roundOpens (C5Reach.tellStuckMergeState_tasks _ _ _ _ _) _ _
        · exact roundSet_roundOpens (C5Reach.stuckRound_tasks _ _ _ _ _) _ _)

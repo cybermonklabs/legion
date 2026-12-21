@@ -561,7 +561,7 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   have keepO : ∀ (Y : Stepping) (b : String), Y.s.tasks = st.s.tasks →
       KeepsMerge ((roundOpens Y ti b w).s.tasks.getD ti default) := by
     intro Y b hY
-    obtain ⟨y, hy⟩ := (roundOpens_tasks Y ti b w).getD ti
+    obtain ⟨y, hy⟩ := (roundOpens_tasks Y ti b).getD ti
     rw [hy, hY]
     exact Or.inl ((standing_round _ _).trans hstand)
   have back : ∀ (X : Stepping) (rt : Int64) (reason : String), X.s.tasks = st.s.tasks →

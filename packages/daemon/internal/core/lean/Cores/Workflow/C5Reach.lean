@@ -915,19 +915,20 @@ theorem waits_roundSet {a b : List Task} {ti : Nat} (h : Waits s r a) (hr : Roun
   obtain ⟨x, rfl⟩ := hr
   exact h.set' (fun _ => WaitOK.fields (h.getD ti) rfl rfl rfl rfl)
 
-theorem clearRound_length (st : Stepping) (ti : Nat) : (clearRound st ti).s.tasks.length = st.s.tasks.length :=
+theorem clearRound_length (st : Stepping) (ti : Nat) : (clearRound st ti).2.s.tasks.length = st.s.tasks.length :=
   (clearRound_tasks st ti).length
 
-theorem srcAt_clearRound {st : Stepping} {ti : Nat} (h : SrcAt s r st ti) : SrcAt s r (clearRound st ti) ti :=
-  h.put rfl ⟨rfl, rfl⟩
+theorem srcAt_clearRound {st : Stepping} {ti : Nat} (h : SrcAt s r st ti) : SrcAt s r (clearRound st ti).2 ti := by
+  obtain ⟨_, he⟩ := clearRound_tasks st ti
+  exact h.put he ⟨rfl, rfl⟩
 
 /-- The round's answer that moves no task writes at most its task's round (`roundOpens`, LEGION 2026-12-17 23:07Z; the
 episode of the round it opens, INFRA-6532 spec R7 revised 2026-12-19). -/
-theorem roundOpens_tasks (st : Stepping) (ti : Nat) (by_ : String) (w : StepRecord) :
-    RoundSet st.s.tasks (roundOpens st ti by_ w).s.tasks ti := by
+theorem roundOpens_tasks (st : Stepping) (ti : Nat) (by_ : String) :
+    RoundSet st.s.tasks (roundOpens st ti by_).s.tasks ti := by
   unfold roundOpens
   split
-  · exact openRound_tasks st ti w
+  · exact openRound_tasks st ti
   · exact RoundSet.refl _ _
 
 /-- A stuck round's tell writes rows, linked pull requests and its notice, no task (`stuckRound`, N2). -/
@@ -966,7 +967,7 @@ theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} 
     | with_reducible exact waits_moveOn (by rw [tellRejection_tasks]; exact h) (hs.same (tellRejection_tasks _ _ _ _ _))
     | with_reducible exact waits_rerunPassed h
     | with_reducible exact waits_rerunPassed (by rw [tellRejection_tasks]; exact h)
-    | (refine waits_roundSet ?_ (roundOpens_tasks _ _ _ _)
+    | (refine waits_roundSet ?_ (roundOpens_tasks _ _ _)
        first
         | (rw [tellRejection_tasks, hrt]; with_reducible exact h)
         | (rw [hat]; with_reducible exact h)
@@ -1123,8 +1124,8 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
 theorem ids_clearReruns (st : Stepping) (ti : Nat) : ids (clearReruns st ti).s.tasks = ids st.s.tasks :=
   ids_put rfl rfl
 
-theorem ids_clearRound (st : Stepping) (ti : Nat) : ids (clearRound st ti).s.tasks = ids st.s.tasks :=
-  ids_put rfl rfl
+theorem ids_clearRound (st : Stepping) (ti : Nat) : ids (clearRound st ti).2.s.tasks = ids st.s.tasks :=
+  ids_roundSet (clearRound_tasks st ti)
 
 theorem ids_rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
     ids (rerunPassed st ti place w).s.tasks = ids st.s.tasks := by
@@ -1162,11 +1163,11 @@ theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (a
           tellRejection_tasks])
     | (rw [ids_rerunPassed, tellRejection_tasks])
     | (rw [ids_rerunPassed])
-    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _), tellRejection_tasks, hrt])
-    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _), hat])
-    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _), tellStuckMergeState_tasks])
-    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _), stuckRound_tasks])
-    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _)])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _), tellRejection_tasks, hrt])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _), hat])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _), tellStuckMergeState_tasks])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _), stuckRound_tasks])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _)])
 
 /-- What the report path's steppings keep: who waits for attestation, and with distinct ids, the ids. -/
 theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : ReachAt s t r X) :

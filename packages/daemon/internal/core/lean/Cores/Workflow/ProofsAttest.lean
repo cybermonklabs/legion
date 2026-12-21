@@ -147,22 +147,22 @@ theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat)
 
 /-- The round (`openRound`, LEGION 2026-12-17 23:07Z; INFRA-6532 spec R7 revised 2026-12-19) writes only the effect
 allocator, appends its effect, and records its episode as the task's round (`RoundSet`). -/
-theorem openRound_state (st : Stepping) (ti : Nat) (w : StepRecord) :
-    ∃ last tasks, (openRound st ti w).s = { st.s with lastEffect := last, tasks } ∧ RoundSet st.s.tasks tasks ti := by
+theorem openRound_state (st : Stepping) (ti : Nat) :
+    ∃ last tasks, (openRound st ti).s = { st.s with lastEffect := last, tasks } ∧ RoundSet st.s.tasks tasks ti := by
   unfold openRound
   dsimp only
   split
   · exact ⟨_, _, rfl, _, rfl⟩
   · exact ⟨st.s.lastEffect, st.s.tasks, rfl, RoundSet.refl _ _⟩
 
-theorem openRound_tasks (st : Stepping) (ti : Nat) (w : StepRecord) :
-    RoundSet st.s.tasks (openRound st ti w).s.tasks ti := by
-  obtain ⟨last, tasks, h, hr⟩ := openRound_state st ti w
+theorem openRound_tasks (st : Stepping) (ti : Nat) :
+    RoundSet st.s.tasks (openRound st ti).s.tasks ti := by
+  obtain ⟨last, tasks, h, hr⟩ := openRound_state st ti
   rw [h]
   exact hr
 
-theorem openRound_owed (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound st ti w).s.owed = st.s.owed := by
-  obtain ⟨last, tasks, h, -⟩ := openRound_state st ti w
+theorem openRound_owed (st : Stepping) (ti : Nat) : (openRound st ti).s.owed = st.s.owed := by
+  obtain ⟨last, tasks, h, -⟩ := openRound_state st ti
   rw [h]
 
 
