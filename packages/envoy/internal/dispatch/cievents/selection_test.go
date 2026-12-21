@@ -83,13 +83,13 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 	}
 }
 
-// A run Dispatch writes itself is no CI evidence (dispatch://INFRA-7388/comment/a7ac99d8-aeaa-47c7-88e0-2c5df0a504f1):
-// a `Legion verification` success of App 5341240, the approval App, at a head does not make that
-// name pass, though the CI checks map gives the name that App: it reads absent, and SelectionInput
-// names it written only. legion-verdict by the verdict App, and the merge window's own runs by name
-// (merge-window, Legion merge order, merge-bot) by any App, are left out the same way; a run of
-// legion-verdict by another App, and every other run, stay. Mutant: the list not applied
-// (SelectionInput keeps every run; the name passes).
+// A run Dispatch writes itself is no CI evidence: a `Legion verification` success of App 5341240,
+// the approval App, at a head does not make that name pass, though the CI checks map gives the name
+// that App: it reads absent, and SelectionInput names it written only. legion-verdict by the
+// verdict App, and the merge window's own runs by name (merge-window, Legion merge order,
+// merge-bot) by any App, are left out the same way; a run of legion-verdict by another App, and
+// every other run, stay. Mutant: the list not applied (SelectionInput keeps every run; the name
+// passes).
 func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	t.Parallel()
 	const legionApp, verdictApp, windowApp = 5341240, 5341241, 5341305
@@ -120,38 +120,38 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 		t.Errorf("a Legion verification success of App %d reads %+v; want absent, since Dispatch writes that run", legionApp, got)
 	}
 
-	// The plan's head (plan section 7, TestARunDispatchWritesIsNoCIEvidence): a passing unit-tests
-	// of App 15368, a failing merge-window run, a Legion merge order run, a legion-verdict run of
-	// the verdict App, a Legion verification run of the approval App and one of another App.
-	// SelectionInput keeps unit-tests and the other App's Legion verification alone, so unit-tests
-	// passes and merge-window, whose only run is the window's own failing one, reads absent, not
-	// failed. Mutants: the list not applied (merge-window reads its failure); Legion verification
-	// matched by name alone (the other App's run is left out).
+	// A head that holds Dispatch's runs beside CI's own: a passing unit-tests of App 15368, a
+	// failing merge-window run, a Legion merge order run, a legion-verdict run of the verdict App, a
+	// Legion verification run of the approval App and one of another App. SelectionInput keeps
+	// unit-tests and the other App's Legion verification alone, so unit-tests passes and
+	// merge-window, whose only run is the window's own failing one, reads absent, not failed.
+	// Mutants: the list not applied (merge-window reads its failure); Legion verification matched by
+	// name alone (the other App's run is left out).
 	failing := successRun(12, "merge-window", windowApp)
 	failing.Conclusion = cievidence.ConclusionFailure
-	planned := Head{Known: true, Runs: []cievidence.CheckRun{
+	mixed := Head{Known: true, Runs: []cievidence.CheckRun{
 		successRun(11, "unit-tests", 15368), failing, successRun(13, "Legion merge order", windowApp),
 		successRun(14, "legion-verdict", verdictApp), successRun(15, "Legion verification", legionApp),
 		successRun(16, "Legion verification", 57789),
 	}}
-	plannedInput, plannedWritten := SelectionInput(planned, checks)
-	var plannedKept []int64
-	for _, r := range plannedInput.Runs {
-		plannedKept = append(plannedKept, r.ID)
+	mixedInput, mixedWritten := SelectionInput(mixed, checks)
+	var mixedKept []int64
+	for _, r := range mixedInput.Runs {
+		mixedKept = append(mixedKept, r.ID)
 	}
-	if want := []int64{11, 16}; !reflect.DeepEqual(plannedKept, want) {
-		t.Errorf("SelectionInput of the plan's head keeps runs %v; want %v: unit-tests and the other App's Legion verification", plannedKept, want)
+	if want := []int64{11, 16}; !reflect.DeepEqual(mixedKept, want) {
+		t.Errorf("SelectionInput of the head with Dispatch's runs keeps runs %v; want %v: unit-tests and the other App's Legion verification", mixedKept, want)
 	}
-	if want := []string{"Legion merge order", "legion-verdict", "merge-window"}; !reflect.DeepEqual(plannedWritten, want) {
-		t.Errorf("SelectionInput of the plan's head names %v written only; want %v", plannedWritten, want)
+	if want := []string{"Legion merge order", "legion-verdict", "merge-window"}; !reflect.DeepEqual(mixedWritten, want) {
+		t.Errorf("SelectionInput of the head with Dispatch's runs names %v written only; want %v", mixedWritten, want)
 	}
-	plannedInput.OpenCurrent, plannedInput.Repo, plannedInput.Place = false, "acme/widgets", "acme/widgets at the head"
-	answers := cichecks.Select(plannedInput, []string{"unit-tests", "merge-window"})
+	mixedInput.OpenCurrent, mixedInput.Repo, mixedInput.Place = false, "acme/widgets", "acme/widgets at the head"
+	answers := cichecks.Select(mixedInput, []string{"unit-tests", "merge-window"})
 	if got := answers["unit-tests"]; got.Conclusion != "success" {
-		t.Errorf("unit-tests at the plan's head reads %+v; want its pass", got)
+		t.Errorf("unit-tests at the head with Dispatch's runs reads %+v; want its pass", got)
 	}
 	if got := answers["merge-window"]; got.Case != cichecks.CaseAbsent {
-		t.Errorf("merge-window at the plan's head reads %+v; want absent: its only run is the window's own", got)
+		t.Errorf("merge-window at the head with Dispatch's runs reads %+v; want absent: its only run is the window's own", got)
 	}
 }
 

@@ -76,8 +76,10 @@ It saves the response, ordinal, committed close read, generation, carriage, stor
 No second results exchange is admitted before that snapshot.
 The held exchange must finish within the product client's ten-second timeout.
 
-After stopping the case's daemon, separate scratch inputs exercise a real pass/fail conflict and a failed GitHub check-run read.
-`boundary-response.json` keeps Dispatch's actual computed `unknown/pass_and_fail` and `unknown/read_failed` answers.
+After stopping the case's daemon, separate scratch inputs at a head of their own exercise a real pass/fail conflict and a check that a CI job proves, `c-failed`, whose results the fixture reads twice.
+`boundary-response.json` keeps Dispatch's actual computed `unknown/pass_and_fail` answer, and `c-failed` `unknown/read_failed` with its CI unread because Dispatch's CI record holds no row of the head.
+The fixture then starts the real Envoy listener on the case's NATS and posts it the job's terminal check run, signed as GitHub signs a webhook, without the run's check suite or workflow run.
+Once Dispatch's CI intake has applied the listener's copy, `boundary-gap-response.json` keeps `c-failed` `unknown/read_failed` again, its CI detail naming the run's check suite, which the record lacks.
 The fixture never fabricates a results response or injects a `CloseChecksRead` fact.
 `requests.txt` records its HTTP commands and bodies, without authentication headers.
 Each case directory also keeps result responses, applied result events and snapshots.

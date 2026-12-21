@@ -2,7 +2,8 @@ kind: Added
 body: |-
   The fold of a head's CI records (`cistore.MergeStates`) keeps, of two copies of one run that
   differ in the App id alone, the one that names the App. A redelivered `pull_request` envelope
-  whose head write landed reads nothing from GitHub for the head.
+  whose head write landed reads nothing from GitHub for the head. Migration `20261217024204` creates
+  the table `ci_merged_head_runs` and its unique index; nothing writes or reads the table.
 time: 2026-12-17T02:52:36Z
 custom:
   Issue: INFRA-3663

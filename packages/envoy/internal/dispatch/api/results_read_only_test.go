@@ -943,7 +943,7 @@ func ciCheckAtLearnedHead(t *testing.T, appKey, project string) (pair *parityPai
 	issue = pair.issue(t, project, ciCheckBlock("c1", ciCheckKept)+"\n"+parityBeforeMergeCheck)
 	pair.record(t, issue, "k1", headCommit)
 	pair.github.answersPulls(func(string) string { return parityOpenPull(5, headCommit, issue) })
-	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
+	pair.github.deliversRuns(headCommit, completedRun(11, ciCheckRun, "success"))
 	return pair, issue, fmt.Sprintf("pull request 5 at %.7s", headCommit)
 }
 
@@ -1225,10 +1225,10 @@ func (s parityScript) limitsCommitsOf(number int) {
 	s.pair.each(func(stack *parityStack) { stack.github.limitsCommitsOf(number) })
 }
 
-// listsRuns makes GitHub deliver runs of parityRepo's commit sha to Dispatch's CI record of every
-// stack (parityStack.listsRuns).
-func (s parityScript) listsRuns(sha string, runs ...map[string]any) {
-	s.pair.each(func(stack *parityStack) { stack.listsRuns(sha, runs...) })
+// deliversRuns makes GitHub deliver runs of parityRepo's commit sha to Dispatch's CI record of every
+// stack (parityStack.deliversRuns).
+func (s parityScript) deliversRuns(sha string, runs ...map[string]any) {
+	s.pair.each(func(stack *parityStack) { stack.deliversRuns(sha, runs...) })
 }
 
 func (s parityScript) loseRepository() {
@@ -1532,9 +1532,9 @@ type parityStack struct {
 	documentClock *clocktest.Fake
 }
 
-// listsRuns writes runs of parityRepo's commit sha into this stack's CI record, each suite of them
+// deliversRuns writes runs of parityRepo's commit sha into this stack's CI record, each suite of them
 // whole, as the CI-lane intake writes GitHub's deliveries of them (deliverCIRuns).
-func (s *parityStack) listsRuns(sha string, runs ...map[string]any) {
+func (s *parityStack) deliversRuns(sha string, runs ...map[string]any) {
 	s.t.Helper()
 	deliverCIRuns(s.t, s.record, parityRepo, sha, runs)
 }

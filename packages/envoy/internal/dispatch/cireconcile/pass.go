@@ -33,7 +33,7 @@ import (
 // reads the head whole even where its record carries it (takeUpHead): the record waits on an end
 // that GitHub's CI rollup of the head says has come, which only a process's first pass learns and
 // marks (startOrder). wholeAsked says the row's whole-read request names its head
-// (ci_read_whole_sha, delivery.RequestCIWholeReads): the pass reads the head whole whatever its
+// (ci_read_whole_sha): the pass reads the head whole whatever its
 // record says, marks the issues that hold its pull request, and clears the request once the
 // read's writes and that mark landed. expired says the row's
 // deadline had passed when the pass read the heads: the pass reads the head whole whatever its
@@ -198,7 +198,7 @@ func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHe
 // answered landed its writes, or where the deadline has not passed (keptExpiry): a head whose
 // record carries nothing is read again on the pass's wait, and the deadline is what says, once it
 // passes, that a state computed from that record no longer stands (checkExpired). A write that
-// fails is logged, and the record's own writes keep the deadline too (delivery's record watch).
+// fails is logged, and the row keeps the deadline it held.
 func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadHead, created time.Time, landed bool) {
 	expires := r.recordExpiry(writer, created)
 	if !expires.Valid {
@@ -298,16 +298,16 @@ func (r *Reconciler) forgetGivenUp(now time.Time) {
 // held already. It asks the bucket whether it holds a record of the head at all (HasRecord, under
 // recordName). Where it does, the row's deadline is kept with that record's expiry (keepExpiry),
 // moved on past a deadline that has passed only where landed says a read GitHub answered landed
-// its writes: the record's own writes mark the issues that hold its pull request (delivery's
-// settlement intake and record watch). Where it does not, and the row that wins across the case
-// spellings of its repository still holds the head as its open pull request's, it marks those
-// issues (markHead), so the check states settler withdraws a state it computed from a record that
-// is gone, with no read of GitHub; and only once that mark is made does it clear the row's stamp
-// and deadline, where the deadline is still the one the pass read (clearExpiry), a deadline that
-// had passed left passed for good, so a pass after it marks nothing more until a record lands
-// again, and the pass that reads the head next reads it whole. A check that fails is logged and
-// changes nothing: a deadline that has passed stays, and the next pass checks it again. A pass
-// that has ended checks nothing.
+// its writes: the listener's settlement of that record, once its runs have finished, marks the
+// issues that hold its pull request (delivery's settlement intake). Where it does not, and the row
+// that wins across the case spellings of its repository still holds the head as its open pull
+// request's, it marks those issues (markHead), which the check states settler settles again from
+// Dispatch's CI record, with no read of GitHub; and only once that mark is made does it clear the
+// row's stamp and deadline, where the deadline is still the one the pass read (clearExpiry), a
+// deadline that had passed left passed for good, so a pass after it marks nothing more until a
+// record lands again, and the pass that reads the head next reads it whole. A check that fails is
+// logged and changes nothing: a deadline that has passed stays, and the next pass checks it again.
+// A pass that has ended checks nothing.
 func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unreadHead, landed bool) {
 	if ctx.Err() != nil {
 		return
@@ -337,12 +337,11 @@ func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unre
 // a writer has put on the row, keeps it. A deadline that had passed on a head it leaves unread
 // (unstamp) becomes -infinity rather than null: the bucket dropped the head's record, and a
 // webhook can make it again before the next read, whole and holding only the runs written since.
-// No writer but a read whose writes landed moves -infinity on (keptExpiry; delivery's record watch
-// and the check states settler leave a passed deadline as it is), where they would set a null one
-// to that record's expiry, so the head stays expired (unreadHead.expired) and its next read is
-// whole. Neither check of the due heads reads such a row (dueHeadsQuery, markDueWithoutBucket):
-// the read of the unread heads takes it up, after the wait of its read. A clear that fails is
-// logged; the deadline stays, and a later pass marks the head again.
+// Only a read whose writes landed moves -infinity on (keptExpiry), where a write of the pass would
+// move a null one to that record's expiry, so the head stays expired (unreadHead.expired) and its
+// next read is whole. Neither check of the due heads reads such a row (dueHeadsQuery,
+// markDueWithoutBucket): the read of the unread heads takes it up, after the wait of its read. A
+// clear that fails is logged; the deadline stays, and a later pass marks the head again.
 func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp bool) {
 	if hooks := r.hooks; hooks != nil && hooks.beforeClear != nil {
 		hooks.beforeClear(head)
@@ -651,15 +650,15 @@ func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
 // record is still there whole even where that record carries it, since the record may be one a
 // webhook made again after the bucket dropped the one before, holding only the runs written since,
 // and only a read whose writes landed moves its passed deadline on (keptExpiry). A record the read
-// writes marks the issues that hold its pull request through the record's own writes (delivery's
-// settlement intake and record watch). A head the pass takes up and writes no record of -- its
-// read failed or a limit stopped it, GitHub answered nothing, or the pass ended before it reached
-// a head whose record was gone -- marks those issues itself where the bucket holds no record of it
-// and it is still its open pull request's head (leftUnstamped), so the check states settler
-// withdraws a state it computed from a record that is gone. A pass a limit on the App ends at its
-// start, or one that binds no writer, still checks the due heads, with no GitHub call: under the
-// limit it marks each whose record is gone and leaves one whose record is still there for a pass
-// that reads, and with no bucket it marks each whose deadline has passed (markDueWithoutBucket).
+// writes marks the issues that hold its pull request through the listener's settlement of it
+// (delivery's settlement intake). A head the pass takes up and writes no record of -- its read
+// failed or a limit stopped it, GitHub answered nothing, or the pass ended before it reached a head
+// whose record was gone -- marks those issues itself where the bucket holds no record of it and it
+// is still its open pull request's head (leftUnstamped), and the check states settler settles them
+// again from Dispatch's CI record. A pass a limit on the App ends at its start, or one that binds no
+// writer, still checks the due heads, with no GitHub call: under the limit it marks each whose
+// record is gone and leaves one whose record is still there for a pass that reads, and with no
+// bucket it marks each whose deadline has passed (markDueWithoutBucket).
 //
 // No pass writes the record of a head that is no longer its pull request's: it checks, against the
 // row that wins across the case spellings of the head's repository (authoritativeHead), that the
@@ -1020,11 +1019,10 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	if head.wholeAsked {
-		// The record watch marks a write that adds a suite's facts, but not one that makes the
-		// record's runs whole, which a settle that asked for this read waits on. A write that
-		// changed nothing can follow a pass that wrote the record whole and stopped before its
-		// mark, so the issues are marked whatever this write changed, and the request stays until
-		// the mark lands.
+		// A settle of an earlier release that asked for this read waits for the record's runs made
+		// whole, and nothing else marks the issues for such a write. A write that changed nothing can
+		// follow a pass that wrote the record whole and stopped before its mark, so the issues are
+		// marked whatever this write changed, and the request stays until the mark lands.
 		if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
 			r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
@@ -1137,14 +1135,14 @@ func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, err
 //     wait forgotten; only a read whose writes landed moves the deadline on (keptExpiry). The pass
 //     cannot tell apart the two records it finds so: one a webhook made again after the bucket
 //     dropped the one before, which starts whole (cistore.State.RunsWhole) holding only the runs
-//     written since, and one that puts the CI record watch never saw kept alive. Each costs one
-//     whole read.
+//     written since, and one that the listener's puts kept alive, which move no row's deadline.
+//     Each costs one whole read.
 //   - A record still there after its deadline, on a pass that reads nothing, leaves the row as it
 //     is, for a pass that reads to find the head due again.
 //   - A probe that fails moves the deadline Interval on, so the head is probed again at a later
 //     pass, and where the deadline had passed -- not on the first probe of a stamp kept with none
-//     -- marks the issues that hold its pull request (markHead), so the check states settler
-//     withdraws a state it computed from a record it cannot read.
+//     -- marks the issues that hold its pull request (markHead), which the check states settler
+//     settles again from Dispatch's CI record.
 //   - A record that is gone, on a pass that reads, clears the head's stamp and keeps its deadline,
 //     setting one where the row held none (leaveExpired), with no mark: the head is then unread,
 //     and the pass reads it from GitHub like any unread head, its wait forgotten, and the record
@@ -1265,11 +1263,11 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 // markDueWithoutBucket is checkExpired for a pass that could not bind the CI record writer, read
 // from Postgres alone: each open head whose deadline has passed (at most UnreadPerPass, the
 // deadline longest passed first), never one whose deadline has not, never a stamp kept with none
-// and never a row a clear left unread at -infinity (clearExpiry), whose deadline a move would hand
-// back to the record watch, has its deadline moved Interval on and the issues that hold its pull
-// request marked, in one statement, so the check states settler withdraws a state it computed
-// from a record it cannot read while the bucket stays down, and marks it again each Interval
-// until it can.
+// and never a row a clear left unread at -infinity (clearExpiry), whose deadline a move would take
+// out of the past, so that its next read would not be whole, has its deadline moved Interval on and
+// the issues that hold its pull request marked, in one statement, which the check states settler
+// settles again from Dispatch's CI record, and marked again each Interval while the bucket stays
+// down.
 func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 	if _, err := r.Pool.Exec(ctx, `
 		with due as (

@@ -961,10 +961,9 @@ func checkObsoleteRunningSuite(t *testing.T, pullState, pullSHA string) {
 // with no answer and no read of GitHub, as the listener's protocol has Dispatch end an episode it
 // will not answer: Dispatch stops the episode on the record (cistore.Writer.RetireVerify) and
 // deletes the request, and the listener drops its wait with no give-up ERROR. The verify loop
-// marks nothing itself: the stop is a write of the record, which Dispatch's CI record watch marks
-// (api's TestEveryWriteAStateIsComputedFromMarksTheIssue, "a verify pass at a former head"). The
-// control is a verify loop that deletes the request unanswered with no stop, under which the
-// listener logs its give-up ERROR.
+// marks nothing: the stop is a write of the listener's record alone, which the check states
+// settler does not read. The control is a verify loop that deletes the request unanswered with no
+// stop, under which the listener logs its give-up ERROR.
 func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	t.Parallel()
 	h, settlements, _ := runningSuiteHarness(t)
@@ -981,7 +980,7 @@ func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	if requests := h.requestedAt(sent, headSHA); len(requests) != 0 {
 		t.Fatalf("the verify loop read the former head from GitHub: %+v", requests)
 	}
-	h.requireMarks(mark, map[string]int{}, "the verify request of the former head, whose stop the record watch marks")
+	h.requireMarks(mark, map[string]int{}, "the verify request of the former head, whose stop marks nothing")
 	h.requireProofStop(request)
 	h.requireProofRequestGone(request)
 	if lines := h.lines(verifyFormerEnded); len(lines) != 1 || number(t, lines[0], "stop_revision") == 0 {

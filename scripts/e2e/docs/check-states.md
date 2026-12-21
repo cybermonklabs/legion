@@ -2,14 +2,22 @@
 
 - `check-states.sh`
 
-  Dispatch takes a CI job's result for a check's state from its own CI record of the head, which its CI intake writes from the listener's copies of GitHub's CI deliveries, and never from GitHub, driven through the real Envoy listener's GitHub webhook route, the real `envoy-dispatch` with its delivery intake, its CI intake, its check states settler and its delivery reconcile with its CI repair step, an operator's run of `envoy-dispatch ci-backfill`, and the whole daemon `legion start` boots, over a PostgreSQL the caller names, a `nats-server` of the run's own and a stand-in of GitHub's REST API that logs what made each request (case group `ci-results-from-record`):
+  Dispatch takes a CI job's result for a check's state from its own CI record of the head, which its CI intake writes from the listener's copies of GitHub's CI deliveries, and never from GitHub, driven through the real Envoy listener's GitHub webhook route, the real `envoy-dispatch` with its delivery intake, its CI intake, its check states settler and its delivery reconcile with its CI repair step, an operator's run of `envoy-dispatch ci-backfill`, and the whole daemon `legion start` boots, over a PostgreSQL the caller names, a `nats-server` of the run's own and a stand-in of GitHub's REST API that logs what made each request.
+  In case group `ci-results-from-record`:
   a terminal success the listener copied onto the lane while Dispatch was stopped is published yes once Dispatch, started again, applies it;
   a terminal success delivered with its workflow run and its suite is published yes;
   a run in progress is not yes until its terminal success, its workflow run and its suite arrive, and then is yes;
   a pull request's new head's success never makes its former head pass, and nothing reads the former head from GitHub;
   a current head whose run's end no delivery brought is read by the CI repair, once for each object its record lacks, and published yes;
-  and a current head no webhook of its run reached is read by nothing until the backfill runs, and is then published yes;
-  in every row the stand-in logs no request attributable to state settlement.
+  and a current head no webhook of its run reached is read by nothing until the backfill runs, and is then published yes.
+  In case group `ci-from-events`:
+  a terminal failure delivered whole reaches the lane and is published no, and both results routes read it failed, with no read of the head from GitHub;
+  a run whose suite and workflow run arrive later reads unread until they do, and the suite's fact, as the delivery's copy or the CI repair's answer on the lane, marks the head's states owed, so the pass follows;
+  a head no CI event reached is published unknown for `read_failed`, never yes, and the routes say the record holds no row of the head;
+  a commit status reaches Dispatch's record only from the merge window App's webhook, never from a repository's;
+  a run's end that only the CI repair reads reaches every reader through the lane;
+  and one check name in two workflow files reads ambiguous, never the newer pass.
+  In every row of both groups the stand-in logs no request attributable to state settlement.
   Each row waits for its states on the `check.state_changed` events Dispatch appends.
 
 ```sh
@@ -40,7 +48,8 @@ The listener is given no GitHub address and reads nothing from GitHub.
 
 Some inputs differ from a deployment's, so a row sees in minutes what a deployment sees in days.
 The CI record's bucket is made before the listener starts with an age limit of three minutes in place of seven days: the listener opens a bucket it finds as it is.
-Dispatch runs with `DISPATCH_TEST_HOOKS=1` and three settings, each of which only shortens a deployment's interval or wait or runs a first pass at the start: its delivery reconcile, and so its CI repair step, runs at its start and every five seconds (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`), where a deployment runs it every five minutes, and the repair's quiet and graces are two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`), where a deployment's are ten minutes and two; no setting touches the settler or the intakes.
+Dispatch runs with `DISPATCH_TEST_HOOKS=1` and five settings, each of which only shortens a deployment's interval or wait or runs a first pass at the start: its delivery reconcile, and so its CI repair step, runs at its start and every five seconds (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`), and so does its CI reconcile pass (`DISPATCH_TEST_CI_RECONCILE_AT_START`, `DISPATCH_TEST_CI_RECONCILE_INTERVAL=5s`), where a deployment runs each every five minutes; and the repair's quiet and graces are two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`), where a deployment's are ten minutes and two; no setting touches the settler or the intakes.
+The CI reconcile pass runs at the start because the stand-in tells that pass's token from the API client's only once it has seen the pass list the CI-results runs, and the driver waits for that listing before any case drives a head.
 The backfill runs as an operator runs it, with the server's binary, database, broker, App and GitHub and `--steady-hour acme=0`, so its allowance is 40 % of the stand-in's limit.
 
 | case | row | driven by | read back as |

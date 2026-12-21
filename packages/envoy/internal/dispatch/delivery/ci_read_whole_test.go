@@ -20,6 +20,15 @@ func storeWholeReadHead(t *testing.T, ctx context.Context, pool *store.Pool, rep
 	}
 }
 
+// askWholeRead names the head of the row stored under repo of pull request number as its
+// whole-read request, with plain SQL.
+func askWholeRead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = $2`, repo, number); err != nil {
+		t.Fatalf("name the head of %s#%d as its whole-read request: %v", repo, number, err)
+	}
+}
+
 // wholeReadRow is what the row stored under repo holds of pull request number's whole-read request:
 // the commit it names, "" for none, and the row's version (xmin), which moves at each write of it.
 func wholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) (asked, version string) {
@@ -35,50 +44,6 @@ func wholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	return asked, version
 }
 
-// RequestCIWholeReads names each head's commit on the row of an open pull request that holds it as
-// its head, and on no other: not for a commit that is not the head, nor on a closed or merged
-// pull request's row, each request of one call judged on its own row. Asked again, it writes
-// nothing, so the row keeps its version.
-func TestAWholeReadIsAskedOnlyAtTheCurrentHeadOfAnOpenPullRequest(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	head, former := sha("a"), sha("b")
-	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 1, "open", head)
-	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 2, "closed", head)
-	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 3, "merged", head)
-	at := func(sha string) []CIWholeRead {
-		return []CIWholeRead{{wholeReadRepo, 1, sha}, {wholeReadRepo, 2, sha}, {wholeReadRepo, 3, sha}}
-	}
-
-	if err := RequestCIWholeReads(ctx, pool, at(former)); err != nil {
-		t.Fatalf("ask a whole read of #1, #2 and #3 at a commit that is not their head: %v", err)
-	}
-	for number := 1; number <= 3; number++ {
-		if asked, _ := wholeReadRow(t, ctx, pool, wholeReadRepo, number); asked != "" {
-			t.Fatalf("#%d asks a whole read of %.7s after a request at a commit that is not its head, want none", number, asked)
-		}
-	}
-	if err := RequestCIWholeReads(ctx, pool, at(head)); err != nil {
-		t.Fatalf("ask a whole read of #1, #2 and #3 at their head: %v", err)
-	}
-	asked, version := wholeReadRow(t, ctx, pool, wholeReadRepo, 1)
-	if asked != head {
-		t.Fatalf("the open #1 asks a whole read of %q, want its head %.7s", asked, head)
-	}
-	for _, number := range []int{2, 3} {
-		if asked, _ := wholeReadRow(t, ctx, pool, wholeReadRepo, number); asked != "" {
-			t.Fatalf("#%d, no longer open, asks a whole read of %.7s, want none", number, asked)
-		}
-	}
-
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 1, head}}); err != nil {
-		t.Fatalf("ask the whole read of #1 again: %v", err)
-	}
-	if again, after := wholeReadRow(t, ctx, pool, wholeReadRepo, 1); again != head || after != version {
-		t.Fatalf("asked again, #1 names %q at version %s, want %.7s at version %s: no write", again, after, head, version)
-	}
-}
-
 // ClearCIWholeRead clears a request only where it names the commit asked about, and a clear of
 // a request that names another commit, or of none, writes nothing.
 func TestAWholeReadIsClearedOnlyWhereItNamesTheCommit(t *testing.T) {
@@ -86,9 +51,7 @@ func TestAWholeReadIsClearedOnlyWhereItNamesTheCommit(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	head, other := sha("c"), sha("d")
 	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 4, "open", head)
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 4, head}}); err != nil {
-		t.Fatalf("ask a whole read of #4: %v", err)
-	}
+	askWholeRead(t, ctx, pool, wholeReadRepo, 4)
 	_, version := wholeReadRow(t, ctx, pool, wholeReadRepo, 4)
 
 	if err := ClearCIWholeRead(ctx, pool, wholeReadRepo, 4, other); err != nil {
@@ -114,15 +77,17 @@ func TestAWholeReadIsClearedOnlyWhereItNamesTheCommit(t *testing.T) {
 }
 
 // Of two rows of one pull request stored under two case spellings of its repository, both open at
-// one head, the request and its clear land on the row that wins across the spellings, the one the
-// CI reconcile reads, whichever spelling the caller names; the other row keeps what it holds.
-func TestAWholeReadIsAskedOnTheRowThatWinsAcrossSpellings(t *testing.T) {
+// one head and both asking a whole read of it, a clear under the spelling whose row loses lands on
+// the row that wins across the spellings, the one the CI reconcile reads; the other row keeps its
+// request.
+func TestAWholeReadIsClearedOnTheRowThatWinsAcrossSpellings(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	head := sha("e")
 	spellings := []string{"Acme/Widgets", wholeReadRepo}
 	for _, repo := range spellings {
 		storeWholeReadHead(t, ctx, pool, repo, 5, "open", head)
+		askWholeRead(t, ctx, pool, repo, 5)
 	}
 	var winner string
 	if err := pool.QueryRow(ctx, `
@@ -134,19 +99,6 @@ func TestAWholeReadIsAskedOnTheRowThatWinsAcrossSpellings(t *testing.T) {
 		loser = spellings[1]
 	}
 
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{loser, 5, head}}); err != nil {
-		t.Fatalf("ask a whole read of #5 under %s: %v", loser, err)
-	}
-	if asked, _ := wholeReadRow(t, ctx, pool, winner, 5); asked != head {
-		t.Fatalf("the row under %s names %q, want %.7s", winner, asked, head)
-	}
-	if asked, _ := wholeReadRow(t, ctx, pool, loser, 5); asked != "" {
-		t.Fatalf("the row under %s, which another spelling's row wins over, names %.7s, want none", loser, asked)
-	}
-
-	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = 5`, loser); err != nil {
-		t.Fatalf("name the head on the row under %s: %v", loser, err)
-	}
 	if err := ClearCIWholeRead(ctx, pool, loser, 5, head); err != nil {
 		t.Fatalf("clear the request of #5 under %s: %v", loser, err)
 	}

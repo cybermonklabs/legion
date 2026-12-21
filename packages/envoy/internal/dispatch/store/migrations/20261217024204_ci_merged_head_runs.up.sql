@@ -1,11 +1,11 @@
 -- replaces: 20261217024204_ci_merged_head_runs.up.sql sha256:09bf631bed45eece331c2a4f65216dc896b4ba797cc07c20713e9d79bde02772
+-- replaces: 20261217024204_ci_merged_head_runs.up.sql sha256:b7125e798af3e8a9e6b1b653e5e17cf8d92d6de8ea9371129c0c8ac640251245
 -- 20261217024204_ci_merged_head_runs.up.sql
 --
--- The CI runs of each merged pull request's final head, kept past the 7 days the listener's CI
--- record (envoy_ci_state) holds them. One row per run name of a head: the run the record holds
--- under that name, folded with what the row held before as the settler folds the record's keys
--- (cistore.MergeStates), so a row moves only to a run that ranks higher. The intake writes them
--- (delivery.RecordMergedHeadCI): at a merge, and again at each later settlement of the merged head.
+-- The CI runs of each merged pull request's final head, one row per run name of a head, as the
+-- listener's CI record (envoy_ci_state) held them, folded as cistore.MergeStates folds the record's
+-- keys. Nothing writes or reads the table: Dispatch reads a merged head's CI from its own CI record
+-- (internal/dispatch/cievents), which keeps it with no expiry.
 --   repo          the repository, owner/name, as its first writer spelled it. Every reader and
 --                 writer compares it without case, as the listener keys a record under each
 --                 spelling a webhook carries.

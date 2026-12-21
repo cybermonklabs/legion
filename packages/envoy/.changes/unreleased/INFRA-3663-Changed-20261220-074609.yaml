@@ -27,10 +27,11 @@ body: |-
   - A derived result's `actor.id` is still the slug of the App that wrote the run.
   - The CI-lane intake marks the check states at each head whose facts a batch changed as owed a
     new settle, in the batch's transaction (the new SQL function `check_states_owe_commit`), so the
-    settler reads the record again once the batch commits. The settler no longer writes
-    `pull_request_heads.ci_record_expires_at`, the delivery intake runs no CI record watch, a
-    process with no GitHub App key takes no `dispatch-ci-record-watch` hold, and Dispatch keeps no
-    merged pull request's final-head runs in `ci_merged_head_runs`.
+    settler reads the record again once the batch commits. When the CI intake takes its hold, it
+    marks every issue with an open pull request head owed, as the delivery intake's take-over does,
+    so a record write that a build before this one made with no mark is settled. The settler no
+    longer writes `pull_request_heads.ci_record_expires_at`, the delivery intake runs no CI record
+    watch, and a process with no GitHub App key takes no `dispatch-ci-record-watch` hold.
   - Each results read writes `ci_heads_whole`, `ci_heads_not_whole`, `ci_heads_unknown` and
     `ci_heads_failed` on its request's access-log line: the heads whose record it read with no gap,
     with a gap, with no row, and whose read failed. Every GitHub call of the two routes counts under

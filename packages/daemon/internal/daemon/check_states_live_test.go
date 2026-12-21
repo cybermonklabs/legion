@@ -7,8 +7,9 @@
 // of GitHub and its log of each request, check_states_live_listener_test.go the Envoy listener's
 // process and the webhooks a case sends it, check_states_live_reads_test.go what a case reads of
 // the broker, the CI record, Dispatch and the daemon, check_states_live_ci_results_test.go the
-// case group ci-results-from-record, and check_states_live_ci_from_events_test.go the case group
-// ci-from-events.
+// case group ci-results-from-record, check_states_live_ci_from_events_test.go the case group
+// ci-from-events, and check_states_live_ci_from_events_reads_test.go what that group's rows read
+// and require.
 //
 // Nothing between a GitHub webhook and the daemon's hold of a check's state is stood in for. The
 // listener is the real envoy-listener this checkout builds, with its GitHub webhook route on, its
@@ -248,7 +249,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
 	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
 	// the pass's, or the stand-in would take it for state settlement's (statesGitHub.makerLocked).
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
+	r.github.awaitReconcileToken(statesWait)
 	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile and CI reconcile pass every %s, CI repair waits of %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, statesOverdueAfter, r.github.url, r.cfg.DispatchURL)

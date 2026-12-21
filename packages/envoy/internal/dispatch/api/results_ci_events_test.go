@@ -134,18 +134,30 @@ func (r *ciLaneFedRig) deliver(event string, body map[string]any) {
 	if err != nil {
 		r.t.Fatalf("encode the %s delivery: %v", event, err)
 	}
-	mac := hmac.New(sha256.New, []byte(ciLaneFedSecret))
-	_, _ = mac.Write(raw)
-	request := httptest.NewRequestWithContext(r.t.Context(), http.MethodPost, "/webhook/github", bytes.NewReader(raw))
-	request.Header.Set("X-GitHub-Delivery", uuid.NewString())
+	postSignedDelivery(r.t, r.route, ciLaneFedSecret, event, uuid.NewString(), raw, map[string]string{
+		"X-GitHub-Hook-Installation-Target-Type": "integration",
+		"X-GitHub-Hook-Installation-Target-ID":   ciLaneFedListenerApp,
+	})
+}
+
+// postSignedDelivery posts body to route, the listener's GitHub route, as GitHub posts a delivery
+// of event under the delivery GUID id, signed with secret (X-Hub-Signature-256), with each of
+// headers set too. A delivery the route does not answer 200 fails t.
+func postSignedDelivery(t *testing.T, route http.Handler, secret, event, id string, body []byte, headers map[string]string) {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(body)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook/github", bytes.NewReader(body))
+	request.Header.Set("X-GitHub-Delivery", id)
 	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	request.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
-	request.Header.Set("X-GitHub-Hook-Installation-Target-ID", ciLaneFedListenerApp)
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
 	response := httptest.NewRecorder()
-	r.route.ServeHTTP(response, request)
+	route.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
-		r.t.Fatalf("the listener's route answered the %s delivery %d: %s", event, response.Code, response.Body.String())
+		t.Fatalf("the listener's route answered the %s delivery %s %d: %s", event, id, response.Code, response.Body.String())
 	}
 }
 
@@ -302,7 +314,8 @@ type ciLaneFedStatusStep struct {
 // ciLaneFedStatusSteps are the three statuses, each newer than the one before by created_at and by
 // GitHub's id: from a sender who is neither the commit's author nor its committer, whom the record
 // names as the creator; then from GitHub's ghost placeholder; then with no sender. The record keeps
-// each of the last two in the context's place with an unknown creator (INFRA-6722's ruling 1).
+// each of the last two in the context's place with an unknown creator, as it stores GitHub's ghost
+// placeholder or no sender (cievents' statuses.go).
 func ciLaneFedStatusSteps() []ciLaneFedStatusStep {
 	at := func(minute int) time.Time { return time.Date(2026, time.December, 18, 10, minute, 0, 0, time.UTC) }
 	return []ciLaneFedStatusStep{
@@ -468,11 +481,11 @@ func ciLaneFedWithCreator(head cievents.Head, creator ciLaneFedCreator) cievents
 	return copied
 }
 
-// ciLaneFedCIReadProblems is every CI read counter, the GitHub a results server reads, took, each
-// named by its kind (ciReadKinds); or, for a counter that took no request at all, the one problem
-// UNKNOWN, since a count of zero would then claim what the counter never saw. None means the counter
-// saw the server's requests and none of them read CI.
-func ciLaneFedCIReadProblems(counter *githubtest.Counter) []string {
+// ciReadProblems is every CI read counter, the GitHub a results server reads, took, each named by
+// its kind (ciReadKinds); or, for a counter that took no request at all, the one problem UNKNOWN,
+// since a count of zero would then claim what the counter never saw. None means the counter saw the
+// server's requests and none of them read CI.
+func ciReadProblems(counter *githubtest.Counter) []string {
 	summary := counter.Summary()
 	if summary == "UNKNOWN" {
 		return []string{"UNKNOWN: GitHub took no request at all, so its count cannot say that no request read CI"}
@@ -486,27 +499,27 @@ func ciLaneFedCIReadProblems(counter *githubtest.Counter) []string {
 	return problems
 }
 
-// TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead is c-one-writer (2)'s
-// test: CI reaches the results routes through the CI lane alone. An issue holds c1 (ci_check
-// unit-tests) on open pull request #7 of acme/widgets at head H. The lane takes one whole head, each
-// part a signed delivery to the listener's GitHub route: a check_run completed failure, named
-// unit-tests, of App 15368 (github-actions), in suite 9001 at H, titled "2 tests failed", completed
-// at 2026-12-18T10:00:00Z; the check_suite 9001, completed, of App 15368, at H, counting one run; and
-// the workflow_run of check suite 9001 at H, a pull_request run, attempt 1, completed. The route
-// publishes the copy of each on the notification stream, and Dispatch's CI intake applies the copies
-// into the record in the server's database. In GET /api/v1/issues/{key}/results and GET
-// /api/v2/issues/{key}/checks alike, c1 then reads failed from that run: its ci member names the run,
-// the case failure and the derived result, whose observed text is "conclusion: failure\n2 tests
-// failed\n<the run's html_url>", whose actor is {github_app, github-actions} and whose created_at is
-// 2026-12-18T10:00:00Z. The GitHub the server reads took no request of kind check_runs, check_suites
-// or statuses, nor of any other kind that reads CI (ciReadKinds), and its Summary is not UNKNOWN: it
-// took the server's other requests (probeGitHubOf).
+// TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead: CI reaches the
+// results routes through the CI lane alone. An issue holds c1 (ci_check unit-tests) on open pull
+// request #7 of acme/widgets at head H. The lane takes one whole head, each part a signed delivery to
+// the listener's GitHub route: a check_run completed failure, named unit-tests, of App 15368
+// (github-actions), in suite 9001 at H, titled "2 tests failed", completed at 2026-12-18T10:00:00Z;
+// the check_suite 9001, completed, of App 15368, at H, counting one run; and the workflow_run of
+// check suite 9001 at H, a pull_request run, attempt 1, completed. The route publishes the copy of
+// each on the notification stream, and Dispatch's CI intake applies the copies into the record in
+// the server's database. In GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks
+// alike, c1 then reads failed from that run: its ci member names the run, the case failure and the
+// derived result, whose observed text is "conclusion: failure\n2 tests failed\n<the run's
+// html_url>", whose actor is {github_app, github-actions} and whose created_at is
+// 2026-12-18T10:00:00Z. The GitHub the server reads took no request of kind check_runs,
+// check_suites or statuses, nor of any other kind that reads CI (ciReadKinds), and its Summary is
+// not UNKNOWN: it took the server's other requests (probeGitHubOf).
 //
 // The lane also takes three statuses of one context at H, each newer than the one before: the first
 // from a sender who is neither the commit's author nor its committer, the second from GitHub's ghost
 // placeholder, the third with no sender. The context's row in Dispatch's record names the first
 // sender's login and id as the first status's creator, then holds each newer status in its place with
-// an unknown creator (INFRA-6722's ruling 1).
+// an unknown creator, as the record stores GitHub's ghost placeholder or no sender.
 //
 // Negative controls, each of which fails the test unless its check names the fault: an empty record
 // (both routes read before the lane delivers anything; the record of H before any status; a record
@@ -589,13 +602,14 @@ func TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead(
 			t.Error(problem)
 		}
 	}
-	for _, problem := range ciLaneFedCIReadProblems(github) {
+	for _, problem := range ciReadProblems(github) {
 		t.Errorf("the results reads and the lane: %s", problem)
 	}
 
-	// Negative controls of the count: a GitHub that took no request answers UNKNOWN, and a read of
-	// each kind the plan names, sent to the server's own GitHub after the reads above, is named.
-	if problems := ciLaneFedCIReadProblems(githubtest.NewCounter(t, githubtest.Spec{Handle: http.NotFound})); !ciLaneFedNamed(problems, "UNKNOWN") {
+	// Negative controls of the count: a GitHub that took no request answers UNKNOWN, and a
+	// check_runs, a check_suites and a statuses read, sent to the server's own GitHub after the reads
+	// above, are each named.
+	if problems := ciReadProblems(githubtest.NewCounter(t, githubtest.Spec{Handle: http.NotFound})); !ciLaneFedNamed(problems, "UNKNOWN") {
 		t.Errorf("negative control, a GitHub that took no request: the count names no UNKNOWN problem (%q), so an empty count would read as no CI read", problems)
 	}
 	client := github.HTTPClient(func(context.Context) string { return "negative-control" })
@@ -615,7 +629,7 @@ func TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead(
 		}
 		_ = response.Body.Close()
 	}
-	problems := ciLaneFedCIReadProblems(github)
+	problems := ciReadProblems(github)
 	for kind := range reads {
 		if !ciLaneFedNamed(problems, string(kind)) {
 			t.Errorf("negative control, a %s read of GitHub: the count names no %q problem (%q), so it cannot see that read", kind, kind, problems)

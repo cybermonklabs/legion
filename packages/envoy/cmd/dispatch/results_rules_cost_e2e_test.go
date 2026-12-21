@@ -606,7 +606,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	// not an equality: the base's read also sends statements for each head that its build decides,
 	// among them a read of the shared GitHub rate-limit ledger before each GitHub request
 	// (githubapp's heldLimit), so the head's count is the bound less those. The base's whole-read
-	// request of the setting heads (one statement, delivery.RequestCIWholeReads) is code this build
+	// request of the setting heads (one statement, an update of ci_read_whole_sha) is code this build
 	// deletes, so the setting read's bound takes it off. Mutants: readCIRecordAt reading each head's
 	// record twice (the proved read sends 24 statements more, past the bound by all but the base's 4
 	// ledger reads; fails); a statement for each name at each head (8 more; fails).

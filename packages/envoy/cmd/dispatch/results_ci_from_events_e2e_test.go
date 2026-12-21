@@ -2,17 +2,17 @@
 
 package main
 
-// The real surfaces of INFRA-3663's W2-R2 (plan-ci-from-events §7, Task R4) for the dispatch
-// command: this checkout's dispatch command (packages/envoy-client/bin/dispatch.ts, which bun runs
-// as an agent session) reads a check CI proves from Dispatch's CI record, which this checkout's
-// envoy-dispatch writes only from the CI lane, and never from GitHub. It runs on the harness of the
-// result-rule tests (results_rules_e2e_test.go, startRulesServer): envoy-dispatch on a Postgres
-// database of its own and this checkout's listener beside it, on a NATS server of their own, with a
-// GitHub App whose every call goes to a loopback GitHub that counts each CI read by kind. Every CI
-// delivery is posted, signed, to the listener's /webhook/github, as GitHub posts it; the listener
-// publishes its copy on GitHub's lane, and the server's CI intake applies the copy to the record.
-// The loops that read GitHub in the background are held off (holdBackgroundLeases), so a CI read the
-// loopback GitHub counts can come only from a results read or a settle.
+// The dispatch command's read of CI: this checkout's dispatch command
+// (packages/envoy-client/bin/dispatch.ts, which bun runs as an agent session) reads a check CI
+// proves from Dispatch's CI record, which this checkout's envoy-dispatch writes only from the CI
+// lane, and never from GitHub. It runs on the harness of the result-rule tests
+// (results_rules_e2e_test.go, startRulesServer): envoy-dispatch on a Postgres database of its own
+// and this checkout's listener beside it, on a NATS server of their own, with a GitHub App whose
+// every call goes to a loopback GitHub that counts each CI read by kind. Every CI delivery is
+// posted, signed, to the listener's /webhook/github, as GitHub posts it; the listener publishes its
+// copy on GitHub's lane, and the server's CI intake applies the copy to the record. The loops that
+// read GitHub in the background are held off (holdBackgroundLeases), so a CI read the loopback
+// GitHub counts can come only from a results read or a settle.
 //
 // From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server and this checkout's
 // packages/envoy-client holding its Bun dependencies (or SERVED_ADDRESSES_E2E_DISPATCH_CLI naming
@@ -31,10 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The job and the head of the failed run, as Task R2 of the plan names them: pull request #7 of
-// acme/widgets at its head, whose check c1 names unit-tests, and GitHub Actions' failed run of
-// unit-tests there, check run eventFedFailedRunID in check suite eventFedSuiteID, whose workflow
-// run is eventFedWorkflowRunID. The output's title and the completion are the run's own.
+// The job and the head of the failed run: pull request #7 of acme/widgets at its head, whose check
+// c1 names unit-tests, and GitHub Actions' failed run of unit-tests there, check run
+// eventFedFailedRunID in check suite eventFedSuiteID, whose workflow run is eventFedWorkflowRunID.
+// The output's title and the completion are the run's own.
 const (
 	eventFedJob           = "unit-tests"
 	eventFedFailedRunID   = 7001
@@ -241,19 +241,19 @@ func (s *rulesServer) requireStoredEventFed(t *testing.T, issue, head string, su
 
 // TestTheResultsCommandReadsCIFromTheEventFedRecord: the result of check c1 (ci_check unit-tests) at
 // the head of pull request #7 is GitHub Actions' failed run of unit-tests, fed whole through the CI
-// lane as Task R2 of the plan names it: its check_run delivery (output title "2 tests failed",
-// completed at 2026-12-18T10:00:00Z, suite 9001), the completed workflow_run of suite 9001 (event
-// pull_request, attempt 1), then suite 9001's completed check_suite counting one run. dispatch
-// results --json, GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks, each with
-// the agent token, all read c1 failed at that head, the result derived from run 7001 with the
-// observed text "conclusion: failure", the output's title and the run's URL, one line each, by the
-// actor github_app github-actions, made when the run completed; dispatch results' text holds the
-// line and the reading; and the settler stores the same state. At the head of pull request #8,
-// where GitHub holds a pass of unit-tests and no CI-lane message has come, every surface reads c1
-// unread for read_failed, saying the record holds no row of the head, and the settler stores
-// unknown: no reader takes GitHub's pass. Once the pass's deliveries reach the record through the
-// lane, every surface reads the pass, which shows the reads of #8's head can see a pass. Last, the
-// loopback GitHub took requests, the architecture import's among them, and none of them read CI.
+// lane: its check_run delivery (output title "2 tests failed", completed at 2026-12-18T10:00:00Z,
+// suite 9001), the completed workflow_run of suite 9001 (event pull_request, attempt 1), then suite
+// 9001's completed check_suite counting one run. dispatch results --json, GET
+// /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks, each with the agent token, all
+// read c1 failed at that head, the result derived from run 7001 with the observed text "conclusion:
+// failure", the output's title and the run's URL, one line each, by the actor github_app
+// github-actions, made when the run completed; dispatch results' text holds the line and the
+// reading; and the settler stores the same state. At the head of pull request #8, where GitHub
+// holds a pass of unit-tests and no CI-lane message has come, every surface reads c1 unread for
+// read_failed, saying the record holds no row of the head, and the settler stores unknown: no
+// reader takes GitHub's pass. Once the pass's deliveries reach the record through the lane, every
+// surface reads the pass, which shows the reads of #8's head can see a pass. Last, the loopback
+// GitHub took requests, the architecture import's among them, and none of them read CI.
 //
 // Negative controls, each a planted fault in the server, the test unchanged: a GitHub fallback
 // where the record holds no row (the unread step fails, and the last); the run's output left out of

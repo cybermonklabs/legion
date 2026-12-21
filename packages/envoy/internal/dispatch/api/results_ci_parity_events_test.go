@@ -1,23 +1,19 @@
 // results_ci_parity_events_test.go holds both results routes (GET /api/v1/issues/{key}/results and
-// GET /api/v2/issues/{key}/checks) to two answers of Task R3 of the CI-from-events plan's W2-R2
-// (INFRA-3663): a check CI proves, decided from Dispatch's CI record, answers what the base
-// answered, which read the same runs from GitHub's listing of the head's check runs; and one check
-// name that two workflow files run at one head reads ambiguous in both routes, while the
-// listener's CI record, fed the same deliveries, keeps the newer pass under the name.
+// GET /api/v2/issues/{key}/checks) to two answers: a check CI proves, decided from Dispatch's CI
+// record, answers what the base (ciParityBase) answered, which read the same runs from GitHub's
+// listing of the head's check runs; and one check name that two workflow files run at one head
+// reads ambiguous in both routes, while the listener's CI record, fed the same deliveries, keeps
+// the newer pass under the name.
 package api
 
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
@@ -31,9 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -41,10 +35,9 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// ciParityBase is the commit whose server answered the golden (ciParityGoldenPath): the merge of
-// W2-E4 (INFRA-3663/ci-events-repair) this change starts from, where both results routes read the
-// check runs of each head from GitHub's listing and the facts of each GitHub Actions suite from the
-// listener's CI record.
+// ciParityBase is the commit whose server answered the golden (ciParityGoldenPath): a commit at
+// which both results routes read the check runs of each head from GitHub's listing and the facts of
+// each GitHub Actions suite from the listener's CI record.
 const ciParityBase = "0cb51caa9c835e36e984a9a15346735c097a3951"
 
 // ciParityGoldenPath is the golden of the base's answers: for each case of ciParityCases, the JSON
@@ -52,8 +45,8 @@ const ciParityBase = "0cb51caa9c835e36e984a9a15346735c097a3951"
 const ciParityGoldenPath = "testdata/results_ci_parity.json"
 
 // ciParityRecorder is the test that records the golden. It runs in a checkout of ciParityBase with
-// its file added, and is not committed with this change: run at a later head, it would record that
-// head's own answers under a base that did not answer them. It prints the golden between a line
+// its file added, and is not committed: run at a later head, it would record that head's own
+// answers under a base that did not answer them. It prints the golden between a line
 // BEGIN-RESULTS-CI-PARITY and a line END-RESULTS-CI-PARITY.
 const ciParityRecorder = "TestRecordTheResultsCIParityGolden"
 
@@ -90,7 +83,7 @@ const ciParityStartedAt = "2026-12-18T09:55:00Z"
 const ciParityCompletedAt = "2026-12-18T10:00:00Z"
 
 // ciParityCase is one case of the golden: the pull request of acme/widgets its issue's head is the
-// head of (at ciParitySHA of it), the ci_check of its check c1, and the check runs GitHub lists at
+// head of (at ciRecordSHA of it), the ci_check of its check c1, and the check runs GitHub lists at
 // that head, as its listing and its check_run deliveries carry them.
 type ciParityCase struct {
 	name    string
@@ -159,11 +152,6 @@ func ciParityText(text string) any {
 		return nil
 	}
 	return text
-}
-
-// ciParitySHA is the head of pull request number of the cases.
-func ciParitySHA(number int) string {
-	return fmt.Sprintf("%040d", number)
 }
 
 // ciParityVerification is the Verification document of a case: check c1, proved by the CI run
@@ -385,7 +373,7 @@ func TestAResultDerivedFromTheRecordEqualsTodaysAnswer(t *testing.T) {
 	// case or not.
 	for _, c := range cases {
 		key := issueOfProject(t, handler, ciParityProject, c.name, ciParityVerification(c.ciCheck))
-		sha := ciParitySHA(c.number)
+		sha := ciRecordSHA(c.number)
 		writeHead(t, database, "acme/widgets", c.number, sha, "open", key)
 		deliverCIRuns(t, rig, "acme/widgets", sha, c.runs)
 		got := ciParityBodies(t, handler, key)
@@ -497,17 +485,7 @@ func (l *ciParityListener) deliver(t *testing.T, deliveries []ciParityDelivery) 
 			t.Fatalf("encode the %s delivery: %v", delivery.event, err)
 		}
 		ids[index] = fmt.Sprintf("ci-parity-delivery-%d", ciParitySeq.Add(1))
-		mac := hmac.New(sha256.New, []byte(ciParitySecret))
-		mac.Write(body)
-		request := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
-		request.Header.Set("X-GitHub-Delivery", ids[index])
-		request.Header.Set("X-GitHub-Event", delivery.event)
-		request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-		response := httptest.NewRecorder()
-		l.handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("the listener answered the %s delivery %s %d: %s", delivery.event, ids[index], response.Code, response.Body.String())
-		}
+		postSignedDelivery(t, l.handler, ciParitySecret, delivery.event, ids[index], body, nil)
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -525,48 +503,6 @@ func (l *ciParityListener) deliver(t *testing.T, deliveries []ciParityDelivery) 
 		}
 	}
 	return copies
-}
-
-// applyCIParityCopies applies copies, the listener's copies of GitHub's deliveries, to Dispatch's CI
-// record in pool as Dispatch's CI-lane intake applies a batch it takes off the stream: in stream
-// order by the build's handlers (cievents.Default, cievents.ApplyBatch), each at the next stream
-// sequence, and marks the check states owed at each head they changed (cievents.MarkOwed), in one
-// transaction. A copy the handlers park or refuse fails t.
-func applyCIParityCopies(t *testing.T, pool *store.Pool, copies []contracts.Envelope) {
-	t.Helper()
-	ctx := t.Context()
-	published := time.Now().UTC().Truncate(time.Second)
-	raws := make([]cievents.Raw, len(copies))
-	for index, item := range copies {
-		data, err := json.Marshal(item)
-		if err != nil {
-			t.Fatalf("encode the copy on %s: %v", item.Topic, err)
-		}
-		raws[index] = cievents.Raw{Subject: item.Topic, Data: data, StreamEpoch: ciParityEpoch, StreamSeq: ciParitySeq.Add(1),
-			PublishedAt: published.Add(time.Duration(index) * time.Second)}
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	results, err := cievents.ApplyBatch(ctx, tx, cievents.Default(), raws)
-	if err != nil {
-		t.Fatalf("apply the listener's copies: %v", err)
-	}
-	var applied []cievents.Applied
-	for index, result := range results {
-		if result.Err != nil || result.Parked != "" || result.Refused != "" {
-			t.Fatalf("the copy on %s was not applied: %+v", raws[index].Subject, result)
-		}
-		applied = append(applied, result.Applied...)
-	}
-	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
-		t.Fatalf("mark the check states owed: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the listener's copies: %v", err)
-	}
 }
 
 // ciParitySuite is one GitHub Actions check suite of a head: its id, its workflow run's id, the id
@@ -623,13 +559,13 @@ func ciTwoWorkflowDeliveries(number int, sha string, suites ...ciParitySuite) []
 // publishes reach Dispatch's CI record as its CI-lane intake applies them. Both results routes read
 // c1 (ci_check test) no_result for the case ambiguous, naming both runs with their workflow files,
 // with no result and no pass: counting runs of one name from two workflow files are ambiguous
-// (INFRA-7388's rule 5; TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous). Control, from the same
-// deliveries: the listener's record, which keys a run by its name, holds check run 200's success
-// under test, with run 100 kept aside, and its settlement passes test, so the test shows the
-// difference rather than a record that never got the pass. Control two: the same two suites both of
-// ci.yaml (#8, runs 300 and 400) read pass from run 400 in both routes, as the listener's record
-// does, so the ambiguity is the two workflow files' and not a read that passes nothing. Mutant: the
-// newest run of the name across workflows (c1 passes from run 200 at #7; fails).
+// (TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous). Control, from the same deliveries: the
+// listener's record, which keys a run by its name, holds check run 200's success under test, with
+// run 100 kept aside, and its settlement passes test, so the test shows the difference rather than
+// a record that never got the pass. Control two: the same two suites both of ci.yaml (#8, runs 300
+// and 400) read pass from run 400 in both routes, as the listener's record does, so the ambiguity
+// is the two workflow files' and not a read that passes nothing. Mutant: the newest run of the name
+// across workflows (c1 passes from run 200 at #7; fails).
 func TestOneCheckNameInTwoWorkflowsReadsAmbiguousNeverTheNewerPass(t *testing.T) {
 	t.Parallel()
 	listener := newCIParityListener(t)
@@ -658,7 +594,7 @@ func TestOneCheckNameInTwoWorkflowsReadsAmbiguousNeverTheNewerPass(t *testing.T)
 			key := issueOfProject(t, handler, "RESTW", row.name, verification)
 			sha := ciRecordSHA(row.number)
 			writeHead(t, database, "acme/widgets", row.number, sha, "open", key)
-			applyCIParityCopies(t, database.Pool, listener.deliver(t, ciTwoWorkflowDeliveries(row.number, sha, row.first, row.second)))
+			applyCIEnvelopes(t, database.Pool, ciParityEpoch, &ciParitySeq, listener.deliver(t, ciTwoWorkflowDeliveries(row.number, sha, row.first, row.second))...)
 
 			for _, route := range ciReadsRoutes {
 				c1 := route.checks(t, handler, key)["c1"]

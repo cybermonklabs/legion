@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 // workflowRunsPath is the path GitHub lists the harness repository's workflow runs at, each head's
@@ -45,13 +44,11 @@ func (h *harness) workflowRunListings(from int, pull fakePull) int {
 	return listed
 }
 
-// askWholeRead asks for a whole read of pull, as a settle or a writer's results read asks
-// (delivery.RequestCIWholeReads).
+// askWholeRead names pull's head as the whole-read request of its row
+// (pull_request_heads.ci_read_whole_sha), with plain SQL.
 func (h *harness) askWholeRead(pull fakePull) {
 	h.t.Helper()
-	if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: gitHubRepository, Number: int(pull.number), SHA: pull.sha}}); err != nil {
-		h.t.Fatalf("ask a whole read of #%d: %v", pull.number, err)
-	}
+	h.exec(`update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = $2`, gitHubRepository, pull.number)
 	if asked := h.wholeReadAsked(pull); asked != pull.sha {
 		h.t.Fatalf("the request of #%d names %q, want %.7s", pull.number, asked, pull.sha)
 	}
@@ -286,9 +283,8 @@ func TestTheSettlerAsksAWholeReadOfACarriedHead(t *testing.T) {
 
 // A whole read a settle asked for, whose writes change the head's record, marks the issues that
 // hold its pull request owed a settle of their check states (markPullRequest), so the settler
-// reads the record it asked for: the record watch marks a write that adds a suite's facts, not one
-// that makes the runs whole. The control is a whole read that marks nothing: the issue holds no
-// mark after it.
+// reads the record it asked for: nothing else marks a write that makes the runs whole. The control
+// is a whole read that marks nothing: the issue holds no mark after it.
 func TestAWholeReadMarksTheHeadsIssuesOwed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

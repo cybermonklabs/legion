@@ -1807,7 +1807,7 @@ go_test(
         "results_ci_map_test.go",
         "results_ci_ok_test.go",
         "results_ci_parity_events_test.go",
-        "results_ci_r3_test.go",
+        "results_ci_record_gaps_test.go",
         "results_ci_record_reads_test.go",
         "results_ci_record_test.go",
         "results_ci_repo_created_test.go",

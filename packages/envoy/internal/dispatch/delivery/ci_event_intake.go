@@ -190,6 +190,13 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		return nil
 	}
 	c.tuning.log.Info("dispatch ci intake: took the hold", "durable", c.durable)
+	// The holder before has stopped applying, and a build before this one writes the record with no
+	// mark of its own: mark every issue with an open head, so the settler reads those heads again.
+	if err := markOpenHeadsOwed(ctx, c.pool); err != nil {
+		c.tuning.log.Error("dispatch ci intake: mark the open heads owed", "error", err)
+		c.releaseNow(hold)
+		return nil
+	}
 	if err := c.ensureCIDurable(ctx); err != nil {
 		c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
 		c.releaseNow(hold)

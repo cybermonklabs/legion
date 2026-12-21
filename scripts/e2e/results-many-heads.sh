@@ -272,6 +272,7 @@ note "the runner has $(nproc) CPUs"
 pass
 
 agent_token=$(openssl rand -hex 24)
+app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 webhook_secret=$(openssl rand -hex 32)
 dispatch_url=http://127.0.0.1:$dispatch_port
 proxy_url=http://127.0.0.1:$proxy_port

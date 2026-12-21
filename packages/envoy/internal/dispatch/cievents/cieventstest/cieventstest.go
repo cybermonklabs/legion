@@ -91,7 +91,7 @@ func (w *Writer) Runs(runs ...Run) {
 			"action": runAction(run), "check_run": w.runObject(run), "repository": repository(run.Repo),
 		}))
 	}
-	w.apply(raws)
+	Apply(w.t, w.pool, raws...)
 }
 
 // RunObjects writes each of objects, check runs as GitHub's REST answer or delivery carries them,
@@ -113,7 +113,7 @@ func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
 			"action": action, "check_run": run, "repository": repository(repo),
 		}))
 	}
-	w.apply(raws)
+	Apply(w.t, w.pool, raws...)
 }
 
 // Suite writes s: for a GitHub Actions suite each attempt's completed workflow_run delivery, then
@@ -165,12 +165,12 @@ func (w *Writer) Suite(s Suite) {
 			"updated_at": stamp(newest.Add(2 * time.Minute)), "pull_requests": []any{},
 		},
 	}))
-	w.apply(raws)
+	Apply(w.t, w.pool, raws...)
 }
 
 // Place writes, for each of ids, a completed workflow_job delivery of repo at sha whose job id is
 // that check run's id, in attempt of workflow run runID, so the record places the run in that
-// attempt (W2-E4's workflow_job handler), as a suite whose newest attempt is above 1 needs for each
+// attempt (cievents.WorkflowJobHandler), as a suite whose newest attempt is above 1 needs for each
 // run of that attempt.
 func (w *Writer) Place(repo, sha string, runID int64, attempt int, ids ...int64) {
 	w.t.Helper()
@@ -184,7 +184,7 @@ func (w *Writer) Place(repo, sha string, runID int64, attempt int, ids ...int64)
 			},
 		}))
 	}
-	w.apply(raws)
+	Apply(w.t, w.pool, raws...)
 }
 
 // Head writes runs and, for each suite they name, that suite whole: a GitHub Actions suite with its
@@ -278,32 +278,34 @@ func (w *Writer) raw(event, repo, action string, body map[string]any) cievents.R
 	return cievents.Raw{Subject: envelope.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: w.now.Add(time.Duration(seq) * time.Second)}
 }
 
-// apply applies raws in one transaction, marks the check states owed at each head they changed,
-// and commits, as the intake's commit does; a message the handlers park or refuse fails the test.
-func (w *Writer) apply(raws []cievents.Raw) {
-	w.t.Helper()
-	ctx := w.t.Context()
-	tx, err := w.pool.Begin(ctx)
+// Apply applies raws, the CI lane's messages, to pool's record as the CI-lane intake applies a batch
+// it takes off the stream: in order by the build's handlers (cievents.Default, cievents.ApplyBatch),
+// then cievents.MarkOwed of what they changed, in one transaction that it commits. A message the
+// handlers park or refuse fails t.
+func Apply(t testing.TB, pool *store.Pool, raws ...cievents.Raw) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.Begin(ctx)
 	if err != nil {
-		w.t.Fatalf("cieventstest: begin: %v", err)
+		t.Fatalf("cieventstest: begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	results, err := cievents.ApplyBatch(ctx, tx, cievents.Default(), raws)
 	if err != nil {
-		w.t.Fatalf("cieventstest: apply: %v", err)
+		t.Fatalf("cieventstest: apply: %v", err)
 	}
 	var applied []cievents.Applied
 	for index, result := range results {
 		if result.Err != nil || result.Parked != "" || result.Refused != "" {
-			w.t.Fatalf("cieventstest: message %d (%s) was not applied: %+v", index, raws[index].Subject, result)
+			t.Fatalf("cieventstest: message %d (%s) was not applied: %+v", index, raws[index].Subject, result)
 		}
 		applied = append(applied, result.Applied...)
 	}
 	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
-		w.t.Fatalf("cieventstest: %v", err)
+		t.Fatalf("cieventstest: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		w.t.Fatalf("cieventstest: commit: %v", err)
+		t.Fatalf("cieventstest: commit: %v", err)
 	}
 }
 

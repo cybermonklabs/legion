@@ -16,11 +16,15 @@
 -- winning row of its spellings, only where that row is open, and the issues whose links name it.
 -- A commit no open pull request is or was at marks nothing.
 --
--- pull_request_former_heads_head serves the former heads' arm by commit. The table holds the former
--- heads of open pull requests alone, so the build inside the runner's transaction is short.
---
 -- A new function and a new index: the release before this one calls neither, so it rolls beside
 -- this one (internal/dispatch/store/README.md, "Rolling releases").
+--
+-- pull_request_former_heads_head serves the former heads' arm by commit. It is a plain `create
+-- index`, since `concurrently` cannot run inside this unmarked migration's transaction: the build
+-- holds SHARE on pull_request_former_heads, which holds off its writes and not its reads, while it
+-- reads the table. The table holds the former heads of open pull requests alone, since a close
+-- deletes them (pull_request_former_heads_close), so the build is short.
+-- squawk-ignore require-concurrent-index-creation
 create index pull_request_former_heads_head on pull_request_former_heads (head_sha);
 
 create function check_states_owe_commit(p_repo text, p_sha text) returns void language plpgsql as $$

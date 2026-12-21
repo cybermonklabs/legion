@@ -673,8 +673,9 @@ func consumerGenerationMetadata() map[string]string {
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
 	// notStored requests a delayed hand-back. Head and merge-group writes, a settlement's mark of
-	// its issues' check states, and a merged head's kept runs are capped (notStoredHandBack).
-	// Authority failures follow the uncapped WARN/ERROR rule above. Every other path acknowledges.
+	// its issues' check states, and a push's hand-over to the architecture importer are capped
+	// (notStoredHandBack). Authority failures follow the uncapped WARN/ERROR rule above. Every other
+	// path acknowledges.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
@@ -908,9 +909,10 @@ const settledPullRequestOwed = `select check_states_owe_pull_request(owed.repo, 
 // attributed (its head row's issue) or linked (a link of the issue names it, in any case of its
 // repository's name), once each, in one statement: the backfill migration's
 // (20261206090025_check_states_backfill). Each take-over of the delivery durable runs it before it
-// changes the durable (heldDurable.beforeTakeOver). It covers a settlement a holder before
-// acknowledged with no mark, as a build before these marks does. Its cost is one settle of each
-// such issue; a settle that finds a state unchanged publishes nothing.
+// changes the durable (heldDurable.beforeTakeOver), and the CI intake runs it when it takes its own
+// hold (CIIntake.tryBind). It covers a settlement a holder before acknowledged with no mark, as a
+// build before these marks does. Its cost is one settle of each such issue; a settle that finds a
+// state unchanged publishes nothing.
 func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 	if _, err := pool.Exec(ctx, `
 		select check_states_owe(owed.issue_key)

@@ -1,12 +1,16 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -52,12 +56,31 @@ func (r *ciRecordRig) w() *cieventstest.Writer {
 	return r.seed
 }
 
-// ciRecordSHA is the commit of pull request number in these rows: each row's own.
+// applyCIEnvelopes applies envelopes, the CI lane's messages, to Dispatch's CI record in pool as the
+// CI-lane intake applies a batch it takes off the stream (cieventstest.Apply): each at the next
+// sequence of seq in the stream epoch epoch, published a second after the one before.
+func applyCIEnvelopes(t *testing.T, pool *store.Pool, epoch int64, seq *atomic.Uint64, envelopes ...contracts.Envelope) {
+	t.Helper()
+	published := time.Now().UTC().Truncate(time.Second)
+	raws := make([]cievents.Raw, len(envelopes))
+	for index, item := range envelopes {
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatalf("encode the message on %s: %v", item.Topic, err)
+		}
+		raws[index] = cievents.Raw{Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq.Add(1),
+			PublishedAt: published.Add(time.Duration(index) * time.Second)}
+	}
+	cieventstest.Apply(t, pool, raws...)
+}
+
+// ciRecordSHA is the head commit of pull request number in a test of the record: each number's own.
 func ciRecordSHA(number int) string {
 	return fmt.Sprintf("%040d", number)
 }
 
-// ciWorkflowPath is the workflow file of the GitHub Actions suites the record helpers complete.
+// ciWorkflowPath is the workflow file of each GitHub Actions suite the record helpers complete with
+// no workflow file of its own: a pull request's run, as the CI of these tests is.
 const ciWorkflowPath = ".github/workflows/ci.yaml"
 
 // ciTime is text, a GitHub time, as a time; "" is the zero time.
@@ -135,11 +158,8 @@ func (r *ciRecordRig) counted(key ciSuiteKey, id int64) {
 	}
 }
 
-// ciDefaultWorkflow is the workflow file of each GitHub Actions suite that deliverCIRuns completes
-// with no facts of its own: a pull request's run, as the CI of these tests is.
-const ciDefaultWorkflow = ".github/workflows/ci.yaml"
-
-// ciSuiteStartedAt is when each such suite's one attempt started, before every run of the tests.
+// ciSuiteStartedAt is when the one attempt of each GitHub Actions suite that deliverCIRuns completes
+// with no facts of its own started, before every run of the tests.
 const ciSuiteStartedAt = "2026-11-12T09:00:00Z"
 
 // ciWorkflowRun is one attempt of a GitHub Actions suite's workflow run, as the workflow_run
@@ -158,7 +178,7 @@ type ciWorkflowRun struct {
 // of runs, check runs as GitHub's listing gives them, as its check_run delivery, a run that names no
 // suite in a suite of its own whose id is the run's; then each suite of runs completed: a GitHub
 // Actions suite with its attempts as workflows give them (each at its own start), or, where
-// workflows give none of it, attempt 1 of a `pull_request` run of ciDefaultWorkflow whose id is the
+// workflows give none of it, attempt 1 of a `pull_request` run of ciWorkflowPath whose id is the
 // suite's, started at ciSuiteStartedAt; another App's suite with its completion alone. A suite whose
 // newest attempt n is above 1 places, as GitHub's workflow_job deliveries do, the highest-id run of
 // each name in attempt n (a re-run's run, or GitHub's copy of a job it did not re-run, has a higher
@@ -200,7 +220,7 @@ func deliverCIRuns(t *testing.T, rig *ciRecordRig, repo, sha string, runs []map[
 			continue
 		}
 		suite.AppID = cichecks.GitHubActionsAppID
-		suite.Path, suite.Event, suite.RunID, suite.Attempt = ciDefaultWorkflow, "pull_request", s.id, 1
+		suite.Path, suite.Event, suite.RunID, suite.Attempt = ciWorkflowPath, "pull_request", s.id, 1
 		suite.StartedAt = ciTime(t, ciSuiteStartedAt)
 		if attempts := given[s.id]; len(attempts) > 0 {
 			newest := attempts[0]

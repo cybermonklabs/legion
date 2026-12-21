@@ -622,8 +622,8 @@ func (r *checkStatesIntakeRig) formerHeads(t *testing.T, number int) []string {
 // with the CI case success, and leaves no mark; a settle whose transaction fails keeps the mark. A
 // run of a pull request no issue holds, or of one that is not open, leaves no mark. The settler's
 // GitHub stand-in logs no request. Its cases that publish a state fail at a settler that appends
-// no check.state_changed; with the intake's commit calling no MarkOwed, it fails at the batch's
-// mark.
+// no check.state_changed; with the writer of these deliveries calling no cievents.MarkOwed
+// (cieventstest.Writer), it fails at the batch's mark.
 func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *checkStatesRig {
@@ -694,8 +694,9 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 // into the record with no mark (the marks of this build's batch are deleted), and k3 stays
 // published no. Once the holder lets go, this build's intake takes the durable over, which marks
 // ACME-1 before it binds the durable (markOpenHeadsOwed), and the settle publishes k3 at H1 yes,
-// with roles [ci] and ci_case success. It fails at a settler that appends no check.state_changed,
-// and where the take-over makes no such mark.
+// with roles [ci] and ci_case success. The CI intake marks the same way when it takes its own hold,
+// which the delivery package holds a test of. It fails at a settler that appends no
+// check.state_changed, and where the take-over makes no such mark.
 func TestARecordWriteTheBuildBeforeLeftUnmarkedIsPublishedAfterTheTakeOver(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesIntakeRig(t, checkStatesWithCI)
@@ -782,9 +783,9 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 //     success, its batch marks ACME-1 once, and the settle that follows publishes yes.
 //
 // In every case the server's stand-in logs no request. Its cases that publish a state fail at a
-// settler that appends no check.state_changed; with the intake's commit calling no MarkOwed, case
-// 2 fails at the batch's mark; with the record read under the row's spelling alone, 1a's cases read
-// absent and yes.
+// settler that appends no check.state_changed; with the writer of these deliveries calling no
+// cievents.MarkOwed, case 2 fails at the batch's mark; with the record read under the row's
+// spelling alone, 1a's cases read absent and yes.
 func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
@@ -913,9 +914,10 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 // handlers, then cievents.MarkOwed in the batch's transaction), marks ACME-1 and the linking issue
 // owed, one mark each, and the settle that reads them publishes k3 at H1 yes, from ci, with no
 // request to GitHub. The same delivery again is a batch that changes nothing the record serves, and
-// marks no issue. Mutants: the intake's commit calls no MarkOwed, or check_states_owe_commit marks
-// nothing (no mark after the batch, and k3 stays no); MarkOwed marks a head whose served facts did
-// not change (a mark after the same delivery again).
+// marks no issue. Mutants: the writer of these deliveries calls no cievents.MarkOwed, or
+// check_states_owe_commit marks nothing (no mark after the batch, and k3 stays no); MarkOwed marks
+// a head whose served facts did not change (a mark after the same delivery again). The CI intake's
+// own commit is mutated where it is called, in the delivery package.
 func TestALaneBatchThatChangesAHeadMarksTheIssuesThere(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)

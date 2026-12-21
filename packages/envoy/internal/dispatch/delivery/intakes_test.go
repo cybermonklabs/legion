@@ -405,7 +405,9 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 // StartIntakes opens no connection, takes no hold, creates neither durable, and its stop returns
 // at once, whether or not it is given a connect and a pool: the CI record watch that once ran
 // without the App is gone, since the CI-lane intake marks the check states owed as it changes
-// Dispatch's CI record. Mutant: the watch-only start back (it connects; fails).
+// Dispatch's CI record. The holds are read after StartIntakes returns and before its stop, since an
+// intake's stop releases every hold the intake took. Mutant: the watch-only start back (it
+// connects; fails).
 func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -415,6 +417,18 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 	}
 	publisher := intakeTestClient(t)
 	leases := deliveryTestIntakeLeases(t, pool)
+	held := func() string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select name from duty_holds where expires_at > now() order by name`)
+		if err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		return strings.Join(names, ",")
+	}
 	for _, start := range []struct {
 		what string
 		pool *store.Pool
@@ -426,18 +440,10 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("start %s: %v", start.what, err)
 		}
+		if holds := held(); holds != "" {
+			t.Errorf("the holds %q are held while %s run, want none", holds, start.what)
+		}
 		testwait.Returns(t, "the stop of "+start.what+" to return", stop)
-	}
-	var held []string
-	rows, err := pool.Query(ctx, `select name from duty_holds where expires_at > now() order by name`)
-	if err == nil {
-		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	}
-	if err != nil {
-		t.Fatalf("read the holds: %v", err)
-	}
-	if len(held) > 0 {
-		t.Errorf("the holds %q are held, want none for intakes with no GitHub App", strings.Join(held, ","))
 	}
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
 		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {

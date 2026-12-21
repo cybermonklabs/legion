@@ -26,13 +26,15 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 	return Read(ctx, r.Queryer, repo, sha)
 }
 
-// SelectionInput is what INFRA-7388's selection (cichecks.Select) reads of h, built here for every
-// caller of the selection (the results routes and the check states settler, and the merge bot gate
-// through the results read), so nothing builds a second input: each run the record holds, with its
-// App, suite, start, end, status, conclusion and URL, but each run Dispatch writes itself
+// SelectionInput is what the selection (cichecks.Select) reads of h, built here for every caller of
+// the selection (the results routes and the check states settler, and the merge bot gate through
+// the results read), so nothing builds a second input: each run the record holds, with its App,
+// suite, start, end, status, conclusion and URL, but each run Dispatch writes itself
 // (dispatch.Written), which is no CI evidence; each GitHub Actions suite's workflow file, event,
-// workflow run and attempts; and, for each check-run name, the gap that touches it (Head.Touched),
-// worded. A head the record holds no row of touches every name, so missing evidence reads unread,
+// workflow run and attempts; and Unread, which answers, for a check-run name and the App its runs
+// must carry, the first gap that touches the name (Head.Touching), worded, skipping a gap of a suite
+// the record names of another App, since no run of that suite proves the name (an App of 0 skips
+// no gap). A head the record holds no row of touches every name, so missing evidence reads unread,
 // never absent. A name whose only runs are Dispatch's own reads as a name with no run in that gap
 // check too, so a gap that touches every name with no run touches it. writtenOnly is each name,
 // sorted, whose only runs at h are ones Dispatch writes: the selection reads it absent where no gap

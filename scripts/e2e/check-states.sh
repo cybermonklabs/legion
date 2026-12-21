@@ -79,13 +79,17 @@
 # Some inputs of the run differ from a deployment's, so a row can see in minutes what a deployment
 # sees in days. The CI record's bucket is made before the listener starts, with an age limit of
 # three minutes in place of seven days; the listener opens a bucket it finds as it is. Dispatch is
-# the test server (-tags testhooks) with DISPATCH_TEST_HOOKS=1 and three settings, each of which
+# the test server (-tags testhooks) with DISPATCH_TEST_HOOKS=1 and five settings, each of which
 # only shortens a deployment's interval or wait or runs a first pass at the start: it runs its
 # delivery reconcile, and so its CI repair step, at its start and every five seconds
-# (DISPATCH_TEST_RECONCILE_AT_START, DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s) where a
-# deployment runs it every five minutes, and the repair's quiet and graces are two seconds
-# (DISPATCH_TEST_CI_OVERDUE_AFTER=2s) where a deployment's are ten minutes and two. No setting and
-# no hook touches the settler or the intakes.
+# (DISPATCH_TEST_RECONCILE_AT_START, DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s), and its CI
+# reconcile pass at its start and every five seconds (DISPATCH_TEST_CI_RECONCILE_AT_START,
+# DISPATCH_TEST_CI_RECONCILE_INTERVAL=5s), where a deployment runs each every five minutes; and the
+# repair's quiet and graces are two seconds (DISPATCH_TEST_CI_OVERDUE_AFTER=2s) where a
+# deployment's are ten minutes and two. The CI reconcile pass runs at the start because the stand-in
+# tells that pass's token from the API client's only once it has seen the pass list the CI-results
+# runs, and the driver waits for that listing before any case drives a head. No setting and no hook
+# touches the settler or the intakes.
 #
 # Run it from a checkout on a Linux host with go, awk, python3, git, tmux and jj 0.38 or later (the
 # daemon's boot refuses to start without them), with libpq for the DSN's check, as

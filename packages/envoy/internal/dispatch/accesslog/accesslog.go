@@ -893,8 +893,8 @@ type CIHeads struct {
 
 // NoteCIHeads adds counts to its request's line, as ci_heads_whole, ci_heads_not_whole,
 // ci_heads_unknown and ci_heads_failed: a read that reads the record more than once (the results
-// read's scopes, a gate's two reads) adds each count to the line's. A context with no recorder does
-// nothing.
+// read's scopes) adds each count to the line's. A context with no recorder, the merge bot gate's
+// among them, does nothing.
 func NoteCIHeads(ctx context.Context, counts CIHeads) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {

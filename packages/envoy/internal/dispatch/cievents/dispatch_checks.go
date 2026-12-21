@@ -9,9 +9,9 @@ import (
 )
 
 // DispatchChecks is the one list of the check runs Dispatch writes itself, which are never CI
-// evidence (dispatch://INFRA-7388/comment/a7ac99d8-aeaa-47c7-88e0-2c5df0a504f1): SelectionInput,
-// the one builder of the selection's input for the results routes and the check states settler
-// (and the merge bot gate, which reads the results read), leaves each out. VerdictAppID is
+// evidence, since such a run reports what Dispatch decided and not what CI ran: SelectionInput, the
+// one builder of the selection's input for the results routes and the check states settler (and
+// the merge bot gate, which reads the results read), leaves each out. VerdictAppID is
 // DISPATCH_VERDICT_APP_ID as the server reads it; Approval is the approval check the merge window
 // reads (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID). The merge
 // window's required checks are not checks CI proves, so this list is not how the window judges

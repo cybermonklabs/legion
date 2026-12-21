@@ -10,18 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler is the routes' and the settler's half
-// of plan section 7's TestARunDispatchWritesIsNoCIEvidence (cievents holds the SelectionInput half),
-// on a server and a settler whose Dispatch checks name the verdict App and the approval check: at
-// #7's head Dispatch's record holds, each whole, a passing unit-tests of App 15368, a failing
-// merge-window run of the window's App, a failing Legion merge order run, a legion-verdict run of the
-// verdict App, a Legion verification run of the approval App and one of another App. Both results
-// routes and the settler read unit-tests passing; c2, whose ci_check is Legion merge order and whose
-// only run at the head is the window's own failing one, reads absent in both routes and the settler,
-// its detail ending "a run Dispatch writes proves no check.", never failed. The plan names
-// merge-window for c2, but a Verification document cannot name it in ci_check (the document's
-// self-dependent rule refuses merge-bot and merge-window), so c2 names the window's other run.
-// Mutant: the list not applied in SelectionInput (c2 reads the window run's failure; fails).
+// TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler holds the results routes and the
+// settler to what cievents' TestARunDispatchWritesIsNoCIEvidence holds SelectionInput to, on a
+// server and a settler whose Dispatch checks name the verdict App and the approval check: at #7's
+// head Dispatch's record holds, each whole, a passing unit-tests of App 15368, a failing
+// merge-window run of the window's App, a failing Legion merge order run, a legion-verdict run of
+// the verdict App, a Legion verification run of the approval App and one of another App. Both
+// results routes and the settler read unit-tests passing; c2, whose ci_check is Legion merge order
+// and whose only run at the head is the window's own failing one, reads absent in both routes and
+// the settler, its detail ending "a run Dispatch writes proves no check.", never failed. c2 names
+// the window's Legion merge order run, not merge-window, because a Verification document cannot
+// name merge-window in ci_check (the document's self-dependent rule refuses merge-bot and
+// merge-window). Mutant: the list not applied in SelectionInput (c2 reads the window run's failure;
+// fails).
 func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) {
 	t.Parallel()
 	const verdictApp, windowApp = 5341241, 5341305

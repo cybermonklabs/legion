@@ -249,18 +249,17 @@ func (l *forwardCountLive) feedCheckRun(number int, branch, head, name string, p
 		l.listener.postAs(delivery.event, id, delivery.body)
 		ids = append(ids, id)
 	}
-	l.awaitCIApplied(ids)
+	awaitCIApplied(l.t, l.dispatch.database, ids)
 }
 
-// awaitCIApplied waits until Dispatch's CI intake has applied each of deliveries to Dispatch's CI
-// record: applied_deliveries holds the intake's claim of it (an effect named ci_*), which the intake
-// writes in the transaction that writes the record's rows, and no hold of that claim is pending
-// (ci_event_held). A delivery the intake parked (ci_event_parked) never applies, so it fails the run
-// at once, naming it.
-func (l *forwardCountLive) awaitCIApplied(deliveries []string) {
-	t := l.t
+// awaitCIApplied waits until the CI intake of the Dispatch whose database the connection string
+// database names has applied each of deliveries to Dispatch's CI record: applied_deliveries holds
+// the intake's claim of it (an effect named ci_*), which the intake writes in the transaction that
+// writes the record's rows, and no hold of that claim is pending (ci_event_held). A delivery the
+// intake parked (ci_event_parked) never applies, so it fails the run at once, naming it.
+func awaitCIApplied(t *testing.T, database string, deliveries []string) {
 	t.Helper()
-	conn, err := pgx.Connect(t.Context(), l.dispatch.database)
+	conn, err := pgx.Connect(t.Context(), database)
 	if err != nil {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}

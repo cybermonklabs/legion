@@ -437,15 +437,6 @@ type State struct {
 	// summary loop can settle the head again without a verify request (resettles).
 	// An earlier-release writer drops it, which costs the next settlement a verify read.
 	SettledHash string `json:"settled_hash,omitempty"`
-	// ExpiresAt, LastExpiresAt and MultiKey are what one read of a head through a settler's Reader
-	// found of the keys it folded into this state (Reader.Head, WithSettlerLookup): when the first
-	// of those keys leaves the bucket, its earliest put plus the bucket's MaxAge, when the last of
-	// them does, its latest put plus the MaxAge, both zero where the bucket has no MaxAge, and
-	// whether more than one key was folded. The bucket's own expiry decides them, so no record
-	// carries them: they are never written, never decoded and never part of the snapshot (Hash).
-	ExpiresAt     time.Time `json:"-"`
-	LastExpiresAt time.Time `json:"-"`
-	MultiKey      bool      `json:"-"`
 }
 
 // recordSchema stamps every record this listener writes.
@@ -1172,16 +1163,16 @@ type Carriage struct {
 // and answers no stop.
 //
 // Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
-// head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
-// (waitsOnAnEnd) and none of those records is one the listener asks Dispatch to read: a record with
-// the webhook mark that itself waits on an end (cachedRecord's waiting), and is not stopped. Dispatch
-// then reads the head itself. A marked record whose run finished beside an unmarked record of a
-// newer run of the same check still running, as a read written under another spelling of the name
-// leaves them, is such a head: the fold holds the running run, and the listener asks no read of the
-// unmarked record. Whether the listener reads at once, or stops, retries or backs off first,
-// changes nothing here; a fold that holds an overflowed record waits on nothing a read could bring.
-// The records folded are those under every spelling of the asked repository's name, the keys a
-// settler's Reader folds. A lone record is judged by itself, with no fold.
+// fold of the head's records (MergeStates) waits on an end (waitsOnAnEnd) and none of those records
+// is one the listener asks Dispatch to read: a record with the webhook mark that itself waits on an
+// end (cachedRecord's waiting), and is not stopped. Dispatch then reads the head itself. A marked
+// record whose run finished beside an unmarked record of a newer run of the same check still
+// running, as a read written under another spelling of the name leaves them, is such a head: the
+// fold holds the running run, and the listener asks no read of the unmarked record. Whether the
+// listener reads at once, or stops, retries or backs off first, changes nothing here; a fold that
+// holds an overflowed record waits on nothing a read could bring. The records folded are those
+// under every spelling of the asked repository's name (headKeys). A lone record is judged by
+// itself, with no fold.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -2552,12 +2543,11 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 }
 
 // MergeStates folds separate records of one commit into one State, and answers the same whatever
-// order they come in: the records a settler's Reader finds of one head under each spelling of its
-// repository's name (Reader.Head), and the records of each pull request open at one commit. Two
-// records can hold the same run, as the listener copies a run onto each pull request GitHub lists
-// on it, and a record keeps its own revision in the bucket however old its runs are (MarkSettled
-// rewrites one and changes none), so the fold ranks what the records hold and never the order or
-// the revision they were read at.
+// order they come in: the records Writer.CarriesHead finds of one head under each spelling of its
+// repository's name. Two records can hold the same run, as the listener copies a run onto each pull
+// request GitHub lists on it, and a record keeps its own revision in the bucket however old its runs
+// are (MarkSettled rewrites one and changes none), so the fold ranks what the records hold and never
+// the order or the revision they were read at.
 //
 // Each check, suite and commit status is the one the records rank highest (checkOrder,
 // suiteOrder, statusOrder). Runs holds every other run of each name any record holds, in Checks or
@@ -2567,10 +2557,9 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 // the overflow are any record's, and the last event, the mark's time and the schema the greatest
 // any holds. The identity is that of the record whose key sorts first. The rest of a record is
 // about settling that one record (its claim, generation, emitted settlements and verify answers)
-// and stays out, as do ExpiresAt, LastExpiresAt and MultiKey, which a read sets on what it
-// answers. The listener's own rule for a new observation of one record, which takes the later of
-// two copies of one run read in an order it knows (observationMayReplace), is apart from this one
-// and unchanged.
+// and stays out. The listener's own rule for a new observation of one record, which takes the later
+// of two copies of one run read in an order it knows (observationMayReplace), is apart from this
+// one and unchanged.
 func MergeStates(states ...State) State {
 	if len(states) == 0 {
 		return State{}
@@ -2835,34 +2824,6 @@ func boolOrder(a, b bool) int {
 		return 1
 	}
 	return -1
-}
-
-// ErrRecordOverflowed is what a settler's Reader answers, inside an *OverflowError, for a head one
-// of whose records overflowed (State.Overflowed): the listener settles that record never again and
-// no read mends it, so a reader tells it apart from a read that failed, which a later read may
-// mend, with errors.Is.
-var ErrRecordOverflowed = errors.New("cistore: the CI record overflowed")
-
-// OverflowError is a settler's Reader's answer for a head one of whose records overflowed
-// (Reader.Head, WithSettlerLookup). It wraps ErrRecordOverflowed and carries what the read found of
-// every key of the head it matched, the overflowed ones included, as State does for a record the
-// read answers: when the first of them leaves the bucket (ExpiresAt), when the last does
-// (LastExpiresAt), both zero where the bucket has no MaxAge, and whether it matched more than one
-// (MultiKey). Once an overflowed key expires, a key beside it answers alone.
-type OverflowError struct {
-	Owner, Repo, Number, SHA string
-	ExpiresAt, LastExpiresAt time.Time
-	MultiKey                 bool
-}
-
-func (e *OverflowError) Error() string {
-	return fmt.Sprintf("cistore: a CI record of %s/%s#%s at %s overflowed, so the listener never settles it and no read mends it",
-		e.Owner, e.Repo, e.Number, e.SHA)
-}
-
-// Unwrap is ErrRecordOverflowed, which errors.Is finds.
-func (e *OverflowError) Unwrap() error {
-	return ErrRecordOverflowed
 }
 
 // casBackoff returns a full-jitter, capped-exponential backoff for CAS retries.

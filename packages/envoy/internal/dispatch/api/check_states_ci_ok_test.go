@@ -25,10 +25,14 @@ import (
 // earlier decides, in whichever order the two arrive, while the later one runs, and where each is a
 // run of another of the two pull requests at the commit. Each run is GitHub Actions', alone in a
 // suite of its own whose facts the record holds: a pull_request run whose attempt started before
-// the run, so the selection counts it at the open pull request's current head. It fails where the
-// selection reads a ci-ok run's completion, or the time its delivery was stored, as its start (the
-// rows observed after the end read yes), and where a run with no start proves (the row with no time
-// reads yes).
+// the run, so the selection counts it at the open pull request's current head.
+// It fails where the selection reads a ci-ok run's completion as its start: the row "a pass from
+// before the end, then a run that began before it and failed after it" then reads yes, since its
+// failing run completed after the end, and every other completed run here completes when it starts.
+// It fails where the selection reads the time a run's delivery was stored as its start: the rig
+// stores each delivery after the end (cieventstest's clock starts an hour before the test), so each
+// row that reads yes or fail by a ci-ok run reads no for no_result. And it fails where a run with no
+// start proves: the row "a ci-ok success with no time" reads yes.
 func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

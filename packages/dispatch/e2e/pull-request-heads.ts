@@ -7,8 +7,8 @@ import { sql } from "./psql";
 export const PULL_REQUEST_REPOSITORY = "acme/widgets";
 
 /** One `pull_request_heads` row attributed to `issue`, written as the `pull_request` envelope
- *  would have stored it (`e2e/verification.e2e.ts`'s `seedCICheck`), with the address and the
- *  time of the event it reported set by the row. */
+ *  would have stored it (`e2e/verification-ci.multiprocess.e2e.ts`'s `seedCICheck`), with the
+ *  address and the time of the event it reported set by the row. */
 export async function writePullRequestHead(row: {
   readonly event: string;
   readonly issue: string;

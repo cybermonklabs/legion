@@ -46,7 +46,7 @@ func newCIEachHeadGitHub() *ciEachHeadGitHub {
 
 // deliver writes runs, check runs as GitHub's REST answer gives them, into Dispatch's CI record of
 // repo at sha, as the CI-lane intake writes their check_run deliveries, each suite completed
-// (deliverCIRuns): each GitHub Actions suite as a pull request's run of ciDefaultWorkflow.
+// (deliverCIRuns): each GitHub Actions suite as a pull request's run of ciWorkflowPath.
 func (g *ciEachHeadGitHub) deliver(t *testing.T, repo, sha string, runs ...map[string]any) {
 	t.Helper()
 	deliverCIRuns(t, g.record, repo, sha, runs)

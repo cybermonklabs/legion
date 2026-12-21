@@ -1,11 +1,10 @@
-// results_ci_r3_test.go holds Task R3 of the CI-from-events plan's W2-R2 (INFRA-3663) to what the
-// readers of Dispatch's CI record do beside a check's answer: a gap of the record leaves unread only
-// the names it touches; a head the record holds no row of reads unread in the results routes and in
-// the check states settler; a suite fact that lands after its run, as a delivery or as a repair
-// answer, marks the check states owed at its head; a record written before Dispatch stores a pull
-// request at its head serves once the head row is stored; the settler asks for no listing of a head;
-// and the merge bot gate reads the record through the reader and the selection the routes read it
-// through.
+// results_ci_record_gaps_test.go holds the readers of Dispatch's CI record to what they do beside a
+// check's answer: a gap of the record leaves unread only the names it touches; a head the record
+// holds no row of reads unread in the results routes and in the check states settler; a suite fact
+// that lands after its run, as a delivery or as a repair answer, marks the check states owed at its
+// head; a record written before Dispatch stores a pull request at its head serves once the head row
+// is stored; the settler asks for no listing of a head; and the merge bot gate reads the record
+// through the reader and the selection the routes read it through.
 package api
 
 import (
@@ -150,8 +149,9 @@ func TestAHeadWithNoEvidenceReadsUnreadInBothCallers(t *testing.T) {
 	}
 }
 
-// ciLateEpoch is the stream epoch of the CI-lane messages this file applies itself (applyCILate),
-// after cieventstest's, so a row one of them writes is newer than the rows of the record rig.
+// ciLateEpoch is the stream epoch of the CI-lane messages this file applies itself
+// (applyCIEnvelopes), after cieventstest's, so a row one of them writes is newer than the rows of
+// the record rig.
 const ciLateEpoch = int64(1766300000000000)
 
 // ciLateSeq numbers the CI-lane messages this file applies: each one's stream sequence, and each
@@ -233,47 +233,6 @@ func ciLateSuiteRepair(t *testing.T, repo, sha string, id int64) contracts.Envel
 	})
 }
 
-// applyCILate applies messages, CI-lane envelopes, to Dispatch's CI record in pool as the CI-lane
-// intake applies a batch it takes off the stream: in order by the build's handlers (cievents.Default,
-// cievents.ApplyBatch), each at the next sequence of ciLateEpoch, then cievents.MarkOwed of what they
-// changed, in one transaction. A message the handlers park or refuse fails t.
-func applyCILate(t *testing.T, pool *store.Pool, messages ...contracts.Envelope) {
-	t.Helper()
-	ctx := t.Context()
-	published := time.Now().UTC().Truncate(time.Second)
-	raws := make([]cievents.Raw, len(messages))
-	for index, item := range messages {
-		data, err := json.Marshal(item)
-		if err != nil {
-			t.Fatalf("encode the message on %s: %v", item.Topic, err)
-		}
-		raws[index] = cievents.Raw{Subject: item.Topic, Data: data, StreamEpoch: ciLateEpoch, StreamSeq: ciLateSeq.Add(1),
-			PublishedAt: published.Add(time.Duration(index) * time.Second)}
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	results, err := cievents.ApplyBatch(ctx, tx, cievents.Default(), raws)
-	if err != nil {
-		t.Fatalf("apply the CI-lane batch: %v", err)
-	}
-	var applied []cievents.Applied
-	for index, result := range results {
-		if result.Err != nil || result.Parked != "" || result.Refused != "" {
-			t.Fatalf("the message on %s was not applied: %+v", raws[index].Subject, result)
-		}
-		applied = append(applied, result.Applied...)
-	}
-	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
-		t.Fatalf("mark the check states owed: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the CI-lane batch: %v", err)
-	}
-}
-
 // TestALateSuiteFactMarksTheStatesOwed: #70 of the rig's repository is open at H1, attributed to
 // ACME-1, whose k3 names job acme-unit. Dispatch's CI record holds acme-unit's success in GitHub
 // Actions suite 9001 and attempt 1 of the suite's workflow run, and no completion of the suite: the
@@ -302,7 +261,7 @@ func TestALateSuiteFactMarksTheStatesOwed(t *testing.T) {
 			rig := newCheckStatesRig(t, checkStatesWithCI)
 			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 			rig.ci.actionsRun(ciJobRepository, eachHeadH1, checkStatesJob, 901, 9001, "completed", "success", ciRunStartedAt, ciRunCompletedAt)
-			applyCILate(t, rig.database.Pool, ciLateWorkflowRun(t, ciJobRepository, eachHeadH1, 9001, 79001))
+			applyCIEnvelopes(t, rig.database.Pool, ciLateEpoch, &ciLateSeq, ciLateWorkflowRun(t, ciJobRepository, eachHeadH1, 9001, 79001))
 			requireCIRecordGaps(t, rig.database, ciJobRepository, eachHeadH1, cievents.Gap{SuiteID: 9001, Reason: cievents.GapSuiteMissing})
 			wantEvents(t, "k3 while suite 9001's completion is missing", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1),
 				stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
@@ -310,7 +269,7 @@ func TestALateSuiteFactMarksTheStatesOwed(t *testing.T) {
 				t.Fatalf("%d marks are due before the suite's completion lands, want none", left)
 			}
 
-			applyCILate(t, rig.database.Pool, row.fact(t, ciJobRepository, eachHeadH1, 9001))
+			applyCIEnvelopes(t, rig.database.Pool, ciLateEpoch, &ciLateSeq, row.fact(t, ciJobRepository, eachHeadH1, 9001))
 			var delivered, read bool
 			if err := rig.database.Pool.QueryRow(t.Context(),
 				`select last_delivery_at is not null, read_at is not null from ci_check_suites where check_suite_id = 9001`).
@@ -398,9 +357,8 @@ func ciWholeReadsAsked(t *testing.T, database *store.Store) int {
 // see it) settles ACME-1 and publishes k3 at H1 unknown for read_failed. The settle sends GitHub no
 // check-run, check-suite, status, rollup or workflow-run request, and no pull request head row asks a
 // whole read of a head (ci_read_whole_sha). Control: once #70's request is set by hand, the same
-// count reads one row, so it can see a request. Mutant: the settler asking for a whole read of a head
-// whose record is not whole, as INFRA-7388's settle did (askWholeReads, delivery.RequestCIWholeReads;
-// #70's request set; fails).
+// count reads one row, so it can see a request. Mutant: the settler setting #70's ci_read_whole_sha
+// at a head whose record is not whole (#70's request set; fails).
 func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)

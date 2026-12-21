@@ -941,20 +941,15 @@ func resultsGitHubCountedOptions(
 var ciReadKinds = []githubtest.Kind{githubtest.CheckRuns, githubtest.CheckSuites, githubtest.Statuses,
 	githubtest.Rollups, githubtest.GraphQLCheckSuites, githubtest.WorkflowRuns}
 
-// requireNoCIReadOfGitHub fails t where counter, the GitHub a results test's server reads
-// (resultsGitHubCountedOptions), took a request that reads CI (ciReadKinds): the results routes and
-// the merge bot gate take CI from Dispatch's record alone. A counter that took no request at all
-// fails t as well: it saw nothing the server sent, so it cannot say the server sent no CI read.
+// requireNoCIReadOfGitHub fails t with each problem ciReadProblems finds in counter, the GitHub a
+// results test's server reads (resultsGitHubCountedOptions): a request that reads CI (ciReadKinds),
+// since the results routes and the merge bot gate take CI from Dispatch's record alone, or no
+// request at all, since a counter that saw nothing the server sent cannot say the server sent no CI
+// read.
 func requireNoCIReadOfGitHub(t *testing.T, counter *githubtest.Counter, what string) {
 	t.Helper()
-	if len(counter.Requests()) == 0 {
-		t.Fatalf("%s: GitHub took no request of the server at all (%s), so it cannot say the server asked it for no CI", what, counter.Summary())
-	}
-	for _, kind := range ciReadKinds {
-		if asked := counter.Count(kind); asked != 0 {
-			t.Fatalf("%s: GitHub took %d requests of kind %s (%s); want no CI read, as the reads take CI from Dispatch's record alone",
-				what, asked, kind, counter.Summary())
-		}
+	if problems := ciReadProblems(counter); len(problems) != 0 {
+		t.Fatalf("%s: %s", what, strings.Join(problems, "; "))
 	}
 }
 
@@ -4914,56 +4909,4 @@ func TestALinkedResultsAnswerNamesItsRepository(t *testing.T) {
 			t.Fatalf("that result stands %+v, want unknown for the reason %q naming acme/tools", stands, model.ReasonRepositoryUnreadable)
 		}
 	})
-}
-
-// A pull request row an earlier release stored under a name no repository GitHub could hold —
-// `acme/..`, the name a repository rename stored before the routes held names to GitHub's rule
-// gave its rows — is read for a check CI proves without any GitHub path built from that name: its
-// halves would go into the paths as they are, and `..` asks about a path above the repository's,
-// so the read splits the name with refs.SplitGitHubRepo first.
-func TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow(t *testing.T) {
-	t.Parallel()
-	pemText := fixtureAppPEM(t)
-	var mu sync.Mutex
-	var above []string
-	upstream := githubtest.Server(t, githubtest.Spec{
-		Record: func(r *http.Request) {
-			if strings.Contains(r.URL.Path, "/../") || strings.HasSuffix(r.URL.Path, "/..") {
-				mu.Lock()
-				above = append(above, r.Method+" "+r.URL.Path)
-				mu.Unlock()
-			}
-		},
-		Handle: func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
-				w.WriteHeader(http.StatusCreated)
-				fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
-			case strings.HasSuffix(r.URL.Path, "/installation"):
-				fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
-			case strings.HasSuffix(r.URL.Path, "/check-runs"):
-				fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
-			case r.URL.Path == "/repos/acme/widgets":
-				fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-				fmt.Fprint(w, `{"message":"Not Found"}`)
-			}
-		},
-	})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
-	})
-	issue := issueInRepository(t, handler, "RESCB", "acme/widgets", "A stored head row GitHub does not allow")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
-	writeHead(t, database, "acme/..", 7, headCommit, "open", issue.Key)
-
-	readResults(t, handler, issue.Key)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(above) != 0 {
-		t.Fatalf("the results read sent GitHub %d requests whose path climbs above a repository: %v", len(above), above)
-	}
 }

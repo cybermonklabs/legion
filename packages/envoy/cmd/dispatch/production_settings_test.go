@@ -179,12 +179,13 @@ func suppliedValues(t *testing.T) map[string]string {
 }
 
 // The check runs Dispatch writes itself, which no read counts as CI evidence (dispatchChecks), as
-// production's settings with INFRA-4843's approval check build them: the approval check is keyed on
-// both of its settings, the name DISPATCH_MERGE_WINDOW_APPROVAL_CHECK gives (`Legion verification`
-// in the fixture) by the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID gives (5341240), so a run of that
-// name by that App is left out and one by App 5341305, Dispatch's own App (DISPATCH_APP_ID, which
-// posts the merge window's runs), is not, and the results routes' SelectionInput leaves out the
-// first and keeps the second; legion-verdict is left out by DISPATCH_VERDICT_APP_ID's App.
+// production's settings build them with the approval check's two settings added: the approval
+// check is keyed on both, the name DISPATCH_MERGE_WINDOW_APPROVAL_CHECK gives (`Legion
+// verification` in the fixture) by the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID gives (5341240),
+// so a run of that name by that App is left out and one by App 5341305, Dispatch's own App
+// (DISPATCH_APP_ID, which posts the merge window's runs), is not, and the results routes'
+// SelectionInput leaves out the first and keeps the second; legion-verdict is left out by
+// DISPATCH_VERDICT_APP_ID's App.
 // Production alone sets neither approval setting, so no approval run is on its list. Mutant: the
 // approval entry keyed on DISPATCH_APP_ID (the 5341240 run counts; fails).
 func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing.T) {

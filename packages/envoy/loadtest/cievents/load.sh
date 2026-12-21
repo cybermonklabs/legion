@@ -143,10 +143,10 @@ EOF
   "$NATSD" -c "$DATA/nats-$i.conf" > "$OUT/nats-$i.log" 2>&1 &
   PIDS+=("$!")
 done
-# Each server is ready once its full health check answers, which holds until the cluster's
-# JetStream meta group has a leader: with js-enabled-only, which checks only that JetStream is on,
-# the bucket creation below ran before a leader existed and timed out reading envoy_interests
-# (Jobs legion-rt-q5852 and legion-rt-58qdn).
+# Each server is ready once its full health check (/healthz) answers ok, which it does only once the
+# cluster's JetStream meta group has a leader. The bucket creation below needs that leader and times
+# out without it; /healthz?js-enabled-only=true answers ok as soon as JetStream is on, before there
+# is a leader, so it is not the check.
 for i in 0 1 2; do
   ready=0
   for _ in $(seq 1 120); do

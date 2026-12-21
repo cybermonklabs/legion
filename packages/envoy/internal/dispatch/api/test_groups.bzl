@@ -1074,7 +1074,6 @@ GROUPS = [
         "TestABurstCoalescesIntoOneRecompute",
         "TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames",
         "TestACICheckOnACheckHoldingAResultIsRefused",
-        "TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow",
         "TestACandidatesSnippetKeepsTheParsersOrderWithNoHashJoin",
         "TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared",
         "TestACardsWaitingReasonEqualsTheStoredRowsWithAndWithoutAnAdmissionBlock",

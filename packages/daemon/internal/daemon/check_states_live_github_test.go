@@ -167,8 +167,8 @@ type statesPull struct {
 }
 
 // statesGitHub is the stand-in: its URL, its log, how many tokens it minted and, of those, the CI
-// reconcile pass's with when it learned each, what GitHub holds of each head and pull request, and
-// the branch of each head a pull request was at.
+// reconcile pass's, what GitHub holds of each head and pull request, and the branch of each head a
+// pull request was at.
 type statesGitHub struct {
 	t   *testing.T
 	url string
@@ -176,7 +176,7 @@ type statesGitHub struct {
 	mu        sync.Mutex
 	logged    []statesGitHubRequest
 	minted    int
-	reconcile map[string]time.Time
+	reconcile map[string]struct{}
 	runs      map[string][]statesRun
 	pulls     map[int]statesPull
 	branches  map[string]string
@@ -185,7 +185,7 @@ type statesGitHub struct {
 // startStatesGitHub starts the stand-in.
 func startStatesGitHub(t *testing.T) *statesGitHub {
 	t.Helper()
-	g := &statesGitHub{t: t, reconcile: map[string]time.Time{}, runs: map[string][]statesRun{}, pulls: map[int]statesPull{},
+	g := &statesGitHub{t: t, reconcile: map[string]struct{}{}, runs: map[string][]statesRun{}, pulls: map[int]statesPull{},
 		branches: map[string]string{}}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	return g
@@ -214,8 +214,8 @@ func (g *statesGitHub) heldAt(head string) ([]statesRun, string) {
 	return slices.Clone(g.runs[head]), g.branches[head]
 }
 
-// heldRun is a run GitHub holds that is reports as the one asked for, with its head and that head's
-// branch, and false where it holds none.
+// heldRun is a run GitHub holds for which is answers true, with its head and that head's branch,
+// and false where GitHub holds no such run.
 func (g *statesGitHub) heldRun(is func(statesRun) bool) (string, statesRun, string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -291,7 +291,7 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 	case !strings.HasPrefix(token, statesMintPrefix):
 		return statesMakerNobody
 	case statesCIResultsListing.MatchString(path):
-		g.reconcile[token] = time.Now()
+		g.reconcile[token] = struct{}{}
 		return statesMakerReconcile
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
@@ -311,25 +311,21 @@ func (g *statesGitHub) maker(request statesGitHubRequest) string {
 	return request.asked
 }
 
-// awaitReconcileToken waits until the stand-in has learned a token of the CI reconcile pass at or
-// after since -- the token of a Dispatch process started by then -- and fails the run naming what
-// it waited for at within.
-func (g *statesGitHub) awaitReconcileToken(since time.Time, within time.Duration) {
+// awaitReconcileToken waits until the stand-in has learned a token of the CI reconcile pass, and
+// fails the run, naming what it waited for, where it has learned none within within.
+func (g *statesGitHub) awaitReconcileToken(within time.Duration) {
 	g.t.Helper()
 	deadline := time.Now().Add(within)
 	for {
 		g.mu.Lock()
-		learned := false
-		for _, at := range g.reconcile {
-			learned = learned || !at.Before(since)
-		}
+		learned := len(g.reconcile) > 0
 		g.mu.Unlock()
 		if learned {
 			return
 		}
 		if time.Now().After(deadline) {
-			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs with a new token within %s, so it cannot tell the CI reconcile pass's token from the API client's: %s",
-				within, g.summary(since))
+			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so it cannot tell the CI reconcile pass's token from the API client's: %s",
+				within, g.summary(time.Time{}))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
