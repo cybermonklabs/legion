@@ -4,6 +4,7 @@ import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
+import Cores.Workflow.ProgressReportFrame
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -31,7 +32,7 @@ and every event:
   agent-available fact of the state's generation or at that start's work point.
 - (c) `moot_only_at_withdrawal`: a `Moot` comes only at a withdrawing event (a report, a pull request
   event, an agent-available fact, a held start's work point, an `AwaitAgent`,
-  a `Settle` or a `SettleStart`). A `Moot` of kind `step` names a task owed before the step or
+  a `Settle`, a `SettleStart` or a `testing` event). A `Moot` of kind `step` names a task owed before the step or
   by an owe effect in it, by `Core.EntrySuperseded` where the step owes the task's place and role again or holds
   its start (`await_agent`), each only where the event enters that task at that place (`MergeEntered`) and that
   role is the role of the input task's step there (`C5Frames.RoleNamed`); asks it to rejoin, only at an event
@@ -2157,8 +2158,8 @@ theorem id_run {α : Type} (x : Id α) : Id.run x = x := rfl
 /-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
 (`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
 theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
-    (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti) := by
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventTesting)
+    (ha : s.attests = true) (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
   split
@@ -2517,23 +2518,26 @@ theorem taskIndex_self {l : List Task} {id : String} (hl : (taskIndex l id).1 < 
     rw [hid]
     exact Prod.ext rfl hf
 
-/-- A return of failed inputs, in a taken report's step: the inputs it returns enter where the rule
-returns them. -/
+/-- A return of failed inputs, in a taken report's step or a `testing` event's: the inputs it returns enter where the
+rule returns them. -/
 def InputsReturn (s : State) (e : Event) (st : Stepping) : Prop :=
-  C5Frames.DistinctTasks s → e.kind = EventReport ∧ Taken s e.report ∧ st.s.attests = s.attests
+  C5Frames.DistinctTasks s →
+    (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventTesting) ∧ st.s.attests = s.attests
 
 /-- An input `returnAttested` enters, or a task a `Settle` returns (`returnLacking`), stands where the rule returns it.
 -/
-theorem input_entered {input : Task} (hrep : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle)
+theorem input_entered {input : Task}
+    (hrep : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventTesting)
     (ha : s.attests = true) (hl : C5Frames.Linked s input) (h0 : lastImplementation input ≠ 0) :
     C5Frames.EnteredByEvent s e input.id (lastImplementation input) := by
   rcases hl with ⟨hl, -⟩ | ⟨original, ho, hid, hline, -, -⟩
   · exact absurd (by unfold lastImplementation; simp [hl]) h0
   · have hE : C5Frames.InputReturnEntry s input.id (lastImplementation input) :=
       ⟨ha, original, ho, hid, (lastImplementation_line hline).symm⟩
-    rcases hrep with hrep | hs
+    rcases hrep with hrep | hs | ht
     · exact Or.inl ⟨hrep.1, hrep.2, Or.inr (Or.inl hE)⟩
-    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr (Or.inr hE)⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hs, Or.inr (Or.inr hE)⟩))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨ht, Or.inr (Or.inl hE)⟩))))
 
 /-- A task written at the first index of its id, which it keeps, stands there. -/
 theorem stands_put' {l : List Task} {i : Nat} {x : Task} (hti : taskIndex l (l.getD i default).id = (i, true))
@@ -2556,7 +2560,7 @@ theorem Ok.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {why : Faile
 /-- One failed input's return, its guard known: the input enters at its last implementation. -/
 theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : Ok s e A p) (hrep : C5Frames.DistinctTasks s →
-      (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true) :
+      (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventTesting) ∧ s.attests = true) :
     Ok s e A (returnInputStep p t row carried id) := by
   by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
@@ -2595,7 +2599,7 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
 theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok s e A p)
     (h0 : lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ≠ 0)
     (hrep : C5Frames.DistinctTasks s →
-      (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true) :
+      (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventTesting) ∧ s.attests = true) :
     Ok s e A (returnMoved p id why) := by
   have hl : (taskIndex p.s.tasks id).1 < p.s.tasks.length := by
     by_cases hn : (taskIndex p.s.tasks id).1 < p.s.tasks.length
@@ -2643,9 +2647,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       have h0 : lastImplementation (lackingTask p t) ≠ 0 := by
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hcond
         exact hcond.2
-      exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
+      exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr (Or.inl he), hat⟩
     · split
-      · exact Ok.rejoinAttester hp (Or.inr he) hat hal
+      · exact Ok.rejoinAttester hp (Or.inr (Or.inl he)) hat hal
       · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
@@ -2671,14 +2675,15 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
   rw [returnAttested_input_trace st ti c ha himp hins hf']
   rw [returnInputTrace_loop]
   refine forIn_inv (Ok s e A) ?_ fun _ _ p hp =>
-    Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
+    Ok.returnInputStep hp fun hd => ⟨(hin hd).1.imp_right Or.inr, (hin hd).2 ▸ ha⟩
   unfold failedTells
   exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent) fun _ _ p hp => Ok.tellInputHead hp
 
 /-- The task at `ti` of `st` returns, by the event, to the place a fail returns it to (`returnPlace`); the event
 would also move it on from its place (where an attester's failed inputs return, it waits there for its attestation). -/
 def ReturnsTo (s : State) (e : Event) (st : Stepping) (ti : Nat) (rt : Int64) : Prop :=
-  C5Frames.DistinctTasks s → (e.kind = EventReport ∧ Taken s e.report ∧ st.s.attests = s.attests) ∧
+  C5Frames.DistinctTasks s →
+    ((e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventTesting) ∧ st.s.attests = s.attests) ∧
     taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (returnPlace (st.s.tasks.getD ti default) rt) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)
@@ -2752,7 +2757,7 @@ theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
     have hat : (Workflow.rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.attests = st.s.attests := by
       rw [hrej.2]
     rw [htk]
-    exact ⟨⟨hr.1, hr.2.1, hat.trans hr.2.2⟩, hti, hrt, hmo⟩
+    exact ⟨⟨Or.inl ⟨hr.1, hr.2.1⟩, hat.trans hr.2.2⟩, hti, hrt, hmo⟩
   repeat' ok_step2
   all_goals first
     | exact hret
@@ -2771,7 +2776,7 @@ def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
 
 set_option maxHeartbeats 1000000 in
 theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventTesting) :
     Ok s e A (settleAttestations st) := by
   unfold Workflow.settleAttestations
   dsimp only [Id.run, pure, bind]
@@ -2987,6 +2992,83 @@ theorem pre_src {t : Core.Time} {P : Stepping} (hT : Taken s e.report) (hp : C5R
   · rw [SettleFrame.length_of_ids hk.ids]
     exact hlt
 
+/-! ### The testing decision -/
+
+/-- The places the testing decision moves the task `t` it decides to: the place after its own, a place after 0 before
+it (the named return of its test record), its return target, or its own place again. -/
+def TestingPlace (t : Task) (p : Int64) : Prop :=
+  p = t.«at» + 1 ∨ 0 < p ∧ p < t.«at» ∨ p = returnTarget t ∨ p = t.«at»
+
+/-- A return to `returnPlace`, whose named place, where there is one, is before the task's place, is a place the
+testing decision moves the task to. -/
+theorem returnPlace_testing (t : Task) (rt : Int64) (hr : 0 < rt → rt < t.«at») :
+    TestingPlace t (returnPlace t rt) := by
+  unfold returnPlace
+  dsimp only
+  split
+  · rename_i h
+    exact Or.inr (Or.inl ⟨h, hr h⟩)
+  · split
+    · exact Or.inr (Or.inr (Or.inl rfl))
+    · exact Or.inr (Or.inr (Or.inr rfl))
+
+/-- The effects the testing decision emits beside its move are quiet. -/
+theorem quiet_decision {f : Effect} (h : TestingFrame.DecisionKind f.kind) : Quiet f := by
+  unfold Quiet
+  rcases h with h | h | h <;> rw [h] <;> decide
+
+/-- The testing decision of the task at `ti` keeps `Ok` at a taken report or a `testing` event where, once that
+task's tester's report stands, the task is found at `ti` by its id and the event enters it at each place the decision
+moves it to (`hmv`). -/
+theorem ok_testingKeeps {st : Stepping} {ti : Nat}
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventTesting)
+    (hmv : (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true → C5Frames.DistinctTasks s →
+      taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
+        ∀ p, TestingPlace (st.s.tasks.getD ti default) p →
+          C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id p) :
+    TestingFrame.Keeps (Ok s e A) st ti where
+  emit _ _ hf h := ok_emit h (quiet_decision hf)
+  told _ _ h := ok_update h h.lines
+  bounds _ _ h := ok_update h h.lines
+  evidence q row entry fails _ h := by
+    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+    rw [hE]
+    exact ok_update h h.lines
+  movedAt _ _ h := ok_update h h.lines
+  moveOn q _ _ _ hq hS _ h := Ok.moveOn h fun hd => by
+    rw [hq]
+    obtain ⟨hti, hE⟩ := hmv hS hd
+    exact ⟨hti, hE _ (Or.inl rfl)⟩
+  returnWork q rt _ _ _ _ hq hS _ hr _ h := by
+    rw [hq] at hr
+    refine Ok.returnWork h fun hd => ?_
+    rw [hq]
+    obtain ⟨hti, hE⟩ := hmv hS hd
+    exact ⟨⟨hev, h.settings.1⟩, hti,
+      hE _ (returnPlace_testing _ rt fun hp => ProgressReport.returnRefusal_lt _ _ _ _ _ (hr hp)),
+      hE _ (Or.inl rfl)⟩
+
+/-- The report's own task, as a stepping the report reaches before it moves a task holds it, at a testing step,
+enters by the report each place the testing decision moves it to (`C5Frames.ReportEntry`). -/
+theorem pre_testing_entered {t : Core.Time} {P : Stepping} {p : Int64} (hT : Taken s e.report)
+    (he : e.kind = EventReport) (hp : C5Reach.Pre s t e.report P) (hd : C5Frames.DistinctTasks s)
+    (hph : (stepAt (P.s.tasks.getD (Case.index s e.report) default)
+      (P.s.tasks.getD (Case.index s e.report) default).«at»).1.phase = Testing)
+    (hq : TestingPlace (P.s.tasks.getD (Case.index s e.report) default) p) :
+    C5Frames.EnteredByEvent s e (P.s.tasks.getD (Case.index s e.report) default).id p := by
+  obtain ⟨-, h1, h2, h3⟩ := pre_src hT hp hd
+  have hs : stepAt (Case.task s e.report) (Case.task s e.report).«at» =
+      stepAt (P.s.tasks.getD (Case.index s e.report) default)
+        (P.s.tasks.getD (Case.index s e.report) default).«at» := by
+    rw [← h2]
+    exact Rows.stepAt_congr h3.symm _
+  refine Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩
+  rcases hq with hq | ⟨hq0, hlt⟩ | hq | hq
+  · exact Or.inl (by rw [hq, h2])
+  · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨by rw [hs]; exact hph, hq0, by rw [← h2]; exact hlt⟩)))
+  · exact Or.inr (Or.inr (Or.inl (by rw [hq]; exact returnTarget_congr h3 h2)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl (by rw [hq, h2]))))
+
 theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.kind = EventReport)
     (h : C5Reach.ReachAt s t e.report st) :
     Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) st := by
@@ -2999,7 +3081,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
   | returnWork c reason n w hp =>
     refine Ok.returnWork (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
-    refine ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩,
+    refine ⟨⟨Or.inl ⟨he, hT⟩, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩,
       Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩⟩
     unfold returnPlace
     dsimp only
@@ -3007,7 +3089,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     · exact Or.inr (Or.inl rfl)
     · split
       · exact Or.inr (Or.inr (Or.inl (returnTarget_congr h3 h2)))
-      · exact Or.inr (Or.inr (Or.inr h2))
+      · exact Or.inr (Or.inr (Or.inr (Or.inl h2)))
   | settleRound row before at' c n w hp =>
     refine Ok.settleRound (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
@@ -3020,7 +3102,13 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
       exact absurd hgt (by decide)
     · split
       · exact Or.inr (Or.inr (Or.inl (returnTarget_congr h3 h2)))
-      · exact Or.inr (Or.inr (Or.inr h2))
+      · exact Or.inr (Or.inr (Or.inr (Or.inl h2)))
+  | @testing P hp =>
+    exact TestingFrame.decideTesting_keeps
+      (ok_testingKeeps (st := P) (ti := Case.index s e.report) (Or.inl ⟨he, hT⟩) fun hS hd =>
+        ⟨(pre_src hT hp hd).1, fun _ hq =>
+          pre_testing_entered hT he hp hd (TestingFrame.standingTester_ok hS).2.2 hq⟩)
+      (Pre.ok hT he hp) testingCauseReport
   | plain f hq _ ih => exact ok_emit ih hq
   | ite _ _ iha ihb => exact ok_ite iha ihb
 
@@ -3504,6 +3592,79 @@ theorem good_settleStart {t : Core.Time} {p : StartPlace} (he : e.kind = EventSe
     Good s e (settleStart s t p).2 :=
   (Ok.endOverRuns (ok_initAt t (by rw [he]; decide)) (Or.inr he)).good
 
+/-! ### The `testing` event -/
+
+/-- Two properties each write of the testing decision keeps, together. -/
+theorem testingKeeps_and {K₁ K₂ : Stepping → Prop} {st : Stepping} {ti : Nat} (h₁ : TestingFrame.Keeps K₁ st ti)
+    (h₂ : TestingFrame.Keeps K₂ st ti) : TestingFrame.Keeps (fun q => K₁ q ∧ K₂ q) st ti where
+  emit q f hf h := ⟨h₁.emit q f hf h.1, h₂.emit q f hf h.2⟩
+  told q l h := ⟨h₁.told q l h.1, h₂.told q l h.2⟩
+  bounds q ws h := ⟨h₁.bounds q ws h.1, h₂.bounds q ws h.2⟩
+  evidence q row entry fails hq h := ⟨h₁.evidence q row entry fails hq h.1, h₂.evidence q row entry fails hq h.2⟩
+  movedAt q m h := ⟨h₁.movedAt q m h.1, h₂.movedAt q m h.2⟩
+  moveOn q c n w hq hS hw h := ⟨h₁.moveOn q c n w hq hS hw h.1, h₂.moveOn q c n w hq hS hw h.2⟩
+  returnWork q rt c reason n w hq hS hw hr hm h :=
+    ⟨h₁.returnWork q rt c reason n w hq hS hw hr hm h.1, h₂.returnWork q rt c reason n w hq hS hw hr hm h.2⟩
+
+/-- A task whose tester's report stands, on a task list whose every task has the line of an input task of its id,
+stands at a testing step of that input task's line: each place the testing decision moves it to is one the decision
+enters (`C5Frames.TestingEntry`). -/
+theorem testing_entry {s' : State} {l : List Task} {ti : Nat} (hl : C5Frames.LinesFrom s l)
+    (hS : (standingTester s' (l.getD ti default)).2.2 = true) {p : Int64} (hp : TestingPlace (l.getD ti default) p) :
+    C5Frames.TestingEntry s (l.getD ti default).id p := by
+  obtain ⟨hok, -, hph⟩ := TestingFrame.standingTester_ok hS
+  rcases C5Frames.linked_getD hl ti with ⟨hnil, -⟩ | ⟨t0, ht0, hid, hline, -, -⟩
+  · rw [stepAt_nil hnil] at hok
+    exact absurd hok (by decide)
+  have hst : stepAt t0 (l.getD ti default).«at» = stepAt (l.getD ti default) (l.getD ti default).«at» :=
+    Rows.stepAt_congr hline _
+  refine ⟨t0, ht0, hid, (l.getD ti default).«at», by rw [hst]; exact hok, by rw [hst]; exact hph, ?_⟩
+  rcases hp with hp | hp | hp | hp
+  · exact Or.inl hp
+  · exact Or.inr (Or.inl hp)
+  · exact Or.inr (Or.inr (Or.inl (hp.trans (returnTarget_congr hline.symm rfl))))
+  · exact Or.inr (Or.inr (Or.inr hp))
+
+/-- A task the `testing` event can hold for its attestation at `place`: one its decision enters at the place after
+(`C5Frames.TestingEntry`). -/
+def TestingSrc (s : State) (id : String) (place : Int64) : Prop := C5Frames.TestingEntry s id (place + 1)
+
+/-- What the `testing` event's steppings keep: `Ok`, who waits for attestation, and the ids. -/
+def TestingOk (s : State) (e : Event) (A : List Applied) (q : Stepping) : Prop :=
+  Ok s e A q ∧ C5Reach.Reached s (TestingSrc s) q
+
+/-- Each task's testing decision at the `testing` event keeps `TestingOk`: the task it moves is found by its id where
+it stands, and the event enters it at each place the decision moves it to. -/
+theorem testingOk_keeps {st : Stepping} {ti : Nat} (he : e.kind = EventTesting) (h : TestingOk s e A st) :
+    TestingFrame.Keeps (TestingOk s e A) st ti :=
+  testingKeeps_and
+    (ok_testingKeeps (A := A) (st := st) (ti := ti) (Or.inr he) fun hS hd =>
+      ⟨SettleFrame.taskIndex_nodup (by show (C5Reach.ids st.s.tasks).Nodup; rw [h.2.2 hd]; exact hd)
+        (TestingFrame.standing_lt hS), fun _ hp =>
+        Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl (testing_entry h.1.lines hS hp)⟩))))⟩)
+    (C5Reach.reached_keeps (s := s) (src := TestingSrc s) (st := st) (ti := ti) fun hS _ =>
+      testing_entry h.1.lines hS (Or.inl rfl))
+
+/-- A stepping of the `testing` event that keeps `TestingOk` is settled only where the event moves each task it
+settles: a task waiting for its attestation waited so in the input, or the event's decision holds it. -/
+theorem testing_settleOK {st : Stepping} (he : e.kind = EventTesting) (h : TestingOk s e A st) :
+    SettleOK s e st := by
+  intro hd
+  refine ⟨by show (C5Reach.ids st.s.tasks).Nodup; rw [h.2.2 hd]; exact hd, fun ha hl T hT hs hw => ?_⟩
+  rcases h.2.1 T hT hs hw with ⟨t0, ht0, hid0, hat, hs0, hw0⟩ | hsrc
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inr ⟨h.1.settings.1 ▸ ha, h.1.settings.2 ▸ hl,
+      t0, ht0, hid0, hs0, hw0, by rw [hat]⟩)⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl hsrc⟩))))
+
+/-- The `testing` event's effects: each task's testing decision, the settle of the attestations where a decision moved
+a task, and the drop of a wait's pending bound. -/
+theorem good_testing (he : e.kind = EventTesting) : Good s e (testingEvent s e.«at» e.testing).2 :=
+  TestingFrame.testingEvent_settles (TestingOk s e s.applied) (Ok s e s.applied) (fun out => Good s e out.2) s
+    e.«at» e.testing ⟨ok_initAt e.«at» (by rw [he]; decide), C5Reach.Waits.input, fun _ => rfl⟩
+    (fun _ _ h => testingOk_keeps he h)
+    (fun _ h => Ok.settleAttestations h.1 (testing_settleOK he h) (Or.inr (Or.inr he)))
+    (fun _ h => h.1) (fun _ _ h => ok_update h h.lines) (fun _ h => h.good)
+
 /-- A loop with an early return whose every pass returns nothing or `v` returns nothing or `v`. -/
 theorem forIn_none_or {α β γ : Type} (l : List α) (b0 : β) (v : γ)
     (f : α → Option γ × β → Id (ForInStep (Option γ × β)))
@@ -3698,7 +3859,7 @@ theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = Eve
     -- The released task: `b`'s at `ti`, running again; its id and line are the input's (`hlink`).
     have hentry : MergeEntered s e (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at» := by
       intro _
-      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inl ?_)⟩)))
+      refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inr (Or.inl ?_)⟩))))
       rcases hlink with ⟨hl, -⟩ | ⟨original, ho, hi, hline, -, -⟩
       · rw [stepAt_nil hl] at hstep
         exact absurd hstep (by decide)
@@ -3760,7 +3921,7 @@ made again, and the tasks whose own head's read lacks an input return (`doc.go`,
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr (Or.inl he))
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
@@ -3962,7 +4123,10 @@ theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
           refine good_agentAvailable hp (fun hn => absurd hn (by simp)) fun _ _ _ _ hpt => ?_
           simp only [Option.any_some, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hpt
           exact Or.inr ⟨h6.1, h6.2, hpt.1, hpt.2⟩
-        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+        by_cases h10 : (e.kind == EventTesting) = true
+        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+          exact good_testing (beq_iff_eq.mp h10)
+        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
           exact good_nil
 
 /-! ## Keys -/
@@ -4074,7 +4238,7 @@ work point withdraw nothing. -/
 def Withdrawing (e : Event) : Prop :=
   e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAgentAvailable ∨
     e.kind = EventWorkPoint ∧ e.point.kind = "start" ∨ e.kind = EventAwaitAgent ∨ e.kind = EventSettle ∨
-    e.kind = EventSettleStart
+    e.kind = EventSettleStart ∨ e.kind = EventTesting
 
 /--
 C5 (c) over a step function. A `Moot` occurs only at a `Withdrawing` event, never at a delivery or the work point of
@@ -4354,7 +4518,7 @@ theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
 theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.kind ≠ EventDelivered)
     (h3 : e.kind ≠ EventPullRequest) (h4 : e.kind ≠ EventAgentAvailable)
     (h7 : e.kind ≠ EventAwaitAgent) (h8 : e.kind ≠ EventSettle) (h9 : e.kind ≠ EventSettleStart)
-    (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) : step s e = (s, []) := by
+    (h10 : e.kind ≠ EventTesting) (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) : step s e = (s, []) := by
   have h6' : (e.kind == EventWorkPoint && e.point.kind == "start") = false := by
     rw [Bool.eq_false_iff]
     intro h
@@ -4362,7 +4526,7 @@ theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.
     exact h6 h
   simp only [step, beq_eq_false_iff_ne.mpr h1, beq_eq_false_iff_ne.mpr h2, beq_eq_false_iff_ne.mpr h3,
     beq_eq_false_iff_ne.mpr h4, beq_eq_false_iff_ne.mpr h7, beq_eq_false_iff_ne.mpr h8,
-    beq_eq_false_iff_ne.mpr h9, h6', Bool.false_eq_true, ↓reduceIte]
+    beq_eq_false_iff_ne.mpr h9, beq_eq_false_iff_ne.mpr h10, h6', Bool.false_eq_true, ↓reduceIte]
 
 /--
 C5 (c): a `Moot` comes only at a `Withdrawing` event. A step obligation's moot names a task owed
@@ -4393,9 +4557,11 @@ theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := by
   by_cases h8 : e.kind = EventSettle
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h8)))))
   by_cases h9 : e.kind = EventSettleStart
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h9)))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h9))))))
+  by_cases h10 : e.kind = EventTesting
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h10))))))
   · exfalso
-    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h6] at hf
+    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h10 h6] at hf
     exact List.not_mem_nil hf
 
 /--
@@ -4405,7 +4571,7 @@ point of a held start closes only that start, `started`.
 theorem work_point_closes_nothing : WorkPointClosesNothing step := by
   intro s e hk
   refine ⟨fun hs => step_rest (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
+    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
     fun h => hs h.2, fun f hf hc => ?_⟩
   rcases (step_good s e).2.1 f hf hc with ⟨_, _, _, ⟨_, he, _⟩ | ⟨_, he, _⟩⟩ | ⟨hs, ho, w, hn, hat⟩
   · exact absurd (hk.symm.trans he) (by decide)
@@ -5023,6 +5189,8 @@ theorem run_end_coverage :
 #guard_msgs in #print axioms good_settle
 /-- info: 'Workflow.good_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms good_settleStart
+/-- info: 'Workflow.good_testing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms good_testing
 /-- info: 'Workflow.Ok.endOverRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.endOverRuns
 /-- info: 'Workflow.Ok.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/

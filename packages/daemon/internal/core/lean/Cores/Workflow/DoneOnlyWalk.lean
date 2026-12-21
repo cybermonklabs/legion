@@ -743,7 +743,7 @@ theorem passRecorded_shape (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 /-- `passAttested`'s second part, through its closed form (`SettleFrame.passGate_eq`): it writes only its task, of

@@ -685,6 +685,7 @@ MODULES = {
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.ProgressReportFrame",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
     ],
@@ -707,6 +708,7 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.Return",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.C5Settle": [
         "Cores.Workflow.C5",

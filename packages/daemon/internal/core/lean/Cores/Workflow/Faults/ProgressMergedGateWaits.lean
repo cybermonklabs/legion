@@ -10,7 +10,7 @@ input never gives, and the settle's last pass does not return a task whose work 
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
 The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:892-900`) is called only by
-`passAttested` (`Attest.lean:941`), which is called only by `moveOn` (`Step.lean:292`), which `settleRound` (`:472`),
+`passAttested` (`Attest.lean:943`), which is called only by `moveOn` (`Step.lean:292`), which `settleRound` (`:472`),
 `settleAttestations` (`:553`), `applyOnMain` (`:591`), `pullRequestEvent` (`:636`), `decideTesting` (`:706`) and
 `report` (`:904`, `:909`, `:916`) call; `pullRequestEvent` calls `applyOnMain` (`:624`), `testingEventStep` calls
 `decideTesting` (`:730`), `testingDecisions` calls `testingEventStep` (`:739`) and `settleAttestations` (`:744`),
@@ -58,7 +58,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
-/-- `passAttested` (`Attest.lean:919-950`) over the gate `gate`. -/
+/-- `passAttested` (`Attest.lean:919-952`) over the gate `gate`. -/
 def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) : Bool × Stepping :=
     Id.run do
   let mut st := st
@@ -72,6 +72,8 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     let mut head := row.commit
     if step.phase == Reviewing && row.decision.state == DecisionApproved then
       head := row.decision.head
+    if step.phase == Testing && row.serialKnown && row.testedHead != "" then
+      head := row.testedHead
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then

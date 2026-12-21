@@ -131,7 +131,7 @@ theorem joinsRunning_withdraws :
   refine ⟨by decide +kernel, by decide +kernel, ?_, ?_, ?_⟩
   · unfold joinsRunning; rw [planted]; decide +kernel
   · unfold joinsRunning; rw [planted]; decide +kernel
-  · exact ⟨Or.inr rfl, rfl, rfl, joinState.tasks.getD 0 default, by decide +kernel, rfl, by decide +kernel,
+  · exact ⟨Or.inr (Or.inl rfl), rfl, rfl, joinState.tasks.getD 0 default, by decide +kernel, rfl, by decide +kernel,
       by decide +kernel⟩
 
 theorem refutes_join_running : ¬ SettlePassesAt joinsRunning := by

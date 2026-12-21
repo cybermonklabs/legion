@@ -899,7 +899,7 @@ theorem MergedNeverBack.passRecorded_core (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 /-- The pass recorded keeps the ancestry fact only at the passed head it was about (ProgressProof's
@@ -911,7 +911,7 @@ theorem MergedNeverBack.passRecorded_flag (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;>
+  · split <;> split <;> split <;> split <;> intro h <;>
       first
         | exact ⟨h, rfl⟩
         | (simp only [Bool.and_eq_true, beq_iff_eq] at h; exact ⟨h.1, h.2⟩)
@@ -926,7 +926,7 @@ theorem MergedNeverBack.passRecorded_kept (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl⟩
+  · split <;> split <;> split <;> split <;> exact ⟨rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl⟩
 
 /-- `passAttested`'s second part: it writes only its task, which keeps what `TaskOK` reads, and calls the merge's
