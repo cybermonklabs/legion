@@ -603,7 +603,13 @@ func Empty(t testing.TB) string {
 	name := randomName(t, "dispatch_test_")
 	var timing cloneTiming
 	defer clones.record(&timing)
-	createTestDatabase(t, name, emptyTemplate, nil, &timing)
+	t.Logf("TESTER-REACH Empty") // tester's throwaway reach probe
+	end, bounded := testdb.ConnectEnd(t)
+	migrated, err := makeOpen(end, bounded) // tester's fault: Empty hands back the migrated schema
+	if err != nil {
+		t.Fatalf("storetest.Empty (tester's fault): resolve the migrated template: %v", err)
+	}
+	createTestDatabase(t, name, migrated, nil, &timing)
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
