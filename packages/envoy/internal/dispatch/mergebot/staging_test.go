@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -299,6 +300,7 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 		pr.Head, pr.FactsHead, pr.ChecksHead = m.Head, m.Head, m.Head
 		pr.Approvals[0].Commit = m.Head
 		pr.Rank.HasIssue = false
+		mergewindowtest.SetGitHubInputs(&pr, r.group.BaseSHA)
 		r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, pr)
 		r.readiness.Evaluation.Admissions = append(r.readiness.Evaluation.Admissions, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free})
 	}

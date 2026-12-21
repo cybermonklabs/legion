@@ -18,8 +18,8 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return fmt.Errorf("member #%d is absent from the latest window read", member.Number)
 	}
 	pr := seen.snapshot.PullRequests[idx]
-	if pr.Head != member.Head || pr.ChecksHead != member.Head {
-		return fmt.Errorf("member #%d head or checks changed", member.Number)
+	if pr.Head != member.Head {
+		return fmt.Errorf("member #%d head changed", member.Number)
 	}
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	if !found {
@@ -33,14 +33,15 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 			return fmt.Errorf("member #%d person order is unreadable: %w: %w", member.Number, errLandingWaits, err)
 		}
 	}
-	if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+	base := mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef]
+	if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.DefaultBranch, base).Ready {
 		return fmt.Errorf("member #%d is not ready", member.Number)
 	}
-	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef], seen.snapshot.RequiredChecks)
+	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, base, seen.snapshot.RequiredChecks)
 	if err != nil {
 		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
 	}
-	if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+	if r := Ready(pr, admission, results, seen.snapshot.DefaultBranch, base); !r.Ready {
 		return fmt.Errorf("member #%d is not ready: %s", member.Number, r.Reason)
 	}
 	return nil
