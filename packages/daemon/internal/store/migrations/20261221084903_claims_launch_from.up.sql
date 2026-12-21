@@ -1,4 +1,4 @@
--- 20261221083239_claims_launch_from.up.sql — the source of a claim's unfinished launch.
+-- 20261221084903_claims_launch_from.up.sql — the source of a claim's unfinished launch.
 --
 -- Existing rows and inserts by an older daemon take 'legacy', with no known start row. The old
 -- writer omits both columns; it can run for another project on the same database. Only an
@@ -13,7 +13,7 @@
 --
 -- begin;
 -- alter table claims drop column if exists launch_origin, drop column if exists launch_start_row;
--- delete from schema_version where version = 20261221083239;
+-- delete from schema_version where version = 20261221084903;
 -- commit;
 alter table claims add column launch_origin text not null default 'legacy',
   add column launch_start_row bigint not null default 0;

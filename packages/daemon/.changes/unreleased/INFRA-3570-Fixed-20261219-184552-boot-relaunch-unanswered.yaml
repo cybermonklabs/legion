@@ -51,8 +51,8 @@ body: |-
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
     holds a task of the open run; admitting it at the open epoch for that task`, and `supervise: the
     admission at the open epoch waits; trying the relaunch again at the probe interval`.
-    Three store migrations add the fields: `20261220164132_claims_relaunch_owed`,
-    `20261220190713_claims_stopped_start_row`, and `20261221083239_claims_launch_from`.
+    Three store migrations add the fields: `20261221084445_claims_relaunch_owed`,
+    `20261221084813_claims_stopped_start_row`, and `20261221084903_claims_launch_from`.
     Before you start an older daemon, stop every daemon on the database and run the rollback
     SQL in each migration's header. It drops the fields and removes the migration version.
     An older daemon can leave stale launch data if you skip this step.
