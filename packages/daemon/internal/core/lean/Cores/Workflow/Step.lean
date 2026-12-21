@@ -344,11 +344,16 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   return st
 
 /-- Go's `memberBusy` (`group.go`): the member of `view`'s task at `view`'s place waits for its agent: another task
-holds or waits for it (`agentBusy`), or another member of the same group that has not reported runs on it or is owed
-a start on it (`groupAgentRunning`). -/
+holds or waits for it (`agentBusyUnder`), or another member of the same group that has not reported runs on it or is
+owed a start on it (`groupAgentRunning`). The agent is the one the member's start runs under (`startIdentity`), as a
+step of no group reads it (`startBusy`) and as `agentWaitReady` reads a member's held start: a hand-off does not forget
+the task's running agents, so the claim agent stored for the member's own run at its place is the one it would run
+as. -/
 def memberBusy (s : State) (view : Task) (step : LineStep) (claim : String) : Bool :=
   if view.id == "" || claim == "" || step.phase == Merging || step.owner then false
-  else agentBusy s view step claim || groupAgentRunning s view view.«at» (agentOfStep step claim)
+  else
+    let identity := startIdentity s view step claim
+    agentBusyUnder s view step claim identity || groupAgentRunning s view view.«at» identity
 
 /-- Go's `enterMember` (`group.go`): `t`'s member at `p` starts, or holds its start in the agent queue where its agent
 is busy (`waitMember`): its row's last completion cleared and any start still owed for it withdrawn either way, so the

@@ -307,13 +307,17 @@ func completedWork(s State, t Task) Handoff {
 }
 
 // memberBusy says whether the member of view's task at view's place waits for its agent: another
-// task holds or waits for it (agentBusy), or another member of the same group that has not
-// reported runs on it or is owed a start on it (groupAgentRunning).
+// task holds or waits for it (agentBusyUnder), or another member of the same group that has not
+// reported runs on it or is owed a start on it (groupAgentRunning). The agent is the one the
+// member's start runs under (startIdentity), as a step of no group reads it (startBusy) and as
+// agentWaitReady reads a member's held start: a hand-off does not forget the task's running agents,
+// so the claim agent stored for the member's own run at its place is the one it would run as.
 func (st *stepping) memberBusy(view Task, step LineStep, claim string) bool {
 	if view.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
 		return false
 	}
-	return agentBusy(st.s, view, step, claim) || groupAgentRunning(st.s, view, view.At, agentOfStep(step, claim))
+	identity := startIdentity(st.s, view, step, claim)
+	return agentBusyUnder(st.s, view, step, claim, identity) || groupAgentRunning(st.s, view, view.At, identity)
 }
 
 // groupAgentRunning says whether a member of t's group other than the one at place, whose report
