@@ -182,11 +182,10 @@ type PullRequest struct {
 	// not ask again after it dismisses an approval, so 0 does not say that no review is required;
 	// the merger's merge names any review still required.
 	ReviewsRequested *int
-	// HeadChecks is what GitHub reported about running checks and commit statuses of this head
-	// during the merge-state read, excluding Dispatch's check names. The head's recorded settlement
-	// (ChecksConcludedOnHead) cannot answer this: another run can start on the same commit without
-	// replacing the last settlement. The unread value means the read did not establish a result.
-	// It speaks only of the read at EvidenceReadAt.
+	// HeadChecks reports running check runs and commit statuses on this head. On a blocked,
+	// mergeable head the review wait leaves out Dispatch's own check runs. Conflict reads
+	// keep GitHub's full counts. A new run can start on the same commit after its last
+	// settlement. The context read follows the count read stamped at EvidenceReadAt.
 	HeadChecks HeadChecks
 	// NullMergeableReads is how many reads of this head in a row GitHub answered `mergeable` null,
 	// the answer it gives while it computes whether the head merges, whatever merge state it gave
@@ -514,8 +513,8 @@ func (m MergeState) Mergeable() bool {
 	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks
 }
 
-// HeadChecks is the merge-state read's answer about whether any check or commit status outside
-// Dispatch's reserved names is still running on the exact head. Its zero value means unread.
+// HeadChecks reports whether the merge-state read found any running contexts on the exact head.
+// Its zero value means unread.
 type HeadChecks string
 
 // A required check nobody has reported is not running; GitHub can still refuse the merge.

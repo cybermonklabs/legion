@@ -288,10 +288,10 @@ func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record
 }
 
 // readWholeAnswer replaces the REST answer with the batch's GraphQL answer and its read time.
-// REST gives no head rollup. The batch reads it beside the merge state and review count, and
-// resolves any running counts against the contexts of that exact commit. A failed query, no pull
-// request or a non-merged answer for another head leaves both the review count and the checks
-// unread. A merged answer is authoritative even at another head.
+// REST gives no head rollup. The batch reads it beside the merge state and review count, and on
+// a blocked, mergeable head resolves running counts against the contexts of that exact commit.
+// A failed query, no pull request or a non-merged answer for another head leaves both the review
+// count and the checks unread. A merged answer is authoritative even at another head.
 func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullRequest, rest githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
 	unread := rest
 	unread.RequestedReviewers, unread.RequestedTeams = nil, nil
@@ -300,7 +300,7 @@ func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullReq
 		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "error", err)
 		return unread, readAt
 	}
-	got, err := w.queryChunk(ctx, w.repositories.serving(recorded), []int{pr.Number})
+	got, err := w.queryChunk(ctx, w.repositories.serving(recorded), []int{pr.Number}, rest.Head.SHA)
 	node, answered := got.answers[pr.Number]
 	switch {
 	case err != nil:

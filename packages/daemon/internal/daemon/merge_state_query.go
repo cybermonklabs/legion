@@ -55,8 +55,9 @@ func (w *workflowRuntime) chunkSize() int {
 // /pulls/{number} answers as `mergeable` and `mergeable_state` (graphQLPull.githubPullRequest),
 // and the rest of the answer the round reads for a `blocked` head (classify.MergeOutcomeOf):
 // how many review requests are open, and the head commit's check runs and commit statuses counted
-// by state. The counts need no pages; only heads with a running context need a second read to
-// distinguish Dispatch's checks. The rollup's own state can be FAILURE while other contexts run.
+// by state. The counts need no pages. A blocked, mergeable head with running contexts needs a
+// second read to distinguish Dispatch's check runs for the review round. The rollup's own state
+// can be FAILURE while other contexts run.
 const pullRequestFields = "number state headRefOid headRefName baseRefName baseRefOid updatedAt closedAt body baseRepository { nameWithOwner } mergeCommit { oid } mergedAt mergeable mergeStateStatus " +
 	"reviewRequests { totalCount } commits(last: 1) { nodes { commit { oid statusCheckRollup { " +
 	"contexts(first: 0) { checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }"
@@ -238,7 +239,7 @@ type headContextConnection struct {
 
 // readHeadContexts follows a commit ID, not the pull request's moving head. Only an exhaustive
 // read can say that no other check is running; one valid page can show that one still is.
-func (w *workflowRuntime) readHeadContexts(ctx context.Context, repo ghrepo.Repository, head string) (record.HeadChecks, error) {
+func (w *workflowRuntime) readHeadContexts(ctx context.Context, repo ghrepo.Repository, head string) (record.HeadChecks, bool, error) {
 	var after string
 	seen, total := 0, -1
 	variables := map[string]any{"owner": repo.Owner(), "name": repo.Name(), "head": head}
@@ -253,50 +254,49 @@ func (w *workflowRuntime) readHeadContexts(ctx context.Context, repo ghrepo.Repo
 				} `json:"object"`
 			} `json:"repository"`
 		}
-		_, _, err := w.runMergeStateQuery(ctx, repo, func(ctx context.Context, query githubrest.Client) error {
+		_, mintFailed, err := w.runMergeStateQuery(ctx, repo, func(ctx context.Context, query githubrest.Client) error {
 			return query.GraphQL(ctx, headContextsQuery, variables, &answer)
 		})
 		if err != nil {
-			return record.HeadChecksUnread, err
+			return record.HeadChecksUnread, mintFailed, err
 		}
 		object := &answer.Repository.Object
 		if object.OID != head {
-			return record.HeadChecksUnread, fmt.Errorf("GitHub answered with commit %q", object.OID)
+			return record.HeadChecksUnread, false, fmt.Errorf("GitHub answered with commit %q", object.OID)
 		}
 		page := &object.Rollup.Contexts
 		if page.TotalCount == nil || page.PageInfo.HasNextPage == nil || page.Nodes == nil ||
 			(total >= 0 && *page.TotalCount != total) {
-			return record.HeadChecksUnread, errors.New("GitHub answered with an incomplete check context page")
+			return record.HeadChecksUnread, false, errors.New("GitHub answered with an incomplete check context page")
 		}
 		total = *page.TotalCount
 		seen += len(page.Nodes)
 		more, cursor := *page.PageInfo.HasNextPage, page.PageInfo.EndCursor
 		if (more && (seen >= total || len(page.Nodes) == 0 || cursor == "" || cursor == after)) ||
 			(!more && seen != total) {
-			return record.HeadChecksUnread, errors.New("GitHub answered with inconsistent check context pagination")
+			return record.HeadChecksUnread, false, errors.New("GitHub answered with inconsistent check context pagination")
 		}
 		running := false
 		for _, node := range page.Nodes {
 			var name, state string
-			var active bool
 			switch node.Type {
 			case "CheckRun":
 				name, state = node.Name, node.Status
-				active = checkRunRunning(state)
+				// CheckRun.status includes REQUESTED, unlike the rollup's count state.
+				running = running || state != "COMPLETED" && !checknames.DispatchWritten(name)
 			case "StatusContext":
 				name, state = node.Context, node.State
-				active = state == "PENDING"
+				running = running || state == "PENDING"
 			}
 			if name == "" || state == "" {
-				return record.HeadChecksUnread, errors.New("GitHub left a check context without a name or state")
+				return record.HeadChecksUnread, false, errors.New("GitHub left a check context without a name or state")
 			}
-			running = running || active && !checknames.DispatchWritten(name)
 		}
 		if running {
-			return record.HeadChecksRunning, nil
+			return record.HeadChecksRunning, false, nil
 		}
 		if !more {
-			return record.HeadChecksConcluded, nil
+			return record.HeadChecksConcluded, false, nil
 		}
 		after = cursor
 		variables["after"] = after
@@ -310,13 +310,17 @@ func (w *workflowRuntime) readHeadContexts(ctx context.Context, repo ghrepo.Repo
 // on the ladders' clock (ladderClock); and, for a query that failed, whether it was never sent
 // because the token could not be minted (unminted) or ran out of GitHub's time (timedOut,
 // queryTimedOut).
+// A context read can leave the count answer usable but stop the batch on an installation limit
+// or a mint failure.
 type chunkAnswer struct {
-	github     githubrest.Client
-	answers    map[int]graphQLPull
-	unanswered map[int]string
-	readAt     time.Time
-	unminted   bool
-	timedOut   bool
+	github            githubrest.Client
+	answers           map[int]graphQLPull
+	unanswered        map[int]string
+	readAt            time.Time
+	unminted          bool
+	timedOut          bool
+	contextMintFailed bool
+	contextRetryAfter time.Duration
 }
 
 // runMergeStateQuery mints inside the installation's gate: a rate-limit hold can outlast a
@@ -341,8 +345,8 @@ func (w *workflowRuntime) runMergeStateQuery(ctx context.Context, repo ghrepo.Re
 
 // queryChunk reads merge state for the base's batch and for a single pull request. A GraphQL
 // field error leaves that pull request's review count and checks unread, not the rest of the
-// batch. An error in the separate context read leaves only that head's checks unread.
-func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository, numbers []int) (chunkAnswer, error) {
+// batch. If expectedHead is set, a single pull request read may refine only that head.
+func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository, numbers []int, expectedHead string) (chunkAnswer, error) {
 	var got chunkAnswer
 	var took time.Duration
 	var answer struct {
@@ -390,12 +394,22 @@ func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository
 			continue
 		}
 		node.checks = node.headChecksFromCounts()
-		if node.checks == record.HeadChecksRunning {
-			checks, err := w.readHeadContexts(ctx, repo, node.HeadRefOid)
-			if err != nil {
-				w.log.Warn("github: could not read the head's check contexts", "repo", repo, "pullRequest", number, "head", node.HeadRefOid, "error", err)
+		// Conflict recovery uses the full counts, including checks the review wait leaves out.
+		if node.checks == record.HeadChecksRunning && node.State == "OPEN" &&
+			node.MergeStateStatus == "BLOCKED" && node.Mergeable == "MERGEABLE" &&
+			(expectedHead == "" || node.HeadRefOid == expectedHead) {
+			node.checks = record.HeadChecksUnread
+			if !got.contextMintFailed && got.contextRetryAfter == 0 && ctx.Err() == nil {
+				checks, mintFailed, err := w.readHeadContexts(ctx, repo, node.HeadRefOid)
+				node.checks = checks
+				if err != nil {
+					got.contextMintFailed = mintFailed
+					got.contextRetryAfter, _ = githubrest.RetryAfter(err)
+					if ctx.Err() == nil {
+						w.log.Warn("github: could not read the head's check contexts", "repo", repo, "pullRequest", number, "head", node.HeadRefOid, "error", err)
+					}
+				}
 			}
-			node.checks = checks
 		}
 		got.answers[number] = *node
 	}

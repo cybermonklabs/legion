@@ -5,16 +5,16 @@ const (
 	DispatchVerificationCheck = "Dispatch verification"
 	LegionVerificationCheck   = "Legion verification"
 	LegionVerdictCheck        = "legion-verdict"
-	LegionMergeOrderCheck     = "Legion merge order"
+	MergeOrderCheck           = "Legion merge order"
 	MergeWindowCheck          = "merge-window"
 	MergeBotCheck             = "merge-bot"
 )
 
-// DispatchWritten reports whether name is reserved for a Dispatch-written check.
+// DispatchWritten reports whether name is reserved for a check run that Dispatch writes.
 // It compares names exactly and does not identify the GitHub App that posted a check.
 func DispatchWritten(name string) bool {
 	switch name {
-	case DispatchVerificationCheck, LegionVerificationCheck, LegionVerdictCheck, LegionMergeOrderCheck, MergeWindowCheck, MergeBotCheck:
+	case DispatchVerificationCheck, LegionVerificationCheck, LegionVerdictCheck, MergeOrderCheck, MergeWindowCheck, MergeBotCheck:
 		return true
 	default:
 		return false

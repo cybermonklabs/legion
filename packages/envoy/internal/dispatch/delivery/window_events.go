@@ -330,7 +330,7 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 // windowOwnCheck is whether name is the bot's check or the window's own, by either name: neither
 // is a fact of a verdict, and requiring either would make readiness circular.
 func windowOwnCheck(name string) bool {
-	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck || name == checknames.LegionMergeOrderCheck
+	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck
 }
 
 // windowRunsCompleted is GitHub's completed_at of each completed run the listener's CI record of

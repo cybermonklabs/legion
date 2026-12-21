@@ -1532,10 +1532,9 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // check that is still running, a review, or a rule about the reader from one GitHub would merge
 // now, which Mergeable cannot.
 //
-// ReviewsRequested counts GitHub's open review requests. HeadChecks reports whether a head
-// check or commit status outside Dispatch's reserved names is still running. Batch and single
-// reads take the count and initial rollup from one GraphQL answer, then read the head's context
-// names only if the rollup shows a running context. A missing result stays unread, not clear.
+// ReviewsRequested counts GitHub's open review requests. HeadChecks reports whether a check run
+// or commit status of the head is still running. Only the review wait on a blocked, mergeable head
+// leaves out Dispatch's check runs. A missing result stays unread, not clear.
 //
 // HeadSHA is the head GitHub answered for. The engine records the answer only while the record
 // still stands at that head: a push can land during a read.

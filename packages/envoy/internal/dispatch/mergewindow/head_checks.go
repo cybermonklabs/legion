@@ -24,7 +24,7 @@ func RequiredHeadChecks(rules []string) []string {
 }
 
 func isMergeOutputCheck(name string) bool {
-	return name == checknames.MergeWindowCheck || name == checknames.LegionMergeOrderCheck || name == checknames.MergeBotCheck
+	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
 }
 
 // FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's
