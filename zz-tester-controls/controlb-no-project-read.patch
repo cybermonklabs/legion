@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/v2_issue_filters_test.go
++++ b/packages/envoy/internal/dispatch/api/v2_issue_filters_test.go
+@@ -1573,7 +1573,7 @@
+ 				union
+ 				select c.key, w.depth + 1 from issues c join walk w on c.parent_key = w.key where w.depth < 32
+ 			)
+-			select i.key from issues i where i.project_key = $2 and i.key in (select key from walk)`
++			select key from walk where $2::text is not null`
+ 		controlRep := analyzeStatementsIssuesScans(t, database, []speedStatement{
+ 			{sql: controlSQL, arguments: []any{corpus.ThreeBelowRoot, corpus.PublicProject}},
+ 		}, true)
