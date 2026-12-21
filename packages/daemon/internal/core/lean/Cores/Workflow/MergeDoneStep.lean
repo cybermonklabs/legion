@@ -554,7 +554,7 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     let h := KeepsMain.returnLacking (KeepsMain.joinCarried
-      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations (hk e.«at»)))))
+      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (starting := none) (KeepsMain.settleAttestations (hk e.«at»)))))
     exact mainOut_of (rejoinStaleFinishedAttesters_keeps _ h fun _ _ hx _ _ _ => hx.rejoinAttester)
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]

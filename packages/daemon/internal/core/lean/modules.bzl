@@ -1650,6 +1650,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
     "Cores.Workflow.Witnesses.GatePassedOnMain": [
+        "Cores.PlanWaits.Model",
         "Cores.Workflow.Witnesses.ReachFinishedOnMain",
     ],
     "Cores.Workflow.Witnesses.GateUnreadable": [

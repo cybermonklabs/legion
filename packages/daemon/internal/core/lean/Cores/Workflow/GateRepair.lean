@@ -30,7 +30,8 @@ private theorem fold_not_selected (indices : List Nat) (x : Stepping) (j : Nat)
     by_cases same : j = i
     · subst i
       have notAllowed := skip.resolve_left (fun absent => absent (List.mem_cons_self ..))
-      have unchanged : rejoinFinishedAt x j = x := by simp [rejoinFinishedAt, notAllowed]
+      have unchanged : rejoinFinishedAt x j = x := by
+        simp only [rejoinFinishedAt, notAllowed, Bool.false_eq_true, ↓reduceIte]
       simpa only [List.foldl_cons, unchanged] using
         ih x (fun k hk => bounds k (List.mem_cons_of_mem _ hk)) (Or.inr notAllowed)
     · have retained := li.2 j same
@@ -83,6 +84,7 @@ private theorem staleRejoinIndices_bound {s : State} {i : Nat} (hi : i ∈ stale
     · obtain ⟨k, hk, hmove⟩ := List.mem_flatMap.mp hm
       have hki : k = i := by
         unfold staleAttesterMovesAt at hmove
+        dsimp only at hmove
         split at hmove
         · exact False.elim (List.not_mem_nil hmove)
         · split at hmove

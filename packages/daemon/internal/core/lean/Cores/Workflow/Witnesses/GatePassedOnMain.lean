@@ -1,3 +1,4 @@
+import Cores.PlanWaits.Model
 import Cores.Workflow.Witnesses.ReachFinishedOnMain
 
 namespace Workflow.Witnesses.GatePassedOnMain
@@ -20,6 +21,17 @@ def s4 : State := factOf step s3 (acts4 s3) 500 [] []
 def s5 : State := factOf step s4 (acts5 s4) 610 [] []
 
 def needsRank (id : String) : Nat := if id == "m" then 3 else rank id
+
+/-- The selected plan has one sink, M. B and C attest A; M's plan step does not.
+The plan's actual waits are acyclic, not just its ordinary needs. -/
+theorem prefix_plan_is_ranked :
+    ((PlanWaits.rank [
+      ⟨"a", false, "", [], [[⟨1, []⟩]]⟩,
+      ⟨"b", false, "", ["a"], [[⟨1, ["a"]⟩]]⟩,
+      ⟨"c", false, "", ["a", "b"], [[⟨1, ["a"]⟩]]⟩,
+      ⟨"m", true, "", ["c"], [[⟨1, []⟩]]⟩]).map Prod.fst) = some true := by
+  decide +kernel
+
 theorem prefix_first_fact : FactActs step 210 [] [] s0 [] acts1 := by
   refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 

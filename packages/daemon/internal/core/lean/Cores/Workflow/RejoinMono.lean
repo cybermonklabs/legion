@@ -28,7 +28,8 @@ theorem rejoined_stepsPassed (t : Task) : stepsPassed (Rejoined t) = false := by
   simp [stepsPassed, Rejoined]; decide
 
 theorem rejoined_inputPassed (t : Task) : inputPassed (Rejoined t) = false := by
-  simp [inputPassed, rejoined_stepsPassed, gatedPassed, Rejoined, WaitJoin, WaitAttestation]
+  rw [inputPassed, rejoined_stepsPassed]
+  simp [gatedPassed, Rejoined, WaitJoin, WaitAttestation]
 
 theorem rejoined_isDone (t : Task) : isDone (Rejoined t) = false := by
   simp [isDone, Rejoined]; decide
@@ -236,6 +237,7 @@ theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks
     ∀ id ∈ t.needs ++ implementationInputs tasks t, inputPassed (Workflow.taskOf tasks id).1 = true :=
   fun id hid => (joinInputs_heads tasks t hr id hid).1
 
+attribute [local irreducible] inputPassed in
 /-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
 theorem joinInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinInputs b t = joinInputs a t := by
@@ -528,6 +530,7 @@ theorem RejoinLe.taskOf_implements {a b : List Task} (h : RejoinLe a b)
     · rw [himp i he] at hi
       exact absurd hi (by decide)
 
+attribute [local irreducible] inputPassed in
 /-- Where each task `sb` rejoined implements nothing and `t`'s needs are done on `sb`, a read of `t`'s own head stands
 on `sb` exactly where it stands on `sa`: a rejoin takes no need of `t` (a rejoined task is not done) and no
 implementation input (each implements). -/

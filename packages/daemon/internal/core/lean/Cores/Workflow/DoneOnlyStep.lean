@@ -378,7 +378,8 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     let h := KeepsDone.returnLacking (KeepsDone.joinCarried
-      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN)))))
+      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (starting := none)
+        (KeepsDone.settleAttestations (KeepsDone.refl { s, effects := [], «at» := e.«at» } hN)))))
     exact doneOut_keeps (NoNew.refl hN [] _)
       (rejoinStaleFinishedAttesters_keeps _ h fun _ _ hk _ _ _ => hk.rejoinAttester)
   by_cases h9 : (e.kind == EventSettleStart) = true

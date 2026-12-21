@@ -32,6 +32,7 @@ theorem later_pass_keeps_implementation_head (st : Stepping) (i : Nat)
   dsimp only [Id.run, pure, bind]
   split
   · simp only [beq_eq_false_iff_ne.mpr later, impl, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+    all_goals repeat' split <;> rfl
   · rfl
 
 /-- The held implementation has a head on any of the three on-main routes, once the

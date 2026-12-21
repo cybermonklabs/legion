@@ -1119,7 +1119,8 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     let h := KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))
+      (KeepsStarts.endOverRuns (starting := none)
+        (KeepsStarts.settleAttestations (KeepsStarts.refl { s, effects := [], «at» := e.«at» })))))
     exact keptBy_of (rejoinStaleFinishedAttesters_keeps _ h fun _ _ hk _ _ _ => hk.rejoinAttester) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
