@@ -69,9 +69,8 @@ cleanup_dashboard() {
   if [[ -n "$stall_root" ]]; then rm -rf -- "$stall_root"; fi
 }
 trap cleanup_dashboard EXIT
-# Do not run EXIT cleanup between starting a shard and saving its PID.
 cancelled=0
-trap 'cancelled=1' TERM
+trap 'exit 143' TERM
 for shard in 1 2; do
   shard_env=()
   if [[ -n "$stall_root" ]]; then
@@ -82,13 +81,14 @@ for shard in 1 2; do
     mkdir -p "$report_dir"
     shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
   fi
+  # Do not run EXIT cleanup between starting a shard and saving its PID.
+  trap 'cancelled=1' TERM
   env "${shard_env[@]}" \
     bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
   pids+=("$!")
+  trap 'exit 143' TERM
   if ((cancelled)); then exit 143; fi
 done
-trap 'exit 143' TERM
-if ((cancelled)); then exit 143; fi
 dashboard_status=0
 for i in "${!pids[@]}"; do
   wait "${pids[i]}" || {
