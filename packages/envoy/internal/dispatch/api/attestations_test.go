@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -95,13 +96,13 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	} {
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			refused := putAttestationAt(t, handler, prefix, issue, tc.key, tc.body)
-			if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "STEP_INPUT" || !strings.Contains(text, tc.named) {
+			if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.StepInput.V1Name() || !strings.Contains(text, tc.named) {
 				t.Errorf("%s at %s: status=%d body=%s, want 400 STEP_INPUT naming %s", tc.name, prefix, refused.Code, refused.Body.String(), tc.named)
 			}
 		}
 	}
 	missing := putAttestationAt(t, handler, "/api/v1", "LEG-999", "1/a/c/1", attestationBody(daemonSessionOf("LEG"), v1Step, "pass"))
-	if code, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
+	if code, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.V1Name() {
 		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
 	}
 }
@@ -121,7 +122,7 @@ func TestOnlyTheDaemonWritesAnAttestation(t *testing.T) {
 		{"the assignee", dispatchRequest(t, handler, http.MethodPut, target, attestationBody(nil, uuid.NewString(), "pass"), "alice")},
 		{"another session", sessionRequest(t, handler, http.MethodPut, target, attestationBody(sessionActor(), uuid.NewString(), "pass"))},
 	} {
-		if code, _ := refusalOf(t, refused.response); refused.response.Code != http.StatusForbidden || code != "STEP_WRITER" {
+		if code, _ := refusalOf(t, refused.response); refused.response.Code != http.StatusForbidden || code != apicode.StepWriter.V1Name() {
 			t.Errorf("%s: status=%d body=%s, want 403 STEP_WRITER", refused.name, refused.response.Code, refused.response.Body.String())
 		}
 	}
@@ -252,10 +253,10 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 		status              int
 		code, said          string
 	}{
-		{"another person", "bob", under + uuid.NewString(), acceptanceBody(), http.StatusForbidden, "STEP_WRITER", "is not that person"},
-		{"a run of another role", "alice", under + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusForbidden, "STEP_WRITER", "records an acceptance alone"},
-		{"the daemon's run", "alice", under + daemons + "/commit-set", map[string]any{"end_commit": hexOf("f")}, http.StatusForbidden, "STEP_WRITER", "writes only an acceptance it made itself"},
-		{"the rating route", "alice", under + uuid.NewString() + "/rating", withFields(acceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, "STEP_WRITER", ""},
+		{"another person", "bob", under + uuid.NewString(), acceptanceBody(), http.StatusForbidden, apicode.StepWriter.V1Name(), "is not that person"},
+		{"a run of another role", "alice", under + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusForbidden, apicode.StepWriter.V1Name(), "records an acceptance alone"},
+		{"the daemon's run", "alice", under + daemons + "/commit-set", map[string]any{"end_commit": hexOf("f")}, http.StatusForbidden, apicode.StepWriter.V1Name(), "writes only an acceptance it made itself"},
+		{"the rating route", "alice", under + uuid.NewString() + "/rating", withFields(acceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, apicode.StepWriter.V1Name(), ""},
 	} {
 		refused := dispatchRequest(t, handler, http.MethodPut, tc.target, tc.body, tc.login)
 		if code, text := refusalOf(t, refused); refused.Code != tc.status || code != tc.code || !strings.Contains(text, tc.said) {
@@ -270,7 +271,7 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 		t.Fatalf("leave the issue with no assignee: %v", err)
 	}
 	unassigned := dispatchRequest(t, handler, http.MethodPut, under+uuid.NewString(), acceptanceBody(), "alice")
-	if code, text := refusalOf(t, unassigned); unassigned.Code != http.StatusForbidden || code != "STEP_WRITER" || !strings.Contains(text, "has no assignee") {
+	if code, text := refusalOf(t, unassigned); unassigned.Code != http.StatusForbidden || code != apicode.StepWriter.V1Name() || !strings.Contains(text, "has no assignee") {
 		t.Fatalf("an issue with no assignee: status=%d body=%s, want 403 STEP_WRITER saying it has no assignee", unassigned.Code, unassigned.Body.String())
 	}
 }
@@ -299,7 +300,7 @@ func TestAnAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) 
 
 	other := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, hexOf("f"))
 	refused := dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+other, body, "alice")
-	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "STEP_INPUT" || !strings.Contains(text, "is not the acceptance id") {
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.StepInput.V1Name() || !strings.Contains(text, "is not the acceptance id") {
 		t.Fatalf("the acceptance id of another head: status=%d body=%s, want 400 STEP_INPUT saying it is not the acceptance id", refused.Code, refused.Body.String())
 	}
 	if steps := stepsOf(t, handler, issue); len(steps) != 1 {
@@ -355,7 +356,7 @@ func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *test
 		t.Fatalf("her acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
 	refused := dispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+hers, acceptanceBody(), "bob")
-	if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != "STEP_WRITER" {
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.StepWriter.V1Name() {
 		t.Fatalf("bob's write of her acceptance with her body: status=%d body=%s, want 403 STEP_WRITER", refused.Code, refused.Body.String())
 	}
 
@@ -363,7 +364,7 @@ func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *test
 	putStepOK(t, handler, issue, daemons, withFields(acceptanceBody(), map[string]any{"actor": daemonSessionOf("LEG")}))
 	putCommitsOK(t, handler, "/api/v1", issue, daemons, map[string]any{"actor": daemonSessionOf("LEG"), "end_commit": hexOf("d")})
 	held := dispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+daemons+"/commit-set", map[string]any{"end_commit": hexOf("d")}, "alice")
-	if code, _ := refusalOf(t, held); held.Code != http.StatusForbidden || code != "STEP_WRITER" {
+	if code, _ := refusalOf(t, held); held.Code != http.StatusForbidden || code != apicode.StepWriter.V1Name() {
 		t.Fatalf("her commits of the daemon's acceptance with the end commit it holds: status=%d body=%s, want 403 STEP_WRITER", held.Code, held.Body.String())
 	}
 }
@@ -403,7 +404,7 @@ func TestThePlanRouteTakesEachTasksAttesters(t *testing.T) {
 		written["tasks"].([]map[string]any)[0]["attesters"] = []map[string]any{{"task": "z", "place": 1}}
 		return written
 	}())
-	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "PLAN_INPUT" || !strings.Contains(text, "attesters") {
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.PlanInput.V1Name() || !strings.Contains(text, "attesters") {
 		t.Fatalf("an attester naming no task of the plan: status=%d body=%s, want 400 PLAN_INPUT naming the attesters", refused.Code, refused.Body.String())
 	}
 }

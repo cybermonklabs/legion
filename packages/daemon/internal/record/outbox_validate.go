@@ -693,6 +693,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",
 				value.SourceHead, value.ReadHead, value.Verdict)
 		}
+	case GatewayClass:
+		if err := value.Validate(); err != nil {
+			return err
+		}
 	case PullRequestLinkRead:
 		if value.Repo == "" || value.Number < 1 {
 			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
