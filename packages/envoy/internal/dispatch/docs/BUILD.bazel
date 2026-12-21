@@ -1,6 +1,9 @@
 load("//bazel/go:defs.bzl", "BENCH_ONCE", "anchored", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS")  # keep
 
+# gazelle:build_tags spellguard
+# gazelle:build_tags spellingjob
+
 # The test that builds this package's tests with go (testcheckout), which docs_block_path_test runs
 # alone in its declared tree.
 BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
@@ -117,6 +120,7 @@ go_library(
         "spell_carry.go",
         "spell_events.go",
         "spell_guard_off.go",
+        "spell_guard_on.go",
         "spell_lines.go",
         "spell_places.go",
         "spell_prelock.go",
@@ -309,6 +313,10 @@ go_test(
         "copied_asks_test.go",
         "copy_lock_order_test.go",
         "corpus_rooms_test.go",
+        "crafted_holds_spellingjob_test.go",
+        "crafted_places_spellingjob_test.go",
+        "crafted_races_spellingjob_test.go",
+        "crafted_writes_spellingjob_test.go",
         "created_document_event_test.go",
         "created_document_settlement_test.go",
         "decided_wording_test.go",
@@ -369,6 +377,8 @@ go_test(
         "graph_previous_release_unseen_test.go",
         "graph_previous_release_version_test.go",
         "growth_test.go",
+        "guard_off_spellingjob_test.go",
+        "guard_on_spellingjob_test.go",
         "guarded_markers_test.go",
         "historical_identity_test.go",
         "history_fold_test.go",
@@ -376,6 +386,7 @@ go_test(
         "insert_line_number_test.go",
         "interleaved_peers_test.go",
         "issue_open_test.go",
+        "job_rows_spellingjob_test.go",
         "kept_editor_credit_test.go",
         "keystroke_fixture_bench_test.go",
         "late_unload_test.go",

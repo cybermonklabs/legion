@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "NO_DATABASE")  # keep
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags spellingjob
 
 go_library(
     name = "api",
