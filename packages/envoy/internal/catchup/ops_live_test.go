@@ -604,9 +604,14 @@ func scrape(t *testing.T, service *catchup.Service) served {
 	return out
 }
 
-// owedAge is the oldest-owed age, in seconds, that the service's metrics serve now.
+// owedAge is the oldest-owed age, in seconds, that the service's metrics serve once every handler
+// has ended: a tail check observes the age after its answer, counted among the running handlers.
 func owedAge(t *testing.T, service *catchup.Service) int64 {
 	t.Helper()
+	testwait.Until(t, "the tail check's oldest-owed observation to end", func() (int64, bool) {
+		n := catchup.HandlersRunning(service)
+		return n, n == 0
+	})
 	value, ok := scrape(t, service).values[catchup.OldestOwedSeries]
 	if !ok {
 		t.Fatalf("the metrics serve no sample of %s", catchup.OldestOwedSeries)

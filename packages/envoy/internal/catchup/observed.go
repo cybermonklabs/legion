@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -76,10 +77,36 @@ func (o *owedAges) oldest(now time.Time) int64 {
 	return int64(oldest / time.Second)
 }
 
+// observeOwedAfter records, for the oldest-owed gauge, what the context of c owes at the tail check
+// request requestID made (observeOwed), on a goroutine of its own, so the check's answer, which
+// does not depend on the gauge, does not wait for its reads either. The observation runs under
+// requestWait of its own, ends as Stop begins, and counts among the running handlers, so Stop waits
+// for it. A check answered once Stop has begun observes nothing.
+func (s *Service) observeOwedAfter(conn *bus.Client, requestID string, c classification, taken capture) {
+	s.mu.Lock()
+	stopping := s.stopping
+	if !stopping {
+		s.handlers.Add(1)
+	}
+	s.mu.Unlock()
+	if stopping {
+		return
+	}
+	s.inFlight.Add(1)
+	go func() {
+		defer s.handlers.Done()
+		defer s.inFlight.Add(-1)
+		ctx, stop := serviceboot.FromStop(context.Background(), s.stop)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, requestWait)
+		defer cancel()
+		s.observeOwed(ctx, conn, requestID, c, taken)
+	}()
+}
+
 // observeOwed records, for the oldest-owed gauge, what the context of c, a registered class of its
 // tail check, owes at the check request requestID made, whose capture is taken (oldestOwed), read
-// on conn. A read that fails records nothing and is logged: the check's answer does not depend on
-// it.
+// on conn. A read that fails records nothing and is logged.
 func (s *Service) observeOwed(ctx context.Context, conn *bus.Client, requestID string, c classification, taken capture) {
 	age, err := s.oldestOwed(ctx, conn, requestID, c.head, c.class.Pair, taken)
 	if err != nil {

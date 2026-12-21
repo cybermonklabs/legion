@@ -162,9 +162,12 @@ func (s *Service) landingEnded(ctx, wait context.Context, err error) error {
 	return err
 }
 
-// landedAfterSync decides h's landing once a sync after it has landed: the head subject's newest
-// record names h's revision, a later one, or an older one or none, when h has landed at no position
-// the read names.
+// landedAfterSync decides h's landing once a sync after it has landed: at the head subject's newest
+// record when that names h's revision, stale when it names a later one. Any other answer, "no
+// message" among them, is a landing of no position (seq 0), which proves only that h landed, by the
+// sync: it proves no position and no absence, and every consumer proves its own from reads of its
+// own (confirm resolves, a change's search reads the record index, and an evidence scan ends only
+// at the subject index, headRecords.proveEnd).
 func (s *Service) landedAfterSync(ctx context.Context, conn *bus.Client, epoch headEpoch, subject string, h head) (landing, error) {
 	last, held, err := s.lastRecord(ctx, conn, subject, epoch.apiPrefix)
 	if err != nil {

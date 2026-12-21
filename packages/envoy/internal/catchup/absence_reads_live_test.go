@@ -112,7 +112,7 @@ func TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame(t *testing.
 	}
 }
 
-func TestAReaderWhoseTailAnswersNoMessageIsUnavailable(t *testing.T) {
+func TestAReaderWhoseNewestItemAnswersNoMessageIsUnavailable(t *testing.T) {
 	for _, keepRole := range []bool{false, true} {
 		for _, mergedRead := range []bool{false, true} {
 			name := "own"
@@ -128,8 +128,12 @@ func TestAReaderWhoseTailAnswersNoMessageIsUnavailable(t *testing.T) {
 					v.r.writer.RoleCopy(catchuptest.CopyProject, "reviewer", 0)
 				}
 				cid := v.n
+				filter, err := native.SessionMailboxSubject(rigSession, v.n)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if mergedRead {
-					cid = v.x
+					cid, filter = v.x, native.SessionMailboxPrefix+rigSession+".*"
 				}
 				for range 2 {
 					v.copyIn(cid, catchuptest.SessionCopy{SourceSeq: v.cut + 1})
@@ -137,7 +141,7 @@ func TestAReaderWhoseTailAnswersNoMessageIsUnavailable(t *testing.T) {
 				tail := v.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})
 				var misses atomic.Uint64
 				restore := catchup.AnswerStoreReadsForTest(v.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-					if read.Stream == native.MailboxStream && read.Subject == "" && read.Seq == tail {
+					if read.Stream == native.MailboxStream && read.Subject == filter && read.Seq == 0 {
 						misses.Add(1)
 						return bus.SubjectMessage{}, bus.ErrNoMessage
 					}
@@ -154,9 +158,9 @@ func TestAReaderWhoseTailAnswersNoMessageIsUnavailable(t *testing.T) {
 				v.c.send(q)
 				answer, end := v.c.answerOf(q.RequestID)
 				restore()
-				refusedUnavailable(t, "the read whose tail answered no message", q.RequestID, answer)
+				refusedUnavailable(t, "the read whose newest item answered no message", q.RequestID, answer)
 				if frames := v.c.framesOf(q.RequestID, end); len(frames) != 0 || misses.Load() == 0 {
-					t.Errorf("the read whose tail answered no message sent %d frames after %d missing reads; want none after at least one", len(frames), misses.Load())
+					t.Errorf("the read whose newest item answered no message sent %d frames after %d missing reads; want none after at least one", len(frames), misses.Load())
 				}
 				v.r.idle(v.n)
 				stream, err := v.r.js.Stream(testnats.Context(t), native.MailboxStream)
@@ -244,11 +248,12 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 	}
 }
 
-func TestAReaderWhoseTailExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
+func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
 	cid := newContext()
 	copy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
+	newest := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})
 	stream, err := r.js.Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
@@ -257,7 +262,7 @@ func TestAReaderWhoseTailExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	var removed atomic.Bool
 	restore := catchup.AnswerReaderReadsForTest(a.service, func(_ bus.ReaderRead, consumer func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
 		if removed.CompareAndSwap(false, true) {
-			if err := stream.DeleteMsg(testnats.Context(t), tail); err != nil {
+			if err := stream.DeleteMsg(testnats.Context(t), newest); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -271,7 +276,7 @@ func TestAReaderWhoseTailExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	result := resultOf(t, "the read whose completion witness disappeared", id, answer)
 	frames := c.framesOf(id, end)
 	if !result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != copy || len(frames) != 1 || frames[0].frame.Sequence != copy || !removed.Load() {
-		t.Errorf("the read whose witness disappeared was answered %s with %d frames; want copy %d and bound_ended below %d", encoded(answer), len(frames), copy, tail)
+		t.Errorf("the read whose newest item %d disappeared was answered %s with %d frames; want copy %d and bound_ended below %d", newest, encoded(answer), len(frames), copy, tail)
 	}
 }
 

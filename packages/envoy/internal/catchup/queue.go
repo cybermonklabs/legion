@@ -151,7 +151,8 @@ func streamRefused(err error) bool {
 // clock is answered unavailable with no read. Every other request runs its reads, an own-mailbox
 // read or a merged read, all within D (Settings.ReadBound) of the run's start (read), and the
 // answer, its result or the refusal its read met, is published within the minute after they end or
-// given up (publishAnswer). The request is acknowledged once its answer is published or given up
+// given up (publishAnswer). Its reader is deleted within that minute, before the answer, since a
+// delete is no read. The request is acknowledged once its answer is published or given up
 // (bus.Done), and handed back to the durable at once when a stop ends the run before its answer is
 // published (handBack), so another replica runs it. A delivery that holds no queued request is
 // dropped for good (bus.Poison).
@@ -173,9 +174,11 @@ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	var inherited *listenerwire.CatchupInheritedResult
 	var refusal *listenerwire.CatchupRefusal
 	id := queuedID(queued)
+	var readsEnded time.Time
 	if age := s.now().Sub(queued.ReceivedAt); age > s.settings.MaxQueueAge {
 		s.logger.Info("catch-up answered a request unavailable: it waited longer than its queue bound", "session", queued.SessionID, "context", queued.ContextID, "request_id", id, "age", age, "bound", s.settings.MaxQueueAge)
 		refusal = unavailableRefusal()
+		readsEnded = time.Now()
 	} else {
 		s.hooks.runStarted(ctx, queued)
 		deadline := started.Add(s.settings.ReadBound)
@@ -183,11 +186,15 @@ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 		if queued.Inherited != nil {
 			var result native.InheritedReadAnswer
 			result, err = s.inherited(readCtx, deadline, queued)
+			readsEnded = time.Now()
 			converted := listenerwire.CatchupInheritedResult(result)
 			inherited = &converted
 		} else {
 			var result listenerwire.CatchupFramesResult
-			result, err = s.read(readCtx, queued)
+			var reader *bus.Reader
+			result, reader, err = s.read(readCtx, queued)
+			readsEnded = time.Now()
+			s.closeReader(ctx, reader)
 			frames = &result
 		}
 		cancel()
@@ -209,7 +216,7 @@ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 		s.logger.Error("catch-up could not encode a request's answer", "request_id", id, "error", err)
 		return bus.Done()
 	}
-	published := s.publishAnswer(ctx, queued, body)
+	published := s.publishAnswer(ctx, queued, body, readsEnded)
 	if !published && ctx.Err() != nil {
 		return s.handBack(queued)
 	}
@@ -249,15 +256,15 @@ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome
 }
 
 // publishAnswer publishes answer on the stored reply subject of queued, through the answering
-// client, within answerMinute of the call, which comes as the request's reads end, and reports
-// whether it did. Before it, it flushes the storage client, so every frame the run sent has reached
-// the server before its answer does. A send that fails, as one does while the connection
-// reconnects, is tried again until the minute ends; once a send is taken, one flush confirms it,
-// and a flush that fails is logged, never sent again. At the minute's end, or at ctx's end, the
-// answer is given up and nothing more is published for the request, since an answer that late can
-// reach the library after it counted the attempt lost.
-func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte) bool {
-	within, cancel := context.WithTimeout(ctx, answerMinute)
+// client, within answerMinute of readsEnded, when the request's reads ended, and reports whether it
+// did. Before it, it flushes the storage client, so every frame the run sent has reached the server
+// before its answer does. A send that fails, as one does while the connection reconnects, is tried
+// again until the minute ends; once a send is taken, one flush confirms it, and a flush that fails
+// is logged, never sent again. At the minute's end, or at ctx's end, the answer is given up and
+// nothing more is published for the request, since an answer that late can reach the library after
+// it counted the attempt lost.
+func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte, readsEnded time.Time) bool {
+	within, cancel := context.WithDeadline(ctx, readsEnded.Add(answerMinute))
 	defer cancel()
 	s.hooks.answerDue(within, queued)
 	if within.Err() == nil {

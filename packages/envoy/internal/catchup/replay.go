@@ -39,8 +39,9 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 	s.activeReaders.Add(1)
 	defer s.activeReaders.Add(-1)
 	readCtx, cancel := context.WithTimeout(ctx, s.settings.ReadBound)
-	result, err := s.replay(readCtx, request, operator)
+	result, reader, err := s.replay(readCtx, request, operator)
 	cancel()
+	s.closeReader(ctx, reader)
 	if err != nil {
 		s.logger.Warn("catch-up answered a replay unavailable: its read failed", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)
 		return refuse(unavailableRefusal())
@@ -57,44 +58,57 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 // replay captures ENVOY_MAILBOXES' identity and tail with the service's time (captureTail) and
 // sends each item of the context's own mailbox after request's after_seq up to that tail as a
 // replay frame of operator on the context's live subject (sendFrames): the own-mailbox read from
-// after_seq that the replay is, under the replay's request id.
-func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplayRequest, operator string) (listenerwire.CatchupFramesResult, error) {
+// after_seq that the replay is, under the replay's request id. It reads the identity again after its
+// frames, as a catch-up read does: a replay whose identity changed starts again from a new capture,
+// and one whose recapture fails fails. It returns the reader of its last attempt, nil for none,
+// for the caller to delete.
+func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplayRequest, operator string) (listenerwire.CatchupFramesResult, *bus.Reader, error) {
 	live, err := native.SessionLiveSubject(request.SessionID, request.ContextID)
 	if err != nil {
-		return listenerwire.CatchupFramesResult{}, err
+		return listenerwire.CatchupFramesResult{}, nil, err
 	}
 	mailbox, err := native.SessionMailboxSubject(request.SessionID, request.ContextID)
 	if err != nil {
-		return listenerwire.CatchupFramesResult{}, err
-	}
-	taken, err := s.captureTail(ctx, s.store)
-	if err != nil {
-		return listenerwire.CatchupFramesResult{}, err
+		return listenerwire.CatchupFramesResult{}, nil, err
 	}
 	after := request.AfterSeq
-	sent, err := s.sendFrames(ctx, framing{
-		request: listenerwire.CatchupQueuedRequest{
-			SessionID: request.SessionID,
-			ContextID: request.ContextID,
-			Request:   &listenerwire.CatchupCatchupRequest{RequestID: request.RequestID, MailboxSeq: &after},
-		},
-		filter:   mailbox,
-		live:     live,
-		replay:   operator,
-		identity: taken.identity,
-		start:    after,
-		tail:     taken.tail,
-	})
-	if err != nil {
-		return listenerwire.CatchupFramesResult{}, err
+	for {
+		taken, err := s.captureTail(ctx, s.store)
+		if err != nil {
+			return listenerwire.CatchupFramesResult{}, nil, err
+		}
+		sent, err := s.sendFrames(ctx, framing{
+			request: listenerwire.CatchupQueuedRequest{
+				SessionID: request.SessionID,
+				ContextID: request.ContextID,
+				Request:   &listenerwire.CatchupCatchupRequest{RequestID: request.RequestID, MailboxSeq: &after},
+			},
+			filter:   mailbox,
+			live:     live,
+			replay:   operator,
+			identity: taken.identity,
+			start:    after,
+			tail:     taken.tail,
+		})
+		changed, recaptured := s.identityChanged(ctx, taken.identity)
+		if changed {
+			s.closeReader(ctx, sent.reader)
+			continue
+		}
+		if err == nil {
+			err = recaptured
+		}
+		if err != nil {
+			return listenerwire.CatchupFramesResult{}, sent.reader, err
+		}
+		return listenerwire.CatchupFramesResult{
+			MailboxStreamID: taken.identity,
+			TailSeq:         taken.tail,
+			TailAt:          taken.at,
+			LastFrameSeq:    sent.last,
+			BoundEnded:      sent.boundEnded,
+		}, sent.reader, nil
 	}
-	return listenerwire.CatchupFramesResult{
-		MailboxStreamID: taken.identity,
-		TailSeq:         taken.tail,
-		TailAt:          taken.at,
-		LastFrameSeq:    sent.last,
-		BoundEnded:      sent.boundEnded,
-	}, nil
 }
 
 // replayOperator is the operator identity a replay subject names,

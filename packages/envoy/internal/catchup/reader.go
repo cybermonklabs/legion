@@ -136,36 +136,39 @@ func (s *Service) retentionDue(at, accountedAt time.Time) bool {
 // first_seq the copy's own sequence; only a read that returns no such copy carries the gap in its
 // answer, with first_seq L + 1. The decision reads nothing a frame left behind, so after a frame
 // lost from a read the library asks again and the next read carries the gap again on its own first
-// such copy. A merged read takes no watermark from a position that names another identity. A read
-// whose identity changes while it runs, seen once it has read to its tail or when its reads fail,
-// starts again from a new capture. ctx carries the read bound D: a read that reaches it ends, and
-// its result says so, as it does for a merged read whose page ended on its byte budget.
-func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest) (listenerwire.CatchupFramesResult, error) {
+// such copy. A merged read takes no watermark from a position that names another identity. After
+// its frames, at its tail, at its bound or after a failed read, a read reads ENVOY_MAILBOXES'
+// identity again (identityChanged): one whose identity changed starts again from a new capture,
+// and one whose recapture fails fails. ctx carries the read bound D: a read that reaches it ends,
+// and its result says so, as it does for a merged read whose page ended on its byte budget. It
+// returns the reader of its last attempt, nil for none, which the caller deletes once it has taken
+// the moment the reads ended: a delete is no read.
+func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest) (listenerwire.CatchupFramesResult, *bus.Reader, error) {
 	live, err := native.SessionLiveSubject(queued.SessionID, queued.ContextID)
 	if err != nil {
-		return listenerwire.CatchupFramesResult{}, err
+		return listenerwire.CatchupFramesResult{}, nil, err
 	}
 	merged := queued.Request.MailboxSeq == nil
 	filter := native.SessionMailboxPrefix + queued.SessionID + ".*"
 	if !merged {
 		if filter, err = native.SessionMailboxSubject(queued.SessionID, queued.ContextID); err != nil {
-			return listenerwire.CatchupFramesResult{}, err
+			return listenerwire.CatchupFramesResult{}, nil, err
 		}
 	}
 	for {
 		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
-			return listenerwire.CatchupFramesResult{}, err
+			return listenerwire.CatchupFramesResult{}, nil, err
 		}
 		position, held, err := s.position(ctx, s.store, queued.SessionID, queued.ContextID)
 		if err != nil {
-			return listenerwire.CatchupFramesResult{}, fmt.Errorf("read the context's position: %w", err)
+			return listenerwire.CatchupFramesResult{}, nil, fmt.Errorf("read the context's position: %w", err)
 		}
 		f := framing{request: queued, filter: filter, live: live, identity: taken.identity, tail: taken.tail}
 		var replaced bool
 		if merged {
 			if f.view, err = s.mergedView(ctx, queued.SessionID, queued.ContextID, taken.identity); err != nil {
-				return listenerwire.CatchupFramesResult{}, err
+				return listenerwire.CatchupFramesResult{}, nil, err
 			}
 			s.mu.Lock()
 			f.pageBytes = s.pageBytes
@@ -187,14 +190,16 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 			f.retentionAbove = &accounted
 		}
 		sent, err := s.sendFrames(ctx, f)
-		if err != nil {
-			if ctx.Err() == nil && s.identityChanged(ctx, taken.identity) {
-				continue
-			}
-			return listenerwire.CatchupFramesResult{}, err
-		}
-		if !sent.boundEnded && s.identityChanged(ctx, taken.identity) {
+		changed, recaptured := s.identityChanged(ctx, taken.identity)
+		if changed {
+			s.closeReader(ctx, sent.reader)
 			continue
+		}
+		if err == nil {
+			err = recaptured
+		}
+		if err != nil {
+			return listenerwire.CatchupFramesResult{}, sent.reader, err
 		}
 		result := listenerwire.CatchupFramesResult{
 			MailboxStreamID: taken.identity,
@@ -213,15 +218,26 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 			// the gap on its own first copy above accounted_seq, or in its answer.
 			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: taken.tail + 1}
 		}
-		return result, nil
+		return result, sent.reader, nil
 	}
 }
 
-// identityChanged reports whether ENVOY_MAILBOXES names another identity now than identity. A
-// capture that fails reports no change.
-func (s *Service) identityChanged(ctx context.Context, identity string) bool {
+// identityChanged reports whether ENVOY_MAILBOXES names another identity now than identity, the
+// one a read captured and its frames named. A recapture that fails is its error: no read then
+// confirms the identity those frames went out under.
+func (s *Service) identityChanged(ctx context.Context, identity string) (bool, error) {
 	now, err := s.captureTail(ctx, s.store)
-	return err == nil && now.identity != identity
+	if err != nil {
+		return false, fmt.Errorf("read the identity of %s again: %w", native.MailboxStream, err)
+	}
+	return now.identity != identity, nil
+}
+
+// recaptureReserve is the part of the read bound D a read keeps after its frames for its
+// identityChanged recapture, and for a start again where that finds the identity changed, so a read
+// that reaches its frames' bound still checks its identity within D.
+func (s *Service) recaptureReserve() time.Duration {
+	return min(s.settings.ReadBound/4, requestWait)
 }
 
 // framing is what one read's frames are sent from.
@@ -266,18 +282,31 @@ type framed struct {
 	// read ended before its tail at an item in its view whose frame would carry its page past the
 	// byte budget, which it did not send.
 	boundEnded, pageEnded bool
+	// reader is the reader the read opened, nil for none, which the read's caller deletes.
+	reader *bus.Reader
 }
 
-// A consumer's pending count can lag the stream, so completion needs a delivered tail witness
-// or independent stream evidence after a missing tail. An empty full-filter index under the
-// captured identity and at or above its tail proves no matching item remains, not why it left.
-// A lost delivery never skips an item: the reader restarts after the last item it answered.
+// sendFrames sends f's items through one reader of f.filter alone, up to the captured tail and
+// within D less recaptureReserve. A consumer's pending count can lag the stream, so only the
+// reader's own deliveries prove where it stands: the filter's newest item, read at the stream's
+// leader after the capture, bounds the read, which ends once the reader has delivered that item,
+// or past the tail where that item is above it. So no item of another subject is read, however
+// many lie between the start and the tail. A filter whose newest item reads "no message" holds
+// nothing to read only where the stream's index of the filter, read under the captured identity,
+// lists no subject once the stream holds the tail, or the stream begins past the tail; that proves
+// no matching item remains, not why it left. A lost delivery never skips an item: the reader
+// restarts after the last item it answered.
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	out := framed{last: f.start}
 	if f.start >= f.tail {
 		return out, nil
 	}
-	witness, err := s.store.MessageAt(ctx, native.MailboxStream, f.tail)
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-s.recaptureReserve()))
+		defer cancel()
+	}
+	newest, err := s.store.LastBySubject(ctx, native.MailboxStream, f.filter)
 	if errors.Is(err, bus.ErrNoMessage) {
 		status, statusErr := s.store.StreamStatus(ctx, native.MailboxStream, f.filter)
 		if answer := s.hooks.evidenceStatus; statusErr == nil && answer != nil {
@@ -289,16 +318,18 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 		err = errors.Join(err, statusErr)
 	}
 	if err != nil {
-		return s.endedOr(ctx, out, fmt.Errorf("read the subject of the tail %d of %s: %w", f.tail, native.MailboxStream, err))
+		return s.endedOr(ctx, out, fmt.Errorf("read the newest item of %s in %s: %w", f.filter, native.MailboxStream, err))
 	}
-	witnessOnly := !bus.SubjectContains(f.filter, witness.Subject)
+	end := min(newest.Sequence, f.tail)
+	if end <= f.start {
+		return out, nil
+	}
 	reader, err := s.store.OpenReader(ctx, native.MailboxStream, f.filter, f.start+1,
-		bus.WithReaderIdle(s.settings.ReadBound+readerIdleMargin), bus.WithReaderName(readerPrefix),
-		bus.WithReaderSubjects(witness.Subject))
+		bus.WithReaderIdle(s.settings.ReadBound+readerIdleMargin), bus.WithReaderName(readerPrefix))
 	if err != nil {
 		return s.endedOr(ctx, out, fmt.Errorf("make a reader of %s from %d: %w", f.filter, f.start+1, err))
 	}
-	defer s.closeReader(ctx, reader)
+	out.reader = reader
 	for {
 		if ctx.Err() != nil {
 			return s.endedOr(ctx, out, ctx.Err())
@@ -314,12 +345,10 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 			if ctx.Err() != nil {
 				return s.endedOr(ctx, out, ctx.Err())
 			}
-			if !witnessOnly || msg.Subject != witness.Subject {
-				if err := s.sendItem(ctx, f, &out, msg); err != nil {
-					return s.endedOr(ctx, out, err)
-				}
+			if err := s.sendItem(ctx, f, &out, msg); err != nil {
+				return s.endedOr(ctx, out, err)
 			}
-			if out.pageEnded || msg.Sequence == f.tail {
+			if out.pageEnded || msg.Sequence >= end {
 				return out, nil
 			}
 		}
@@ -334,8 +363,8 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	}
 }
 
-// endedOr is out with boundEnded when ctx has reached its deadline, the read bound D; any other
-// end of the read is err.
+// endedOr is out with boundEnded when ctx has reached its deadline, the frames' bound; any other end
+// of the read is err.
 func (s *Service) endedOr(ctx context.Context, out framed, err error) (framed, error) {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		out.boundEnded = true
@@ -345,9 +374,13 @@ func (s *Service) endedOr(ctx context.Context, out framed, err error) (framed, e
 }
 
 // closeReader closes reader, which deletes its consumer, under a bound of its own, so a read that
-// ended at its bound still deletes it. A delete that fails is logged; the server removes the reader
-// once no pull has reached it for the read bound D and readerIdleMargin (bus.WithReaderIdle).
+// ended at its bound still deletes it; a nil reader is none. A delete that fails is logged; the
+// server removes the reader once no pull has reached it for the read bound D and readerIdleMargin
+// (bus.WithReaderIdle).
 func (s *Service) closeReader(ctx context.Context, reader *bus.Reader) {
+	if reader == nil {
+		return
+	}
 	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
 	defer cancel()
 	if err := reader.Close(deleteCtx); err != nil {
