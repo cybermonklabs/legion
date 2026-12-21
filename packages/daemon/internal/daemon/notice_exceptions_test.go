@@ -11,12 +11,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,6 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // laneReport is the listener's report of a failed role-lane forward, as
@@ -622,6 +628,153 @@ func TestANoticeTheListenerIsDeniedToForwardFinishesUndelivered(t *testing.T) {
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d rows left after the listener answered 403 publish_denied, want the row finished undelivered: the denial repeats until an operator changes the grant", rows)
+	}
+}
+
+func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
+	t.Parallel()
+	const root, session = "LEGION-1", "ses-idle-architect"
+	for _, tc := range []struct {
+		name    string
+		state   supervise.ClaimState
+		missing bool
+	}{
+		{name: "deliver to an idle architect", state: supervise.StateIdle},
+		{name: "report accepted while held", state: supervise.StateIdle, missing: true},
+		{name: "root generation changes while held", state: supervise.StateIdle, missing: true},
+		{name: "failed architect returns", state: supervise.StateFailed, missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool, records := t.Context(), isolatedOutboxPool(t), record.NewStore()
+			log, clock := quietLogger(), time.Now().UTC()
+			steps := config.DesignGateRootIssues.Steps()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+				Steps: steps, Clock: func() time.Time { return clock }}, log, workflowtest.Core)
+			admission := admit.New(records, engine, 1, "LEGION", log)
+			admission.UseClock(func() time.Time { return clock })
+			issue := record.Issue{Key: root, Tree: root, Project: "LEGION", Title: root, Phase: phase.Admitted,
+				Status: "in_progress", HandedOver: true, Generation: 1, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+			putOutboxIssue(t, pool, records, issue)
+			holdSlot(t, pool, root)
+			openTree(t, pool, "LEGION", root)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "spec-1", LatestVersion: 1, ApprovedVersion: new(1)})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var missing atomic.Bool
+			var attempts, delivered atomic.Int64
+			missing.Store(tc.missing)
+			topic := architectTopic(t, root)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var body struct {
+					Topic, Message, Payload string
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Topic != topic ||
+					body.Message != "design-report-needed on "+root || !strings.Contains(body.Payload, "design_complete: true") {
+					t.Errorf("listener got %+v (%v), want the design request addressed to %s", body, err, topic)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				attempts.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if missing.Load() {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"reason":"unclaimed"}`)
+					return
+				}
+				delivered.Add(1)
+				_, _ = io.WriteString(w, `{"holder":"`+session+`"}`)
+			}))
+			t.Cleanup(listener.Close)
+			serve := func(sup *supervisor, state supervise.ClaimState) {
+				t.Helper()
+				m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
+					Token: mustClaimToken(t, root, claim.RoleArchitect), Project: "legion", Tree: root, Issue: root,
+					Role: claim.RoleArchitect, State: state, Session: session, Generation: 1, ServingGeneration: 1,
+				}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := m.Claim(); got.State != state || got.ServingRun() != 1 {
+					t.Fatalf("architect = %s serving generation %d, want %s serving generation 1", got.State, got.ServingRun(), state)
+				}
+			}
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			serve(sup, tc.state)
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", project: "legion", records: records,
+				supervisor: sup, notices: notify.New(listener.URL, ""), now: func() time.Time { return clock },
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+			tick := func(event string) {
+				t.Helper()
+				applyFact(t, pool, "controller", event, intake.ControllerTick{}, admission)
+			}
+			run := func() {
+				t.Helper()
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queued := func() int { return len(noticesOfKind(t, pool, root, "design-report-needed")) }
+			tick("first-pass")
+			if got := queued(); got != 1 {
+				t.Fatalf("after the first pass %d design requests are queued, want one", got)
+			}
+			run()
+			switch tc.name {
+			case "report accepted while held", "root generation changes while held":
+				if got := queued(); got != 1 || attempts.Load() != 1 || delivered.Load() != 0 {
+					t.Fatalf("undelivered notice: queued=%d attempted=%d delivered=%d, want one held after one attempt",
+						got, attempts.Load(), delivered.Load())
+				}
+				if tc.name == "report accepted while held" {
+					owner := mustClaimToken(t, root, claim.RoleArchitect)
+					applyFact(t, pool, "api", "design-reported", intake.DesignCompleted{Issue: root, Generation: 1,
+						Start: record.WorkStart{At: clock, Generation: 1, Claim: owner, Session: session,
+							Summary: "Use the plan.", Report: `{"summary":"Use the plan."}`}}, engine)
+					if got := readIssue(t, pool, root); got == nil || got.WorkStart == nil || got.Phase != phase.Admitted {
+						t.Fatalf("report received while the notice was held: got %+v, want an admitted root with a receipt", got)
+					}
+				} else {
+					issue.Generation++
+					putOutboxIssue(t, pool, records, issue)
+					if got := readIssue(t, pool, root); got == nil || got.Generation != 2 || got.WorkStart != nil || got.Phase != phase.Admitted {
+						t.Fatalf("new generation while the notice was held: got %+v, want an admitted root without a receipt in generation 2", got)
+					}
+				}
+				missing.Store(false)
+				clock = clock.Add(time.Minute)
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 0 {
+					t.Fatalf("obsolete notice: queued=%d attempted=%d delivered=%d, want it dropped without a second publish",
+						got, attempts.Load(), delivered.Load())
+				}
+			case "failed architect returns":
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 0 {
+					t.Fatalf("failed architect: queued=%d attempted=%d delivered=%d, want one failed send and a finished row",
+						got, attempts.Load(), delivered.Load())
+				}
+				recovered, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+				serve(recovered, supervise.StateIdle)
+				runner.supervisor = recovered
+				missing.Store(false)
+				tick("after-architect-retry")
+				run()
+				tick("after-recovered-delivery")
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 2 || delivered.Load() != 1 {
+					t.Fatalf("after architect retry: queued=%d attempted=%d delivered=%d, want exactly one delivered ask after the failed send",
+						got, attempts.Load(), delivered.Load())
+				}
+			default:
+				tick("after-idle-delivery")
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 1 || len(rt.Calls()) != 0 {
+					t.Fatalf("idle architect: queued=%d attempted=%d delivered=%d runtime calls=%v, want one delivered ask without relaunch",
+						got, attempts.Load(), delivered.Load(), rt.Calls())
+				}
+			}
+		})
 	}
 }
 

@@ -21,7 +21,7 @@ func TestFirstBootPublishesHistoricallyApprovedDesignAfterADraft(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			st, _ := storeWithholding(t, "legion_design_completion_upgrade", 20261221081849, 20261221083923)
+			st, _ := storeWithholding(t, "legion_design_completion_upgrade", 20261221083923, 20261221215755)
 			pool := st.Pool()
 			exec := func(query string, args ...any) {
 				t.Helper()

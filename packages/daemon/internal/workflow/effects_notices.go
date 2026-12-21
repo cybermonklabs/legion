@@ -96,8 +96,8 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 	return e.enqueue(ctx, tx, issue, notice)
 }
 
-func DesignReportNeeded(root string) record.Notice {
-	return record.Notice{Kind: record.DesignReportNeededNotice, Role: claim.RoleArchitect,
+func DesignReportNeeded(root string, generation uint64) record.Notice {
+	return record.Notice{Kind: record.DesignReportNeededNotice, Role: claim.RoleArchitect, DesignReportGeneration: generation,
 		Reason: fmt.Sprintf("The first phase of %s waits for your design report. "+
 			"Call handoff_complete with design_complete: true, a summary, and the JSON report.", root)}
 }

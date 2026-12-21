@@ -315,13 +315,13 @@ func (r *admissionIssuesLive) registerArchitectOf(issue, session string) *admiss
 	return &admissionIssuesArchitect{session: session, secret: registered.Secret}
 }
 
-func (r *admissionIssuesLive) grant(issue string, architect *admissionIssuesArchitect) string {
+func (r *admissionIssuesLive) grant(tree, issue string, architect *admissionIssuesArchitect) string {
 	t := r.t
 	t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: r.root, Issue: issue}, false)
+		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: tree, Issue: issue}, false)
 	if status != http.StatusOK {
-		t.Fatalf("the architect's grant = %d %s, want 200", status, body)
+		t.Fatalf("grant of %s's architect = %d %s, want 200", issue, status, body)
 	}
 	var granted api.GrantResponse
 	if err := json.Unmarshal(body, &granted); err != nil {
@@ -435,7 +435,7 @@ func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	t := r.t
 	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.grant(r.root, r.architect), Issues: []string{r.childOne, r.childTwo}}, false)
+		api.WaveReleaseRequest{GrantID: r.grant(r.root, r.root, r.architect), Issues: []string{r.childOne, r.childTwo}}, false)
 	if status != http.StatusOK {
 		t.Fatalf("release_children of %s and %s = %d %s, want 200", r.childOne, r.childTwo, status, body)
 	}
@@ -445,7 +445,7 @@ func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	}
 	for _, child := range []string{r.childOne, r.childTwo} {
 		architect := r.registerArchitectOf(child, "ses_architect_"+strings.ToLower(child))
-		r.d.completeIssueDesign(child, r.grant(child, architect))
+		r.d.completeIssueDesign(child, r.grant(r.root, child, architect))
 	}
 
 	state := r.waitForState("both children holding a slot", func(state api.State) bool {
@@ -571,17 +571,8 @@ func (r *admissionIssuesLive) publishStatus(key, status, parent, session string)
 func (r *admissionIssuesLive) sendBackFromAccepting() {
 	r.t.Helper()
 	architect := r.registerArchitectOf(r.accepting, "ses_accepting_architect")
-	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: r.accepting, Issue: r.accepting}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the grant of %s's architect = %d %s, want 200", r.accepting, status, body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		r.t.Fatalf("decode the grant of %s's architect: %v", r.accepting, err)
-	}
-	status, body = r.d.request(http.MethodPost, "/legion/v1/phase/backward",
-		api.PhaseBackwardRequest{GrantID: granted.GrantID, Issue: r.accepting, To: phase.Implementing, Reason: "the acceptance round asks for one more change"}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward",
+		api.PhaseBackwardRequest{GrantID: r.grant(r.accepting, r.accepting, architect), Issue: r.accepting, To: phase.Implementing, Reason: "the acceptance round asks for one more change"}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("request_backward_move of %s = %d %s, want 200", r.accepting, status, body)
 	}

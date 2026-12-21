@@ -4060,17 +4060,16 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 func (a *Admission) tellDesignReportNeeded(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) error {
 	for i := range issues {
 		root := &issues[i]
-		if root.Phase != phase.Admitted || root.WorkStart != nil || !claim.IsTreeRoot(root.Key, root.Tree) ||
-			!root.HandedOver || root.AwaitingPerson() || !record.InWorkflow(*root) || !record.TreeRuns(*root, facts.Lifecycles[root.Key]) {
+		if !root.AwaitsRootDesignReport() || !root.HandedOver || !record.TreeRuns(*root, facts.Lifecycles[root.Key]) {
 			continue
 		}
-		// The mark and the row commit together. Delivery removes the row, not the mark.
-		fresh, err := a.store.MarkProcessed(ctx, tx, string(record.DesignReportNeededNotice), fmt.Sprintf("%s:%d", root.Key, root.Generation))
+		// Keep one request pending across retries. An undelivered finish clears this mark.
+		fresh, err := a.store.MarkProcessed(ctx, tx, string(record.DesignReportNeededNotice), record.DesignReportNoticeKey(root.Key, root.Generation))
 		if err != nil {
 			return fmt.Errorf("mark %s's architect asked for its design report: %w", root.Key, err)
 		}
 		if fresh {
-			if err := a.enqueue(ctx, tx, root.Key, workflow.DesignReportNeeded(root.Key), a.now()); err != nil {
+			if err := a.enqueue(ctx, tx, root.Key, workflow.DesignReportNeeded(root.Key, root.Generation), a.now()); err != nil {
 				return err
 			}
 		}

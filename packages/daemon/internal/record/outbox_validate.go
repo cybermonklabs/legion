@@ -135,6 +135,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
+		if (value.DesignReportGeneration != 0) != (value.Kind == DesignReportNeededNotice) {
+			return fmt.Errorf("a notice carries design_report_generation exactly when it asks for a design report")
+		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
 		}
@@ -199,6 +202,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
+		}
+		if value.DesignReportGeneration != 0 {
+			return fmt.Errorf("a controller notice does not carry design_report_generation")
 		}
 		if err := value.validateObligation(); err != nil {
 			return err

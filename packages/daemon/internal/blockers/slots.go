@@ -128,8 +128,10 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, decision), byHolder
 }
 
-// SlotWaiters names only members that can take a slot. A child preparing its design belongs
-// in Dispatch's rank order but cannot be the first issue waiting for a slot.
+// SlotWaiters supplies the `waiting` keys of the Dispatch rank ask (admit's rankAskOf).
+// A decision for other waiters needs a fresh read (RankDecision.CoversWaiting) before
+// it can supply BelowFirstWaiting. A child preparing its design is left out of these
+// keys until its architect reports, since more slots would not start its worker.
 func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []string {
 	stands := make(map[string]struct{}, len(blocked))
 	for _, row := range blocked {

@@ -518,12 +518,8 @@ func (m *newsModel) reenterChild(holder claim.Role) {
 	if child.Phase != phase.Admitted || child.WorkStart != nil {
 		m.fail("%s after re-entry = %+v, want an admitted child owing a fresh design report", pathChild, child)
 	}
-	applyFact(m.t, m.r.pool, "api", fmt.Sprintf("model-child-design:%d", child.Generation),
-		intake.DesignCompleted{Issue: pathChild, Generation: child.Generation, Start: record.WorkStart{
-			At: time.Now(), Generation: child.Generation, Claim: mustClaimToken(m.t, pathChild, claim.RoleArchitect),
-			Session: "ses-child-architect", Summary: "Design complete", Report: `{"summary":"Start the new generation."}`,
-		}}, m.r.engine, m.r.admission)
-	// The fixture uses a generated plan, which has no citations of its own.
+	reportDesign(m.t, m.r.pool, pathChild, m.r.engine, m.r.admission)
+	// The generated fixture plan has no citations of its own.
 	m.r.inTx(func(tx pgx.Tx) error { return citeNewsFixture(m.r.ctx, tx, pathChild, m.r.root) })
 	m.childGen++
 	m.clear(m.child)

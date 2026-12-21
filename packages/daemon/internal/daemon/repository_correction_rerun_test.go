@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -71,9 +70,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newCorrectionRig(t)
-	// The api harness's tree: the project admits two issues, the root holds one slot and its spec
-	// gate is open, so the child's next run is offered the other slot and the promotion in the
-	// rerun's own fact starts its planner, as the api test reads the rerun child planning.
+	// The root holds one slot. The child's planner can take the other once its architect reports.
 	r.admission = admit.New(r.records, r.engine, 2, correctionProject, quietLogger())
 	root := correctionKey
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -105,10 +102,12 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	if rerun.Generation != 2 || rerun.Phase != phase.Admitted || rerun.WorkStart != nil {
 		t.Fatalf("the rerun child is at %+v, want the new run admitted on the corrected repository, waiting for design", rerun)
 	}
-	owner := mustClaimToken(t, rerunChildKey, claim.RoleArchitect)
-	applyFact(t, r.pool, "api", "rerun-design-complete", intake.DesignCompleted{Issue: rerunChildKey, Generation: rerun.Generation,
-		Start: record.WorkStart{At: time.Now(), Generation: rerun.Generation, Claim: owner, Session: "ses-child-architect",
-			Summary: "Design complete", Report: `{"summary":"Plan the corrected repository."}`}}, r.engine, r.admission)
+	reportDesign(t, r.pool, rerunChildKey, r.engine, r.admission)
+	rerun = recordOf(t, r.pool, r.records, rerunChildKey)
+	if rerun.Generation != 2 || rerun.Phase != phase.Planning {
+		t.Fatalf("the rerun child is at generation %d in %s, want its next run (generation 2) planning on the corrected repository",
+			rerun.Generation, rerun.Phase)
+	}
 	planners := 0
 	for _, start := range sweptStarts(t, r.pool, rerunChildKey) {
 		if start.role == claim.RolePlanner && start.task != "" {

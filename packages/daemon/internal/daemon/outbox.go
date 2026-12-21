@@ -744,11 +744,9 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // finish tells nobody: the listener answers the same message the same way however often it is
 // sent, so the daemon built a message that no session of the role will ever be handed, which
 // neither the role nor the issue's architect can repair. No notice is queued and no message goes
-// on the issue, not the one an undelivered hook prompt writes either. The one write beside the
-// delete is the end of a notice of a pod no path can read on the store's record of that read
-// (refusedNoReaderEnd), since the outbox deletes the row and that record is the one word of how
-// the notice ended that stays; so only an architect's or a controller's notice has its payload
-// decoded here. The one line, at Error once the finish commits, is what says the message is lost:
+// on the issue, not the one an undelivered hook prompt writes either. A notice of a pod
+// no path can read records how it ended; an undelivered design-report request drops its mark
+// so admission can ask again. The ERROR line, after the finish commits, says the message is lost:
 // it names the row, its kind, its issue, its attempts and the refusal. An architect's notice for an
 // owner step still ends its notice beside the delete (finishOwnerStep), as every end of such a row
 // does.
@@ -789,6 +787,12 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // ends in that transaction too (finishOwnerStep). Each line says the refusal as the row and the
 // notice keep it (storetext.FarSideError); settle logged it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
+	var designReport undeliveredDesignReport
+	if errors.As(cause, &designReport) {
+		return r.endRefused(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+			return designReport.forget(ctx, tx, r.records, row.Issue)
+		}, nil, false)
+	}
 	kept := storetext.FarSideError(cause.Error())
 	if messageRefused(row.Kind, cause) {
 		// Nobody is told, and the line is what says the message is lost. It is at Error, since the
@@ -1273,11 +1277,14 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) ends on the
 // listener's refusal of that message itself (messageRefused), read before the kind's own rule,
 // which a hook prompt's end still answers beside it (keptRoleMessageUndelivered): retried, such a
-// row would meet the same refusal on every attempt for ever, and its finish runs none of its
-// kind's follow-ups but a notice of a pod no path can read's end on the record of that read
-// (finishRefused, refusedNoReaderEnd).
+// row would meet the same refusal on every attempt. A design-report request that ended
+// undelivered also finishes now, so admission can ask again without waiting on that row.
 func permanentRefusal(row record.OutboxRow, err error) bool {
 	if messageRefused(row.Kind, err) {
+		return true
+	}
+	var designReport undeliveredDesignReport
+	if errors.As(err, &designReport) {
 		return true
 	}
 	switch row.Kind {
@@ -2964,6 +2971,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
+		if payload.Kind == record.DesignReportNeededNotice {
+			return nil
+		}
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
 	}
 	var superseded changesSuperseded
@@ -2978,6 +2988,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if err != nil {
 		return err
+	}
+	if payload.Kind == record.DesignReportNeededNotice &&
+		(payload.DesignReportGeneration != issue.Generation || !issue.AwaitsRootDesignReport()) {
+		r.log.Info("outbox design report request finished without publishing: its design no longer needs this report",
+			"row", row.ID, "issue", row.Issue, "generation", payload.DesignReportGeneration)
+		return nil
 	}
 	// A catch-up goes to the architect of its own issue and to no other (noticeArchitect), so it is
 	// judged against that architect's claim and that issue's generation: a child's catch-up is
@@ -3041,9 +3057,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// tellOwner), and a later version of the plan can change the text of its task's block while the
 	// row waits, so the Reason takes the text the plan in force gives now for the run's own task
 	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published, and the
-	// publish and the copy noticeAnswered holds again carry one text. A notice records no
-	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
-	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
+	// publish and the copy noticeAnswered holds again carry one text. The read is held to the
+	// issue's generation as readNoticeTree read it before ownerStepRuns; a new generation ends
 	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
 	// retries the row rather than publish the text the Reason was composed with.
 	if payload.OwnerStep != nil {
