@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const workingCopyIssue = "DEMO-1"
@@ -187,8 +188,8 @@ func TestWorkingCopyChecksOutATaskCopyWhoseCheckoutDidNotRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(task, "task.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the registered working copy %s holds task.txt before any run (%v), want no file: the test's own premise", task, err)
 	}
-	if _, err := os.Lstat(filepath.Join(task, ".jj", "legion-checkout")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the registered working copy %s carries a checkout marker (%v), want none: the test's own premise", task, err)
+	if marked, err := workspace.HasCheckoutMarker(task); err != nil || marked {
+		t.Fatalf("the registered working copy %s carries a checkout marker (%t, %v), want none: the test's own premise", task, marked, err)
 	}
 	registered := v.commitAt(t, task, "@")
 

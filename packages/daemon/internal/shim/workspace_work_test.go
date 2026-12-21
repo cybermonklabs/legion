@@ -312,19 +312,9 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 		t.Fatalf("write the fake jj: %v", err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t)
-	cfg := config(t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+t.TempDir())
-	run(t, cfg, newClock())
-	p := daemon.accept(t)
-	p.open(t)
 
-	p.send(t, shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)})
-	got, ok := p.next(t).(shimwire.WorkspaceWorkResult)
-	if !ok || got.ID != "read-2" || got.OK {
+	got := readWork(t, t.TempDir(), shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)}, "LEGION_WORKSPACE="+t.TempDir())
+	if got.OK {
 		t.Fatalf("the shim answered %#v, want the refusal of read-2", got)
 	}
 	if err := got.Validate(); err != nil {
@@ -334,13 +324,6 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 		if !strings.Contains(got.Error, want) {
 			t.Fatalf("the refusal reads %.300q, want it to say %q", got.Error, want)
 		}
-	}
-	p.send(t, shimwire.GetState{ID: "after"})
-	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
-		t.Fatalf("the shim sent %#v, want OMP's answer to the get_state after the read on the same connection", answer)
-	}
-	if types := frameTypes(child.received(t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
-		t.Fatalf("OMP read %v; workspace-work is the shim's own", types)
 	}
 }
 
@@ -493,7 +476,7 @@ func TestAWorkspaceWorkFailureOverOneLineKeepsItsStartAndItsLockNote(t *testing.
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	requested := time.Now()
-	got := readUnder(t, "LEGION_WORKSPACE="+ws)
+	got := readWork(t, t.TempDir(), shimwire.WorkspaceWork{ID: "read-6", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)}, "LEGION_WORKSPACE="+ws)
 	answered := time.Now()
 	if got.OK {
 		t.Fatalf("the shim answered %+v, want a refused read", got)
@@ -584,7 +567,7 @@ func TestWorkspaceWorkRefusesWithNoWorkspaceOrNoJJOnPATH(t *testing.T) {
 				env = append(env, "LEGION_WORKSPACE="+t.TempDir())
 			}
 
-			got := readUnder(t, env...)
+			got := readWork(t, t.TempDir(), shimwire.WorkspaceWork{ID: "read-6", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)}, env...)
 			if want := tc.refusal(bin); got.OK || !strings.Contains(got.Error, want) || strings.Contains(got.Error, "LEGION_JJ_PATH") {
 				t.Fatalf("the shim answered %+v, want the read refused naming %q and never LEGION_JJ_PATH", got, want)
 			}
@@ -650,42 +633,12 @@ func newWorkFixture(t *testing.T) *workFixture {
 	return f
 }
 
-// ask starts the real shim with its environment naming the fixture's workspace, runs send on the
-// daemon's end of the worker stream, and holds that Oh My Pi read nothing of what send asked.
-func (f *workFixture) ask(frame string, send func(p *peer)) {
-	f.t.Helper()
-	path := socketPath(f.t)
-	daemon := listen(f.t, path)
-	child := newOMP(f.t)
-	cfg := config(f.t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(f.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+f.ws, "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
-	run(f.t, cfg, newClock())
-	p := daemon.accept(f.t)
-	p.open(f.t)
-	send(p)
-	p.send(f.t, shimwire.GetState{ID: "after"})
-	p.next(f.t)
-	if types := frameTypes(child.received(f.t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
-		f.t.Fatalf("OMP read %v; %s is the shim's own", types, frame)
-	}
-}
-
-// read is the real shim's answer to one workspace-work frame, given mergedHeads, asked over the
-// daemon's end of the worker stream, with the shim's environment naming the fixture's workspace. It
-// also holds that Oh My Pi read nothing of the read.
+// read is the real shim's answer to one workspace-work frame, given mergedHeads, with the shim's
+// environment naming the fixture's workspace (readWork).
 func (f *workFixture) read(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	f.t.Helper()
-	var got shimwire.WorkspaceWorkResult
-	f.ask(shimwire.TypeWorkspaceWork, func(p *peer) {
-		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(f.t), MergedHeads: mergedHeads})
-		var ok bool
-		got, ok = p.next(f.t).(shimwire.WorkspaceWorkResult)
-		if !ok || got.ID != "read-1" {
-			f.t.Fatalf("the shim answered %#v, want the result of read-1", got)
-		}
-	})
-	return got
+	return readWork(f.t, f.home, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(f.t), MergedHeads: mergedHeads},
+		"LEGION_WORKSPACE="+f.ws, "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
 }
 
 // sideHead leaves a changed working copy as a side head with no bookmark, beside a new working
@@ -750,25 +703,26 @@ func (f *workFixture) git(dir string, args ...string) string {
 	return jjGit(f.t, f.home, dir, args...)
 }
 
-// readUnder is the real shim's answer to one workspace-work frame, asked over the daemon's end of
-// the worker stream, with the shim's environment an isolated home's and env. It also holds that
-// the connection carries the next answer and that Oh My Pi read nothing of the read.
-func readUnder(t *testing.T, env ...string) shimwire.WorkspaceWorkResult {
+// readWork is the real shim's answer to request, one workspace-work frame, asked over the daemon's
+// end of the worker stream, with the shim's environment home's isolated one and env. It also holds
+// that the connection carries the next answer, Oh My Pi's to a get_state, and that Oh My Pi read
+// nothing of the read.
+func readWork(t *testing.T, home string, request shimwire.WorkspaceWork, env ...string) shimwire.WorkspaceWorkResult {
 	t.Helper()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
 	cfg := config(t, path, child)
-	cfg.Env = append(append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+	cfg.Env = append(append(fixtureenv.Isolated(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log), env...)
 	run(t, cfg, newClock())
 	p := daemon.accept(t)
 	p.open(t)
 
-	p.send(t, shimwire.WorkspaceWork{ID: "read-6", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)})
+	p.send(t, request)
 	got, ok := p.next(t).(shimwire.WorkspaceWorkResult)
-	if !ok || got.ID != "read-6" {
-		t.Fatalf("the shim answered %#v, want the result of read-6", got)
+	if !ok || got.ID != request.ID {
+		t.Fatalf("the shim answered %#v, want the result of %s", got, request.ID)
 	}
 	p.send(t, shimwire.GetState{ID: "after"})
 	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
