@@ -101,8 +101,8 @@ two_builds_setup() {
   agent_token=''
   # A proof sets this to its own teardown function before anything can fail; cleanup runs it first.
   cleanup_hook=${cleanup_hook:-}
-  # The keeper of each held port by the port it holds (two_builds_hold), and the keepers' pids,
-  # which cleanup stops after the servers.
+  # The keeper of each held port by the port it holds (two_builds_hold), and the base's and the
+  # head's keepers' pids, which cleanup stops after the servers.
   declare -gA two_builds_kept=()
   base_port_keeper_pid=''
   head_port_keeper_pid=''

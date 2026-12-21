@@ -4,7 +4,7 @@ The source of the program that seeds the late-completion fixture in the store of
 `two_tree_build` (in [the build helper](two-tree-completion.md)) copies three templates, each unchanged, into its archived tree under `packages/daemon/cmd/two-tree-seed/`: this base template as `main.go`, the native adapter selected for the release commit as `native.go`, and the engine form selected for its contract as `engine.go`.
 It builds them with that release's own Go module, so the fixture uses the release's own store, record, workflow and pause APIs, never H's migrations or claim-row reader.
 Every template uses a `.txt` suffix so that H's own module build does not compile them.
-The helper reads the release commit's daemon API contract number with `scripts/daemon-contract.sh`; a commit with no such number fails the run with `release-owned-seed-prerequisite`, naming the commit.
+`two_tree_build` reads the release commit's daemon API contract number with `scripts/daemon-contract.sh` before it prepares the seed, and a commit with no such number fails the run there.
 A release commit the helper lists by name takes its own adapter (`two-tree-seed-native-<n>.go.txt`).
 Any other commit takes adapter 324 below contract 358 and adapter 358 from that contract on.
 
