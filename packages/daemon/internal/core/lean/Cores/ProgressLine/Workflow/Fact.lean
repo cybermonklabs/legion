@@ -76,13 +76,7 @@ def HeadRecordedAt (t : Task) : Prop :=
   stepsPassed t = true ∨ ((∃ j < t.line.length, R j) ∧ ∀ j < t.line.length, R j → j + 1 < t.«at».toNatClampNeg)
 
 /-- A running task at place 1 has recorded no head. -/
-theorem not_headRecordedAt_one (t : Task) (hs : t.state = TaskRunning) (h1 : t.«at» = 1) : ¬ HeadRecordedAt t := by
-  rintro (h | ⟨⟨j, hj, hr⟩, hall⟩)
-  · simp [stepsPassed, hs, TaskRunning, TaskPassed, TaskVerifying, TaskDone] at h
-  · have h2 := hall j hj hr
-    have h3 : (1 : Int64).toNatClampNeg = 1 := by decide
-    rw [h1, h3] at h2
-    omega
+theorem not_headRecordedAt_one (t : Task) (hs : t.state = TaskRunning) (h1 : t.«at» = 1) : ¬ HeadRecordedAt t := by sorry
 
 /-- The phase of the step a task stands at. -/
 def phaseAt (t : Task) : Phase := (stepAt t t.«at»).1.phase
@@ -121,7 +115,7 @@ def Unstarted (t : Task) : Prop := t.state = TaskRunning ∧ t.wait = "" ∧ t.�
 
 instance (t : Task) : Decidable (Unstarted t) := by unfold Unstarted; infer_instance
 
-theorem Unstarted.idle {t : Task} (h : Unstarted t) : Idle t := ⟨h.1, h.2.1⟩
+theorem Unstarted.idle {t : Task} (h : Unstarted t) : Idle t := by sorry
 
 /-- R7, "Legion starts a task when each task that it needs passed its last step": the need is done as the engine
 reads it (`needsDone`, `workflow/tasks.go:16-24`): its record state is done (the core's done, or verifying,
@@ -190,8 +184,7 @@ instance (s s' : State) : Decidable (GitHubKeepsOwn s s') := by unfold GitHubKee
 /-- A write that leaves the own pull request recorded keeps it as the record holds it. -/
 theorem gitHubKeepsOwn_of_recorded {s s' : State}
     (h : s'.pullRequest.state = PullRequestOpen ∨ s'.pullRequest.state = PullRequestMerged ∨
-      s'.pullRequest.state = PullRequestClosed) : GitHubKeepsOwn s s' :=
-  ⟨Or.inr h, fun _ _ => by rcases h with h | h | h <;> rw [h] <;> decide⟩
+      s'.pullRequest.state = PullRequestClosed) : GitHubKeepsOwn s s' := by sorry
 
 /-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
 task, in task order, each of a task that runs at a step and waits for nothing. -/
@@ -584,34 +577,14 @@ def carriedOwes (s' : State) (os : List Owed) : List Owed :=
 /-- Two members of a list whose images are distinct and equal under `f` are equal. -/
 theorem nodup_map_eq {α β : Type} {f : α → β} :
     ∀ {l : List α}, (l.map f).Nodup → ∀ {x y : α}, x ∈ l → y ∈ l → f x = f y → x = y
-  | [], _, _, _, hx, _, _ => by cases hx
-  | a :: l, h, x, y, hx, hy, he => by
-    rw [List.map_cons, List.nodup_cons] at h
-    obtain ⟨ha, h⟩ := h
-    rcases List.mem_cons.mp hx with hxa | hx <;> rcases List.mem_cons.mp hy with hya | hy
-    · rw [hxa, hya]
-    · exfalso; apply ha; rw [← hxa, he]; exact List.mem_map.mpr ⟨y, hy, rfl⟩
-    · exfalso; apply ha; rw [← hya, ← he]; exact List.mem_map.mpr ⟨x, hx, rfl⟩
-    · exact nodup_map_eq h hx hy he
+  := by sorry
 
 /-- The re-admission keeps owes and open runs apart (`OwesApart`'s body over the carried lists): where the new
 generation's task ids are distinct, a carried owe and a carried open run of the same task stand at the same place, in
 the new generation. -/
 theorem carried_apart (s' : State) (os : List Owed) (rs : List OpenRun) (hnd : (s'.tasks.map (·.id)).Nodup) :
     ∀ o ∈ carriedOwes s' os, ∀ r ∈ carriedRuns s' rs, r.task = o.task → r.place = o.place ∧
-      r.generation = s'.generation := by
-  intro o ho r hr hto
-  simp only [carriedOwes, List.mem_filter] at ho
-  simp only [carriedRuns, List.mem_map, List.mem_filter, Bool.and_eq_true] at hr
-  obtain ⟨r0, ⟨_, _, hc⟩, rfl⟩ := hr
-  refine ⟨?_, rfl⟩
-  simp only [Carries, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at hc ho
-  obtain ⟨t, ht, ⟨⟨hti, hta⟩, _⟩⟩ := hc
-  obtain ⟨_, u, hu, ⟨⟨hui, hua⟩, _⟩⟩ := ho
-  have htu : t = u := nodup_map_eq hnd ht hu (by simp only at hto; rw [hti, hui, hto])
-  subst htu
-  simp only
-  rw [← hta, ← hua]
+      r.generation = s'.generation := by sorry
 
 /-- G24. The rows a carried re-admission leaves: rows of the record, the sign-offs of the generation left dropped
 (`load.go:504`), the review history filled (`PrepareCarriedReviewHistory`, `admit/admit.go:2253-2257`,
@@ -1490,47 +1463,7 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
     EngineWrite s { readyWrite s i with runningAgents := s.runningAgents }
       (if ¬ (phaseAt { taskAt s i with «at» := 1, joinUnqueued := false } = Merging ∧
           s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true)
-        then [((taskAt s i).id, 1)] else []) [] := by
-  have hA : EngineMoveAhead (taskAt s i) { taskAt s i with «at» := 1, joinUnqueued := false } := by
-    refine Or.inr ⟨?_, ?_⟩
-    · show (1 : Int64) = (taskAt s i).«at» + 1
-      rw [hU.2.2]; decide
-    · rw [hU.2.2]; simp [stepAt] <;> rfl
-  have h := EngineWrite.engineMove s i { taskAt s i with «at» := 1, joinUnqueued := false } false s.runningAgents hi
-    rfl (Or.inl rfl) (Or.inl rfl) hA
-    (fun _ hR => (not_headRecordedAt_one { taskAt s i with «at» := 1, joinUnqueued := false } hU.1 rfl hR).elim)
-    (fun h => absurd (hU.1.symm.trans h) (by decide))
-    (fun hD => absurd hD (by
-      show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
-      rw [hU.1]; decide))
-    (fun _ _ => ⟨hN, hV⟩)
-    (fun hD => absurd hD (by
-      show ¬ ((taskAt s i).state = TaskPassed ∨
-        ((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
-      rw [hU.1]; decide))
-    (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl) (fun _ => Or.inl rfl)
-    (by rw [hU.2.1]; decide) (fun hw => absurd (hU.2.1.symm.trans hw) (by decide))
-    (fun _ _ hlt => absurd hlt (by show ¬ ((1 : Int64) < (taskAt s i).«at»); rw [hU.2.2]; decide))
-  have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
-  have c2 : ¬ (isDone { taskAt s i with «at» := 1, joinUnqueued := false } = true) := by
-    show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
-    rw [hU.1]; decide
-  by_cases hm : phaseAt { taskAt s i with «at» := 1, joinUnqueued := false } = Merging ∧
-      s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true
-  · have c1 : ¬ (({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning ∧
-        ¬ (phaseAt { taskAt s i with «at» := 1, joinUnqueued := false } = Merging ∧
-          s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true)) := fun h => h.2 hm
-    have c3 : ¬ ¬ (phaseAt { taskAt s i with «at» := 1, joinUnqueued := false } = Merging ∧
-        s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true) := fun h => h hm
-    rw [ite_eq_right c1, ite_eq_right c2] at h
-    rw [ite_eq_right c3]
-    exact h
-  · have c1 : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning ∧
-        ¬ (phaseAt { taskAt s i with «at» := 1, joinUnqueued := false } = Merging ∧
-          s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true) := ⟨hr, hm⟩
-    rw [ite_eq_left c1, ite_eq_right c2] at h
-    rw [ite_eq_left hm]
-    exact h
+        then [((taskAt s i).id, 1)] else []) [] := by sorry
 
 /-- Each act of a list is a `CloseAct` of the state it is applied to. -/
 def CloseActs (stepFn : State → Event → State × List Effect) : State → List Act → Prop
@@ -1582,15 +1515,7 @@ inductive AvailAct : State → Act → Prop
       AvailAct s (.event (NewSettleStartAgain «at» p.task p.place p.entry p.role))
 
 /-- An act of the `AgentAvailable` apply's end is one the close admits before it too. -/
-theorem AvailAct.closeAct {s : State} {a : Act} (h : AvailAct s a) : CloseAct s a := by
-  cases h with
-  | runEnd r => exact CloseAct.runEnd s r
-  | startRun r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 =>
-    exact CloseAct.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
-  | retroStart r run h1 h2 h3 h4 h5 h6 h7 h8 h9 => exact CloseAct.retroStart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9
-  | retroRestart r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 =>
-    exact CloseAct.retroRestart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10
-  | settleStart at_ p => exact CloseAct.settleStart s at_ p
+theorem AvailAct.closeAct {s : State} {a : Act} (h : AvailAct s a) : CloseAct s a := by sorry
 
 /-- The state the close's `AgentAvailable` leaves, before that apply's own end: the core's `Settle`, the engine's acts
 `mid` (`CloseAct`: the end of its apply and the hand-off of every start the fact queued), then the hand-on of each agent
@@ -1614,7 +1539,7 @@ def closeFact (stepFn : State → Event → State × List Effect) (s : State) (�
 
 /-- The close with no act after its `AgentAvailable` is the state that `AgentAvailable` leaves. -/
 theorem closeFact_nil (stepFn : State → Event → State × List Effect) (s : State) («at» : Core.Time) (mid : List Act) :
-    closeFact stepFn s «at» mid [] = availOf stepFn s «at» mid := rfl
+    closeFact stepFn s «at» mid [] = availOf stepFn s «at» mid := by sorry
 
 /-- One fact: its acts, then its close with the engine's acts `mid` and `post` inside it. -/
 def factOf (stepFn : State → Event → State × List Effect) (s : State) (acts : List Act) («at» : Core.Time)

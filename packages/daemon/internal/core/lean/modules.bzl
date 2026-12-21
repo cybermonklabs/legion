@@ -420,7 +420,19 @@ MODULES = {
         "Cores.Daemon.WorkflowRun",
         "Cores.Workflow.PullRequestMergeWitness",
     ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPassedNoMerge": [
+        "Cores.ProgressLine.Workflow.DoneOnlyStep",
+        "Cores.ProgressLine.Workflow.Progress",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressPullKeptStep": [
+        "Cores.ProgressLine.Workflow.ProgressPullKeptReport",
+        "Cores.ProgressLine.Workflow.StartRunFrame",
+    ],
+    "Cores.ProgressLine.StubMirror": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.ProgressLine.Workflow.AgentWaitRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.AttestHeadScope": [
@@ -449,6 +461,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.ProofsBase",
     ],
     "Cores.ProgressLine.Workflow.C5Queue": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Stepping",
     ],
     "Cores.ProgressLine.Workflow.C5Reach": [
@@ -467,9 +480,11 @@ MODULES = {
         "Cores.ProgressLine.Workflow.CoverSpec",
     ],
     "Cores.ProgressLine.Workflow.CaseRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.CoverSpec": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.DoneOnly": [
@@ -510,6 +525,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.SettleAttest",
     ],
     "Cores.ProgressLine.Workflow.GateRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.HeadsWalk": [
@@ -861,6 +877,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.UnreadRules",
     ],
     "Cores.ProgressLine.Workflow.PullRequestMergeWitness": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.RejoinMono": [
@@ -883,6 +900,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.GateRules",
     ],
     "Cores.ProgressLine.Workflow.RoundRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Review",
     ],
     "Cores.ProgressLine.Workflow.Rows.Effects": [
@@ -896,6 +914,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.Rows.Frame",
     ],
     "Cores.ProgressLine.Workflow.Rows.Frame": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.Rows.Inputs": [
@@ -938,6 +957,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.SettleKeeps",
     ],
     "Cores.ProgressLine.Workflow.SettleRepeat": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.SettleRules": [
@@ -985,6 +1005,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead",
     ],
     "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.Witnesses.UnreadReturn": [
