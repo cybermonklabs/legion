@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   go-proof:
+    needs: old-replica-control
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
@@ -30,13 +31,52 @@ jobs:
           cache: false
       - run: >-
           go test -v -p=2 -count=1 -timeout=12m
-          -run 'Test(AirlockBasicCredentialDoesNotWrap|TheMaskHidesTheProxyPassword|TheReleasedShapeOfEachKind|ProxyPasswordOpensEveryName|AReleaseTakesEachNamesHostsAndPlaceholderPrefix|ASecondReleaseHandsBackTheSamePlaceholders|TheSweeperDeletesThePlaceholders|AnEndedMintedPlaceholder|APlaceholderOfNoMintedKind|TheReleaseOfANameBehindAKind|ResultGrant|AirlockPlaceholder)'
+          -run 'Test(AirlockBasicCredentialDoesNotWrap|CompactResultPasswordOpensOnlyItsExactGrant|TheMaskHidesTheProxyPassword|TheReleasedShapeOfEachKind|AReleaseTakesEachNamesHostsAndPlaceholderPrefix|ASecondReleaseHandsBackTheSamePlaceholders|TheSweeperDeletesThePlaceholders|AnEndedMintedPlaceholder|APlaceholderOfNoMintedKind|TheReleaseOfANameBehindAKind|ResultGrant|AirlockPlaceholder)'
           ./packages/envoy/internal/cipher/proxy
           ./packages/envoy/internal/cipher/logmask
           ./packages/envoy/internal/cipher/requests
           ./packages/envoy/internal/cipher/e2e
           ./packages/envoy/internal/cipherclient
           ./packages/envoy/cmd/cipher
+  old-replica-control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 1s --health-timeout 3s --health-retries 30
+        command: postgres -c fsync=off -c max_prepared_transactions=10
+    env:
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8f2496bc70d0c5545efa2c394e76383462aa41f9
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Confirm old main forwards both credentials
+        run: |
+          git rev-parse HEAD
+          git fetch --no-tags --depth=1 origin refs/heads/INFRA-7414-airlock-short-proxy-credential
+          git rev-parse FETCH_HEAD
+          test_file=packages/envoy/internal/cipher/proxy/held_values_test.go
+          git show "FETCH_HEAD:$test_file" > "$test_file"
+          test "$(git diff --name-only)" = "$test_file"
+          log=$(mktemp)
+          if go test -v -count=1 -run '^TestAirlockBasicCredentialDoesNotWrap$' ./packages/envoy/internal/cipher/proxy > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          grep -Fq -- '--- FAIL: TestAirlockBasicCredentialDoesNotWrap/query' "$log"
+          grep -Fq -- '--- FAIL: TestAirlockBasicCredentialDoesNotWrap/decoded_Basic_header' "$log"
+          test "$(grep -cF 'status=200 code= upstream=1' "$log")" -ge 2
   gazelle:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
