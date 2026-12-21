@@ -93,9 +93,17 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 		c, _ := stored.TaskOf("c")
 		for verdict, ids := range map[string][]string{"fail": r.failed, "read": r.read} {
 			for _, id := range ids {
-				if err := f.engine.store.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: id,
+				input, _ := stored.TaskOf(id)
+				evidence := record.Attestation{Issue: f.issue.Key, Generation: 1, Task: id,
 					Attester: "c", Position: at, Entry: run.Entry.Entry, Attempt: c.JoinAttempt, SourceHead: "head-" + id, ReadHead: headOne,
-					Verdict: verdict, Report: "c-review"}); err != nil {
+					Verdict: verdict, Report: "c-review"}
+				if verdict == "fail" {
+					// What this release records of a fail: the receipt that it sent nothing back, under
+					// the input's count of returns as it stands (record.Receipt, the engine's
+					// rejectedAttestation and the core's putAttestation).
+					evidence.ReturnedFor = record.Receipt(run.Entry.Entry, c.JoinAttempt, false, input.Counts.Pass)
+				}
+				if err := f.engine.store.PutAttestation(t.Context(), tx, evidence); err != nil {
 					return err
 				}
 			}

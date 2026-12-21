@@ -601,6 +601,7 @@ go_test(
         "work_on_main_report_decides_test.go",
         "work_on_main_report_failed_tasks_test.go",
         "work_on_main_review_history_test.go",
+        "work_on_main_rollback_return_test.go",
         "work_on_main_run_end_test.go",
         "work_on_main_stale_report_test.go",
         "worker_claim_test.go",

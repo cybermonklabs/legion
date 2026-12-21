@@ -284,8 +284,11 @@ func reviewSequences() []sequence {
 	reviewedX := Report{Key: "reviewer-x", Claim: cReviewer, Role: Reviewer, Task: "x", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Summary: "reviewed", Body: reviewBody, Record: "rec-review", Version: 1, Session: "s-reviewer",
 		Read: AttestationRead{Task: "x", Position: 1, Entry: 1, Attempt: 1, Head: "h2", Inputs: []Input{{Key: "i", Head: "p1"}}}}
+	// The fail the report names keeps the receipt that it returned nothing, under i's count of returns
+	// as the core wrote it (putAttestation, receiptKey).
 	xEvidence := []Attestation{
-		{Task: "i", Attester: "x", Position: 1, Entry: 1, Attempt: 1, SourceHead: "p1", ReadHead: "h2", Verdict: VerdictFail, Report: "rec-review"},
+		{Task: "i", Attester: "x", Position: 1, Entry: 1, Attempt: 1, SourceHead: "p1", ReadHead: "h2", Verdict: VerdictFail, Report: "rec-review",
+			ReturnedFor: receiptKey(1, 1, false, 0), ReturnedKnown: true},
 	}
 	xJoined := func(s *State) {
 		s.Tasks[1].JoinedHead, s.Tasks[1].JoinedInputs = "h2", []Input{{Key: "i", Head: "p1"}}

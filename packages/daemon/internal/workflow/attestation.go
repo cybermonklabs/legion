@@ -341,14 +341,15 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return fmt.Errorf("return attested task %s: its recorded steps have no implementation", id)
 		}
 		// This return sends the input back, so its fail keeps the receipt of the return made for it
-		// (record.Attestation.ReturnedFor, the row's entry and join attempt), as the workflow core's
+		// (record.Attestation.ReturnedFor: the row's entry and join attempt, and the input's count of
+		// returns as this one leaves it, counted below by recordPass), as the workflow core's
 		// returnAttested keeps it: a later settle tells this rejection from fail evidence a request
 		// for changes on GitHub wrote beside a report that returned nothing (core/workflow's
 		// returnedFailure). An input the report named with evidence of no step of this attester is no
 		// row to mark. A return another attester made already holds its own receipt, and this loop
 		// passed over the input above.
 		if a := failed[id].evidence; a.Task != "" {
-			a.ReturnedFor = record.Receipt(a.Entry, a.Attempt, true)
+			a.ReturnedFor = record.Receipt(a.Entry, a.Attempt, true, input.Counts.Pass+1)
 			if err := e.store.PutAttestation(ctx, tx, a); err != nil {
 				return err
 			}
@@ -667,9 +668,15 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil || !ready {
 		return false, err
 	}
+	// The row keeps the receipt that this fail sent nothing back, under the input's count of returns
+	// as it stands (record.Receipt): the request for changes made the fail, and the return it asks
+	// for is the core's to make, which writes its own receipt over this one. A later return the count
+	// raises leaves this receipt answering a count no longer the input's, read then as no record
+	// (core/workflow's returnedFailure).
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
-		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
+		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord,
+		ReturnedFor: record.Receipt(run.Entry.Entry, task.JoinAttempt, false, input.Counts.Pass)})
 	return err == nil, err
 }
 

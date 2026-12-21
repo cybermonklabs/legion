@@ -92,12 +92,13 @@ func receiptsOf(t *testing.T, f *attestationFixture, attester string) map[string
 }
 
 // receiptOf is the receipt the fail of input by attester keeps where its return was made or not:
-// that fail's entry and join attempt as the record holds them, and the answer (record.Receipt).
+// that fail's entry and join attempt as the record holds them, the answer, and the input's count of
+// returns as it stands now (record.Receipt), which is the count a receipt of this release answers.
 func receiptOf(t *testing.T, f *attestationFixture, input, attester string, returned bool) string {
 	t.Helper()
 	for _, a := range evidenceOn(t, f) {
 		if a.Task == input && a.Attester == attester {
-			return record.Receipt(a.Entry, a.Attempt, returned)
+			return record.Receipt(a.Entry, a.Attempt, returned, tasksOf(t, f.pool, f.engine, f.issue.Key)[input].Counts.Pass)
 		}
 	}
 	t.Fatalf("%s holds no evidence of %s by %s", f.issue.Key, input, attester)
