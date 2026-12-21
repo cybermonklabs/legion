@@ -736,6 +736,8 @@ harness_test(
     ],
 )
 
+# resources:memory: its processes held 1,688 MB at once (run 50601219288's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 08:31:35Z), with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "forced_order_linked_test",
@@ -773,6 +775,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:1900",
     ],
 )
 
@@ -849,6 +852,8 @@ go_srcs(
 # stack. dev-stack.sh builds the stack's nine commands with the host go and runs them on the job's
 # Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox. Its data is those
 # commands' sources (go_srcs) and the scripts it sources.
+# resources:memory: its processes held 1,797 MB at once (run 50601219288's test-arm64 (3), its
+# leg's `ci-leg: machine` line at 08:28:34Z), with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -865,6 +870,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2000",
     ],
 )
 
@@ -1011,9 +1017,8 @@ sh_binary(
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
-# population (a two-builds-previous dispatch). merge-group-placement: the two ran only in the
-# dispatch-two-builds jobs, in the merge group and never on a pull request, before the graph chose
-# CI's work, and keep that placement, which is no hold.
+# population (a two-builds-previous dispatch).
+# resources:memory: each build's own, beside it in the list below.
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
@@ -1027,21 +1032,24 @@ sh_binary(
         deadline = 1800,
         env_inherit = inherit,
         tags = [
-            "merge-group-placement",
             "no-cache",
             "no-sandbox",
             "release-comparison",
             "requires-network",
+            "resources:memory:%d" % memory,
             "x86_64",
         ],
     )
-    for build, inherit in [
+    for build, inherit, memory in [
         (
             "first-rollout",
             [
                 "DISPATCH_BUILD_CACHE",
                 "LEGION_BASE_SHA",
             ],
+            # Its processes held 2,433 MB at once (run 50592398535's test-x86_64 (3), its leg's
+            # `ci-leg: machine` line at 06:50:00Z), with a tenth more (INFRA-6469).
+            2700,
         ),
         (
             "previous",
@@ -1050,6 +1058,9 @@ sh_binary(
                 "LEGION_BASE_SHA",
                 "TWO_BUILDS_PREVIOUS",
             ],
+            # Its processes held 3,531 MB at once (run 50592398535's test-x86_64 (3), its leg's
+            # `ci-leg: machine` line at 06:51:17Z), with a tenth more (INFRA-6469).
+            3900,
         ),
     ]
 ]
