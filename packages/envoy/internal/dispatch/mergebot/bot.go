@@ -41,6 +41,7 @@ type GitHubReads interface {
 type PullRequestState struct {
 	Head        string
 	Base        string
+	BaseSHA     string
 	Merged      bool
 	Closed      bool
 	MergedAt    time.Time

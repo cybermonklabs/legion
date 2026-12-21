@@ -35,7 +35,7 @@ func readyPull(number, place int) mergewindow.PullRequest {
 	priority := 2
 	own := deliveryrank.Base{Issue: fmt.Sprintf("INFRA-%d", number), Project: "INFRA",
 		Board: fmt.Sprintf("r%03d-%03d", place, number), CreatedAt: botPassAt}
-	return mergewindow.PullRequest{
+	p := mergewindow.PullRequest{
 		Number: number, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: botBranch,
 		ChecksHead:       head,
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour)}},
@@ -48,6 +48,8 @@ func readyPull(number, place int) mergewindow.PullRequest {
 			Project: own.Project, Priority: &priority, BoardRank: own.Board,
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}},
 	}
+	setStagingGitHubInputs(&p, botBaseSHA)
+	return p
 }
 
 func setBoardRank(p *mergewindow.PullRequest, project, board string) {

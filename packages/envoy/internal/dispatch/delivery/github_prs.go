@@ -95,6 +95,7 @@ type pullRequestPayload struct {
 	} `json:"head"`
 	Base struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo struct {
 			// Archived reports whether GitHub made the base repository read-only.
 			Archived bool `json:"archived"`

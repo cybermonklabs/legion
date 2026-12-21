@@ -19,6 +19,8 @@ func githubStack(first, n int) []mergewindow.PullRequest {
 		p.Stack, p.StackKnown = &mergewindow.StackPlace{Number: first, Trunk: botBranch}, true
 		if i > 0 {
 			p.BaseRef = prs[i-1].HeadRef
+			setStagingGitHubInputs(&p, prs[i-1].Head)
+			p.GitHubReadiness.Rules.Ref = botBranch
 		}
 		prs[i] = p
 	}

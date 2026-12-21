@@ -29,6 +29,7 @@ func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullReq
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n)}}, ChecksHead: headOf(n),
 		PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
 	}
+	mergewindowtest.SetGitHubInputs(&p, "base")
 	for _, c := range change {
 		c(&p)
 	}
@@ -39,6 +40,7 @@ func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullReq
 // changes, so it holds approval evidence and is not ready.
 func changesRequested(p *mergewindow.PullRequest) {
 	p.ChangesRequested = []string{"bob"}
+	p.GitHubReadiness.Review = "CHANGES_REQUESTED"
 }
 
 // queued puts a pull request in the merge queue with no approval.
@@ -53,6 +55,8 @@ func atHead(head string) func(*mergewindow.PullRequest) {
 			}
 		}
 		p.Head, p.FactsHead, p.ChecksHead = head, head, head
+		p.GitHubReadiness.Head = head
+		p.GitHubReadiness.HeadChecks.Commit = head
 	}
 }
 
@@ -60,6 +64,7 @@ func atHead(head string) func(*mergewindow.PullRequest) {
 func layerOf(number int, base string) func(*mergewindow.PullRequest) {
 	return func(p *mergewindow.PullRequest) {
 		p.BaseRef = base
+		p.GitHubReadiness.BaseRef = base
 		p.Stack = &mergewindow.StackPlace{Number: number, Trunk: "main"}
 	}
 }

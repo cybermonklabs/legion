@@ -152,7 +152,12 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 	if !ok {
 		return mergebot.PullRequestState{}, fmt.Errorf("no pull request #%d", number)
 	}
-	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergeCommit: p.mergeCommit}, nil
+	sha := g.main
+	var lower int
+	if _, err := fmt.Sscanf(p.base, "branch-%d", &lower); err == nil && g.pulls[lower] != nil {
+		sha = g.pulls[lower].head
+	}
+	return mergebot.PullRequestState{Head: p.head, Base: p.base, BaseSHA: sha, Merged: p.merged, Closed: p.closed, MergeCommit: p.mergeCommit}, nil
 }
 
 // OpenPullRequests lists every pull request that is neither closed nor merged, by number, each at
@@ -407,12 +412,16 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 				r.group.Members[i].Lower = r.group.Members[i-1].Number
 			}
 		}
+		base := r.group.BaseSHA
 		for i, n := range layers {
 			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
 			pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
 			if i > 0 {
 				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
 			}
+			setStagingGitHubInputs(pr, base)
+			pr.GitHubReadiness.Rules.Ref = botBranch
+			base = pr.Head
 		}
 		stacks = append(stacks, layers)
 		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
@@ -727,8 +736,8 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 				g.pulls[1].merged, g.pulls[1].closed, g.pulls[1].mergeCommit = true, true, "someone-elses-merge"
 				g.commits["someone-elses-merge"] = mergebot.Commit{Tree: "someone-elses-tree", Parents: []string{"another-parent"}}
 			case "private-names":
-				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "private-names")
-				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
+				o := r.readiness.Snapshot.PullRequests[0].GitHubReadiness
+				o.Rules.Required = append(o.Rules.Required, "private-names")
 			}
 			r.step(t)
 			if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingNotReady {

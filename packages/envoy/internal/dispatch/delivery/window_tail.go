@@ -66,7 +66,7 @@ func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps merge
 		return WindowTail{}, fmt.Errorf("open the read-only transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	read, err := ReadWindow(ctx, tx, repo)
+	read, err := readWindow(ctx, tx, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false, true)
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("read the window of %s: %w", repo, err)
 	}

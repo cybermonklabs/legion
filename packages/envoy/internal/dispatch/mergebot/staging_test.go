@@ -300,7 +300,7 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 		pr.Head, pr.FactsHead, pr.ChecksHead = m.Head, m.Head, m.Head
 		pr.Approvals[0].Commit = m.Head
 		pr.Rank.HasIssue = false
-		mergewindowtest.SetGitHubInputs(&pr, r.group.BaseSHA)
+		setStagingGitHubInputs(&pr, r.group.BaseSHA)
 		r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, pr)
 		r.readiness.Evaluation.Admissions = append(r.readiness.Evaluation.Admissions, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free})
 	}
@@ -328,6 +328,17 @@ func (r *stagingRig) step(t *testing.T) {
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 }
+
+func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
+	mergewindowtest.SetGitHubInputs(pr, base)
+	o := pr.GitHubReadiness
+	o.Rules.Required = append(o.Rules.Required, "pr-title")
+	o.Rules.Checks.CheckApps["pr-title"] = []int64{15368}
+	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+		Name: "pr-title", Run: 2, App: 15368, State: "COMPLETED", Conclusion: "SUCCESS",
+	})
+}
+
 func (r *stagingRig) all(t *testing.T) []mergebot.Staging {
 	t.Helper()
 	var now time.Time

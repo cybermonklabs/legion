@@ -42,25 +42,20 @@ type takeAnswer struct {
 	take   bool
 }
 
-// takeDigest is the digest of every input of WouldTake's answer of pr in s, apart from the
-// exclusion it checks first: the repository's bot mode, which decides whether the design gate is
-// read, the pull request's facts as the snapshot holds them, the head of its base branch, the
-// repository's required checks, default branch and approval check, and its issue's revision
-// (BotFacts.Revisions), which moves with every write of what the results read. ok is false where
-// s carries no bot facts.
-func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
+// takeDigest identifies a direct issue read made after GitHub admission passed.
+// The revision changes when Dispatch updates results, acceptance, or the design gate.
+// GitHub receipt times do not change the answer to a direct issue read.
+func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
 	}
 	encoded, err := json.Marshal(struct {
-		Mode          string
-		PullRequest   mergewindow.PullRequest
-		Base          string
-		Required      []string
-		DefaultBranch string
-		ApprovalCheck mergewindow.ApprovalCheck
-		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
+		Mode, Issue, Head, HeadRef, Base, Revision string
+		HasIssue                                   bool
+		Required                                   []string
+		Checks                                     SnapshotChecks
+	}{v.Bot.Modes.Of(s.Repo), pr.Rank.IssueKey, pr.Head, pr.HeadRef, base, s.Bot.Revisions[pr.Number],
+		pr.Rank.HasIssue, s.RequiredChecks, SnapshotChecksOf(pr)})
 	if err != nil {
 		return digest, false
 	}
@@ -178,8 +173,11 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		return takeOf(r, pr)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
-	digest, cached := v.takeDigest(s, pr)
-	cached = cached && v.Takes != nil
+	var digest [sha256.Size]byte
+	var cached bool
+	if v.Takes != nil {
+		digest, cached = v.takeDigest(s, pr, base)
+	}
 	if cached {
 		if take, held := v.Takes.answer(key, digest); held {
 			return take, ""

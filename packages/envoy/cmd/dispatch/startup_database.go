@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,19 +117,17 @@ func (startup *startupState) openDatabase() {
 	// this process's and the API's (built.MergeWindowRepos), so every writer that marks a link owes
 	// the window the same reads, and a window that does not run is owed none. The delivery
 	// reconcile, the intakes and the merge window share the one Attributor built here
-	// (delivery.NewAttributor), and the API builds its own (api.NewDeps). This process's also
-	// takes the window's approval check, none where the window does not run: its evaluator's
-	// snapshots read approval by it, and its intake asks the reconcile for reads of it.
-	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
+	// (delivery.NewAttributor), and the API builds its own (api.NewDeps).
+	mergeWindow := boot.MergeWindowRepos
 	if appCfg == nil || appCfg.PEM == "" {
-		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
+		mergeWindow = nil
 	}
 	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
 	if err != nil {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
 		os.Exit(1)
 	}
-	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
+	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).
 		WithMergeableReadSince(mergeableReadSince)
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
@@ -263,7 +260,6 @@ func (startup *startupState) openDatabase() {
 	}
 	startup.database = database
 	startup.mergeWindow = mergeWindow
-	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
