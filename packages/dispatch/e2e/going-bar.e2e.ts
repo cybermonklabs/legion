@@ -1,6 +1,6 @@
 /** @stack real every row types into the bar and reads what the index and the recent-items list
  *  answer, and one writes in the live document editor */
-import { createIssue, createProject, createProjectDocument } from "./api";
+import { createComment, createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
 import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
@@ -33,6 +33,36 @@ async function seed(): Promise<Fixture> {
   });
   return { documentSlug: document.artifact.slug, firstKey: first.key, secondKey: second.key };
 }
+
+test("a cut search snippet marks the omitted ending and draws its link as plain text", async ({
+  browser,
+}) => {
+  test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "uses a dedicated test stack");
+  const { firstKey } = await seed();
+  const comment = await createComment(firstKey, {
+    body: `quasar [rule](https://example.invalid/rule) ${"other words ".repeat(22)}omitted tail`,
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByRole("link", { name: /Openers/u })).toBeVisible();
+    await page.locator("body").focus();
+    await openBar(page, [`${await modKey(page)}+k`]);
+    await bar(page).getByRole("combobox", { name: "Search" }).fill("quasar");
+    const snippet = bar(page)
+      .locator(`[id^="search-option-comment-${comment.id}"]`)
+      .locator("[data-markdown-preview]");
+    await expect(snippet.locator("mark")).toHaveText("quasar");
+    const link = snippet.locator("[data-markdown-link]");
+    await expect(link).toHaveText("rule");
+    await expect.soft(link).toHaveCSS("text-decoration-line", "none");
+    await expect.soft(snippet).toHaveText(/…$/u);
+    await expect(snippet).not.toContainText("omitted tail");
+  } finally {
+    await context.close();
+  }
+});
 
 function bar(page: Page): Locator {
   return page.getByRole("dialog", { name: "Search" });

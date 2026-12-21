@@ -220,3 +220,35 @@ test("the card draws only links to items the server gives it", async ({ browser 
     await context.close();
   }
 });
+
+test("an issue cited in the answer text opens without reloading the dashboard", async ({
+  browser,
+}) => {
+  test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "requires the stand-in answer model");
+  const issue = await createIssue({ project: "CORE", title: "Quasar sightings log" });
+  await setModelRules([
+    {
+      model,
+      reply: {
+        text: JSON.stringify({
+          answer: `Read ${issue.key} for the observation schedule.`,
+          block: { kind: "none" },
+        }),
+      },
+    },
+  ]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const bar = await openBar(page);
+    await bar.getByRole("combobox", { name: "Search" }).fill(question);
+    const source = bar.getByTestId("going-answer-text").getByRole("link").first();
+    await expect(source).toHaveAttribute("href", `/issues/${issue.key}`);
+    await page.evaluate(() => Reflect.set(window, "__answerNavigationWitness", true));
+    await source.click();
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}$`));
+    expect(await page.evaluate(() => Reflect.get(window, "__answerNavigationWitness"))).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
