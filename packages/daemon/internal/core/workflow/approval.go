@@ -611,12 +611,9 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	}
 	t := s.Tasks[ti]
 	if p.Cause == CauseDeferredReviewExpired {
-		if !s.Lingers && roundStands(t) {
-			st := &stepping{s: s, at: at}
-			st.tellDeferredReviewExpired(t, rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer), at)
-			return st.s, st.effects
-		}
-		return s, nil
+		st := &stepping{s: s, at: at}
+		st.deferredReviewExpired(t, p.PullRequest, at)
+		return st.s, st.effects
 	}
 	if (p.Cause == CauseReview || RoundOnly(p.Cause)) && !roundStands(t) && !roundHeld(t) {
 		return s, nil

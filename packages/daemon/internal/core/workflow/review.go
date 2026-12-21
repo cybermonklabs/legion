@@ -458,8 +458,22 @@ func (st *stepping) roundOpens(ti int, by string) {
 
 const byDeferredReviewExpired = "the wait for a merge-state answer expired"
 
-// Expiry can tell the owner why the round is stuck but moves no task.
-func (st *stepping) tellDeferredReviewExpired(t Task, row Row, at core.Time) {
+// deferredReviewExpired is the expiry of the wait for GitHub's merge state that t's reviewer's row
+// holds on pr (CauseDeferredReviewExpired). The engine's timer names the wait by the task, and by the
+// pull request at the head the wait is of; the row's completion names the rest (deferredFor). Where
+// the row holds that wait, the expiry ends it (withoutDeferred), wherever the task stands: the
+// engine spends the expiry's key, so no later expiry reaches the wait. It then tells the owner why
+// the round stands stuck, where it stands so (stuckRound, where an owed merge forward of the
+// conflicting head takes the notice's place, and tellStuckMergeState), and moves no task. An expiry
+// of a wait the row no longer holds, which an answer of GitHub's or a completion already ended or
+// replaced, decides nothing, and a lingering tree leaves the wait pending.
+func (st *stepping) deferredReviewExpired(t Task, pr PullRequest, at core.Time) {
+	row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	if st.s.Lingers || !deferredFor(row, pr) {
+		return
+	}
+	row = withoutDeferred(row)
+	st.s.Rows = putRow(st.s.Rows, row)
 	if r := reviewRound(st.s, t, row, at); r.outcome == roundStuck {
 		st.tellStuck(t, row, r, byDeferredReviewExpired)
 	}
