@@ -53,7 +53,7 @@ def set: with_entries(select(.value != null));
 .metadata.namespace as $namespace
 | .spec.template.spec as $app
 | $app.containers[] | select(.name == "envoy-dispatch")
-| [.env[]? | select(.name as $name | any(settings[]; . == $name))] as $env
+| [.env[]?] as $env
 | [.volumeMounts[]? | select(. as $mount | any($env[]; .value as $path | $mount | holds($path)))] as $mounts
 | {
     apiVersion: "batch/v1",
