@@ -4338,7 +4338,7 @@ func settleFixpointRead(t workflow.Task) workflow.Task {
 
 // settleFixpointPasses is the issue's own pull request's event at hw, for w.
 func settleFixpointPasses() workflow.Event {
-	return workflow.NewPullRequest(4, workflow.PullRequestEvent{Task: "w", Own: true,
+	return workflow.NewPullRequest(4, workflow.PullRequestEvent{Task: "w",
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hw"}})
 }
 
