@@ -11,10 +11,11 @@ INFRA-6532. The event parts of the progress proof (`EventKeeps`, `Progress.lean`
 `Stepping` functions of `Stepping.lean`, `Step.lean`, `Attest.lean` and `Review.lean`. This module states, for each of
 them, what it keeps of `InvAt` (`Progress.lean`): `f_keeps : Keeps P st → … → Keeps Q (f st …)`, with `Grows st (f st …)`.
 
-`Keeps P st` is `InvAt P st.s`, or an effect of the stepping has an id not above 0 (`Bad`). Each `emit` adds 1 to the
-counter, which wraps as Go's `int64` does; where it wraps, the effect it mints has an id not above 0, which
-`IdsPositive` refutes at the event's end (`Keeps.invAt`). So the event parts chain `Keeps` through the functions of an
-event and call `Keeps.invAt` once, with the event's `IdsPositive`.
+`Keeps P st` is `InvAt P st.s`, or an effect of the stepping is one `IdsPositive` refutes (`Bad`). Each `emit` adds 1 to
+the counter, which wraps as Go's `int64` does; where it wraps, the effect it mints has an id not above 0. The core owes a
+start at its role's next entry, which wraps past Int64's largest the same way; where it wraps, the start's `owe_task`
+effect owes it at an entry not above 0. `IdsPositive` refutes both at the event's end (`Keeps.invAt`). So the event
+parts chain `Keeps` through the functions of an event and call `Keeps.invAt` once, with the event's `IdsPositive`.
 
 The exemption list `P` is the tool for a move: a function that moves a task leaves it running at a new place, which
 breaks its ledger (`Carried`) until its start is owed, held or taken. Each move lemma concludes `Keeps Q` for every `Q`
@@ -29,12 +30,31 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The counter -/
 
-/-- An effect of the stepping has an id not above 0: the counter wrapped, which `IdsPositive` refutes. -/
-def Bad (st : Stepping) : Prop := ∃ f ∈ st.effects, f.id ≤ 0
+/-- What `Grows` keeps of an effect: its id, and whether it owes a task's start at an entry not above 0. -/
+def tag (f : Effect) : Int64 × Bool := (f.id, decide (f.kind = EffectOweTask ∧ f.owe.entry ≤ 0))
 
-/-- `b` only adds effects to `a`'s, keeping their ids, and its counter is `a`'s or the id of an effect it added. -/
+/-- An effect `IdsPositive` refutes: its id is not above 0 (the effect counter wrapped), or it owes a task's start at
+an entry not above 0 (a fresh entry wrapped: the role's highest entry was Int64's largest at the owe, `enterReady`).
+Main's yes of 2026-12-21 makes the entry's wrap the same named exception as the counter's (`IdsPositive`,
+`Fact.lean`). -/
+def BadEffect (f : Effect) : Prop := f.id ≤ 0 ∨ f.kind = EffectOweTask ∧ f.owe.entry ≤ 0
+
+theorem badEffect_tag {f g : Effect} (h : tag g = tag f) (hf : BadEffect f) : BadEffect g := by
+  simp only [tag, Prod.mk.injEq] at h
+  obtain ⟨h1, h2⟩ := h
+  rcases hf with hf | hf
+  · exact Or.inl (by rw [h1]; exact hf)
+  · exact Or.inr (of_decide_eq_true (h2.trans (decide_eq_true hf)))
+
+/-- An effect of the stepping is one `IdsPositive` refutes (`BadEffect`): the counter wrapped, or a fresh entry did. -/
+def Bad (st : Stepping) : Prop := ∃ f ∈ st.effects, BadEffect f
+
+theorem Bad.of_id {st : Stepping} {f : Effect} (hf : f ∈ st.effects) (h : f.id ≤ 0) : Bad st := ⟨f, hf, Or.inl h⟩
+
+/-- `b` only adds effects to `a`'s, keeping of each what `Grows` reads (`tag`: an effect may be rewritten in place, as
+`oweFailedFrom` marks an owed start failed), and its counter is `a`'s or the id of an effect it added. -/
 def Grows (a b : Stepping) : Prop :=
-  ∃ l, b.effects.map (·.id) = a.effects.map (·.id) ++ l ∧ (b.s.lastEffect = a.s.lastEffect ∨ b.s.lastEffect ∈ l)
+  ∃ l, b.effects.map tag = a.effects.map tag ++ l ∧ (b.s.lastEffect = a.s.lastEffect ∨ b.s.lastEffect ∈ l.map Prod.fst)
 
 theorem Grows.refl (a : Stepping) : Grows a a := ⟨[], by simp, Or.inl rfl⟩
 
@@ -42,31 +62,57 @@ theorem Grows.trans {a b c : Stepping} (h1 : Grows a b) (h2 : Grows b c) : Grows
   obtain ⟨l1, e1, h1⟩ := h1
   obtain ⟨l2, e2, h2⟩ := h2
   refine ⟨l1 ++ l2, by rw [e2, e1, List.append_assoc], ?_⟩
+  rw [List.map_append]
   rcases h2 with h2 | h2
   · rcases h1 with h1 | h1
     · exact Or.inl (h2.trans h1)
     · exact Or.inr (by rw [h2]; exact List.mem_append_left _ h1)
   · exact Or.inr (List.mem_append_right _ h2)
 
+/-- `b` appends `es` to `a`'s effects, and its counter is `a`'s or the id of one of them. -/
+theorem grows_append {a b : Stepping} (es : List Effect) (he : b.effects = a.effects ++ es)
+    (hl : b.s.lastEffect = a.s.lastEffect ∨ b.s.lastEffect ∈ es.map (·.id)) : Grows a b := by
+  refine ⟨es.map tag, by rw [he, List.map_append], ?_⟩
+  rw [List.map_map]
+  exact hl
+
+/-- `b` keeps of `a`'s effects what `Grows` reads (`tag`), and its counter. -/
+theorem grows_of_tags {a b : Stepping} (he : b.effects.map tag = a.effects.map tag)
+    (hl : b.s.lastEffect = a.s.lastEffect) : Grows a b :=
+  ⟨[], by rw [he, List.append_nil], Or.inl hl⟩
+
 theorem grows_of_eq {a b : Stepping} (he : b.effects = a.effects) (hl : b.s.lastEffect = a.s.lastEffect) :
-    Grows a b := ⟨[], by rw [he]; simp, Or.inl hl⟩
+    Grows a b := grows_of_tags (by rw [he]) hl
 
 theorem grows_emit (a : Stepping) (e : Effect) : Grows a (emit a e).2 :=
-  ⟨[a.s.lastEffect + 1], by simp [emit], Or.inr (by simp [emit])⟩
+  grows_append [{ e with id := a.s.lastEffect + 1 }] (by simp [emit]) (Or.inr (by simp [emit]))
 
 theorem Bad.grows {a b : Stepping} (h : Bad a) (g : Grows a b) : Bad b := by
-  obtain ⟨f, hf, hle⟩ := h
+  obtain ⟨f, hf, hb⟩ := h
   obtain ⟨l, e, -⟩ := g
-  have hm : f.id ∈ b.effects.map (·.id) := by
+  have hm : tag f ∈ b.effects.map tag := by
     rw [e]
     exact List.mem_append_left _ (List.mem_map_of_mem hf)
-  obtain ⟨g, hg, hgid⟩ := List.mem_map.mp hm
-  exact ⟨g, hg, by rw [hgid]; exact hle⟩
+  obtain ⟨g, hg, hgt⟩ := List.mem_map.mp hm
+  exact ⟨g, hg, badEffect_tag hgt hb⟩
 
 theorem int64_le_zero {x : Int64} (h : ¬ 0 ≤ x) : x ≤ 0 := by
   rcases Int64.le_total x 0 with h1 | h1
   · exact h1
   · exact absurd h1 h
+
+/-- `M + 1` is above every `x` not above `M`, where it did not wrap below 0. -/
+theorem le_succ_of_le {x M : Int64} (h : x ≤ M) (hp : 0 < M + 1) : x ≤ M + 1 := by
+  rw [Int64.le_iff_toInt_le] at h ⊢
+  rw [Int64.lt_iff_toInt_lt] at hp
+  rw [Int64.toInt_add] at hp ⊢
+  simp only [Int64.toInt_zero, Int64.toInt_one] at hp ⊢
+  have := Int64.toInt_le M
+  have := Int64.le_toInt M
+  have hmax : Int64.maxValue.toInt = 9223372036854775807 := by decide
+  have hmin : Int64.minValue.toInt = -9223372036854775808 := by decide
+  simp only [Int.bmod] at hp ⊢
+  split at hp <;> split <;> omega
 
 theorem Grows.counter {a b : Stepping} (g : Grows a b) (h : 0 ≤ a.s.lastEffect) : 0 ≤ b.s.lastEffect ∨ Bad b := by
   obtain ⟨l, e, h1 | h1⟩ := g
@@ -74,11 +120,13 @@ theorem Grows.counter {a b : Stepping} (g : Grows a b) (h : 0 ≤ a.s.lastEffect
   · by_cases hb : 0 ≤ b.s.lastEffect
     · exact Or.inl hb
     · right
-      have hm : b.s.lastEffect ∈ b.effects.map (·.id) := by
+      obtain ⟨x, hx, hxl⟩ := List.mem_map.mp h1
+      have hm : x ∈ b.effects.map tag := by
         rw [e]
-        exact List.mem_append_right _ h1
-      obtain ⟨g, hg, hgid⟩ := List.mem_map.mp hm
-      exact ⟨g, hg, by rw [hgid]; exact int64_le_zero hb⟩
+        exact List.mem_append_right _ hx
+      obtain ⟨g, hg, hgt⟩ := List.mem_map.mp hm
+      have hid : g.id = b.s.lastEffect := (congrArg Prod.fst hgt).trans hxl
+      exact Bad.of_id hg (by rw [hid]; exact int64_le_zero hb)
 
 /-! ## The invariant over a stepping -/
 
@@ -108,20 +156,32 @@ theorem invAt_iff {P : List (String × Int64)} {s : State} : InvAt P s ↔ Core 
   · rintro ⟨⟨h1, h2, h3, h4⟩, h5⟩
     exact ⟨contract_iff.mpr ⟨h1, h5⟩, h2, h3, h4⟩
 
-/-- The invariant within a fact over a stepping: `InvAt P st.s`, or the counter wrapped (`Bad`). -/
+/-- The invariant within a fact over a stepping: `InvAt P st.s`, or the counter or a fresh entry wrapped (`Bad`). -/
 def Keeps (P : List (String × Int64)) (st : Stepping) : Prop := Bad st ∨ InvAt P st.s
 
 theorem Keeps.start {P : List (String × Int64)} {st : Stepping} (h : InvAt P st.s) : Keeps P st := Or.inr h
 
-/-- The event's end: its effects' ids are above 0 (`IdsPositive`), so the counter did not wrap. -/
-theorem Keeps.invAt {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (hp : ∀ f ∈ st.effects, 0 < f.id) :
-    InvAt P st.s := by
-  rcases h with ⟨f, hf, hle⟩ | h
-  · have := hp f hf
-    rw [Int64.lt_iff_toInt_lt] at this
+/-- `IdsPositive` refutes `Bad`: every effect has an id above 0 and owes no start at an entry not above 0. -/
+theorem Bad.false {st : Stepping} (hb : Bad st) (hp : IdsPositive st.effects) : False := by
+  obtain ⟨f, hf, hb⟩ := hb
+  obtain ⟨h1, h2⟩ := hp f hf
+  rcases hb with hle | ⟨hk, hle⟩
+  · rw [Int64.lt_iff_toInt_lt] at h1
     rw [Int64.le_iff_toInt_le] at hle
-    simp at this hle
+    simp at h1 hle
     omega
+  · have h3 := h2 hk
+    rw [Int64.lt_iff_toInt_lt] at h3
+    rw [Int64.le_iff_toInt_le] at hle
+    simp at h3 hle
+    omega
+
+/-- The event's end: every effect it mints has an id above 0 and owes no start at an entry not above 0
+(`IdsPositive`), so neither the counter nor a fresh entry wrapped. -/
+theorem Keeps.invAt {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (hp : IdsPositive st.effects) :
+    InvAt P st.s := by
+  rcases h with hb | h
+  · exact (hb.false hp).elim
   · exact h
 
 /-- What every task carries, whether its start is exempt or not (`Ledger`'s first part). -/
@@ -698,14 +758,30 @@ theorem Contract0.parts {s : State} (h : Contract0 s) :
 /-- `Contract0`'s rerun places (`RerunPlaces`). -/
 theorem Contract0.rerunPlaces {s : State} (h : Contract0 s) : RerunPlaces s := by
   unfold Contract0 Contract at h
-  exact h.2.2.2.2.1.2
+  exact h.2.2.2.2.1.2.1
+
+/-- `Contract0`'s fresh owes (`OwesFresh`, C1). -/
+theorem Contract0.owesFresh {s : State} (h : Contract0 s) : OwesFresh s := by
+  unfold Contract0 Contract at h
+  exact h.2.2.2.2.1.2.2.1
+
+/-- `Contract0`'s one held start per task (`WaitsOnePerTask`). -/
+theorem Contract0.waitsOne {s : State} (h : Contract0 s) : WaitsOnePerTask s := by
+  unfold Contract0 Contract at h
+  exact h.2.2.2.2.1.2.2.2.1
+
+/-- `Contract0`'s reruns at the merge (`RerunsAtMerge`, E). -/
+theorem Contract0.rerunsAtMerge {s : State} (h : Contract0 s) : RerunsAtMerge s := by
+  unfold Contract0 Contract at h
+  exact h.2.2.2.2.1.2.2.2.2
 
 theorem contract0_mk {s : State} (h1 : TasksContract s) (h2 : s.runningAgentsKnown = true)
     (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s)
-    (h11 : NoMergeWaits s) (h12 : RerunPlaces s) : Contract0 s := by
+    (h11 : NoMergeWaits s) (h12 : RerunPlaces s) (h13 : OwesFresh s) (h14 : WaitsOnePerTask s)
+    (h15 : RerunsAtMerge s) : Contract0 s := by
   unfold Contract0 Contract
   obtain ⟨h1, h4, h5, h10⟩ := h1
-  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
+  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12, h13, h14, h15⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
 
 theorem Contract0.nodup {s : State} (h : Contract0 s) : (s.tasks.map (·.id)).Nodup := h.parts.1.1.1
 theorem Contract0.episodes {s : State} (h : Contract0 s) : ∀ w ∈ s.agentWaiters, w.episode ≠ 0 := h.parts.2.2.1
@@ -728,19 +804,111 @@ theorem noMergeWaits_sub {a b : State} (h : NoMergeWaits a) (hs : ∀ w ∈ b.ag
     NoMergeWaits b :=
   fun w hw => h w (hs w hw)
 
+/-- A task's standing reads its state, its place and its line, which its view holds. -/
+theorem standing_view {t u : Task} (hv : view u = view t) : standing u = standing t := by
+  obtain ⟨-, hl, -, hat, hst, -⟩ := view_eq hv
+  unfold standing
+  simp only [hst, hat, Rows.stepAt_congr hl]
+
+/-- The reruns at the merge read only the tasks' views (each task's reruns and standing). -/
+theorem rerunsAtMerge_view {a b : State} (ht : b.tasks.map view = a.tasks.map view) (h : RerunsAtMerge a) :
+    RerunsAtMerge b := by
+  intro u hu hr
+  obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
+  rw [standing_view hv.symm]
+  exact h t htm (by rw [(view_eq hv).2.2.2.2.2.2.2.2.2.2]; exact hr)
+
+/-- The fresh owes read only the owed starts and the runs. -/
+theorem owesFresh_of {a b : State} (h : OwesFresh a) (ho : b.owed = a.owed) (hr : b.runs = a.runs) :
+    OwesFresh b := by
+  unfold OwesFresh at h ⊢
+  rw [ho, hr]
+  exact h
+
+/-- One held start per task reads only the waits and the generation. -/
+theorem waitsOne_of {a b : State} (h : WaitsOnePerTask a) (hw : b.agentWaiters = a.agentWaiters)
+    (hg : b.generation = a.generation) : WaitsOnePerTask b := by
+  unfold WaitsOnePerTask at h ⊢
+  rw [hw, hg]
+  exact h
+
+/-- One held start per task holds where the waits keep some of their held starts, in order. -/
+theorem waitsOne_sub {a b : State} (h : WaitsOnePerTask a) (hs : b.agentWaiters.Sublist a.agentWaiters)
+    (hg : b.generation = a.generation) : WaitsOnePerTask b := by
+  unfold WaitsOnePerTask at h ⊢
+  rw [hg]
+  exact List.Nodup.sublist (List.Sublist.map _ (List.Sublist.filter _ hs)) h
+
+/-- What one held start per task reads of the waits: each one's task and generation. -/
+theorem tasksOfGen_eq (g : Int64) : ∀ l : List AgentWaiter,
+    (l.filter fun w => w.generation == g).map (·.task) =
+      (l.map fun w => (w.task, w.generation)).filterMap fun k => if k.2 == g then some k.1 else none
+  | [] => rfl
+  | w :: l => by
+    by_cases hg : (w.generation == g) = true
+    · simp [List.filter_cons, List.filterMap_cons, hg, tasksOfGen_eq g l]
+    · simp [List.filter_cons, List.filterMap_cons, hg, tasksOfGen_eq g l]
+
+/-- A held start rewritten in place with its task and generation (`setAgentWaitFailure`) keeps one held start per
+task. -/
+theorem waitsOne_set {a : State} {j : Nat} {w : AgentWaiter} (h : WaitsOnePerTask a)
+    (ht : w.task = (a.agentWaiters.getD j default).task)
+    (hg : w.generation = (a.agentWaiters.getD j default).generation) :
+    WaitsOnePerTask { a with agentWaiters := a.agentWaiters.set j w } := by
+  have hk : (a.agentWaiters.set j w).map (fun w => (w.task, w.generation)) =
+      a.agentWaiters.map (fun w => (w.task, w.generation)) := by
+    rw [List.map_set]
+    conv => rhs; rw [← C5Frames.set_getD_self a.agentWaiters j, List.map_set]
+    simp only [ht, hg]
+  unfold WaitsOnePerTask at h ⊢
+  dsimp only
+  rw [tasksOfGen_eq, hk, ← tasksOfGen_eq]
+  exact h
+
+/-- A held start put among waits none of whose held starts is of its task (`waitAgent`'s put, after its withdrawals)
+keeps one held start per task: the comparator finds no equal there, so the put inserts it. -/
+theorem waitsOne_put {a : State} {L : List AgentWaiter} {v : AgentWaiter}
+    {cmp : AgentWaiter → AgentWaiter → Ordering} (h : WaitsOnePerTask { a with agentWaiters := L })
+    (hv : ∀ w ∈ L, w.task ≠ v.task) (hcmp : ∀ w, w.task ≠ v.task → cmp w v ≠ .eq) :
+    WaitsOnePerTask { a with agentWaiters := put L v cmp } := by
+  unfold WaitsOnePerTask at h ⊢
+  dsimp only at h ⊢
+  have hperm : (put L v cmp).Perm (v :: L) := by
+    have hf := @binarySearchFunc_found _ _ _ L v cmp
+    unfold put
+    rcases hb : binarySearchFunc L v cmp with ⟨i, found⟩
+    rw [hb] at hf
+    cases found
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      have hp : (L.take i ++ v :: L.drop i).Perm (v :: (L.take i ++ L.drop i)) := List.perm_middle
+      rwa [List.take_append_drop] at hp
+    · simp only [forall_const] at hf
+      exact absurd hf.2 (hcmp _ (hv _ (getD_mem hf.1)))
+  refine (List.Perm.nodup_iff (List.Perm.map (·.task) (List.Perm.filter _ hperm))).mpr ?_
+  rw [List.filter_cons]
+  split
+  · rw [List.map_cons, List.nodup_cons]
+    refine ⟨fun hm => ?_, h⟩
+    obtain ⟨w, hw, he⟩ := List.mem_map.mp hm
+    exact hv w (List.mem_filter.mp hw).1 he
+  · exact h
+
 /-- `Contract0` in `b` from `a`'s, where the tasks' ids, lines and needs and the running steps' flag stay: the
 contract's other parts are given. -/
 theorem contract0_key {a b : State} (h : Contract0 a) (ht : b.tasks.map key3 = a.tasks.map key3)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
-    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) (h12 : RerunPlaces b) :
+    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) (h12 : RerunPlaces b)
+    (h13 : OwesFresh b) (h14 : WaitsOnePerTask b) (h15 : RerunsAtMerge b) :
     Contract0 b := by
   obtain ⟨h1, h2, -⟩ := h.parts
-  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 h11 h12
+  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 h11 h12 h13 h14 h15
 
 theorem contract0_tasks {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.tasks.map view)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
-    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) : Contract0 b :=
-  contract0_key h (key_of_view ht) hk h6 h7 h8 h9 h11 (rerunPlaces_view ht h.rerunPlaces)
+    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) (h13 : OwesFresh b)
+    (h14 : WaitsOnePerTask b) : Contract0 b :=
+  contract0_key h (key_of_view ht) hk h6 h7 h8 h9 h11 (rerunPlaces_view ht h.rerunPlaces) h13 h14
+    (rerunsAtMerge_view ht h.rerunsAtMerge)
 
 /-- `Contract0` reads the tasks' views, the running steps' flag, the waits, the owed starts, the open runs, the
 generation, the runs and the entries. -/
@@ -750,6 +918,7 @@ theorem contract0_of {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.
     (he : b.entries = a.entries) : Contract0 b := by
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.parts
   refine contract0_tasks h ht hk (hw ▸ h6) ?_ ?_ ?_ (noMergeWaits_sub h11 fun w hm => hw ▸ hm)
+    (owesFresh_of h.owesFresh ho hu) (waitsOne_of h.waitsOne hw hg)
   · unfold OwesApart at h7 ⊢; rw [ho, hr, hg]; exact h7
   · unfold EntriesBelow at h8 ⊢; rw [ho, hr, hu, he]; exact h8
   · unfold RunsApart at h9 ⊢; rw [hr, hu, hg]; exact h9
@@ -841,12 +1010,14 @@ theorem fr_task (a : Stepping) (i : Nat) (x : Task) (h : view x = view (a.s.task
 
 /-! ## The owed starts -/
 
-/-- What the contract asks of one owed start: its entry not above its role's highest (`EntriesBelow`), and the open
-runs of its task, role and entry at its place, in the generation (`OwesApart`). -/
+/-- What the contract asks of one owed start: its entry not above its role's highest (`EntriesBelow`), the open runs
+of its task, role and entry at its place, in the generation (`OwesApart`), and no run of its task, place and role of
+an entry above its own (above 0; `OwesFresh`). -/
 def OweFits (s : State) (o : Owed) : Prop :=
   o.entry ≤ max (highestEntry s.runs o.role) (roleEntry s.entries o.role) ∧
-    ∀ r ∈ s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
-      r.place = o.place ∧ r.generation = s.generation
+    (∀ r ∈ s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
+      r.place = o.place ∧ r.generation = s.generation) ∧
+    ∀ r ∈ s.runs, r.task = o.task → r.place = o.place → r.role = o.role → 0 < r.entry → r.entry ≤ o.entry
 
 /-- A change of the owed starts alone: each start owed after is owed before or fits the contract, and each idle task
 outside `P` that the start owed before carried keeps an owed start or has its run open, at its place and, while a
@@ -863,14 +1034,15 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
   have e2 : b.runs = a.runs := hS.runs
   have e3 : b.generation = a.generation := hS.generation
   have e4 : b.entries = a.entries := hS.entries
-  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_
-    (noMergeWaits_sub h11 fun w hm => hS.waiters ▸ hm), ?_, ?_, ?_⟩
+  have ew : b.agentWaiters = a.agentWaiters := hS.waiters
+  refine ⟨contract0_tasks h.contract ht hS.known (ew ▸ h6) ?_ ?_ ?_
+    (noMergeWaits_sub h11 fun w hm => ew ▸ hm) ?_ (waitsOne_of h.contract.waitsOne ew e3), ?_, ?_, ?_⟩
   · intro o ho r hr h1 h2 h3 h4
     rw [e1] at hr
     rw [e3]
     rcases hfit o ho with ho | ho
     · exact h7 o ho r hr h1 h2 h3 h4
-    · exact ho.2 r hr h1 h2 h3 h4
+    · exact ho.2.1 r hr h1 h2 h3 h4
   · refine ⟨fun r hr hp => ?_, fun o ho => ?_⟩
     · rw [e2, e4]
       exact h8.1 r (e1 ▸ hr) hp
@@ -882,6 +1054,11 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
     unfold RunsApart at this ⊢
     rw [e1, e2, e3]
     exact this
+  · intro o ho r hr h1 h2 h3 h4
+    rw [e2] at hr
+    rcases hfit o ho with ho | ho
+    · exact h.contract.owesFresh o ho r hr h1 h2 h3 h4
+    · exact ho.2.2 r hr h1 h2 h3 h4
   · exact noHolds_tasks ht hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds
   · refine ledger_mk (always_tasks ht (Ledger.always h.ledger))
       (fun u hu _ => waits_tasks hS.waiters hS.generation hS.architect ht (Ledger.waits h.ledger) u hu)
@@ -922,7 +1099,7 @@ theorem grows_filterOwed (st : Stepping) (mk : Owed → Effect) (m : Owed → Bo
     Grows st { s := { st.s with owed := st.s.owed.filter (fun o => !m o),
                                 lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
                effects := st.effects ++ emitted mk st.s.lastEffect (st.s.owed.filter m), «at» := st.«at» } :=
-  ⟨(emitted mk st.s.lastEffect (st.s.owed.filter m)).map (·.id), by simp, lastAfter_mem mk _ _⟩
+  grows_append (emitted mk st.s.lastEffect (st.s.owed.filter m)) rfl (lastAfter_mem mk _ _)
 
 /-- The owed starts' filter `closeOwed` and `mootOwed` make. -/
 theorem keeps_filterOwed {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (mk : Owed → Effect)
@@ -1015,23 +1192,26 @@ theorem grows_mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawa
 def owedOf (id : Core.EffectID) (o : Owe) : Owed :=
   { effect := id, claim := o.claim, task := o.task, place := o.place, role := o.role, entry := o.entry }
 
-/-- `owe` keeps the invariant where its start fits the contract: its entry not above its role's highest, and each
-open run of its task, role and entry at its place in the generation. -/
+/-- `owe` keeps the invariant where its start fits the contract: its entry not above its role's highest, each open run
+of its task, role and entry at its place in the generation, and no run of its task, place and role of an entry above
+its own (above 0). -/
 theorem owe_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (kind : EffectKind) (o : Owe)
     (hb : o.entry ≤ max (highestEntry st.s.runs o.role) (roleEntry st.s.entries o.role))
     (ha : ∀ r ∈ st.s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
-      r.place = o.place ∧ r.generation = st.s.generation) :
+      r.place = o.place ∧ r.generation = st.s.generation)
+    (hf : ∀ r ∈ st.s.runs, r.task = o.task → r.place = o.place → r.role = o.role → 0 < r.entry →
+      r.entry ≤ o.entry) :
     Keeps P (owe st kind o) := by
   rw [owe_eq]
-  refine h.step ⟨[st.s.lastEffect + 1, st.s.lastEffect + 1 + 1], by simp [owedEffects], Or.inr (by simp)⟩
-    fun hi => Or.inr ?_
+  refine h.step (grows_append (owedEffects st.s kind (st.s.lastEffect + 1) o) rfl
+    (Or.inr (by simp [owedEffects]))) fun hi => Or.inr ?_
   refine core_owed (invAt_iff.mp hi).1 (by same_rfl) (fun x hx => ?_) (fun t _ _ _ ho => Or.inl ?_)
     (fun t _ p _ _ ho => Or.inl ?_)
   · rcases List.mem_append.mp hx with hx | hx
     · exact Or.inl hx
     · rw [List.mem_singleton] at hx
       subst hx
-      exact Or.inr ⟨hb, ha⟩
+      exact Or.inr ⟨hb, ha, hf⟩
   · obtain ⟨x, hx, h1, h2⟩ := ho
     exact ⟨x, List.mem_append_left _ hx, h1, h2⟩
   · obtain ⟨x, hx, h1, h2⟩ := ho
@@ -1039,7 +1219,7 @@ theorem owe_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) 
 
 theorem grows_owe (st : Stepping) (kind : EffectKind) (o : Owe) : Grows st (owe st kind o) := by
   rw [owe_eq]
-  exact ⟨[st.s.lastEffect + 1, st.s.lastEffect + 1 + 1], by simp [owedEffects], Or.inr (by simp)⟩
+  exact grows_append (owedEffects st.s kind (st.s.lastEffect + 1) o) rfl (Or.inr (by simp [owedEffects]))
 
 /-! ## The sorted lists' insert -/
 
@@ -1185,8 +1365,9 @@ theorem grows_rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) 
 
 /-! ## The held starts -/
 
-/-- A change of the held starts alone: each held start after is the core's and not held by children, and each task
-that waits for its agent, its start exempt or not, keeps a held start. -/
+/-- A change of the held starts alone: each held start after is the core's and not held by children, each task
+that waits for its agent, its start exempt or not, keeps a held start, and one held start per task stays (by default
+where the waits only lose held starts: a filter or a removal). -/
 theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
     (hS : Same a { b with agentWaiters := a.agentWaiters })
     (hw : ∀ w ∈ b.agentWaiters, w.episode ≠ 0 ∧ w.childrenHeld = false ∧ w.start.phase ≠ Merging)
@@ -1194,14 +1375,19 @@ theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
       (∃ w ∈ a.agentWaiters, HeldW a t w) → ∃ w ∈ b.agentWaiters, HeldW a t w)
     (hrc : ∀ t ∈ a.tasks, ∀ p, (t.id, t.«at») ∉ P → MergeRerunAt t p → MergeRerunCarried a t p →
       MergeRerunCarried b t p)
-    (hnew : ∀ w ∈ b.agentWaiters, w ∈ a.agentWaiters ∨ ∀ o ∈ a.runningAgents, o.task ≠ w.task) :
+    (hnew : ∀ w ∈ b.agentWaiters, w ∈ a.agentWaiters ∨ ∀ o ∈ a.runningAgents, o.task ≠ w.task)
+    (hone : WaitsOnePerTask a → WaitsOnePerTask b := by
+      first
+        | exact fun hW => waitsOne_sub hW List.filter_sublist rfl
+        | exact fun hW => waitsOne_sub hW (List.eraseIdx_sublist _ _) rfl) :
     Core P b := by
   obtain ⟨-, -, -, h7, h8, h9, -⟩ := h.contract.parts
   have ht : b.tasks.map view = a.tasks.map view := hS.tasks
   have eg : b.generation = a.generation := hS.generation
   have ea : b.ownArchitect = a.ownArchitect := hS.architect
-  refine ⟨contract0_tasks h.contract ht hS.known (fun w hm => (hw w hm).1) ?_ ?_ ?_ (fun w hm => (hw w hm).2.2),
-    ?_, ?_, ?_⟩
+  refine ⟨contract0_tasks h.contract ht hS.known (fun w hm => (hw w hm).1) ?_ ?_ ?_ (fun w hm => (hw w hm).2.2)
+      (owesFresh_of h.contract.owesFresh (show b.owed = a.owed from hS.owed) (show b.runs = a.runs from hS.runs))
+      (hone h.contract.waitsOne), ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢
     rw [show b.owed = a.owed from hS.owed, show b.openRuns = a.openRuns from hS.openRuns, eg]; exact this
   · have := h8; unfold EntriesBelow at this ⊢
@@ -1318,8 +1504,7 @@ theorem startWithdrawals_last (issue : String) (g : Int64) (task : String) (by_ 
 theorem grows_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     Grows st (mootAgentTask st task by_) := by
   rw [mootAgentTask_spec]
-  refine ⟨(startWithdrawals st.s.issue st.s.generation task by_ st.s.lastEffect st.s.agentWaiters).map (·.id),
-    by simp, ?_⟩
+  refine grows_append (startWithdrawals st.s.issue st.s.generation task by_ st.s.lastEffect st.s.agentWaiters) rfl ?_
   rcases startWithdrawals_last st.s.issue st.s.generation task by_ st.s.lastEffect st.s.agentWaiters with h | h
   · left; rw [h]; simp
   · exact Or.inr h
@@ -1434,20 +1619,25 @@ theorem rerun_ne_at {s : State} (hC : Contract0 s) {t : Task} (ht : t ∈ s.task
   have hp : p ∈ t.reruns := List.mem_of_mem_head? hra.2.2
   exact (hC.rerunPlaces t ht p hp).2 (by rw [← he]; exact hra.2.1)
 
-/-- A change of the runs alone: each role's highest entry does not fall, the open runs stand apart from the runs, and
-no new run is raised at a stale step a task idle at its merge runs again. -/
+/-- A change of the runs alone: each role's highest entry does not fall, the open runs stand apart from the runs, no
+new run is raised at a stale step a task idle at its merge runs again, and no new run of an entry above 0 stands above
+a start owed at its task, place and role (`OwesFresh`). -/
 theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS : Same a { b with runs := a.runs })
     (hmono : ∀ role, highestEntry a.runs role ≤ highestEntry b.runs role) (ha : RunsApart b)
     (hnew : ∀ r ∈ b.runs, r ∉ a.runs → ∀ t ∈ a.tasks, (t.id, t.«at») ∉ P → t.id = r.task → ∀ p, MergeRerunAt t p →
-      r.place ≠ p) :
+      r.place ≠ p)
+    (hfr : ∀ r ∈ b.runs, r ∉ a.runs → ∀ o ∈ a.owed, r.task = o.task → r.place = o.place → r.role = o.role →
+      0 < r.entry → r.entry ≤ o.entry) :
     Core P b := by
   obtain ⟨-, -, h6, h7, h8, -, h11⟩ := h.contract.parts
   have ht : b.tasks.map view = a.tasks.map view := hS.tasks
   have eo : b.owed = a.owed := hS.owed
   have er : b.openRuns = a.openRuns := hS.openRuns
   have ee : b.entries = a.entries := hS.entries
-  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ha
-      (noMergeWaits_sub h11 fun w hm => hS.waiters ▸ hm),
+  have ew : b.agentWaiters = a.agentWaiters := hS.waiters
+  refine ⟨contract0_tasks h.contract ht hS.known (ew ▸ h6) ?_ ?_ ha
+      (noMergeWaits_sub h11 fun w hm => ew ▸ hm) ?_
+      (waitsOne_of h.contract.waitsOne ew (show b.generation = a.generation from hS.generation)),
     noHolds_tasks ht hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds,
     ledger_runs (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase, hS.closeHeld,
       hS.attests, hS.waiters, hS.architect, rfl⟩ hnew h.ledger,
@@ -1461,33 +1651,47 @@ theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
     · rw [eo] at ho
       rw [ee]
       exact Int64.le_trans (h8.2 o ho) (i64_max_mono (hmono o.role))
+  · intro o ho r hr h1 h2 h3 h4
+    rw [eo] at ho
+    by_cases hin : r ∈ a.runs
+    · exact h.contract.owesFresh o ho r hin h1 h2 h3 h4
+    · exact hfr r hr hin o ho h1 h2 h3 h4
 
 /-- `putRun` keeps the invariant where each open run of the new run's task, role and entry above 0 stands at its place
-in the generation (`RunsApart`), and the run is at no stale step its task, idle at its merge, runs again. -/
+in the generation (`RunsApart`), the run is at no stale step its task, idle at its merge, runs again, and, where its
+entry is above 0, no start of its task, place and role is owed below it (`OwesFresh`). -/
 theorem putRun_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (run : Run)
     (ha : ∀ r ∈ st.s.openRuns, r.task = run.task → r.role = run.role → r.entry = run.entry → 0 < r.entry →
       r.place = run.place ∧ r.generation = st.s.generation)
     (hrr : InvAt P st.s → ∀ t ∈ st.s.tasks, (t.id, t.«at») ∉ P → t.id = run.task → ∀ p, MergeRerunAt t p →
-      run.place ≠ p) :
+      run.place ≠ p)
+    (hfo : InvAt P st.s → ∀ o ∈ st.s.owed, run.task = o.task → run.place = o.place → run.role = o.role →
+      0 < run.entry → run.entry ≤ o.entry) :
     Keeps P { st with s.runs := putRun st.s.runs run } := by
   refine h.step (grows_of_eq rfl rfl) fun hi => Or.inr ?_
   have hc := (invAt_iff.mp hi).1
   have h9 := hc.contract.runsApart
   have hmono : ∀ role, highestEntry st.s.runs role ≤ highestEntry (putRun st.s.runs run) role :=
     highestEntry_mono (putRun_keeps_entries st.s.runs run)
-  refine core_runs (b := { st.s with runs := putRun st.s.runs run }) hc (by same_rfl) hmono ?_ ?_
-  intro r hr u hu h1 h2 h3 h4
-  have hu' : u ∈ putRun st.s.runs run := hu
-  unfold putRun at hu'
-  rcases mem_put_cases hu' with hu | rfl
-  · exact h9 r hr u hu h1 h2 h3 h4
-  · exact ha r hr h1 h2 h3 h4
+  refine core_runs (b := { st.s with runs := putRun st.s.runs run }) hc (by same_rfl) hmono ?_ ?_ ?_
+  · intro r hr u hu h1 h2 h3 h4
+    have hu' : u ∈ putRun st.s.runs run := hu
+    unfold putRun at hu'
+    rcases mem_put_cases hu' with hu | rfl
+    · exact h9 r hr u hu h1 h2 h3 h4
+    · exact ha r hr h1 h2 h3 h4
   · intro r hr hnin t ht hP hid p hra
     have hr' : r ∈ putRun st.s.runs run := hr
     unfold putRun at hr'
     rcases mem_put_cases hr' with hr' | rfl
     · exact absurd hr' hnin
     · exact hrr hi t ht hP hid p hra
+  · intro r hr hnin o ho h1 h2 h3 h4
+    have hr' : r ∈ putRun st.s.runs run := hr
+    unfold putRun at hr'
+    rcases mem_put_cases hr' with hr' | rfl
+    · exact absurd hr' hnin
+    · exact hfo hi o ho h1 h2 h3 h4
 
 theorem grows_putRun (st : Stepping) (run : Run) : Grows st { st with s.runs := putRun st.s.runs run } :=
   grows_of_eq rfl rfl
@@ -1527,7 +1731,8 @@ theorem mem_set_other {l : List Task} {i : Nat} {x t : Task} (ht : t ∈ l)
 
 /-- A write of the task at index `i` alone: its id, line and needs kept, no hold, an occupant of its id only where it
 runs waiting for nothing or a join, and it carries what it must or its start is exempt in `Q` and it keeps its held
-start; every other task keeps its exemption from `P` in `Q`. -/
+start; every other task keeps its exemption from `P` in `Q`. The written task keeps its reruns, state and place, or,
+where it has reruns, stands at its merge (`hE`, `RerunsAtMerge`). -/
 theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i : Nat} {u : Task}
     (hi : i < a.tasks.length) (ht : b.tasks = a.tasks.set i u) (hS : Same a { b with tasks := a.tasks })
     (hid : u.id = (a.tasks.getD i default).id) (hl : u.line = (a.tasks.getD i default).line)
@@ -1541,7 +1746,13 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
     (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q) (hc : (u.id, u.«at») ∈ Q ∧ Waits b u ∨ Carried b u)
     (hrp : u.reruns = (a.tasks.getD i default).reruns ∨
         ∀ p ∈ u.reruns, (stepAt u p).2 = true ∧ (stepAt u p).1.phase ≠ Merging := by
-      first | exact Or.inl rfl | (left; simp_all)) : Core Q b := by
+      first | exact Or.inl rfl | (left; simp_all))
+    (hE : (u.reruns = (a.tasks.getD i default).reruns ∧ u.state = (a.tasks.getD i default).state ∧
+          u.«at» = (a.tasks.getD i default).«at») ∨ (u.reruns ≠ [] → standing u = Merging) := by
+      first
+        | exact Or.inl ⟨rfl, rfl, rfl⟩
+        | exact Or.inr fun h => absurd rfl h
+        | (left; exact ⟨by simp_all, by simp_all, by simp_all⟩)) : Core Q b := by
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.contract.parts
   have hN : (a.tasks.map (·.id)).Nodup := h.contract.nodup
   have hkey : b.tasks.map key3 = a.tasks.map key3 := by
@@ -1585,7 +1796,22 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
         exact h.contract.rerunPlaces _ (getD_mem hi) p (e ▸ hp)
       · exact hr p hp
     · exact h.contract.rerunPlaces v hva p hp
-  refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_ (noMergeWaits_sub h11 fun w hm => ew ▸ hm) hrpb,
+  -- the written task stands at its merge where it has reruns: as it stood, or as `hE` gives
+  have hEb : RerunsAtMerge b := by
+    intro v hv hr
+    rcases hcases v hv with hvu | ⟨hva, -⟩
+    · rw [hvu] at hr ⊢
+      rcases hE with ⟨e1, e2, e3⟩ | hE
+      · have hs : standing u = standing (a.tasks.getD i default) := by
+          unfold standing
+          simp only [e2, e3, Rows.stepAt_congr hl]
+        rw [hs]
+        exact h.contract.rerunsAtMerge _ (getD_mem hi) (by rw [← e1]; exact hr)
+      · exact hE hr
+    · exact h.contract.rerunsAtMerge v hva hr
+  refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_ (noMergeWaits_sub h11 fun w hm => ew ▸ hm) hrpb
+      (owesFresh_of h.contract.owesFresh (show b.owed = a.owed from hS.owed) (show b.runs = a.runs from hS.runs))
+      (waitsOne_of h.contract.waitsOne ew eg) hEb,
     ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢
     rw [show b.owed = a.owed from hS.owed, show b.openRuns = a.openRuns from hS.openRuns, eg]; exact this
@@ -1649,7 +1875,8 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
 
 /-- A write of the task at index `i` (`putTask`) keeps the invariant, the new start of the task exempt in `Q` (the task
 not waiting for its agent) or carried: its id, line and needs kept, no hold, an occupant of its id only where it runs
-waiting for nothing or a join. The hypotheses that read the invariant take it. -/
+waiting for nothing or a join, and its reruns, state and place kept or, with reruns, it stands at its merge. The
+hypotheses that read the invariant take it. -/
 theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) (u : Task) (hid : u.id = (st.s.tasks.getD i default).id)
     (hl : u.line = (st.s.tasks.getD i default).line) (hn : u.needs = (st.s.tasks.getD i default).needs)
@@ -1665,11 +1892,17 @@ theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps 
       (InvAt P st.s → Carried { st.s with tasks := putTask st.s.tasks i u } u))
     (hrp : u.reruns = (st.s.tasks.getD i default).reruns ∨
         ∀ p ∈ u.reruns, (stepAt u p).2 = true ∧ (stepAt u p).1.phase ≠ Merging := by
-      first | exact Or.inl rfl | (left; simp_all)) :
+      first | exact Or.inl rfl | (left; simp_all))
+    (hE : (u.reruns = (st.s.tasks.getD i default).reruns ∧ u.state = (st.s.tasks.getD i default).state ∧
+          u.«at» = (st.s.tasks.getD i default).«at») ∨ (u.reruns ≠ [] → standing u = Merging) := by
+      first
+        | exact Or.inl ⟨rfl, rfl, rfl⟩
+        | exact Or.inr fun h => absurd rfl h
+        | (left; exact ⟨by simp_all, by simp_all, by simp_all⟩)) :
     Keeps Q { st with s.tasks := putTask st.s.tasks i u } := by
   refine h.step (grows_of_eq rfl rfl) fun hI => Or.inr ?_
   exact core_task (invAt_iff.mp hI).1 hi rfl (by same_rfl) hid hl hn (hh hI) hal (ho hI) hPQ
-    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp
+    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp hE
 
 theorem grows_putTask (st : Stepping) (i : Nat) (u : Task) :
     Grows st { st with s.tasks := putTask st.s.tasks i u } := grows_of_eq rfl rfl
@@ -1811,6 +2044,29 @@ theorem i64_not_le {x : Int64} (h : ¬ 0 < x) : x ≤ 0 := by
   rw [Int64.le_iff_toInt_le]
   simp only [Int64.toInt_zero] at h ⊢
   omega
+
+/-- `owe` of a task's start at its role's next entry `M + 1` (`enterReady`'s owe, the run of that entry put): the
+start fits the contract where each run of its task, place and role of an entry above 0 is of an entry not above `M`
+or of the start's own; where the entry wrapped (not above 0), the owe's `owe_task` effect is one `IdsPositive` refutes
+(`Bad`). -/
+theorem owe_fresh_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (o : Owe) {M : Int64}
+    (he : o.entry = M + 1)
+    (hb : o.entry ≤ max (highestEntry st.s.runs o.role) (roleEntry st.s.entries o.role))
+    (ha : ∀ r ∈ st.s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
+      r.place = o.place ∧ r.generation = st.s.generation)
+    (hf : ∀ r ∈ st.s.runs, r.task = o.task → r.place = o.place → r.role = o.role → 0 < r.entry →
+      r.entry ≤ M ∨ r.entry = o.entry) :
+    Keeps P (owe st EffectOweTask o) := by
+  by_cases hp : 0 < o.entry
+  · refine owe_keeps h EffectOweTask o hb ha fun r hr h1 h2 h3 h4 => ?_
+    rcases hf r hr h1 h2 h3 h4 with hle | heq
+    · rw [he] at hp ⊢
+      exact le_succ_of_le hle hp
+    · rw [heq]
+      exact Int64.le_refl _
+  · left
+    rw [owe_eq]
+    exact ⟨_, List.mem_append_right _ List.mem_cons_self, Or.inr ⟨rfl, i64_not_le hp⟩⟩
 
 /-- A run of a role holds an entry not above the role's highest, where it is above 0. -/
 theorem entry_le_highest {runs : List Run} {x : Run} (hx : x ∈ runs) (role : String) (hr : x.role = role) :
@@ -2016,14 +2272,18 @@ def readyOwed (a : State) (t : Task) (step : LineStep) (claim : String) (eff : I
 
 /-- The owe of an entry: its run put with the role's next entry, the linked decisions as given, the start owed, the
 counter as given; the task, idle at its step with its start owed, leaves the exemption, unless it enters its merge with
-a stale step to run again there (`afterEntry` owes that step after the entry, and the entry's caller discharges). -/
+a stale step to run again there (`afterEntry` owes that step after the entry, and the entry's caller discharges). No
+start is owed to the task at its place and role (the entry withdrew them, `hno`), and the role's next entry did not
+wrap (`hpos`). -/
 theorem core_readyOwe {P Q : List (String × Int64)} {a : State} (h : Core P a) {i : Nat} (hi : i < a.tasks.length)
     {t : Task} (ht : a.tasks.getD i default = t) (hrun : t.state = TaskRunning) (hw : t.wait = "")
     (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
     (hcl : step.phase = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ a.closeHeld = true ∨ t.reruns ≠ [])
     (hex : step.phase = Merging → t.reruns ≠ [] → (t.id, t.«at») ∈ Q)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (linked : List PullRequest)
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q)
+    (hno : ∀ o ∈ a.owed, o.task = t.id → o.place = t.«at» → o.role = step.role → False)
+    (hpos : 0 < nextEntryOf a step.role) (claim : String) (mb : Bool) (linked : List PullRequest)
     (eff L : Int64) :
     Core Q { a with runs := putRun a.runs (readyRun a t step claim mb), linked := linked,
                     owed := a.owed ++ [readyOwed a t step claim eff], lastEffect := L } := by
@@ -2046,7 +2306,14 @@ theorem core_readyOwe {P Q : List (String × Int64)} {a : State} (h : Core P a) 
     · exact absurd hr' hnin
     · have hut : u = t := C5Frames.eq_of_ids_nodup h.contract.nodup hu htm hid
       subst hut
-      exact rerun_ne_at h.contract hu hra)
+      exact rerun_ne_at h.contract hu hra) (by
+    -- no start is owed to the task at its place and role: the entry withdrew them
+    intro r hr hnin o ho e1 e2 e3 _
+    have hr' : r ∈ putRun a.runs (readyRun a t step claim mb) := hr
+    unfold putRun at hr'
+    rcases mem_put_cases hr' with hr' | rfl
+    · exact absurd hr' hnin
+    · exact (hno o ho e1.symm e2.symm e3.symm).elim)
   have h2 := core_same (b := { a with runs := putRun a.runs (readyRun a t step claim mb), linked := linked })
     (by same_rfl) h1
   have h3 := core_owed (b := { a with
@@ -2058,8 +2325,13 @@ theorem core_readyOwe {P Q : List (String × Int64)} {a : State} (h : Core P a) 
       · rw [List.mem_singleton] at ho
         subst ho
         refine Or.inr ⟨fresh_below a.runs a.entries (readyRun a t step claim mb) step.role rfl,
-          fun r hr e1 e2 e3 e4 => ?_⟩
-        exact (fresh_open hEB step.role r hr e2 e3 e4).elim)
+          fun r hr e1 e2 e3 e4 => (fresh_open hEB step.role r hr e2 e3 e4).elim, fun r hr e1 e2 e3 e4 => ?_⟩
+        -- the start's entry is the role's next: above every run of the role, and the entry's own run's
+        have hr' : r ∈ putRun a.runs (readyRun a t step claim mb) := hr
+        unfold putRun at hr'
+        rcases mem_put_cases hr' with hr' | rfl
+        · exact le_succ_of_le (Int64.le_trans (entry_le_highest hr' step.role e3) (i64_le_max_left _ _)) hpos
+        · exact Int64.le_refl _)
     (fun u _ _ _ ⟨o, ho, e1, e2⟩ => Or.inl ⟨o, List.mem_append_left _ ho, e1, e2⟩)
     (fun u _ p _ _ ⟨o, ho, e1, e2⟩ => Or.inl ⟨o, List.mem_append_left _ ho, e1, e2⟩)
   have h4 := core_same (b := { a with
@@ -2092,10 +2364,9 @@ def entered (st : Stepping) (t : Task) (step : LineStep) (ws : List AgentWaiter)
 
 theorem grows_entered (st : Stepping) (t : Task) (step : LineStep) (ws : List AgentWaiter) (rows : List Row)
     (pre : List Effect) (L0 : Int64) (hL0 : Grows st { st with s.lastEffect := L0, effects := pre }) :
-    Grows st (entered st t step ws rows pre L0) := by
-  refine hL0.trans ⟨(emitted (mootOf st.s.issue Core.EntrySuperseded) L0
-    (st.s.owed.filter (entryMatch t step))).map (·.id), by simp [entered], ?_⟩
-  exact lastAfter_mem _ _ _
+    Grows st (entered st t step ws rows pre L0) :=
+  hL0.trans (grows_append (emitted (mootOf st.s.issue Core.EntrySuperseded) L0
+    (st.s.owed.filter (entryMatch t step))) rfl (lastAfter_mem _ _ _))
 
 theorem keeps_entered {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {t : Task}
     (ht : InvAt P st.s → t ∈ st.s.tasks) (hw : t.wait = "") (hP : (t.id, t.«at») ∈ P) (step : LineStep)
@@ -2122,7 +2393,7 @@ theorem grows_withdrawals (st : Stepping) (task : String) :
 theorem grows_owed (E : Stepping) (s : State) (kind : EffectKind) (o : Owe) (st' : Stepping)
     (he : st'.effects = E.effects ++ owedEffects s kind (E.s.lastEffect + 1) o)
     (hl : st'.s.lastEffect = E.s.lastEffect + 1 + 1) : Grows E st' :=
-  ⟨[E.s.lastEffect + 1, E.s.lastEffect + 1 + 1], by simp [he, owedEffects], Or.inr (by simp [hl])⟩
+  grows_append (owedEffects s kind (E.s.lastEffect + 1) o) he (Or.inr (by simp [hl, owedEffects]))
 
 /-- Where the entry's merge cannot be taken, the task's own pull request merged into the issue's base, the close
 holds, or since S3 a stale step of the task still has to pass again (`takesMergeNow s t`, the take rule). -/
@@ -2137,7 +2408,8 @@ theorem untaken {s : State} {t : Task} {step : LineStep}
 
 /-- An entry's owe after its withdrawals (`enterReady_owe`'s and `enterReady_agent_owe`'s stepping before the
 running agent is remembered): Keeps, the task's exemption gone, unless it enters its merge with a stale step to run
-again (`hex`). -/
+again (`hex`). The withdrawals left no start owed to the task at its place and role (`hno`); where the role's next
+entry wrapped, the owe's effect is one `IdsPositive` refutes (`Bad`). -/
 theorem keeps_oweStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps P E) {i : Nat}
     (hi : i < E.s.tasks.length) {t : Task} (ht : E.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
@@ -2145,21 +2417,30 @@ theorem keeps_oweStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps P
       t.pullMergedIntoIssueBase = true ∨ E.s.closeHeld = true ∨ t.reruns ≠ [])
     (hex : step.phase = Merging → t.reruns ≠ [] → (t.id, t.«at») ∈ Q)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (linked : List PullRequest) (s0 : State)
-    (o : Owe) :
+    (o : Owe) (hno : ∀ x ∈ E.s.owed, x.task = t.id → x.place = t.«at» → x.role = step.role → False)
+    (ho : o.entry = nextEntryOf E.s step.role) :
     Keeps Q { s := { E.s with
                 runs := putRun E.s.runs (readyRun E.s t step claim mb), linked := linked,
                 owed := E.s.owed ++ [readyOwed E.s t step claim (E.s.lastEffect + 1)],
                 lastEffect := E.s.lastEffect + 1 + 1 },
               effects := E.effects ++ owedEffects s0 EffectOweTask (E.s.lastEffect + 1) o,
               «at» := E.«at» } :=
-  h.step (grows_owed _ _ _ _ _ rfl rfl) fun hI =>
-    Or.inr (core_readyOwe (invAt_iff.mp hI).1 hi ht hrun hw hstep hstp hcl hex hPQ claim mb linked _ _)
+  h.step (grows_owed _ _ _ _ _ rfl rfl) fun hI => by
+    by_cases hpos : 0 < nextEntryOf E.s step.role
+    · exact Or.inr (core_readyOwe (invAt_iff.mp hI).1 hi ht hrun hw hstep hstp hcl hex hPQ hno hpos claim mb linked
+        _ _)
+    · left
+      refine ⟨_, List.mem_append_right _ List.mem_cons_self, Or.inr ⟨rfl, ?_⟩⟩
+      show o.entry ≤ 0
+      rw [ho]
+      exact i64_not_le hpos
 
-/-- An entry's take of the merge (`takeMerge_eq`): the task, at index `i`, verifying; its exemption gone. -/
+/-- An entry's take of the merge (`takeMerge_eq`): the task, at index `i`, verifying, with no rerun left (the take
+rule, `takesMergeNow`); its exemption gone. -/
 theorem keeps_takeStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps P E) {i : Nat}
     (hi : i < E.s.tasks.length) {t : Task} (ht : E.s.tasks.getD i default = t) (hw : t.wait = "")
     (hocc : InvAt P E.s → ∀ o ∈ E.s.runningAgents, o.task ≠ t.id)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (b : Bool) :
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (hrr : t.reruns = []) (b : Bool) :
     Keeps Q { E with s.mergerOwed := b,
                      s.tasks := putTask E.s.tasks (taskIndex E.s.tasks t.id).1 { t with state := TaskVerifying } } := by
   rcases h with hb | hI
@@ -2174,7 +2455,7 @@ theorem keeps_takeStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps 
     (fun _ => ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
       (hc.noHolds.2.2.2.2.1 t htm).2.2.2⟩)
     (always_of_ne (by dsimp only; decide)) (fun _ o hm he => absurd he (hocc hI o hm)) hPQ
-    (Or.inr fun _ => carried_finished (Or.inl rfl) hw)
+    (Or.inr fun _ => carried_finished (Or.inl rfl) hw) (hE := Or.inr fun h => absurd hrr h)
 
 theorem grows_tellEnded (st : Stepping) (n : Notice) : Grows st (tellEnded st n) := (fr_tellEnded st n).2
 
@@ -2238,6 +2519,9 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
         { (default : Owe) with
           claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason }
+        (fun x hx e1 e2 e3 => by
+          have := (List.mem_filter.mp hx).2
+          simp [entryMatch, e1, e2, e3] at this) rfl
       have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
         ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep, noRerunW_of_none (by exact none_of_filter)⟩⟩) n
       split
@@ -2255,7 +2539,11 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   · rw [enterReady_take st t step claim mb c reason n hT, takeMerge_eq]
     dsimp only
     have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
-    exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hi ht hw (fun _ => hocc hm hI) hPQ _) n) _
+    have hrr : t.reruns = [] := by
+      unfold takesMergeNow at hT
+      simp only [Bool.and_eq_true, List.isEmpty_iff] at hT
+      exact hT.2.2
+    exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hi ht hw (fun _ => hocc hm hI) hPQ hrr _) n) _
 
 /-! ## `enterReady` from a held start -/
 
@@ -2310,6 +2598,9 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
           claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, failed := failed,
           fromAgentWait := true }
+        (fun x hx e1 e2 e3 => by
+          have := (List.mem_filter.mp hx).2
+          simp [entryMatch, e1, e2, e3] at this) rfl
       have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
         ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep,
           fun w _ hc => noRerun (Or.inl (by unfold phaseAt; rw [← hstp]; exact hmer)) hc.1⟩⟩) n
@@ -2328,7 +2619,11 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
   · rw [enterReady_agent_take st t step claim mb c reason n failed hT, takeMerge_eq]
     dsimp only
     have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
-    exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hi ht hw (fun _ => hocc hm hI) hPQ _) n) _
+    have hrr : t.reruns = [] := by
+      unfold takesMergeNow at hT
+      simp only [Bool.and_eq_true, List.isEmpty_iff] at hT
+      exact hT.2.2
+    exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hi ht hw (fun _ => hocc hm hI) hPQ hrr _) n) _
 
 /-! ## `waitAgent` -/
 
@@ -2356,7 +2651,7 @@ theorem waitCmp_ne {y w : AgentWaiter} (h : y.task ≠ w.task) : waitCmp y w ≠
 
 theorem grows_two (E st' : Stepping) (x y : Effect) (he : st'.effects = E.effects ++ [x, y])
     (hl : st'.s.lastEffect = y.id) : Grows E st' :=
-  ⟨[x.id, y.id], by simp [he], Or.inr (by simp [hl])⟩
+  grows_append [x, y] he (Or.inr (by simp [hl]))
 
 theorem grows_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     Grows st (waitAgent st t step start since) := by
@@ -2388,7 +2683,7 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   refine Keeps.step (Or.inr hI : Keeps P st) hg fun _ => ?_
   by_cases h0 : st.s.lastEffect + Int64.ofNat (waitMs st t).length + 1 = 0
   · left
-    refine ⟨_, List.mem_append_right _ List.mem_cons_self, ?_⟩
+    refine ⟨_, List.mem_append_right _ List.mem_cons_self, Or.inl ?_⟩
     show st.s.lastEffect + Int64.ofNat (waitMs st t).length + 1 ≤ 0
     rw [h0]; exact Int64.le_refl _
   right
@@ -2421,6 +2716,10 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
         rcases mem_put_cases hm with hm | rfl
         · exact Or.inl hm
         · exact Or.inr (hocc hI))
+      (fun hW => waitsOne_put hW (fun w hm he => by
+        have := (List.mem_filter.mp hm).2
+        simp only [bne_iff_ne, ne_eq, decide_eq_true_eq] at this
+        exact this he) fun w hw => waitCmp_ne hw)
     · rcases mem_put_cases hm with hm | rfl
       · have hm' := (List.mem_filter.mp hm).1
         exact ⟨hc.contract.episodes w hm', hc.noHolds.2.2.2.2.2 w hm', hc.contract.noMergeWaits w hm'⟩
@@ -2455,7 +2754,7 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (u := { t with wait := WaitAgent }) (by rw [ht]) (by rw [ht]) (by rw [ht])
     ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, (hc.noHolds.2.2.2.2.1 t htm).2.2.2⟩
     (fun hp => absurd (hrun ▸ hp) (by decide)) (fun o hm he => absurd he (hocc hI o hm))
-    (fun x hx hne => hPQ x hx hne) (Or.inr ?_)
+    (fun x hx hne => hPQ x hx hne) (Or.inr ?_) (hE := Or.inl ⟨by rw [ht], by rw [ht], by rw [ht]⟩)
   · exact core_same (by same_rfl) h3
   refine ⟨Or.inl hrun, Or.inr ⟨hrun, Or.inl rfl⟩, fun _ => Or.inl hstep, fun h => ?_, fun h => ?_, fun h => ?_,
     fun h => ?_, fun h => ?_, fun _ _ => ?_, fun _ h => absurd h.1.2 (by dsimp only; decide)⟩
@@ -2477,6 +2776,18 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     rw [hclaim]; unfold claimOf; rw [hs', hs]
   simp only [hs, key]
   all_goals simp [hrun, hstep, ← hstp]
+
+/-- Marking an owed start failed (`oweFailedFrom`) keeps of every effect what `Grows` reads (`tag`). -/
+theorem oweFailedFrom_tags (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
+    (oweFailedFrom effects from_ id why).map tag = effects.map tag := by
+  unfold oweFailedFrom
+  simp only [Id.run_bind, Id.run_pure]
+  split
+  · rfl
+  · rename_i k _
+    change List.map tag (effects.set k _) = _
+    rw [List.map_set]
+    conv => rhs; rw [← C5Frames.set_getD_self effects k, List.map_set]
 
 /-! ## The axioms check -/
 

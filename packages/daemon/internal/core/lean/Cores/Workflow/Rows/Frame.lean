@@ -408,12 +408,9 @@ theorem resetApproval_merging {st : Stepping} {ti : Nat} {why : String} {stale :
     resetApproval st ti why stale newCommit =
       rerunAgain { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } ti why stale
         newCommit := by
-  have hg : ¬ (!st.s.pullRequest.approval.yes) = true := by simp [hyes]
   have hc : (standing (st.s.tasks.getD ti default) == Merging) = true := beq_iff_eq.mpr hstand
   unfold resetApproval
-  rw [if_neg hg]
-  dsimp only
-  rw [if_pos hc]
+  simp only [hyes, hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
 /-- S3 (Go 095e77b9): where the task at `ti` does not stand at its merge, a reset writes the approval and why it reset
 alone: it joins no reruns and owes nothing. -/
@@ -422,13 +419,14 @@ theorem resetApproval_off {st : Stepping} {ti : Nat} {why : String} {stale : Lis
     resetApproval st ti why stale newCommit = st ∨
       resetApproval st ti why stale newCommit =
         { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } := by
-  have hc : ¬ (standing (st.s.tasks.getD ti default) == Merging) = true := fun h => hstand (beq_iff_eq.mp h)
-  unfold resetApproval
-  split
-  · exact Or.inl rfl
-  · dsimp only
-    rw [if_neg hc]
-    exact Or.inr rfl
+  have hc : (standing (st.s.tasks.getD ti default) == Merging) = false := by simpa using hstand
+  cases hy : st.s.pullRequest.approval.yes
+  · left
+    unfold resetApproval
+    simp only [hy, Bool.not_false, ↓reduceIte]
+  · right
+    unfold resetApproval
+    simp only [hy, hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
 /-- S3: what follows an entry at a step that is no merge changes nothing. -/
 theorem afterEntry_of_ne (st : Stepping) (t : Task) (step : LineStep) (h : step.phase ≠ Merging) :

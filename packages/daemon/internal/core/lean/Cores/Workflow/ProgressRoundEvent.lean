@@ -1034,8 +1034,9 @@ theorem resetApproval_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (St
   dsimp only
   repeat' (first | with_reducible apply keeps_ite | intro _)
   all_goals first
-    | exact h
-    | exact hR _ (fr_resetWhy _ _) rfl
+    | (with_reducible exact h)
+    | (with_reducible show ProgressEntry.Keeps P (rerunAgain _ _ _ _ _)
+       exact hR _ (fr_resetWhy _ _) rfl)
     | exact h.fr (fr_resetWhy _ _)
 
 /-- **A reset event keeps the invariant** (`resetOn`), but at the open sites: the approval's reset

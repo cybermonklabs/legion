@@ -1452,6 +1452,7 @@ MODULES = {
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressAvailable",
         "Cores.Workflow.ProgressEntryMoves",
+        "Cores.Workflow.ProgressRoundEvent",
     ],
     "Cores.Workflow.ProgressFact": [
         "Cores.Workflow.ProgressCloseWhole",
@@ -1520,6 +1521,11 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressReportTaken": [
         "Cores.Workflow.ProgressReportStill",
+    ],
+    "Cores.Workflow.ProgressRoundEvent": [
+        "Cores.Workflow.ProgressEvents",
+        "Cores.Workflow.ProgressReportRound",
+        "Cores.Workflow.StaleGate",
     ],
     "Cores.Workflow.ProgressSelfCovered": [
         "Cores.Workflow.DoneOnly",
@@ -2075,6 +2081,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressReportRound",
             "Cores.Workflow.ProgressReportStill",
             "Cores.Workflow.ProgressReportTaken",
+            "Cores.Workflow.ProgressRoundEvent",
             "Cores.Workflow.ProgressSelfCovered",
             "Cores.Workflow.ProgressSettle",
             "Cores.Workflow.ProgressStalls",
