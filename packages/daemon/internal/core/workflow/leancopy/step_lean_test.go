@@ -5288,6 +5288,27 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 			}
 			refuse(states[0], "REVIEW_ALREADY_DECIDED")(t, states[1:], effects[1:])
 		}})
+	rerun := rerunAtMerge(func(s *workflow.State) {
+		s.Tasks[0].Line[4] = workflow.LineStep{Phase: workflow.StepPhase, Role: "checker", Claim: genClaim("checker"), Type: workflow.TypeTesting}
+		s.Tasks[0].Reruns = []int64{4}
+		s.Runs = append(s.Runs, caseRun("a", 4, workflow.Reviewer, 2))
+	})
+	rerunFail := changes
+	rerunFail.Key, rerunFail.Entry, rerunFail.ReturnTo = "review-rerun", 2, 5
+	cases = append(cases, stepCase{name: "failed rerun cannot return past review place", start: rerun,
+		events: []workflow.Event{workflow.NewReport(400, rerunFail)},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse ||
+				effects[0][0].Refuse.Status != 409 || effects[0][0].Refuse.Code != "RETURN_REFUSED" ||
+				states[0].Tasks[0].At != 6 || !slices.Equal(states[0].Tasks[0].Reruns, []int64{4}) {
+				t.Fatalf("return past review place: task=%+v effects=%+v", states[0].Tasks[0], effects[0])
+			}
+		}})
+	rerunFail.ReturnTo = 3
+	cases = append(cases, stepCase{name: "failed rerun can return before review place", start: rerun,
+		events: []workflow.Event{workflow.NewReport(400, rerunFail)},
+		check:  decision(rerunFail, 4, 3, workflow.DecisionChangesRequested)})
 	reviewEvent := func(rvState string) workflow.Event {
 		return workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseReview, PullRequest: pr,
 			Review: workflow.Review{Repo: pr.Repo, Number: pr.Number, Head: pr.Head, ID: 1, State: rvState, CanWrite: true}})
@@ -5353,6 +5374,100 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 			states, effects := c.answers()
 			c.check(t, states, effects)
 			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
+func TestOnMainReviewFailureNoticeAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Head: "h2", Number: 7}
+	decision := workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Entry: 1}
+	start := caseReviewing(decision, pr, false)
+	start.Tasks[0].PassedHeadOnMain = true
+	row := &start.Rows[3]
+	row.Verdict, row.Commit, row.Completed = workflow.VerdictFail, "h2", 180
+	observation := workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseMergeState, PullRequest: pr}
+	events := []workflow.Event{workflow.NewPullRequest(200, observation), workflow.NewPullRequest(300, observation)}
+	states, effects := goAnswers(start, events)
+	if states[0].Tasks[0].At != 4 || len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRoleMessage ||
+		effects[0][0].Message.To != genClaim(workflow.Reviewer) || len(effects[1]) != 0 {
+		t.Fatalf("main failure should inform the reviewer once without moving the task: %+v", effects)
+	}
+	d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d != nil {
+		t.Fatal(d)
+	}
+}
+
+func TestSavedReviewApprovalNeedsACompletionAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range []struct {
+		name, cause       string
+		completed, enters bool
+		forward           bool
+	}{
+		{name: "same head with GitHub vote", cause: "synchronize"},
+		{name: "same head with a completion", cause: "synchronize", completed: true},
+		{name: "saved vote after an earlier reset", cause: "synchronize"},
+		{name: "saved vote at the implementing gate"},
+		{name: "forward before merge", cause: "synchronize", enters: true, forward: true},
+		{name: "enter merge with saved vote", enters: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			place := int64(6)
+			if c.enters {
+				place = 5
+			}
+			start := caseAt(place, false)
+			approval := workflow.Approval{Yes: true, Head: "h2"}
+			start.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2", Approval: approval}
+			if c.name != "same head with GitHub vote" && !c.completed {
+				start.PullRequest.ResetWhy = "the head changed without a forward merge of main"
+			}
+			row := workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer,
+				Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1, Review: 11}}
+			if c.completed {
+				row.Commit, row.Completed, row.Verdict, row.Decision.Review = "h2", 180, workflow.VerdictPass, 0
+			}
+			start.Rows = append(start.Rows, row)
+			fact := start.PullRequest
+			if c.forward {
+				fact.Head = "h3"
+			}
+			var events []workflow.Event
+			if !c.enters || c.forward {
+				events = append(events, workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: c.cause, PullRequest: fact}))
+			}
+			if c.enters {
+				retro := caseReport("retro-for-merge", workflow.Implementer, 1, "", "retro", "")
+				retro.Rating, retro.Reason, retro.MustRate, retro.Commit = 4, "reviewed the plan", true, fact.Head
+				events = append(events, workflow.NewReport(400, retro))
+			}
+			states, effects := goAnswers(start, events)
+			got := states[len(states)-1]
+			mark := "hold@" + fact.Head
+			if c.completed {
+				mark = "merge@" + fact.Head
+			}
+			owe := slices.ContainsFunc(effects[len(effects)-1], func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectOweTask && e.Owe.Role == workflow.Reviewer && e.Owe.Place == 4
+			})
+			if got.PullRequest.MergerTold != mark || got.PullRequest.Approval.Yes != c.completed || owe == c.completed {
+				t.Fatalf("approval=%+v mark=%q review owed=%t; want mark %q completion-backed=%t",
+					got.PullRequest.Approval, got.PullRequest.MergerTold, owe, mark, c.completed)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -5477,6 +5592,11 @@ func TestOnMainReviewFailureRejoinAgreesWithLean(t *testing.T) {
 				start.PullRequest.State, start.Tasks[1].PullState = workflow.PullRequestMerged, workflow.PullRequestMerged
 			}
 			events := []workflow.Event{workflow.NewReport(300, report)}
+			if !merged {
+				approve := report
+				approve.Key, approve.Verdict, approve.FailedTasks = "approve-after-changes", workflow.VerdictPass, nil
+				events = append(events, workflow.NewReport(400, approve))
+			}
 			states, effects := goAnswers(start, events)
 			next := states[0]
 			input, reviewer := next.Tasks[0], next.Tasks[1]
@@ -5493,6 +5613,14 @@ func TestOnMainReviewFailureRejoinAgreesWithLean(t *testing.T) {
 				}
 			} else if input.State != workflow.TaskRunning || input.Pass != 1 {
 				t.Fatalf("failure off main did not send the input back: %+v", input)
+			}
+			if !merged {
+				want := next
+				want.LastEffect++
+				if len(effects[1]) != 1 || effects[1][0].Kind != workflow.EffectRefuse ||
+					effects[1][0].Refuse.Code != "REVIEW_ALREADY_DECIDED" || !reflect.DeepEqual(states[1], want) {
+					t.Fatalf("approval replaced rejection during input wait: effects=%+v", effects[1])
+				}
 			}
 			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
 			if err != nil {

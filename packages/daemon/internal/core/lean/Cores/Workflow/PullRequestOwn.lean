@@ -57,10 +57,7 @@ what S3's decided rules make of it:
   the change is one only the round reads and the task's round neither stands nor is held (`roundSkips`, Go 8b3e3a2f), or
   where the task stands at implementing (S1's gate); else the state's one write is `Linked` (`linkedAfter`, N5), and
   then the round settles (`settled`, R27), except for a passed task whose work is on main (S1's guard);
-- a review (`cause = review`): the round's review cause (`roundEvent`, whose `reviewOn` LEGION's Q5 decides).
-Restated from S3's, whose forward cause (`cause = forward`, the comparison's answer) is gone with the comparison
-(INFRA-3570 spec v117, R13; the owner's answer to D7): every word but `review` is now a change, a stronger statement.
-Restated for Go 8b3e3a2f (old form: the change clause's condition without `roundSkips`). -/
+- a GitHub review (`cause = review`): neither the state nor its effects change. -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest →
     (e.pullRequest.cause = "" → stepFn s e = (s, [])) ∧
@@ -70,7 +67,7 @@ def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
             standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Implementing then (s, [])
         else settled { s := { s with linked := linkedAfter s.linked e.pullRequest.pullRequest }, effects := [],
                        «at» := e.«at» } (taskIndex s.tasks e.pullRequest.task).1 e.pullRequest.cause) ∧
-    (e.pullRequest.cause = CauseReview → stepFn s e = roundEvent s e.«at» e.pullRequest)
+    (e.pullRequest.cause = CauseReview → stepFn s e = (s, []))
 
 /-- `changeOn` on a pull request that is not the task's own writes only `Linked` (N5). -/
 theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
@@ -114,7 +111,8 @@ theorem own_only : OwnOnly step := fun s e hk hn => by
             rw [changeOn_foreign _ _ _ hb]
   · have hc : e.pullRequest.cause ≠ "" := by
       rw [hrv]; decide
-    exact pull_request_round_event s e hk hc
+    rw [pull_request_round_event s e hk hc]
+    simp only [roundEvent, hrv, beq_self_eq_true, ↓reduceIte, Id.run_pure]
 
 /-- An implementing gate's own pull request event (no `cause`) that changes anything, the state or the effects, is of
 the task's own pull request. -/

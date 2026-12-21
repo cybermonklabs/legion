@@ -706,6 +706,26 @@
       "test": "TestLean_ReviewCompletion_bindingNeedsCurrentCompletion"
     },
     {
+      "name": "Workflow.Witnesses.Round.first_verdict_stands",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_firstVerdictStands"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.final_heads_checked",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_finalHeadsChecked"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.failure_returns_before_review",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_failureReturnsBeforeReview"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.unbacked_approval_cleared",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_unbackedApprovalCleared"
+    },
+    {
       "name": "Workflow.Witnesses.Round.on_main_rejoin_needs_revocation",
       "module": "Cores.Workflow.Witnesses.Round",
       "test": "TestLean_ReviewCompletion_onMainRejoinNeedsRevocation"
@@ -7531,9 +7551,9 @@
       "test": "TestLean_MergeStep_Stays_resetApproval"
     },
     {
-      "name": "Workflow.MergeStep.Stays.reviewOn",
+      "name": "Workflow.MergeStep.roundEvent_rawReview",
       "module": "Cores.Workflow.StepKeepsMerge",
-      "test": "TestLean_MergeStep_Stays_reviewOn"
+      "test": "TestLean_MergeStep_roundEvent_rawReview"
     },
     {
       "name": "Workflow.MergeStep.free_taken",
@@ -11271,6 +11291,42 @@
       "witness": "Workflow.Witnesses.Round.all_failures_rejoin_refuted",
       "test": "TestLean_ReviewCompletion_allFailuresRejoinRefuted",
       "valid_test": "TestOnMainReviewFailureRejoinAgreesWithLean"
+    },
+    {
+      "id": "review-verdict-replaced",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.first_verdict_stands",
+      "witness": "Workflow.Witnesses.Round.replaces_verdicts_refuted",
+      "test": "TestLean_ReviewCompletion_replacesVerdictsRefuted",
+      "valid_test": "TestReviewCompletionAgreesWithLean"
+    },
+    {
+      "id": "review-checks-open-head-only",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.final_heads_checked",
+      "witness": "Workflow.Witnesses.Round.checks_open_only_refuted",
+      "test": "TestLean_ReviewCompletion_checksOpenOnlyRefuted",
+      "valid_test": "TestReviewCompletionAgreesWithLean"
+    },
+    {
+      "id": "review-return-fenced-at-merge",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.failure_returns_before_review",
+      "witness": "Workflow.Witnesses.Round.returns_before_merge_refuted",
+      "test": "TestLean_ReviewCompletion_returnsBeforeMergeRefuted",
+      "valid_test": "TestReviewCompletionAgreesWithLean"
+    },
+    {
+      "id": "review-unbacked-approval-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.unbacked_approval_cleared",
+      "witness": "Workflow.Witnesses.Round.keeps_unbacked_approval_refuted",
+      "test": "TestLean_ReviewCompletion_keepsUnbackedApprovalRefuted",
+      "valid_test": "TestSavedReviewApprovalNeedsACompletionAgreesWithLean"
     },
     {
       "id": "go-started-waiter-kept",

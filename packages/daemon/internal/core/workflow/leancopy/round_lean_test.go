@@ -1575,7 +1575,7 @@ var stepKeepsMerge = leanlink.NewTheorems("../../lean", "Cores.Workflow.StepKeep
 	"Workflow.MergeStep.free_round",
 	"Workflow.MergeStep.Stays.settleRound",
 	"Workflow.MergeStep.Stays.resetApproval",
-	"Workflow.MergeStep.Stays.reviewOn",
+	"Workflow.MergeStep.roundEvent_rawReview",
 	"Workflow.MergeStep.free_taken",
 	"Workflow.MergeStep.Stays.afterTaken",
 	"Workflow.MergeStep.reachAt_afterTaken",
@@ -1643,8 +1643,8 @@ func TestLean_MergeStep_Stays_resetApproval(t *testing.T) {
 	stepKeepsMerge.Check(t, "Workflow.MergeStep.Stays.resetApproval")
 }
 
-func TestLean_MergeStep_Stays_reviewOn(t *testing.T) {
-	stepKeepsMerge.Check(t, "Workflow.MergeStep.Stays.reviewOn")
+func TestLean_MergeStep_roundEvent_rawReview(t *testing.T) {
+	stepKeepsMerge.Check(t, "Workflow.MergeStep.roundEvent_rawReview")
 }
 
 func TestLean_MergeStep_free_taken(t *testing.T) {
