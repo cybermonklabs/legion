@@ -414,7 +414,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon tells the architect about uninterrupted background work reported by a worker. A report that no work is running resets the count. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began, or of a turn/send hold on working-copy adoption. A report that nothing runs ends that count. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{
@@ -514,7 +514,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "slow_command_timeout_seconds", RequiredBy: "no",
-			Description: "Time allowed for slow commands: cluster checks, the runtime's adoption of a recorded process, a session's working-copy preparation and branch start, and workspace reads before pod replacement. Each boot image-probe attempt instead uses `worker_boot_timeout_seconds` plus 60 seconds when that is longer.",
+			Description: "Time allowed for slow commands: cluster checks, the runtime's adoption of a recorded process, the adoption of a working copy and the start of a next change's working copy at its branch, and workspace reads before pod replacement. Each boot image-probe attempt instead uses `worker_boot_timeout_seconds` plus 60 seconds when that is longer.",
 			Positive:    &positiveKey{Value: 300, Duration: func(c *Config) *time.Duration { return &c.SlowCommandTimeout }},
 		},
 		{

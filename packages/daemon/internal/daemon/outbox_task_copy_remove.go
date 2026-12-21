@@ -31,8 +31,8 @@ import (
 // step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
 // outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
 // issue's later rows back. It waits too while a claim of the issue that is not over holds a pending
-// delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, or its next start
-// delivers there. A queued claim keeps its delivery past the end of its session, and its next start delivers it,
+// delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, its send adopts
+// the copy, which makes it again where it is gone, or its next start delivers there. A queued claim keeps its delivery past the end of its session, and its next start delivers it,
 // so it holds the removal back too. An over claim (the store's mark claims.over, read with the
 // issue's claims, record.Store.IssueClaims, after the machines) is queued with its issue out of the
 // workflow for good, which no start will want again, so its delivery holds nothing back, as a

@@ -31,10 +31,10 @@ import (
 // keeps the pod: it found work that no branch or tag on origin holds, or it could not be made, and
 // the round is over a drift the pod's roles can keep working under.
 // The roles can keep working under the drift of a round the project's controller asked for, and
-// of a round the walk opened only for a start or a claim of a role the pod was built without
-// (runtime.DriftRoles, a kind that drains and that a start waits on): every role the pod was built
-// with keeps working in it, and only the start or the claim that waits cannot start until the pod
-// is replaced.
+// of a round the walk opened only for a start or a claim of a role the pod was built without, or
+// for a start on a task's own branch where the pod lacks task-branch adoption (runtime.DriftRoles,
+// a kind that drains and that a start waits on): every role the pod was built with keeps working
+// in it, and only the start or the claim that waits cannot start until the pod is replaced.
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
 // A round over breaking drift replaces whatever the read found, since no role can keep working in
@@ -124,10 +124,10 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // it, by the pod, a word for the holder (a decline's reason, the pause's hold, or the project's
 // round limits) and the moment that holder began (the decline's read, the hold's start) or, for
 // the limits, which have no moment of their own, the moment of the telling (tellLimitHeldWait),
-// and the waits it named, each by its role, slot, task branch and start at the branch (podWaitKey).
-// since is set for the limits alone: the moment the oldest wait they hold back began (waitBegan), a
-// wait of a slot, a role or a command the pod lacks (startPodLack), or of a review role's recorded
-// review commits (reviewCommitsLack), each of which a notice names (waitingRoles).
+// and the waits it named, each by its role, slot and task branch (podWaitKey). since is set for the
+// limits alone: the moment the oldest wait they hold back began (waitBegan), a wait of a slot, a
+// role or a task branch the pod lacks (startPodLack), or of a review role's recorded review commits
+// (reviewCommitsLack), each of which a notice names (waitingRoles).
 // It decides whether their mark stands (marks). Only the walk reads and writes it, under its turn
 // (podUpdateWalkTurn).
 type podWaitHeld struct {
@@ -210,11 +210,11 @@ type podWaiter struct {
 func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.slot, branch: w.branch} }
 
 // waitingRoles is each wait on pod, issue's pod, for its update round because the pod lacks its
-// claim's slot or its role (startPodLack): each start of waiting, as plans judges it, then each
-// claim of group whose launch waits on the pod for that cause (awaitingPodClaims), each role, slot
-// and branch once (podWaitKey), with what the pod lacks of it. It reads through the rule waitBegan
-// reads through waitReasons (startPodLack), with the reading of the plan the caller hands both
-// (podDrift.plans). A claim is named with the slot and
+// claim's slot, its role or the task branch it runs on (startPodLack): each start of waiting, as
+// plans judges it, then each claim of group whose launch waits on the pod for that cause
+// (awaitingPodClaims), each role, slot and branch once (podWaitKey), with what the pod lacks of
+// it. It reads through the rule waitBegan reads through waitReasons (startPodLack), with the
+// reading of the plan the caller hands both (podDrift.plans). A claim is named with the slot and
 // the lack awaitingPodClaims read of it, and the pod is not read of it again: a pod replaced
 // between two reads would leave a claim the first took with no lack to name. A claim in a slot of
 // another name than its role is named as judged without asking the plan of its role
@@ -234,7 +234,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		if named(podWaitKey{role: start.Role, slot: start.Slot, branch: start.Branch}) {
 			continue
 		}
-		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, plans); lack.Any() {
+		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, start.Branch, plans); lack.Any() {
 			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
 		}
 	}
@@ -268,8 +268,13 @@ type awaitingPodClaim struct {
 
 // awaitingPodClaims is each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
-// names. It reads the claim's slot and role once. The caller handles claims waiting for
-// a review commit separately.
+// names (startPodLack, supervise.Claim.Slot, with no branch: a claim's launch waits for no task branch), in
+// the group's order, with that slot and that lack, each read once of the claim (awaitingPodClaim).
+// A claim is judged by the role of its step (the zero podPlanRoles): the walk's reading of the
+// plan judges a role by its slot for the waiting starts alone (podPlanRoles.judged). waitingRoles
+// names each claim with the lack that took it. waitBegan reads the same rule of a claim itself.
+// A claim that waits only for its review role's recorded review commits is no claim of this
+// selector: waitingRoles names it apart, and waitBegan dates it.
 func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []awaitingPodClaim {
 	var claims []awaitingPodClaim
 	for _, c := range group {
@@ -277,7 +282,7 @@ func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.
 			continue
 		}
 		slot := c.Slot()
-		if lack := startPodLack(rt, issue, pod, slot, c.Role, podPlanRoles{}); lack.Any() {
+		if lack := startPodLack(rt, issue, pod, slot, c.Role, "", podPlanRoles{}); lack.Any() {
 			claims = append(claims, awaitingPodClaim{claim: c, slot: slot, lack: lack})
 		}
 	}
