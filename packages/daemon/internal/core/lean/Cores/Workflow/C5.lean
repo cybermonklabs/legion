@@ -3638,11 +3638,12 @@ it stands, and the event enters it at each place the decision moves it to. -/
 theorem testingOk_keeps {st : Stepping} {ti : Nat} (he : e.kind = EventTesting) (h : TestingOk s e A st) :
     TestingFrame.Keeps (TestingOk s e A) st ti :=
   testingKeeps_and
-    (ok_testingKeeps (A := A) (Or.inr he) fun hS hd =>
+    (ok_testingKeeps (A := A) (st := st) (ti := ti) (Or.inr he) fun hS hd =>
       ⟨SettleFrame.taskIndex_nodup (by show (C5Reach.ids st.s.tasks).Nodup; rw [h.2.2 hd]; exact hd)
         (TestingFrame.standing_lt hS), fun _ hp =>
         Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl (testing_entry h.1.lines hS hp)⟩))))⟩)
-    (C5Reach.reached_keeps (src := TestingSrc s) fun hS _ => testing_entry h.1.lines hS (Or.inl rfl))
+    (C5Reach.reached_keeps (s := s) (src := TestingSrc s) (st := st) (ti := ti) fun hS _ =>
+      testing_entry h.1.lines hS (Or.inl rfl))
 
 /-- A stepping of the `testing` event that keeps `TestingOk` is settled only where the event moves each task it
 settles: a task waiting for its attestation waited so in the input, or the event's decision holds it. -/
@@ -5188,6 +5189,8 @@ theorem run_end_coverage :
 #guard_msgs in #print axioms good_settle
 /-- info: 'Workflow.good_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms good_settleStart
+/-- info: 'Workflow.good_testing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms good_testing
 /-- info: 'Workflow.Ok.endOverRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.endOverRuns
 /-- info: 'Workflow.Ok.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
