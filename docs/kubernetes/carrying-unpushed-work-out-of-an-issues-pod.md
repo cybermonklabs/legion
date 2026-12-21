@@ -17,7 +17,7 @@ Run no `git` or `jj` in the pod, and bring no credential into it, for two reason
   Under `writer_audience`, the shell reads the session writer token, because the token is in the container's namespaces, outside every role's.
   With it, the shell can impersonate the account and write the project's session database.
   So whoever may exec into a Legion pod may write its project's session database, besides reading every credential above.
-  A deployment that sets the member therefore grants `pods/exec` on Legion pods to no agent identity it does not trust with all of them: theorem-labs/agent-infra grants it to each project's controller pod alone, into its own project's pods, at its owner's request (Dispatch INFRA-3570).
+  A deployment that sets the member therefore grants `pods/exec` on Legion pods to no agent identity but its project's own controller pod, which an admission policy holds to its own project's pods: that exec gives the controller every role's credentials in those pods and the session writer token, so the controller can write its project's session database.
   No role reads the token: role-init covers `/var/run/legion/roles/` in each role's namespaces.
 
 - **The clone's configuration is every role's to write.**

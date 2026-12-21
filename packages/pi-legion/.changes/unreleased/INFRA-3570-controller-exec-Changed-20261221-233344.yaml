@@ -1,7 +1,10 @@
 kind: Changed
 body: |-
-  A deployment may grant the controller the exec into its own project's pods and the delete of its
-  own project's Sandboxes.
+  A deployment may grant the controller the exec into its own project's pods, which gives it every
+  role's credentials in them and, under `writer_audience`, the session writer token, so it can write
+  its project's session database; and the delete of its own project's Sandboxes. The `replace_pod`
+  text now tells the controller that a Sandbox delete takes the pod's disk and its unpushed work, so
+  it replaces such a pod through the round instead.
 time: 2026-12-21T23:33:44Z
 custom:
     Issue: INFRA-3570
