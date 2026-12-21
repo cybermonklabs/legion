@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -396,6 +397,9 @@ type cshapedStartMeta struct {
 	PlanCuts      []int64          `json:"plan_cuts"`
 	DeadlineMs    int64            `json:"deadline_ms"`
 	Ended         bool             `json:"ended"`
+	// CommentWait names, for each issue a head comment start kept its process up for after its
+	// reads, how the wait ended: "committed" (its count committed) or "none-in-2s".
+	CommentWait map[string]string `json:"comment_wait"`
 }
 
 // cshapedStartRecord holds a start's times in ms after its /healthz answer.
@@ -411,9 +415,10 @@ type cshapedStartRecord struct {
 	CutSource            string           `json:"cut_source"`
 	CommentSentMs        map[string]int64 `json:"comment_sent_ms,omitempty"`
 	CountedBeforeComment map[string]bool  `json:"counted_before_comment,omitempty"`
-	// CommentCountMs is each commented issue's first count committed after its comment, absent
-	// where none committed before the process stopped.
-	CommentCountMs map[string]int64 `json:"comment_count_ms,omitempty"`
+	// CommentCount is each commented issue's first count committed after its comment, absent where
+	// none committed before the process stopped.
+	CommentCount map[string]cshapedCount `json:"comment_count,omitempty"`
+	CommentWait  map[string]string       `json:"comment_wait,omitempty"`
 	// Counts is every count a comment start's log names, for the counts of other issues that ran
 	// beside an instance's reads.
 	Counts     []cshapedCount   `json:"counts,omitempty"`
@@ -619,19 +624,21 @@ func cshapedMakeStart(meta cshapedStartMeta, issues []string, client, log io.Rea
 	if len(meta.CommentSentMs) > 0 {
 		record.CommentSentMs = map[string]int64{}
 		record.CountedBeforeComment = map[string]bool{}
-		record.CommentCountMs = map[string]int64{}
+		record.CommentCount = map[string]cshapedCount{}
+		record.CommentWait = meta.CommentWait
 		for issue, sent := range meta.CommentSentMs {
 			record.CommentSentMs[issue] = sent - meta.HealthzMs
 			at, counted := commits[issue]
 			record.CountedBeforeComment[issue] = counted && at <= sent
-			if counted && at > sent {
-				record.CommentCountMs[issue] = at - meta.HealthzMs
-			}
 		}
 		for _, c := range counts {
 			c.ClaimedMs -= meta.HealthzMs
 			c.CommittedMs -= meta.HealthzMs
 			record.Counts = append(record.Counts, c)
+			sent, cited := record.CommentSentMs[c.Issue]
+			if own, ok := record.CommentCount[c.Issue]; cited && c.CommittedMs > sent && (!ok || c.CommittedMs < own.CommittedMs) {
+				record.CommentCount[c.Issue] = c
+			}
 		}
 	}
 	for i := range reads {
@@ -953,8 +960,8 @@ const (
 
 // cshapedCommentCount is one head instance after a comment, in ms after its start's /healthz: its
 // comment and reads, its own issue's first count committed after the comment (nil where the
-// process stopped first), and the counts of other issues whose claim to commit overlapped its
-// reads.
+// process stopped first), how the start's wait for it after the reads ended, and the counts of the
+// others of the three issues whose claim to commit overlapped its reads.
 type cshapedCommentCount struct {
 	Issue       string         `json:"issue"`
 	Form        string         `json:"form"`
@@ -962,21 +969,22 @@ type cshapedCommentCount struct {
 	SentMs      int64          `json:"sent_ms"`
 	ReadsFromMs int64          `json:"reads_from_ms"`
 	ReadsToMs   int64          `json:"reads_to_ms"`
-	OwnCountMs  *int64         `json:"own_count_ms"`
+	OwnCount    *cshapedCount  `json:"own_count"`
+	Wait        string         `json:"wait,omitempty"`
 	OtherCounts []cshapedCount `json:"other_counts"`
 }
 
-func cshapedCommentCountOf(start cshapedStartRecord, issue, form string, pair int, reads []cshapedRead) cshapedCommentCount {
+func cshapedCommentCountOf(start cshapedStartRecord, three []string, issue, form string, pair int, reads []cshapedRead) cshapedCommentCount {
 	c := cshapedCommentCount{Issue: issue, Form: form, Pair: pair, SentMs: start.CommentSentMs[issue],
-		ReadsFromMs: reads[0].StartMs, ReadsToMs: reads[0].EndMs, OtherCounts: []cshapedCount{}}
+		ReadsFromMs: reads[0].StartMs, ReadsToMs: reads[0].EndMs, Wait: start.CommentWait[issue], OtherCounts: []cshapedCount{}}
 	for _, r := range reads[1:] {
 		c.ReadsFromMs, c.ReadsToMs = min(c.ReadsFromMs, r.StartMs), max(c.ReadsToMs, r.EndMs)
 	}
-	if at, ok := start.CommentCountMs[issue]; ok {
-		c.OwnCountMs = &at
+	if own, ok := start.CommentCount[issue]; ok {
+		c.OwnCount = &own
 	}
 	for _, n := range start.Counts {
-		if n.Issue != issue && n.ClaimedMs <= c.ReadsToMs && n.CommittedMs >= c.ReadsFromMs {
+		if n.Issue != issue && slices.Contains(three, n.Issue) && n.ClaimedMs <= c.ReadsToMs && n.CommittedMs >= c.ReadsFromMs {
 			c.OtherCounts = append(c.OtherCounts, n)
 		}
 	}
@@ -1001,8 +1009,8 @@ type cshapedJudgement struct {
 	RerunKinds   []string           `json:"rerun_kinds"`
 	TracesFailed bool               `json:"traces_failed"`
 	DryRun       bool               `json:"dry_run"`
-	// CommentCounts gives each judged head instance after a comment its own count and the other
-	// issues' counts beside its reads; it gates no verdict.
+	// CommentCounts gives each judged head instance after a comment its own count and the counts of
+	// the others of the three beside its reads; it gates no verdict.
 	CommentCounts []cshapedCommentCount `json:"comment_counts,omitempty"`
 }
 
@@ -1108,7 +1116,7 @@ func cshapedJudge(plan cshapedPlan, starts []cshapedStartRecord, reads []cshaped
 				continue
 			}
 			if hr := byKey[cshapedReadKey{cshapedComment, p.Pair, "head", issue, p.Form, cshapedComment, p.Pair}]; len(hr) > 0 {
-				commentCounts = append(commentCounts, cshapedCommentCountOf(h, issue, p.Form, p.Pair, hr))
+				commentCounts = append(commentCounts, cshapedCommentCountOf(h, plan.Issues, issue, p.Form, p.Pair, hr))
 			}
 			addPair(s, p.Pair,
 				cshapedInstance{byKey[cshapedReadKey{cshapedComment, p.Pair, "head", issue, p.Form, cshapedComment, p.Pair}]},
@@ -1334,16 +1342,20 @@ func (j cshapedJudgement) print(w io.Writer) {
 		fmt.Fprintf(w, "LIVE-OVER200 %s\n", line)
 	}
 	beside, met := 0, 0
+	waits := map[string]int{}
 	for _, c := range j.CommentCounts {
-		own, before := "none-before-the-stop", true
-		if c.OwnCountMs != nil {
-			own, before = strconv.FormatInt(*c.OwnCountMs, 10), *c.OwnCountMs > c.ReadsToMs
+		claimed, committed, before := "none-before-the-stop", "none-before-the-stop", true
+		if c.OwnCount != nil {
+			claimed, committed = strconv.FormatInt(c.OwnCount.ClaimedMs, 10), strconv.FormatInt(c.OwnCount.CommittedMs, 10)
+			before = c.ReadsToMs < c.OwnCount.ClaimedMs
 		}
 		if !before {
 			met++
 		}
-		fmt.Fprintf(w, "LIVE-COMMENT-OWN-COUNT comment|%s|%s pair=%d sent_ms=%d reads_ms=%d..%d own_count_committed_ms=%s reads_ended_before_it=%t\n",
-			c.Issue, c.Form, c.Pair, c.SentMs, c.ReadsFromMs, c.ReadsToMs, own, before)
+		wait := cmp.Or(c.Wait, "no")
+		waits[wait]++
+		fmt.Fprintf(w, "LIVE-COMMENT-OWN-COUNT comment|%s|%s pair=%d sent_ms=%d reads_ms=%d..%d own_count_claimed_ms=%s own_count_committed_ms=%s kept_up=%s reads_ended_before_its_claim=%t\n",
+			c.Issue, c.Form, c.Pair, c.SentMs, c.ReadsFromMs, c.ReadsToMs, claimed, committed, wait, before)
 		others := make([]string, 0, len(c.OtherCounts))
 		for _, n := range c.OtherCounts {
 			others = append(others, fmt.Sprintf("%s:%s:%d..%d", n.Issue, strings.ReplaceAll(n.By, " ", "-"), n.ClaimedMs, n.CommittedMs))
@@ -1355,8 +1367,12 @@ func (j cshapedJudgement) print(w io.Writer) {
 			c.Issue, c.Form, c.Pair, len(others), strings.Join(others, " "))
 	}
 	if len(j.CommentCounts) > 0 {
-		fmt.Fprintf(w, "LIVE-COMMENT-COUNTS instances=%d own_count_met_by_reads=%d with_another_issues_count_beside=%d (beside the verdict; gates nothing)\n",
-			len(j.CommentCounts), met, beside)
+		kept := make([]string, 0, len(waits))
+		for _, wait := range slices.Sorted(maps.Keys(waits)) {
+			kept = append(kept, fmt.Sprintf("%s:%d", wait, waits[wait]))
+		}
+		fmt.Fprintf(w, "LIVE-COMMENT-COUNTS instances=%d own_count_met_by_reads=%d kept_up=[%s] with_another_of_the_three_beside=%d (the last beside the verdict; gates nothing)\n",
+			len(j.CommentCounts), met, strings.Join(kept, " "), beside)
 	}
 	for _, s := range j.Sets {
 		noise := "normal"

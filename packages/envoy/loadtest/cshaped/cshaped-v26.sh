@@ -402,13 +402,14 @@ live_record() {
 }
 
 # live_meta <kind> <pair> <side> <form> <name> <healthz> <first end> <comments json> <qnull json>
-# <cuts from> <plan cuts json> <deadline> <ended>
+# <cuts from> <plan cuts json> <deadline> <ended> [comment wait json]
 live_meta() {
   jq -cn --arg kind "$1" --argjson pair "$2" --arg side "$3" --arg form "$4" --arg name "$5" --argjson healthz "$6" \
     --argjson first_end "$7" --argjson comments "$8" --argjson qnull "$9" --arg cuts_from "${10}" --argjson plan_cuts "${11}" \
-    --argjson deadline "${12}" --argjson ended "${13}" \
+    --argjson deadline "${12}" --argjson ended "${13}" --argjson waits "${14:-null}" \
     '{kind: $kind, pair: $pair, side: $side, form: $form, name: $name, healthz_ms: $healthz, first_end_ms: $first_end,
-      comment_sent_ms: $comments, qnull: $qnull, cuts_from: $cuts_from, plan_cuts: $plan_cuts, deadline_ms: $deadline, ended: $ended}'
+      comment_sent_ms: $comments, qnull: $qnull, cuts_from: $cuts_from, plan_cuts: $plan_cuts, deadline_ms: $deadline, ended: $ended,
+      comment_wait: $waits}'
 }
 
 # live_warmup <side>: before the side's first timed start, a server of that side, the head's with
@@ -481,12 +482,30 @@ diag_sample_stop() {
   DIAG_SAMPLER=
 }
 
+# live_await_count <name> <issue> <sent epoch ms>: after a head comment start's reads, waits until
+# the start's log names a count of the issue committed after its comment, or 2 s, and prints how
+# the wait ended: committed or none-in-2s.
+live_await_count() {
+  local log=/work/server-$1.log issue=$2 sent=$3 deadline at
+  now_ms
+  deadline=$((NOW_MS + 2000))
+  while :; do
+    for at in $(grep -E 'msg="dispatch: backlink count (stored|unchanged)"' "$log" | grep -F " issue=$issue " | grep -oE 'committed_at=[^ ]+' | cut -d= -f2); do
+      [ "$(date -u -d "$at" +%s%3N)" -le "$sent" ] || { echo committed; return; }
+    done
+    now_ms
+    [ "$NOW_MS" -lt "$deadline" ] || { echo none-in-2s; return; }
+    sleep 0.02
+  done
+}
+
 # live_side_start <side> <kind> <pair> <form> <deadline ms> [plan cuts json] [issue]: one side's
 # start of the first reads or of the reads after a comment, whose comment cites the one issue given
-# or else the three in turn. A head start begins in a cutover's state.
+# or else the three in turn. A head start begins in a cutover's state. With one comment a start, a
+# head start stays up after its reads until its issue's count commits, or 2 s (live_await_count).
 live_side_start() {
   local side=$1 kind=$2 pair=$3 form=$4 deadline=$5 plan_cuts=${6:-[]} cited=${7:-$THREE} name binary db port hz first_end=0 cuts_from k f n status
-  local comments='{}' sent=()
+  local comments='{}' sent=() waits=null sent_ms
   local -a pids=() env=()
   cuts_from=$(live_cuts_from "$side" "$kind")
   if [ "$side" = head ]; then
@@ -529,7 +548,8 @@ live_side_start() {
   else
     for k in $cited; do
       now_ms
-      sent+=("\"$k\":$NOW_MS")
+      sent_ms=$NOW_MS
+      sent+=("\"$k\":$sent_ms")
       status=$(curl -sS --max-time 300 -o /dev/null -w '%{http_code}' -A "cs26-$name-write-$k" -H 'X-Dispatch-User: alice' -H 'Content-Type: application/json' \
         -X POST --data-binary "{\"body\":\"c-shaped cites dispatch://$k.\"}" "http://127.0.0.1:$port/api/v1/issues/$COMMENTED/comments")
       [ "$status" = 201 ] || say "WRITE $name $k answered $status"
@@ -540,6 +560,9 @@ live_side_start() {
         pids+=($!)
       done
       wait "${pids[@]}"
+      if [ "$side" = head ] && [ "$COMMENT_PER_START" = one ]; then
+        waits=$(jq -c --arg k "$k" --arg w "$(live_await_count "$name" "$k" "$sent_ms")" '. + {($k): $w}' <<< "$waits")
+      fi
     done
     comments=$(printf '{%s}' "$(IFS=,; echo "${sent[*]}")")
     LIVE_ENDED=true
@@ -548,7 +571,7 @@ live_side_start() {
   [ "$side" != head ] || [ "$ROLE" = calibration ] || live_autovacuum "$name" after
   stop_server "$name"
   live_trace "$side" "$name"
-  live_record "$name" "$(live_meta "$kind" "$pair" "$side" "$form" "$name" "$hz" "$first_end" "$comments" "$(live_qnull "$db")" "$cuts_from" "$plan_cuts" "$deadline" "$LIVE_ENDED")"
+  live_record "$name" "$(live_meta "$kind" "$pair" "$side" "$form" "$name" "$hz" "$first_end" "$comments" "$(live_qnull "$db")" "$cuts_from" "$plan_cuts" "$deadline" "$LIVE_ENDED" "$waits")"
 }
 
 # live_last_cut <pair>: the last of the head start's three cuts, in ms after its /healthz.

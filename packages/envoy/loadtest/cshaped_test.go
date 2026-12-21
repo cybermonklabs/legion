@@ -1034,10 +1034,11 @@ func TestCshapedScriptOneCommentPerStart(t *testing.T) {
 	}
 }
 
-// TestCshapedCommentCounts holds the record's two lines of a head instance after a comment: its own
-// issue's first count committed after the comment, past the end of its reads, and as a figure that
-// gates nothing the counts of other issues whose claim to commit overlapped its reads, by the fill
-// or the mark loop; a count of the instance's own issue, or one outside its reads, is no other count.
+// TestCshapedCommentCounts holds the record's lines of a head instance after a comment: its own
+// issue's first count claimed and committed after the comment, how the start's wait for it after
+// the reads ended, whether its reads ended before that count's claim, and as a figure that gates
+// nothing the counts of the others of the three issues whose claim to commit overlapped its reads;
+// a count of another issue than the three, or one outside its reads, is in no line.
 func TestCshapedCommentCounts(t *testing.T) {
 	t.Parallel()
 	healthz := int64(1797750134000) // 2026-12-20T07:02:14.000Z
@@ -1045,48 +1046,106 @@ func TestCshapedCommentCounts(t *testing.T) {
 		`time=2026-12-20T07:02:14.090Z level=INFO msg="dispatch: backlink count stored" issue=B generation=1 oldest_mark_at=2026-12-20T07:02:13.780Z claimed_at=2026-12-20T07:02:14.030Z committed_at=2026-12-20T07:02:14.090Z`,
 		`time=2026-12-20T07:02:14.110Z level=INFO msg="dispatch: backlink count stored" issue=AAA-1 generation=1 oldest_mark_at=none claimed_at=2026-12-20T07:02:14.100Z committed_at=2026-12-20T07:02:14.110Z`,
 		`time=2026-12-20T07:02:14.400Z level=INFO msg="dispatch: backlink count stored" issue=A generation=1 oldest_mark_at=2026-12-20T07:02:14.012Z claimed_at=2026-12-20T07:02:14.300Z committed_at=2026-12-20T07:02:14.400Z`,
-		`time=2026-12-20T07:02:14.700Z level=INFO msg="dispatch: backlink count stored" issue=AAA-2 generation=1 oldest_mark_at=none claimed_at=2026-12-20T07:02:14.500Z committed_at=2026-12-20T07:02:14.700Z`,
+		`time=2026-12-20T07:02:14.900Z level=INFO msg="dispatch: backlink count stored" issue=A generation=2 oldest_mark_at=2026-12-20T07:02:14.500Z claimed_at=2026-12-20T07:02:14.800Z committed_at=2026-12-20T07:02:14.900Z`,
+		`time=2026-12-20T07:02:15.500Z level=INFO msg="dispatch: backlink count stored" issue=C generation=1 oldest_mark_at=none claimed_at=2026-12-20T07:02:15.200Z committed_at=2026-12-20T07:02:15.500Z`,
 	}, "\n") + "\n"
 	client := strings.Join([]string{
 		fmt.Sprintf("ua-1\tcomment\t5\tA\tnoform\t1\t%d\t%d\t200\t17\t0", healthz+50, healthz+110),
 		fmt.Sprintf("ua-2\tcomment\t5\tA\tnoform\t2\t%d\t%d\t200\t17\t0", healthz+52, healthz+120),
 	}, "\n") + "\n"
 	meta := cshapedStartMeta{Kind: cshapedComment, Pair: 5, Side: "head", Form: "noform", Name: "h-comment-5", HealthzMs: healthz,
-		CommentSentMs: map[string]int64{"A": healthz + 10}, CutsFrom: "log", Ended: true}
-	record, reads, err := cshapedMakeStart(meta, []string{"A", "B", "C"}, strings.NewReader(client), strings.NewReader(log))
+		CommentSentMs: map[string]int64{"A": healthz + 10}, CommentWait: map[string]string{"A": "committed"}, CutsFrom: "log", Ended: true}
+	three := []string{"A", "B", "C"}
+	record, reads, err := cshapedMakeStart(meta, three, strings.NewReader(client), strings.NewReader(log))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.CommentCountMs["A"] != 400 || record.CountedBeforeComment["A"] || len(record.Counts) != 4 {
-		t.Fatalf("own count %v, counted before %v, counts %+v: want A at 400 after its comment and the log's 4 counts", record.CommentCountMs, record.CountedBeforeComment, record.Counts)
+	if own := record.CommentCount["A"]; own != (cshapedCount{Issue: "A", By: "mark loop", ClaimedMs: 300, CommittedMs: 400}) || record.CountedBeforeComment["A"] ||
+		record.CommentWait["A"] != "committed" || len(record.Counts) != 5 {
+		t.Fatalf("own count %+v, counted before %v, wait %v, counts %+v: want A's first count after its comment, 300..400, and the log's 5 counts",
+			record.CommentCount, record.CountedBeforeComment, record.CommentWait, record.Counts)
 	}
 	if c := record.Counts[0]; c != (cshapedCount{Issue: "B", By: "mark loop", ClaimedMs: 30, CommittedMs: 90}) || record.Counts[1].By != "fill" {
 		t.Errorf("counts %+v, want B by the mark loop at 30..90 and AAA-1 by the fill", record.Counts)
 	}
-	got := cshapedCommentCountOf(record, "A", "noform", 5, reads)
-	if got.SentMs != 10 || got.ReadsFromMs != 50 || got.ReadsToMs != 120 || got.OwnCountMs == nil || *got.OwnCountMs != 400 ||
-		len(got.OtherCounts) != 2 || got.OtherCounts[0].Issue != "B" || got.OtherCounts[1].Issue != "AAA-1" {
-		t.Fatalf("instance %+v, want reads 50..120, its own count at 400, and B and AAA-1 beside its reads", got)
+	got := cshapedCommentCountOf(record, three, "A", "noform", 5, reads)
+	if got.SentMs != 10 || got.ReadsFromMs != 50 || got.ReadsToMs != 120 || got.OwnCount == nil || got.OwnCount.ClaimedMs != 300 ||
+		got.OwnCount.CommittedMs != 400 || got.Wait != "committed" || len(got.OtherCounts) != 1 || got.OtherCounts[0].Issue != "B" {
+		t.Fatalf("instance %+v, want reads 50..120, its own count 300..400 waited for, and B alone of the three beside its reads", got)
 	}
-	stopped := record
-	stopped.CommentCountMs = map[string]int64{}
-	stopped.Counts = []cshapedCount{{Issue: "A", By: "mark loop", ClaimedMs: 60, CommittedMs: 100}}
-	met := cshapedCommentCountOf(stopped, "A", "noform", 7, reads)
-	met.OwnCountMs = new(int64)
-	*met.OwnCountMs = 100
-	none := cshapedCommentCountOf(stopped, "A", "noform", 9, reads)
+	met := got
+	met.Pair, met.OwnCount, met.OtherCounts = 7, &cshapedCount{Issue: "A", By: "mark loop", ClaimedMs: 100, CommittedMs: 130}, nil
+	none := met
+	none.Pair, none.OwnCount, none.Wait = 9, nil, "none-in-2s"
+	all := got
+	all.Pair, all.Wait = 11, ""
 	var out strings.Builder
-	cshapedJudgement{CommentCounts: []cshapedCommentCount{got, met, none}}.print(&out)
+	cshapedJudgement{CommentCounts: []cshapedCommentCount{got, met, none, all}}.print(&out)
 	for _, want := range []string{
-		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=5 sent_ms=10 reads_ms=50..120 own_count_committed_ms=400 reads_ended_before_it=true\n",
-		"LIVE-COMMENT-OTHER-COUNTS comment|A|noform pair=5 n=2 counts=[B:mark-loop:30..90 AAA-1:fill:100..110] (beside the verdict; gates nothing)\n",
-		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=7 sent_ms=10 reads_ms=50..120 own_count_committed_ms=100 reads_ended_before_it=false\n",
+		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=5 sent_ms=10 reads_ms=50..120 own_count_claimed_ms=300 own_count_committed_ms=400 kept_up=committed reads_ended_before_its_claim=true\n",
+		"LIVE-COMMENT-OTHER-COUNTS comment|A|noform pair=5 n=1 counts=[B:mark-loop:30..90] (beside the verdict; gates nothing)\n",
+		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=7 sent_ms=10 reads_ms=50..120 own_count_claimed_ms=100 own_count_committed_ms=130 kept_up=committed reads_ended_before_its_claim=false\n",
 		"LIVE-COMMENT-OTHER-COUNTS comment|A|noform pair=7 n=0 counts=[] (beside the verdict; gates nothing)\n",
-		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=9 sent_ms=10 reads_ms=50..120 own_count_committed_ms=none-before-the-stop reads_ended_before_it=true\n",
-		"LIVE-COMMENT-COUNTS instances=3 own_count_met_by_reads=1 with_another_issues_count_beside=1 (beside the verdict; gates nothing)\n",
+		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=9 sent_ms=10 reads_ms=50..120 own_count_claimed_ms=none-before-the-stop own_count_committed_ms=none-before-the-stop kept_up=none-in-2s reads_ended_before_its_claim=true\n",
+		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=11 sent_ms=10 reads_ms=50..120 own_count_claimed_ms=300 own_count_committed_ms=400 kept_up=no reads_ended_before_its_claim=true\n",
+		"LIVE-COMMENT-COUNTS instances=4 own_count_met_by_reads=1 kept_up=[committed:2 no:1 none-in-2s:1] with_another_of_the_three_beside=2 (the last beside the verdict; gates nothing)\n",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the record lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// TestCshapedScriptAwaitCount runs the Job script's live_await_count: it ends at once where the log
+// names a count of the issue committed after the comment, waits for one the server logs during the
+// wait, and ends after 2 s naming none where the issue's only count committed before the comment
+// and another issue's after it.
+func TestCshapedScriptAwaitCount(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile("cshaped/cshaped-v26.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(script)
+	var fns []string
+	for _, name := range []string{"now_ms", "live_await_count"} {
+		start := strings.Index(text, "\n"+name+"() {")
+		if start < 0 {
+			t.Fatalf("the script defines no %s", name)
+		}
+		rest := text[start+1:]
+		if first := rest[:strings.Index(rest, "\n")]; strings.HasSuffix(first, "}") {
+			fns = append(fns, first)
+			continue
+		}
+		fns = append(fns, rest[:strings.Index(rest, "\n}\n")+2])
+	}
+	sent := "1797750134010" // 2026-12-20T07:02:14.010Z
+	line := func(issue, committed string) string {
+		return `time=x level=INFO msg="dispatch: backlink count stored" process=p definition=d issue=` + issue +
+			` generation=1 oldest_mark_at=none claimed_at=2026-12-20T07:02:14.000Z committed_at=` + committed
+	}
+	for _, c := range []struct {
+		name, log, later, want string
+		least, most            time.Duration
+	}{
+		{"committed", line("A", "2026-12-20T07:02:14.4Z") + "\n", "", "committed", 0, time.Second},
+		{"committed during the wait", line("A", "2026-12-20T07:02:14.009Z") + "\n", line("A", "2026-12-20T07:02:15.1Z"), "committed", 300 * time.Millisecond, 1500 * time.Millisecond},
+		{"none", line("A", "2026-12-20T07:02:14.010Z") + "\n" + line("B", "2026-12-20T07:02:14.5Z") + "\n", "", "none-in-2s", 2 * time.Second, 3500 * time.Millisecond},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(dir+"/server-h-comment-1.log", []byte(c.log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		body := strings.ReplaceAll(strings.Join(fns, "\n"), "/work/", dir+"/") + "\n"
+		if c.later != "" {
+			body += fmt.Sprintf("(sleep 0.3; echo '%s' >> %s/server-h-comment-1.log) &\n", c.later, dir)
+		}
+		began := time.Now()
+		out, err := exec.Command("bash", "-c", body+"live_await_count h-comment-1 A "+sent).Output()
+		took := time.Since(began)
+		if got := strings.TrimSpace(string(out)); err != nil || got != c.want || took < c.least || took > c.most {
+			t.Errorf("%s: %q after %s (%v), want %q after %s to %s", c.name, got, took, err, c.want, c.least, c.most)
 		}
 	}
 }
