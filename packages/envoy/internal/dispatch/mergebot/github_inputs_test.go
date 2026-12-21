@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -165,6 +166,14 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 	if failure := landingFailure(t, r); failure != "" {
 		t.Fatalf("a stale read must wait, not reject the landing: %s", failure)
 	}
+	// An updated repository base is not evidence that #2's own observation was refreshed.
+	s := &r.readiness.Snapshot
+	s.BaseSHA = g.main
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-2") == "success" {
+		t.Fatalf("the current repository base hid #2's stale observation: merges=%v calls=%v", got, g.calls)
+	}
+	s.BaseSHA = "base" // landSteps now reads both the repository and #2 at the new base.
 	r.landSteps(t, g, 1)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("a fresh read did not allow the next unit: merges=%v", got)
@@ -177,7 +186,7 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 func TestMergeBotDoesNotPostSuccessFromAnExpiredEvaluation(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2)
 	started := time.Now()
-	now := started.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+	now := started.Add(15*time.Minute + time.Nanosecond)
 	r.b.Now = func() time.Time { return now }
 	s := &r.readiness.Snapshot
 	s.GitHubReadinessCompleteAt = &started
@@ -192,5 +201,49 @@ func TestMergeBotDoesNotPostSuccessFromAnExpiredEvaluation(t *testing.T) {
 	r.step(t)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
 		t.Fatalf("a newly evaluated complete sweep did not restore landing: %v", got)
+	}
+}
+
+func TestMergeBotWaitsWhenARecordedEventInvalidatesItsJudgement(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2)
+	// A status event for the same head invalidates the rollup before the window
+	// evaluates the event. Its previous completed fingerprint has not changed.
+	if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
+		values ($1,1,'head-1',$2)
+		on conflict (repo,number) do update set github_readiness=excluded.github_readiness`,
+		stagingRepo, r.readiness.Snapshot.PullRequests[0].GitHubReadiness); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts
+		set github_readiness=github_readiness || '{"head_checks":null}'
+		where repo=$1 and number=1 and github_readiness->'head_checks' is not null`, stagingRepo)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("did not invalidate exactly the passing head: %v, %v", tag, err)
+	}
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if slices.Contains(g.calls, "post #1 head-1 success") || len(g.merges()) != 0 || landingFailure(t, r) != "" {
+		t.Fatalf("a same-head invalidation must wait without posting or rejecting: %v", g.calls)
+	}
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("fresh observation did not let the passed staging resume: %v", g.calls)
+	}
+}
+
+func TestMergeBotDoesNotPostTheNextLayerAfterCoverageExpires(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2, 1, 2)
+	start := time.Now()
+	now := start.Add(14*time.Minute + 30*time.Second)
+	r.b.Now = func() time.Time { return now }
+	r.readiness.Snapshot.GitHubReadinessCompleteAt = &start
+	g.onPost = func(p githubapp.CheckRunPost) {
+		if p.HeadSHA == "head-1" && p.Conclusion == "success" {
+			now = start.Add(15*time.Minute + time.Nanosecond)
+		}
+	}
+	r.step(t)
+	if !slices.Contains(g.calls, "post #1 head-1 success") || slices.Contains(g.calls, "post #2 head-2 success") ||
+		len(g.merges()) != 0 || g.check("head-1") != "failure" {
+		t.Fatalf("expiry between posts did not revoke only the outstanding success: %v", g.calls)
 	}
 }

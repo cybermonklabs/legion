@@ -590,6 +590,7 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"},
 		requiredCheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}, mergewindow.CheckRunName: {1}},
+		headRollups:       map[string][]mergewindow.GitHubCheckEvidence{},
 		mergeRollups:      map[[2]string][]mergewindow.GitHubCheckEvidence{}, reviewDue: map[int]bool{}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}, observed: gh},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
