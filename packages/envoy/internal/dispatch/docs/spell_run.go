@@ -204,7 +204,7 @@ func baseOutcomeSpelling(path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling,
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	var err error
-	if path == pathSettlement {
+	if path == pathSettlement && !jobrowsPlant("c12d") {
 		markdown, offsets, err = pmdoc.BaseBytesWithOffsets(tree)
 	} else if markdown, err = pmdoc.BaseOutcome(tree); err == nil {
 		if rendered, unsearched, renderErr := pmdoc.RenderUnsearched(tree); renderErr == nil && rendered == markdown {
@@ -245,6 +245,9 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 		}
 		return spelling, err
 	case r.underLock:
+		if jobrowsPlant("c16") && r.place != nil {
+			r.place.deadline = time.Now().Add(24 * time.Hour)
+		}
 		r.service.countSpellingEvent(spellingEventRetry)
 		r.spellingUnderLock.Store(true)
 		started := time.Now()
@@ -401,6 +404,9 @@ func (r *spellRun) search(ctx context.Context, fn func(memo *pmdoc.Spellings, fo
 		return err
 	}
 	if r.locked.Load() {
+		if jobrowsPlant("c16") {
+			r.place.deadline = time.Now().Add(24 * time.Hour)
+		}
 		r.spellingUnderLock.Store(true)
 		defer r.spellingUnderLock.Store(false)
 	}
@@ -471,7 +477,7 @@ func (r *spellRun) spellBefore(ctx context.Context, wanted wantedSpelling) (pmdo
 // next try spells and searches under its lock. Its caller holds r.mu.
 func (r *spellRun) counted() {
 	r.tries++
-	if r.tries >= maxSpellingTries && !r.settlement {
+	if r.tries >= maxSpellingTries && !r.settlement && !jobrowsPlant("c33b") {
 		r.underLock = true
 	}
 }

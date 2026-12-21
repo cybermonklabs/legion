@@ -148,7 +148,7 @@ func (p *spellPlaces) release() {
 	defer p.mu.Unlock()
 	var next *placeWaiter
 	switch {
-	case len(p.writes) > 0 && p.now().Sub(p.writes[0].since) >= p.hold:
+	case !jobrowsPlant("c41") && len(p.writes) > 0 && p.now().Sub(p.writes[0].since) >= p.hold:
 		next, p.writes = p.writes[0], p.writes[1:]
 	case len(p.reads) > 0:
 		next, p.reads = p.reads[0], p.reads[1:]

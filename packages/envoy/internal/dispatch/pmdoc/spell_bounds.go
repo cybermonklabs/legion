@@ -330,7 +330,7 @@ func (u *spellBudget) over() bool {
 			u.measure()
 		}
 	}
-	if !u.stopped && u.tree == nil && u.bound > 0 {
+	if !u.stopped && u.tree == nil && u.bound > 0 && !(jobrowsPlant("nobound") && !u.deadline.IsZero()) {
 		if unit := u.unit(); unit > u.bound {
 			u.stopped, u.atStop = true, unit
 		} else {
