@@ -118,6 +118,15 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	for kind := range rates {
 		windows[kind] = &[6]int{}
 	}
+	// The windows start at the replay's first send, not at the call: the call also reads the rates
+	// and the bodies, and a loaded machine delays that by up to a second, which the duration check
+	// above bounds. The windows judge the pacing from there.
+	first := listener.got[0].at
+	for _, r := range listener.got {
+		if r.at.Before(first) {
+			first = r.at
+		}
+	}
 	for _, r := range listener.got {
 		if !r.signed {
 			t.Errorf("delivery %s (%s) is not signed with the secret over its bytes", r.guid, r.event)
@@ -133,7 +142,7 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 		if !ok {
 			t.Fatalf("a request of event %q, which no class sends", r.event)
 		}
-		if i := int(r.at.Sub(began) / (10 * time.Second)); i < 6 {
+		if i := int(r.at.Sub(first) / (10 * time.Second)); i < 6 {
 			window[i]++
 		}
 	}
