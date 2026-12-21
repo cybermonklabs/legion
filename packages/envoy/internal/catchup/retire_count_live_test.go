@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -26,7 +27,10 @@ import (
 // landingReading hook), and each window closes once the replica runs no handler and both its proxies
 // have passed every publish of its three connections, so neither the source's delivery time nor a
 // proxy's parse changes what a window holds. Each connection's requests are compared on their own,
-// so work moved from one connection to the other, or added to either, shows.
+// so work moved from one connection to the other, or added to either, shows. Each retirement's
+// answering attempt reads the head key twice on its uncontended path, on both connections together:
+// the read of its value, from which step 2 classifies, and R7's second look at the head key's
+// revision once the evidence is read, which shows no write came between the evidence's reads.
 func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var retiring atomic.Pointer[contextClient]
@@ -56,10 +60,28 @@ func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest
 	retirementPull := "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS." + topology.CatchupRetirementsDurable
 	retirement := func(c *contextClient) (reconnecting, pinned []string, records int) {
 		t.Helper()
+		key := catchuptest.HeadKey(t, c.sid, c.ctx)
+		var headReads atomic.Int64
+		count := func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if read.Stream == catchuptest.ContextRecordsStream && read.Subject == key {
+				headReads.Add(1)
+			}
+			return leader()
+		}
+		restorePinned := answerPinnedReads(t, a, count)
+		restoreStore := catchup.AnswerStoreReadsForTest(a.service, count)
 		before, pinnedBefore := len(a.subjects(t)), len(a.pinnedSubjects(t))
 		retiring.Store(c)
-		c.retired()
+		c.committed("the retirement of "+c.ctx, func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+			headReads.Store(0)
+			return c.retireAs(change)
+		})
 		retiring.Store(nil)
+		restoreStore()
+		restorePinned()
+		if reads := headReads.Load(); reads != 2 {
+			t.Errorf("the retirement of %s read its head key %d times in its answering attempt, want 2", c.ctx, reads)
+		}
 		select {
 		case err := <-missed:
 			t.Fatalf("the landing wait of the retirement of %s read before its record landed: %v", c.ctx, err)
@@ -72,7 +94,6 @@ func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest
 		if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 			t.Fatalf("flush the replica's connections: %v", err)
 		}
-		key := catchuptest.HeadKey(t, c.sid, c.ctx)
 		for _, subject := range a.subjects(t)[before:] {
 			switch {
 			case subject == pull || subject == retirementPull:

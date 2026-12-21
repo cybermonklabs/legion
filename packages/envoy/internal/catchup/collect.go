@@ -219,8 +219,10 @@ func (p *collectionPass) leave(a *collection, step string, err error) error {
 // refreshAge ago, then on to its last sequence with the head-key filter alone, and meets each context
 // a key of the first read belongs to and each head of the second that holds a creation record or a
 // retirement carrying collect, so the next pass meets a context whose keys a pass deleted before its
-// head. h.sync and each generation key belong to no context. It reads each met context's keys
-// (read), and creates the generation key of the bucket's current generation (generationKey).
+// head. A read that answers "no message" ends either read only where scanEnded proves no message
+// after it; otherwise the scan fails. h.sync and each generation key belong to no context. It reads
+// each met context's keys (read), and creates the generation key of the bucket's current generation
+// (generationKey).
 func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	s := c.s
 	p := &collectionPass{c: c, scanConn: s.store, attempt: s.pinned}
@@ -250,6 +252,9 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	for from <= status.LastSequence {
 		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, prefix+">", from)
 		if errors.Is(err, bus.ErrNoMessage) {
+			if err := scanEnded(ctx, p.scanConn, contextRecordsStream, prefix+">", from, status.LastSequence); err != nil {
+				return nil, err
+			}
 			from = status.LastSequence + 1
 			break
 		}
@@ -281,6 +286,9 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	for from <= status.LastSequence {
 		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, heads, from)
 		if errors.Is(err, bus.ErrNoMessage) {
+			if err := scanEnded(ctx, p.scanConn, contextRecordsStream, heads, from, status.LastSequence); err != nil {
+				return nil, err
+			}
 			break
 		}
 		if err != nil {
@@ -357,7 +365,9 @@ func (c collector) headKeys(ctx context.Context, conn *bus.Client) (map[string]h
 }
 
 // read reads at the leader on the scan's client each key of the context cid of session sid, keeping
-// those older than refreshAge, with their revisions and stored times, and counting the rest.
+// those older than refreshAge, with their revisions and stored times, and counting the rest. A read
+// that answers "no message" ends the keys only where scanEnded proves no key after it; otherwise the
+// read fails.
 func (p *collectionPass) read(ctx context.Context, sid, cid string) (*collection, error) {
 	ckey, err := native.ContextCkey(sid, cid)
 	if err != nil {
@@ -373,6 +383,9 @@ func (p *collectionPass) read(ctx context.Context, sid, cid string) (*collection
 	for from := uint64(1); from <= last; {
 		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, prefix+ckey+".>", from)
 		if errors.Is(err, bus.ErrNoMessage) {
+			if err := scanEnded(ctx, p.scanConn, contextRecordsStream, prefix+ckey+".>", from, last); err != nil {
+				return nil, fmt.Errorf("read the keys of %s.%s: %w", sid, cid, err)
+			}
 			break
 		}
 		if err != nil {
@@ -834,10 +847,7 @@ func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client,
 	if err != nil {
 		return false, err
 	}
-	retired := a.h.revision
-	if revision := a.h.value.Change.Identity.Revision; revision != nil {
-		retired = *revision
-	}
+	retired := contextstate.Revision(a.h.value.Change.Identity, a.h.revision)
 	for from := retirementSearchStart(chain, a.h.value.Registration); ; {
 		record, found, err := p.c.s.nextRecord(ctx, conn, subject, from, sourcePrefix(notifications.Sources))
 		if err != nil {
@@ -861,23 +871,15 @@ func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client,
 }
 
 // retirementSearchStart is where the search for the record of a retirement under the registration
-// reg begins on its head subject: reg's pair mapped through chain to its identity now, or sequence 1
-// when the chain reaches no identity whose registration_stream is reg's, or reg names no pair.
+// reg begins on its head subject: reg's pair mapped through chain to its identity now
+// (contextstate.MapPair), or sequence 1 when the chain reaches no identity whose registration_stream
+// is reg's, or reg names no pair.
 func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.CatchupHeadRegistration) uint64 {
 	if reg.ContextRetirementPair == nil {
 		return 1
 	}
-	identities := []string{chain.Identity}
-	for _, link := range chain.Links() {
-		identities = append(identities, link.From, link.To)
-	}
-	for _, identity := range identities {
-		if stream, err := native.RegistrationStream(identity); err != nil || stream != reg.Stream {
-			continue
-		}
-		if mapped, ok := chain.Map(identity, reg.Seq); ok {
-			return max(mapped, 1)
-		}
+	if mapped, reached := contextstate.MapPair(chain, resolutionHistory(chain), reg.Stream, reg.Seq); reached {
+		return max(mapped, 1)
 	}
 	return 1
 }
@@ -886,8 +888,9 @@ func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.Ca
 // subject's records at the leader of ENVOY_NOTIFICATIONS up to its last record, read first: a read
 // that answers "no message" below that record fails, since "no message" proves no record absent.
 // Every commit writes the head key, so a head key whose own last message is older than deleteAge
-// holds no commit of that age, and needs no read. A record that repeats the change before it, a
-// confirmation or a collection record took no effect as a change.
+// holds no commit of that age, and needs no read. A record took effect as a commit by contextstate's
+// reducer: a change's own record, whatever change id the record before it names, never a
+// confirmation, a witness record, a collection record or another record that repeats a change.
 func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *collection, now time.Time, keep map[string]bool) error {
 	if now.Sub(a.h.at) > p.c.deleteAge {
 		return nil
@@ -900,7 +903,7 @@ func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *colle
 	if err != nil {
 		return fmt.Errorf("read the last record of %s: %w", subject, err)
 	}
-	previous := ""
+	var reducer contextstate.Reducer
 	for from := uint64(1); from <= last.Sequence; {
 		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
 		if err != nil {
@@ -914,16 +917,9 @@ func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *colle
 		if !ok {
 			continue
 		}
-		if r.value == nil {
-			previous = ""
-			continue
-		}
-		v := r.value
-		confirmation := v.Change.Kind == listenerwire.CatchupChangeRegistration && v.Registration.ContextRetirementPair != nil
-		commit := v.Change.ID != previous && v.Collect == nil && !confirmation
-		previous = v.Change.ID
-		if commit && now.Sub(r.at) <= p.c.deleteAge {
-			for _, topic := range v.Change.Topics {
+		took := reducer.Apply(listenerwire.CatchupResolutionRecord{Seq: r.seq, Revision: r.revision, Head: r.value})
+		if took && now.Sub(r.at) <= p.c.deleteAge {
+			for _, topic := range r.value.Change.Topics {
 				keep[topic.Digest] = true
 			}
 		}

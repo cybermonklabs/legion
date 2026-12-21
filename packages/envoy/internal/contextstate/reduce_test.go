@@ -64,6 +64,19 @@ func TestInForceTakesEachChangeOnceByItsIdentity(t *testing.T) {
 		want     uint64
 		accepted uint64
 	}{"loss mark, confirmation and collection record", markers, 44, 20, 10})
+	cases = append(cases, struct {
+		name     string
+		records  []listenerwire.CatchupResolutionRecord
+		at       uint64
+		want     uint64
+		accepted uint64
+	}{"a confirmation whose own record left the stream", base[1:], 12, 0, 0}, struct {
+		name     string
+		records  []listenerwire.CatchupResolutionRecord
+		at       uint64
+		want     uint64
+		accepted uint64
+	}{"a replay whose own record left the stream", base[3:], 40, 0, 0})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got, ok := contextstate.InForceAt(c.records, c.at)

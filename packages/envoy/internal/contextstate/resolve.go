@@ -45,7 +45,7 @@ func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity list
 // part.
 func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity listenerwire.CatchupHeadIdentity, ev Evidence, records Records) Resolution {
 	unavailable := func(cause string) Resolution { return outcome(listenerwire.CatchupResolutionUnavailable, 0, cause) }
-	if !native.ValidStreamID(identity.Origin) || revision(identity, ev.HeadRevision) == 0 ||
+	if !native.ValidStreamID(identity.Origin) || Revision(identity, ev.HeadRevision) == 0 ||
 		!sameIdentity(reg.Identity, ev.HeadRevision, identity, ev.HeadRevision) {
 		return unavailable("missing or inconsistent accepted identity")
 	}
@@ -89,7 +89,7 @@ func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity 
 	own := func(r Record) bool {
 		return r.Head != nil && firstRecordOf(r.Head.Registration.Identity, r.Revision, identity, ev.HeadRevision)
 	}
-	carried, ownRevision := false, revision(identity, ev.HeadRevision)
+	carried, ownRevision := false, Revision(identity, ev.HeadRevision)
 	end, ended, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool {
 		carried = carried || carries(r)
 		return own(r) || past(r, ownRevision)
@@ -145,7 +145,7 @@ func ChangePair(ev Evidence, records Records) (p native.ContextRetirementPair, r
 	own := func(r Record) bool {
 		return r.Head != nil && firstRecordOf(r.Head.Change.Identity, r.Revision, change, ev.HeadRevision)
 	}
-	ownRevision := revision(change, ev.HeadRevision)
+	ownRevision := Revision(change, ev.HeadRevision)
 	end, ended, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool { return own(r) || past(r, ownRevision) })
 	if err != nil || !ended || !own(end) {
 		return p, false, err
@@ -161,8 +161,8 @@ func pair(row, seq uint64, stream string) Resolution {
 	return Resolution{CatchupResolutionResult: listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionPair, Row: row, Pair: &native.ContextRetirementPair{Seq: seq, Stream: stream}}}
 }
 
-// revision is id's revision, its null read as physical, the revision of the record that holds it.
-func revision(id listenerwire.CatchupHeadIdentity, physical uint64) uint64 {
+// Revision is id's revision, its null read as physical, the revision of the record that holds it.
+func Revision(id listenerwire.CatchupHeadIdentity, physical uint64) uint64 {
 	if id.Revision != nil {
 		return *id.Revision
 	}
@@ -170,14 +170,14 @@ func revision(id listenerwire.CatchupHeadIdentity, physical uint64) uint64 {
 }
 
 func sameIdentity(a listenerwire.CatchupHeadIdentity, aPhysical uint64, b listenerwire.CatchupHeadIdentity, bPhysical uint64) bool {
-	return a.Origin == b.Origin && revision(a, aPhysical) == revision(b, bPhysical)
+	return a.Origin == b.Origin && Revision(a, aPhysical) == Revision(b, bPhysical)
 }
 
 // firstRecordOf reports whether a record whose source revision is physical and whose body holds
 // held is the first physical record of the logical commit want: only that record holds a null
 // revision, and the stream identity in its source header plays no part.
 func firstRecordOf(held listenerwire.CatchupHeadIdentity, physical uint64, want listenerwire.CatchupHeadIdentity, wantPhysical uint64) bool {
-	return held.Revision == nil && held.Origin == want.Origin && physical == revision(want, wantPhysical)
+	return held.Revision == nil && held.Origin == want.Origin && physical == Revision(want, wantPhysical)
 }
 
 func selectedHistory(history listenerwire.CatchupResolutionHistory) (listenerwire.RecoveryChain, error) {
@@ -196,28 +196,32 @@ type pairState struct {
 	mapped                      uint64
 }
 
-// mapPair maps a pair through the selected history. A pair names its identity only by digest, so
-// the identity is found among those the history records, and one it records none of is unreached.
-func mapPair(chain listenerwire.RecoveryChain, history listenerwire.CatchupResolutionHistory, digest string, seq uint64) pairState {
-	at := func(id string) (pairState, bool) {
-		if stream, err := native.RegistrationStream(id); err != nil || stream != digest {
-			return pairState{}, false
-		}
-		mapped, reached := chain.Map(id, seq)
-		return pairState{reached: reached, included: reached && mapped == seq, excluded: reached && mapped < seq, mapped: mapped}, true
+// MapPair maps the pair of seq under the identity whose registration_stream is digest through the
+// selected history to chain's identity: a pair names its identity only by digest, so the identity
+// is found among those the history records, and reached is false for one it records none of, or
+// one the history does not connect to chain's identity.
+func MapPair(chain listenerwire.RecoveryChain, history listenerwire.CatchupResolutionHistory, digest string, seq uint64) (mapped uint64, reached bool) {
+	named := func(id string) bool {
+		stream, err := native.RegistrationStream(id)
+		return err == nil && stream == digest
 	}
-	if state, ok := at(chain.Identity); ok {
-		return state
+	if named(chain.Identity) {
+		return chain.Map(chain.Identity, seq)
 	}
 	for _, restore := range history.Restores {
-		if state, ok := at(restore.PreviousStreamID); ok {
-			return state
+		if named(restore.PreviousStreamID) {
+			return chain.Map(restore.PreviousStreamID, seq)
 		}
-		if state, ok := at(restore.StreamID); ok {
-			return state
+		if named(restore.StreamID) {
+			return chain.Map(restore.StreamID, seq)
 		}
 	}
-	return pairState{}
+	return 0, false
+}
+
+func mapPair(chain listenerwire.RecoveryChain, history listenerwire.CatchupResolutionHistory, digest string, seq uint64) pairState {
+	mapped, reached := MapPair(chain, history, digest, seq)
+	return pairState{reached: reached, included: reached && mapped == seq, excluded: reached && mapped < seq, mapped: mapped}
 }
 
 // storedPair is seq's pair under the identity that first stored it. selectedHistory checked every

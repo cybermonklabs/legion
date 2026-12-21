@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -342,9 +343,9 @@ func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) 
 }
 
 // confirm writes the confirmation of h's unconfirmed registration, for a reader that did not
-// classify: at h's own landing where h is the registration's own record (ownRecord) and that
-// landing names a position, under the identity that first stored that sequence, with that pair as
-// its witness; else at the pair the resolver gives the registration (resolve), its witness too
+// classify: at h's own landing where h is the registration's own record (contextstate.OwnRecord)
+// and that landing names a position, under the identity that first stored that sequence, with that
+// pair as its witness; else at the pair the resolver gives the registration (resolve), its witness too
 // unless the expiry fallback gave it. A landing that names no position proves nothing about the
 // registration's own record, so the fallback's position comes only from the resolver's sixth row,
 // and a registration the resolver gives no pair is not confirmed. A head that carries lost or is a
@@ -353,7 +354,7 @@ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed 
 	if !h.registered() {
 		return head{}, errNoRegistrationInForce
 	}
-	if landed.seq == 0 || !ownRecord(h.value, h.revision) {
+	if landed.seq == 0 || !contextstate.OwnRecord(h.value, h.revision) {
 		resolution, err := s.resolve(ctx, conn, h, h.value.Registration, h.value.Registration.Identity)
 		if err != nil {
 			return head{}, err

@@ -113,13 +113,12 @@ type classification struct {
 	failure    error
 }
 
-// classify reads a context's classification evidence on conn, its landing wait counted under path;
-// with path "" it makes no landing wait and proves the landing by reads alone, as the merged view
-// and the stored read do (inForce). A failed read is a class, not an error, so its caller answers
-// unavailable; only an ended ctx or an invalid id is an error.
+// classify reads a context's head and classifies it (classifyHead) on conn, its landing wait counted
+// under path; with path "" it makes no landing wait and proves the landing by reads alone, as the
+// merged view and the stored read do (inForce). A failed read is a class, not an error, so its
+// caller answers unavailable; only an ended ctx or an invalid id is an error.
 func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid string, path landingPath) (classification, error) {
-	_, subject, err := headSubjects(sid, cid)
-	if err != nil {
+	if _, _, err := headSubjects(sid, cid); err != nil {
 		return classification{}, err
 	}
 	for {
@@ -131,21 +130,34 @@ func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid strin
 			}
 			return classification{at: at, class: Classify(ClassInput{Failed: true}), failure: err}, nil
 		}
-		read := s.resolutionEvidence(ctx, conn, h, subject, path, func(ev contextstate.Evidence, records contextstate.Records) {
-			Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
-		})
-		if ctx.Err() != nil {
-			return classification{}, ctx.Err()
+		if c, stale, err := s.classifyHead(ctx, conn, h, at, path); err != nil || !stale {
+			return c, err
 		}
-		if read.stale {
-			continue
-		}
-		return classification{
-			head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
-			class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
-			failure: read.failure, epoch: read.epoch,
-		}, nil
 	}
+}
+
+// classifyHead reads the classification evidence of h, the head its caller read at the service's
+// clock at, and classifies it as classify does. stale reports a value a later one replaced during
+// the landing wait: the caller reads the head again.
+func (s *Service) classifyHead(ctx context.Context, conn *bus.Client, h head, at time.Time, path landingPath) (classification, bool, error) {
+	_, subject, err := headSubjects(h.sid, h.cid)
+	if err != nil {
+		return classification{}, false, err
+	}
+	read := s.resolutionEvidence(ctx, conn, h, subject, path, func(ev contextstate.Evidence, records contextstate.Records) {
+		Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
+	})
+	if ctx.Err() != nil {
+		return classification{}, false, ctx.Err()
+	}
+	if read.stale {
+		return classification{}, true, nil
+	}
+	return classification{
+		head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
+		class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
+		failure: read.failure, epoch: read.epoch,
+	}, false, nil
 }
 
 // binding is what c's challenge binds: the request subject's ckey, the bucket's generation, the
@@ -191,7 +203,7 @@ func (c classification) challenge(change string) (native.ContextChallenge, error
 
 // accepts reports whether acknowledges lets step 2 replace the state c's challenge binds: a binding
 // equal to c's in every field but at, its context the request subject's ckey among them, whose at is
-// at most acknowledgementAge before c's read.
+// not after c's read and at most acknowledgementAge before it.
 func (c classification) accepts(acknowledges *native.ContextBinding) (bool, error) {
 	if acknowledges == nil || c.class.Kind != ClassUnknown && c.class.Kind != ClassRetired {
 		return false, nil
@@ -203,7 +215,7 @@ func (c classification) accepts(acknowledges *native.ContextBinding) (bool, erro
 	a := *acknowledges
 	sameRetirement := (a.Retirement == nil) == (b.Retirement == nil) && (a.Retirement == nil || *a.Retirement == *b.Retirement)
 	return a.Context == b.Context && a.Generation == b.Generation && a.Revision == b.Revision && a.State == b.State &&
-		a.History == b.History && a.Reason == b.Reason && sameRetirement && c.at.Sub(a.At) <= acknowledgementAge, nil
+		a.History == b.History && a.Reason == b.Reason && sameRetirement && !a.At.After(c.at) && c.at.Sub(a.At) <= acknowledgementAge, nil
 }
 
 // resolve reads the evidence that classify reads, with no landing wait and no sync, for a reader
