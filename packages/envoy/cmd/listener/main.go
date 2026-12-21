@@ -1591,6 +1591,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	allowUnauthenticated := os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
 	apiAuthConfig := listenerAPIAuth{
 		token:          apiToken,
 		verifier:       apiVerifier,
@@ -1602,7 +1603,8 @@ func main() {
 		allowedHosts:   cfg.AllowedHosts,
 		logger:         logger,
 	}
-	if err := validateListenerAPIAuth(cfg, apiAuthConfig, os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")); err != nil {
+	apiAuthConfig.brokerRequired = listenerRequiresBrokerToken(cfg, apiAuthConfig, allowUnauthenticated)
+	if err := validateListenerAPIAuth(cfg, apiAuthConfig, allowUnauthenticated); err != nil {
 		log.Fatal(err)
 	}
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
@@ -1768,6 +1770,7 @@ func main() {
 	// Serve /v1/* on the listener port for local plugin registration.
 	apiAuthConfig.requests = newListenerRequests(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
+	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
 	apiAuthConfig.route = v1Gate.route
 	v1Handler := v1API(apiAuthConfig, v1Gate)
