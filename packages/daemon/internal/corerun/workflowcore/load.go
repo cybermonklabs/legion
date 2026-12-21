@@ -150,7 +150,20 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := episodesMinted(s); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
 	}
-	if err := workflow.CheckMemberStarts(s); err != nil {
+	// Validate the view the incoming step will use after the composed runner closes old owes.
+	validated := s
+	if q, _ := ctx.Value(startsKey{}).(*starts); q != nil {
+		q.obsoleteOwes, err = obsoleteOwes(ctx, tx, issue.Project, s)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		if len(q.obsoleteOwes) != 0 {
+			validated.Owed = slices.DeleteFunc(slices.Clone(s.Owed), func(o workflow.Owed) bool {
+				return slices.Contains(q.obsoleteOwes, o.Effect)
+			})
+		}
+	}
+	if err := workflow.CheckMemberStarts(validated); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
 	}
 	switch e.Kind {

@@ -46,6 +46,9 @@ type CoreEvents interface {
 	// the outbox row carrying the start effect id owed (workflow.NewDelivered): the start is no
 	// longer live (OwedStartFinished).
 	Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error
+	// FinishUnrunStarts retires a stopped task's owed starts that have no open run, in the stop's
+	// transaction. Starts with an open run are settled when that run ends.
+	FinishUnrunStarts(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
 	// own obligation: a start whose role or model the deployment defines or lists now starts, once,

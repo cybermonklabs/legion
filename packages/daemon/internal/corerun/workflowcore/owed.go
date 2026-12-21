@@ -58,3 +58,44 @@ func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workfl
 	slices.SortFunc(owed, func(a, b workflow.Owed) int { return cmp.Compare(a.Effect, b.Effect) })
 	return owed, nil
 }
+
+// obsoleteOwes finds abandoned starts retained by a daemon that stopped a task without
+// ending its unrun starts. An opening in this generation with evidence of a failed
+// start or historical run can be retired once its role no longer owns that place.
+func obsoleteOwes(ctx context.Context, tx pgx.Tx, project string, s workflow.State) ([]core.EffectID, error) {
+	var refused, past []int64
+	for _, o := range s.Owed {
+		if slices.ContainsFunc(s.Tasks, func(t workflow.Task) bool {
+			return t.ID == o.Task && o.Place >= 1 && o.Place <= int64(len(t.Line)) && t.Line[o.Place-1].Role == o.Role
+		}) || slices.ContainsFunc(s.OpenRuns, func(r workflow.OpenRun) bool {
+			return r.Generation == s.Generation && r.Task == o.Task && r.Place == o.Place && r.Role == o.Role && r.Entry == o.Entry
+		}) {
+			continue
+		}
+		if slices.ContainsFunc(s.Runs, func(r workflow.Run) bool {
+			return r.Task == o.Task && r.Place == o.Place && r.Role == o.Role && r.Entry == o.Entry
+		}) {
+			past = append(past, int64(o.Effect))
+		} else {
+			refused = append(refused, int64(o.Effect))
+		}
+	}
+	if len(refused) == 0 && len(past) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select episode from core_live_obligations o
+		where o.core = $1 and o.project = $2 and o.issue = $3 and o.generation = $4 and o.kind = $5
+		  and (o.episode = any($6::bigint[]) or
+		       (o.episode = any($7::bigint[]) and exists (
+		          select 1 from core_start_errors e where e.project = o.project and e.issue = o.issue
+		          and e.generation = o.generation and e.owed_effect = o.episode)))
+		order by episode`, Name, project, s.Issue, s.Generation, workflow.ObligationStep, past, refused)
+	if err != nil {
+		return nil, fmt.Errorf("read obsolete starts of %s: %w", s.Issue, err)
+	}
+	episodes, err := pgx.CollectRows(rows, pgx.RowTo[core.EffectID])
+	if err != nil {
+		return nil, fmt.Errorf("read obsolete starts of %s: %w", s.Issue, err)
+	}
+	return episodes, nil
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -53,11 +54,20 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(got, firsts) {
 		t.Fatalf("the implementer's starts of %s after the first step name the claims %v, want %v: a's and b's first starts", root.Key, got, firsts)
 	}
+	beforeStop := committedCoreState(t, pool, engine, root.Key).Owed
+	other := slices.IndexFunc(beforeStop, func(owe coreworkflow.Owed) bool { return owe.Task == "b" && owe.Place == 1 })
+	if other < 0 {
+		t.Fatalf("task b has no live start before the stop: %+v", beforeStop)
+	}
 	apply := applyFacts(t, pool, engine)
 	written := len(stepWrites(t, pool, root.Key))
 
 	stop := ownersStop(t, root, "a")
 	mustTake(t, "the owner's stop of a", apply("stop-a", stop))
+	afterStop := committedCoreState(t, pool, engine, root.Key).Owed
+	if !slices.Contains(afterStop, beforeStop[other]) {
+		t.Fatalf("the stop changed the running task b's owe: before = %+v, after = %+v", beforeStop, afterStop)
+	}
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))

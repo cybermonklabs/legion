@@ -72,6 +72,9 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	// The run of the step the stop ends, ended once the stop has read its worker from it
 	// (taskWorkerNamed), which an ended run no longer names.
 	endStopped := func() error {
+		if err := e.coreEvents.FinishUnrunStarts(ctx, tx, s.issue, s.walk.Task); err != nil {
+			return err
+		}
 		if !inStep || passed {
 			return nil
 		}

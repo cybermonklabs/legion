@@ -132,18 +132,64 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return nil
 }
 
-// Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its
-// effect id owed is finished (workflow.NewDelivered, under DeliveredKey as the outbox's own report
-// of a delivery is): a writer of the fact finished that row unrun, so the start is no longer live,
-// and a later start of the same task at that place is decided again rather than answered "already
-// owed" and lost. Delivery is the core's one event by which the outbox closes an owe. A record key
-// that is no issue key owes nothing. Its source time is the engine's clock.
+// Delivered tells the core that start effect id is finished, also when its start was cancelled
+// without running. It uses the outbox delivery key so a later delivery cannot close it again.
+// Its source time is the engine's clock (Engine.Now).
 func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error {
 	if !claim.IsIssueKey(issue) {
 		return nil
 	}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, DeliveredKey(id), Event(issue, workflow.NewDelivered(TimeOf(e.core.flow.Now()), id))); err != nil {
 		return fmt.Errorf("tell the workflow core that the start effect %d of %s owed is finished: %w", id, issue, err)
+	}
+	return nil
+}
+
+// FinishUnrunStarts closes the stopped task's start obligations that ending its runs cannot
+// close: a refused start can be owed without opening a run.
+func (e Events) FinishUnrunStarts(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	if !claim.IsIssueKey(issue.Key) {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `select subject, episode from core_live_obligations
+		where core = $1 and project = $2 and issue = $3 and generation = $4 and kind = $5
+		and starts_with(subject, $6) order by episode`, Name, issue.Project, issue.Key,
+		issue.Generation, workflow.ObligationStep, issue.Key+"/"+task+"/")
+	if err != nil {
+		return fmt.Errorf("read the owed starts of stopped task %s of %s: %w", task, issue.Key, err)
+	}
+	type owedStart struct {
+		subject string
+		effect  core.EffectID
+	}
+	starts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedStart, error) {
+		var start owedStart
+		err := row.Scan(&start.subject, &start.effect)
+		return start, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the owed starts of stopped task %s of %s: %w", task, issue.Key, err)
+	}
+	if len(starts) == 0 {
+		return nil
+	}
+	runs, err := e.core.openRuns(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	open := make(map[string]bool)
+	for _, run := range runs {
+		if run.Task == task && run.Generation == int64(issue.Generation) && run.Entry != 0 {
+			subject := fmt.Sprintf("%s/%s/%d/%s/%d", issue.Key, run.Task, run.Place, run.Role, run.Entry)
+			open[subject] = true
+		}
+	}
+	for _, start := range starts {
+		if !open[start.subject] {
+			if err := e.Delivered(ctx, tx, issue.Key, start.effect); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
