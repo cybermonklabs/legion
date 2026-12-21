@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -2098,4 +2100,284 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 			t.Fatalf("the head's record is %+v, want the write made under the lock, before the push", state)
 		}
 	})
+}
+
+// A refusal on one window holds the pass's reads of the head it stopped until the window's limit
+// ends, as the verify loop's are held. The pass's check before a read reads only the App's and the
+// installation's own rows, and a whole read sends the head's check runs before its check suites,
+// so a head the hold stopped would be read again at every pass inside the hold, its check runs
+// sent on the other window and thrown away. Two passes inside Y's hold ask GitHub for the head's
+// check runs once, and the hold counts as no failure of the head.
+func TestAWindowHoldStopsThePassesReadsOfAHeadUntilItEnds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	held := head(43)
+	h.listHeads(held)
+	h.github.setCheckRuns(gitHubRepository, held.sha, atHead(gitHubRepository, held.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+	h.holdOnTwoWindows(runsOf(held), suitesOf(held))
+	before := h.github.count()
+
+	h.pass()
+	h.pass()
+
+	if runs, suites := len(h.github.sincePath(before, runsOf(held))), len(h.github.sincePath(before, suitesOf(held))); runs != 1 || suites != 1 {
+		t.Fatalf("two passes inside Y's hold asked GitHub for the head's check runs %d times and its check suites %d times, want each once: the read Y refused, and none after it", runs, suites)
+	}
+	remembered := false
+	for key, wait := range h.reconciler.headWaits {
+		if key.sha == held.sha {
+			remembered = true
+			if wait.failures != 0 || !wait.retryAt.After(h.reconciler.clock()) {
+				t.Fatalf("the head held by Y is remembered as %+v, want no failure and a read again once the hold ends", wait)
+			}
+		}
+	}
+	if !remembered {
+		t.Fatal("the pass remembers nothing of the head Y's hold stopped, so its next pass reads it again")
+	}
+}
+
+// A window's hold longer than the pass's memory of a head holds the head for all of it. Beside the
+// listener of the release before, the pass forgets a head UnrecordedRetryMax after its last read,
+// and GitHub's wait is not cut to that: a head it forgot would be read again inside the hold, its
+// check runs sent on X and thrown away at Y's hold. Y resets seven hours on and refuses the head's
+// check suites once; a pass UnrecordedRetryMax and a minute later, on the Reconciler's clock, asks
+// GitHub for nothing.
+func TestAWindowHoldLongerThanThePassesMemoryHoldsTheHeadThroughIt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	held := head(43)
+	h.listHeads(held)
+	h.github.setCheckRuns(gitHubRepository, held.sha, atHead(gitHubRepository, held.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+	h.holdOnTwoWindows(runsOf(held), suitesOf(held))
+	h.github.answerOnWindow(suitesOf(held), 7*time.Hour)
+	advance := h.clockAt(h.ciClock.Now())
+	before := h.github.count()
+
+	h.pass()
+	advance(UnrecordedRetryMax + time.Minute)
+	h.pass()
+
+	if runs, suites := len(h.github.sincePath(before, runsOf(held))), len(h.github.sincePath(before, suitesOf(held))); runs != 1 || suites != 1 {
+		t.Fatalf("a pass %s into Y's seven-hour hold asked GitHub for the head's check runs %d times and its check suites %d times in all, want each once", UnrecordedRetryMax+time.Minute, runs, suites)
+	}
+}
+
+// A head whose CI record expires during a window's hold keeps its wait. The pass leaves such a head
+// unread and forgets its wait so that it reads it like any unread head; a wait it forgot inside the
+// hold would read the head again there, its check runs sent on X and thrown away at Y's hold. Y
+// resets seven hours on and refuses the head's check suites once; the head's record deadline then
+// passes with no record in the bucket, and a pass twenty minutes on asks GitHub for nothing, and
+// still holds the head's wait.
+func TestARecordThatExpiresDuringAWindowHoldKeepsTheHeadsWait(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	held := head(44)
+	h.listHeads(held)
+	h.github.setCheckRuns(gitHubRepository, held.sha, atHead(gitHubRepository, held.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+	h.holdOnTwoWindows(runsOf(held), suitesOf(held))
+	h.github.answerOnWindow(suitesOf(held), 7*time.Hour)
+	advance := h.clockAt(h.ciClock.Now())
+	before := h.github.count()
+
+	h.pass()
+	expired, err := h.reconciler.Pool.Exec(h.ctx, `update pull_request_heads set ci_record_expires_at = now() - interval '1 minute' where head_sha = $1`, held.sha)
+	if err != nil || expired.RowsAffected() != 1 {
+		t.Fatalf("set the head's record deadline passed: %v, %d rows", err, expired.RowsAffected())
+	}
+	advance(20 * time.Minute)
+	h.pass()
+
+	if runs, suites := len(h.github.sincePath(before, runsOf(held))), len(h.github.sincePath(before, suitesOf(held))); runs != 1 || suites != 1 {
+		t.Fatalf("a pass after the head's record expired inside Y's hold asked GitHub for its check runs %d times and its check suites %d times in all, want each once", runs, suites)
+	}
+	kept := false
+	for key, wait := range h.reconciler.headWaits {
+		kept = kept || key.sha == held.sha && wait.held(h.reconciler.clock())
+	}
+	if !kept {
+		t.Fatal("the pass forgot the wait of a head Y's hold still holds once its record expired")
+	}
+}
+
+// A stamped head a rate limit holds is waited on beside either listener, however long ago it was
+// read. Beside a listener that marks records the pass neither waits on nor orders a stamped head,
+// and forgets it UnrecordedRetryMax after its read; a stamped head a hold stopped is one the pass
+// reads again, and a head it forgot inside the hold would be read there. Once the limit ends, the
+// stamped head is forgotten as before.
+func TestAStampedHeadARateLimitHoldsIsWaitedOnBesideEitherListener(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	key := headKey{repo: gitHubRepository, number: 7, sha: headSHA}
+	held := headWait{readAt: now.Add(-UnrecordedRetryMax - time.Hour), retryAt: now.Add(time.Hour), limitUntil: now.Add(time.Hour), stamped: true}
+	for _, marks := range []bool{true, false} {
+		r := &Reconciler{headWaits: map[headKey]headWait{key: held}}
+		pending := r.waitingHeads(now, marks)
+		if !slices.Equal(pending.waitSHAs, []string{headSHA}) {
+			t.Errorf("beside a listener that marks records %t, the pass waits on %v, want the held head", marks, pending.waitSHAs)
+		}
+		if _, kept := r.headWaits[key]; !kept {
+			t.Errorf("beside a listener that marks records %t, the pass forgot the held head", marks)
+		}
+	}
+	r := &Reconciler{headWaits: map[headKey]headWait{key: held}}
+	if pending := r.waitingHeads(now.Add(2*time.Hour), true); len(pending.waitSHAs) != 0 {
+		t.Errorf("control: once the limit ended, the pass waits on %v, want nothing", pending.waitSHAs)
+	}
+	if _, kept := r.headWaits[key]; kept {
+		t.Error("control: once the limit ended, the pass still remembers the stamped head")
+	}
+}
+
+// A window's hold that stops a head ends that installation's heads for the pass, and not the pass.
+// The App is on two installations: 1, whose repositories Acme/Widgets and Acme/Gadgets hold heads A
+// and B, and 2, whose Other/Tools holds head C, taken up in that order, and a CI-results run of
+// installation 1 waits to be read. On installation 1 GitHub charges a head's check runs to window Y
+// and its check suites to X, and X is spent: the client's last answer on the suites route named X,
+// and X's row is in the shared ledger. A sends its one check runs read on Y and is held before its
+// suites read; B sends neither read, keeps its stamp and counts no failure, though its own check
+// runs read would go out on Y; C is read and recorded; and the CI-results run is read in the same
+// pass, which reports no limit that ended it. So it goes where B falls in the pass's second head
+// phase, after the CI-results runs, and where B's installation lookup fails: B may be of the held
+// installation, and its token call would look it up again. Two controls fail it: a pass that goes
+// on head by head without leaving installation 1 sends B's check runs read, and one that ends at
+// X's hold reaches neither C nor the run.
+func TestAWindowHoldEndsTheHeldInstallationsHeadsAndNotThePass(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		secondPhase   bool
+		lookupFails   bool
+		lookupLimited bool
+	}{
+		{name: "B in the first head phase"},
+		{name: "B in the second head phase", secondPhase: true},
+		{name: "B's installation lookup fails", lookupFails: true},
+		{name: "B's installation lookup meets the App's limit", lookupLimited: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			const gadgets, tools = gitHubOwner + "/Gadgets", "Other/Tools"
+			type taken struct {
+				repository string
+				pull       fakePull
+			}
+			a := taken{gitHubRepository, fakePull{number: 1, sha: fmt.Sprintf("%040x", 0xa)}}
+			b := taken{gadgets, fakePull{number: 2, sha: fmt.Sprintf("%040x", 0xb)}}
+			c := taken{tools, fakePull{number: 3, sha: fmt.Sprintf("%040x", 0xc)}}
+			runsPath := func(head taken) string {
+				return "/repos/" + head.repository + "/commits/" + head.pull.sha + "/check-runs"
+			}
+			suitesPath := func(head taken) string {
+				return "/repos/" + head.repository + "/commits/" + head.pull.sha + "/check-suites"
+			}
+			primed := taken{gitHubRepository, fakePull{number: 4, sha: fmt.Sprintf("%040x", 0xd)}}
+
+			h.reconciler.startRead = true
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			h.github.setRepository(gadgets, gadgets, repositoryID+1)
+			h.github.setRepository(tools, tools, repositoryID+2)
+			h.github.installOn(tools, 2)
+			h.github.mu.Lock()
+			h.github.countable, h.github.used = true, 1
+			h.github.mu.Unlock()
+			for _, head := range []taken{a, b, primed} {
+				h.github.answerOnWindow(runsPath(head), 40*time.Minute)
+				h.github.answerOnWindow(suitesPath(head), 15*time.Minute)
+			}
+			for i, head := range []taken{a, b, c} {
+				h.github.setCheckRuns(head.repository, head.pull.sha,
+					atHead(head.repository, head.pull.sha, checkRun(int64(300+i), "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+			}
+			h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateCounter(githubrate.NewCounterWithClock(h.github.clock.Now)))
+			h.seedHead(a.repository, a.pull.number, a.pull.sha, "open", longAgo.Add(2*time.Minute))
+			h.seedHead(b.repository, b.pull.number, b.pull.sha, "open", longAgo.Add(time.Minute))
+			if !row.lookupLimited {
+				// In the App-limit row B is the pass's last work, so no later check of the shared
+				// ledger can end the pass in B's place: only B's own stop can.
+				newCIResultsRuns(t, h).add(8001, "completed")
+				h.seedHead(c.repository, c.pull.number, c.pull.sha, "open", longAgo)
+			}
+
+			token, err := h.reconciler.GitHub.RepositoryToken(h.ctx, gitHubOwner, gitHubName)
+			if err != nil {
+				t.Fatalf("installation 1's token: %v", err)
+			}
+			if _, status, _, err := h.reconciler.GitHub.Read(h.ctx, token, suitesPath(primed)); err != nil || status != http.StatusOK {
+				t.Fatalf("the read that names X on the suites route: %d, %v", status, err)
+			}
+			x := githubapp.WindowScope(githubapp.InstallationScope(1), githubrate.Core, h.github.clock.Now().Add(15*time.Minute))
+			if err := h.reconciler.Limits.Record(h.ctx, x, 15*time.Minute); err != nil {
+				t.Fatalf("record X's hold: %v", err)
+			}
+			if row.secondPhase {
+				h.reconciler.PassTimeout = Interval
+				h.boundByTheTest()
+				h.github.onRequest(runsPath(a), func() { h.bound.Advance(Interval - Interval/CIResultsShare) })
+			}
+			if row.lookupFails {
+				h.github.failNext("/repos/" + gadgets + "/installation")
+			}
+			if row.lookupLimited {
+				h.github.rateLimitNext("/repos/" + gadgets + "/installation")
+			}
+			bStamp := h.ciReadSHA(b.repository, b.pull.number)
+			from := h.github.count()
+
+			h.pass()
+
+			sent := func(path string) int { return len(h.github.sincePath(from, path)) }
+			if runsA, suitesA := sent(runsPath(a)), sent(suitesPath(a)); runsA != 1 || suitesA != 0 {
+				t.Fatalf("A's check runs were read %d times and its check suites %d times, want once and none: held at the suites, X's", runsA, suitesA)
+			}
+			if runsB, suitesB := sent(runsPath(b)), sent(suitesPath(b)); runsB != 0 || suitesB != 0 {
+				t.Fatalf("B's check runs were read %d times and its check suites %d times, want neither: the pass left installation 1 at A", runsB, suitesB)
+			}
+			if row.lookupLimited {
+				// A limit on the App's budget, met by B's installation lookup, ends the pass as it
+				// did when B's token call met it.
+				if line := h.passLine(); line["rate_limited"] != true || line["rate_limit_scope"] != githubapp.AppScope {
+					t.Fatalf("the pass line = %v, want a limit on the App's budget that ended the pass at B", line)
+				}
+				return
+			}
+			if runsC, suitesC := sent(runsPath(c)), sent(suitesPath(c)); runsC != 1 || suitesC != 1 {
+				t.Fatalf("C's check runs were read %d times and its check suites %d times, want each once: installation 2 holds nothing", runsC, suitesC)
+			}
+			if h.stateAt(c.repository, c.pull.number, c.pull.sha) == nil {
+				t.Fatal("the pass wrote no record of C")
+			}
+			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
+				t.Fatalf("the CI-results run's read = %+v, %t; want it recorded in the same pass", stored, found)
+			}
+			if line := h.passLine(); line["rate_limited"] == true {
+				t.Fatalf("the pass line reports a limit that ended the pass: %v", line)
+			}
+			if stamp := h.ciReadSHA(b.repository, b.pull.number); stamp != bStamp {
+				t.Fatalf("B's stamp moved from %q to %q, want it as it was", bStamp, stamp)
+			}
+			for key, wait := range h.reconciler.headWaits {
+				switch key.sha {
+				case b.pull.sha:
+					t.Fatalf("the pass remembers B as %+v, want nothing: B met no hold and no failure", wait)
+				case a.pull.sha:
+					if wait.failures != 0 || !wait.retryAt.After(h.reconciler.clock()) {
+						t.Fatalf("A is remembered as %+v, want no failure and a read again once X's hold ends", wait)
+					}
+				}
+			}
+			if left := h.lines(installationLeftLine); len(left) != 1 || left[0]["installation"] != float64(1) || left[0]["rate_limit_scope"] != x {
+				t.Fatalf("the pass logged %v, want one line leaving installation 1 at X's hold", left)
+			}
+			if row.secondPhase {
+				received := h.github.received()[from:]
+				listing := slices.IndexFunc(received, func(request fakeRequest) bool { return strings.Contains(request.url, "/actions/workflows/") })
+				readC := slices.IndexFunc(received, func(request fakeRequest) bool { return strings.HasPrefix(request.url, runsPath(c)) })
+				if listing < 0 || readC < listing {
+					t.Fatalf("control: the pass read C at request %d and listed the CI-results runs at %d, want C after the runs, in the second head phase", readC, listing)
+				}
+			}
+		})
+	}
 }

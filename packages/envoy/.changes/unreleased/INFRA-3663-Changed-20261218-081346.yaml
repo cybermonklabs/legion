@@ -1,0 +1,45 @@
+kind: Changed
+body: |-
+  Dispatch counts every GitHub rate window of an installation. GitHub keeps several REST windows of
+  one installation's counter at once, the endpoint choosing which one charges a call, each with its
+  own used count, limit and reset; Dispatch counted one of them and dropped the calls on the
+  others. Each `github_rate_reading` line now carries `core_windows` and `graphql_windows`: every
+  live window of the counter, ordered by reset, with its `used`, `limit`, `reset` and `own` calls
+  by caller kind (`[]` where none is live). `core_own` and `graphql_own` are the sums over those
+  windows. `core_used`, `core_limit` and `core_reset` are the window the reading's own answer
+  named. The `github_rate_conflict` line is gone: an answer that named another window is that
+  window's reading. An answer that names no window (an idle one, or one with no reset) opens
+  none. The reading writes a line in the last minute before every live window's reset.
+  `graphql_points_own` and `graphql_points_bound` are summed over the live GraphQL windows, each
+  window's rises measured from its own answers' largest used count. `githubrate.Counter` loses
+  `OwnWithPoints`: `Counter.Snapshot` answers the live windows of both counters, the measured
+  points and the point bound at one moment, so a line's own counts are exactly the sums of the
+  windows it writes.
+  A primary refusal of an installation token's call that names its window (`X-RateLimit-Resource`
+  and `X-RateLimit-Reset`, each well formed) is now recorded under
+  `installation:<id>/<resource>/<reset>` and holds, in every Dispatch process, only the calls whose
+  route last answered in that process on that window, for GitHub's own wait; it held every call of
+  the installation. A route is the method and the endpoint, with the owner, repository, commit,
+  numbered items and refs folded for each endpoint `githubrate.Route` knows and the path as it came
+  for any other, and a final answer of a redirected call is credited to the route of its first
+  request; only an answer with a used count, or a primary refusal, teaches a route its window. A
+  hold matches a route's window where both resets lie nearest to one first reset the process holds
+  of that window, within five minutes, while both are still ahead
+  (`githubrate.Counter.MatchesWindow`), for `core`, `search` and every other resource. Of the rows
+  that hold a call, the one that ends last names the hold. Each such refusal writes one WARN line,
+  `dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that
+  window wait for its reset`. A REST window's refusal holds no GraphQL query, and a refusal from a
+  host off the API's origin, reached with no credential, holds nothing. Secondary limits, refusals
+  that name no window and GraphQL limits hold as before. A window's hold that stops a CI reconcile
+  head ends that installation's heads for the pass, and the pass goes on with the other
+  installations' heads and the CI-results runs, logging `ci reconcile takes up no more heads of an
+  installation this pass`. A CI head read that a limit on its installation or on one of its windows
+  stopped, in the CI reconcile pass (a stopped head's pull request read among them), the CI verify
+  loop (its read of a request's own pull request among them) or a read request, is read again only
+  when that limit ends, however long, with no failure counted; in the verify loop a new episode or
+  a request written again waits for it too, and in the pass neither the age cut-offs nor the expiry
+  of the head's CI record forget the wait. The cleanup of window rows that ended a day ago runs
+  after the limit's record commits, so a cleanup that fails is logged and leaves the limit recorded.
+time: 2026-12-21T05:05:54Z
+custom:
+  Issue: INFRA-3663

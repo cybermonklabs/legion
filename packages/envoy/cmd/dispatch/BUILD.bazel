@@ -418,6 +418,7 @@ go_test(
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/githubratetest",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",

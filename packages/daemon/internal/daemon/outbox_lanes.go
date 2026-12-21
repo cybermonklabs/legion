@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -485,9 +486,10 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // another runner's lease, a row finished since the list, or one an older row of its issue since
 // queued ahead of — is no one's failure and is passed over silently. A claimed row whose kind
 // spends a GitHub budget a limit still stands on (deferral) runs nothing and is retried at that
-// limit's end, so it never meets the limit again. The settle runs even once ctx has ended: the
-// effect ran, so what it came to is recorded on a bounded context of its own
-// (outboxSettleTimeout) rather than left to run again at the next boot.
+// limit's end, so it never meets the limit again, and each such deferral writes one INFO line
+// naming the row, the limit's budget, its end, the row that met it and the window it names. The
+// settle runs even once ctx has ended: the effect ran, so what it came to is recorded on a bounded
+// context of its own (outboxSettleTimeout) rather than left to run again at the next boot.
 //
 // The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
 // and takes no lease, so a held row that no other runner has leased since the list still waits: a
@@ -528,7 +530,17 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+			return nil
 		}
+		// The window of GitHub's primary limit the deferral waits behind, "" for a limit that names
+		// none (githubrest.WindowLimit): GitHub keeps several windows of one installation's counter,
+		// so an operator reads here whether a row waited on a window its own calls may not land on.
+		var resource, reset string
+		if named, at, window := githubrest.WindowLimit(limit.err); window {
+			resource, reset = named, at.Format(time.RFC3339)
+		}
+		r.log.Info("outbox row deferred behind a GitHub rate limit", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "budget", limit.budget,
+			"until", limit.until.Format(time.RFC3339), "behind", limit.row, "resource", resource, "reset", reset)
 		return nil
 	}
 	// The renewal's ticks run on timer goroutines of their own (renewLease), beside the row's

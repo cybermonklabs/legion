@@ -662,7 +662,7 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 		r.limits = map[githubrest.Budget]rateLimit{}
 	}
 	if held, ok := r.limits[budget]; !ok || until.After(held.until) {
-		r.limits[budget] = rateLimit{row: row.ID, err: err, until: until}
+		r.limits[budget] = rateLimit{row: row.ID, err: err, budget: budget, until: until}
 	}
 }
 
@@ -1204,11 +1204,13 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 	return nil
 }
 
-// rateLimit is a GitHub rate limit a row met: the row, its error, and when the limit ends.
+// rateLimit is a GitHub rate limit a row met: the row, its error, the budget it spent
+// (githubrest.RetryAfter), and when the limit ends.
 type rateLimit struct {
-	row   int64
-	err   error
-	until time.Time
+	row    int64
+	err    error
+	budget githubrest.Budget
+	until  time.Time
 }
 
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST

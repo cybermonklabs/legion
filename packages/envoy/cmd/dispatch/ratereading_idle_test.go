@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,8 +12,11 @@ import (
 )
 
 // GitHub names an idle hourly counter's reset an hour after each answer (GET /rate_limit, used 0).
-// An installation nobody spends GraphQL on is read every Interval. Control: a fixed reset.
-func TestRateReadingIdleGraphQLCounterHasNoConflict(t *testing.T) {
+// An idle answer names no window, so it opens none: each line's graphql_windows is empty. The
+// reading keeps the idle answer's reset, but that reset is an hour out and moves at each pass, so
+// its last minute never comes before the next pass, and an installation nobody spends GraphQL on
+// is read every Interval. Control: an idle counter whose reset stays fixed.
+func TestAnIdleGraphQLCounterOpensNoWindow(t *testing.T) {
 	for _, idle := range []bool{false, true} {
 		name := "control: a fixed GraphQL reset"
 		if idle {
@@ -41,15 +46,10 @@ func TestRateReadingIdleGraphQLCounterHasNoConflict(t *testing.T) {
 				if line["error"] != nil {
 					t.Errorf("pass %d is an error line: %v", i+1, line["error"])
 				}
+				wantWindows(t, fmt.Sprintf("line %d", i+1), line, githubrate.GraphQL, nil)
 			}
-			conflicts := 0
-			for _, line := range logtest.JSONLines(t, written.String()) {
-				if line["msg"] == githubrate.ConflictMsg {
-					conflicts++
-				}
-			}
-			if conflicts != 0 {
-				t.Errorf("got %d conflict records, want 0: %s", conflicts, written.String())
+			if want := []time.Duration{githubrate.Interval, githubrate.Interval, githubrate.Interval}; !slices.Equal(clock.waits, want) {
+				t.Errorf("the waits after the passes are %v, want %v: the idle reset's last minute never comes before the next pass", clock.waits, want)
 			}
 		})
 	}

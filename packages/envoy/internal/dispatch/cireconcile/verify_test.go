@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -1278,6 +1279,213 @@ func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	}
 	if failed := h.reconciler.verifyFailed[verifyHeadKey(request.Head)]; failed.failures != 0 || h.logged("ci verify did not answer a verify request") {
 		t.Fatalf("a rate-limited read counted as %d failed answers", failed.failures)
+	}
+}
+
+// holdOnTwoWindows makes the stand-in answer as GitHub answers an installation whose core counter
+// keeps two windows, the endpoint choosing which one charges a call: a head's check runs (runs)
+// land on X, which resets in 40 minutes, and its check suites (suites) on Y, which resets in 15
+// minutes and refuses the next of them once, its limit spent. The Reconciler's client counts on a
+// rate Counter of its own, as every Dispatch process's does, so its route memory knows which window
+// each route last answered on (githubrate.Counter.LastWindow).
+func (h *harness) holdOnTwoWindows(runs, suites string) {
+	h.t.Helper()
+	h.github.mu.Lock()
+	h.github.countable, h.github.used = true, 1
+	h.github.mu.Unlock()
+	h.github.answerOnWindow(runs, 40*time.Minute)
+	h.github.answerOnWindow(suites, 15*time.Minute)
+	h.github.rateLimitNext(suites)
+	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateCounter(githubrate.NewCounterWithClock(h.github.clock.Now)))
+}
+
+// A refusal on one window holds the verify loop's reads of the head until the window's limit ends.
+// The loop's check before a read reads only the App's and the installation's own rows, and a whole
+// read sends the head's check runs before its check suites, so a head a window's hold stopped would
+// be read again at every pass, its check runs sent on the other window and thrown away. Four
+// passes inside Y's hold ask GitHub for the head's check runs once; the hold counts as no failure of
+// the head, and the request stays.
+func TestAWindowHoldStopsTheVerifyLoopsReadsOfAHeadUntilItEnds(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	h.listHead()
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	request := h.waitForRequest(0)
+	h.holdOnTwoWindows(checkRunsPath, checkSuitesPath)
+	before := h.github.count()
+
+	for range 4 {
+		h.verifyPass()
+	}
+
+	if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("four verify passes inside Y's hold asked GitHub for the head's check runs %d times and its check suites %d times, want each once: the read Y refused, and none after it", runs, suites)
+	}
+	if failed := h.reconciler.verifyFailed[verifyHeadKey(request.Head)]; failed.failures != 0 || !failed.retryAt.After(h.reconciler.clock()) {
+		t.Fatalf("the head held by Y is remembered as %+v, want no failure and a read again once the hold ends", failed)
+	}
+	if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+		t.Fatalf("the request at revision %d is gone after its reads were held", request.Revision)
+	}
+}
+
+// A window's hold on a verify head lasts through a new episode of the head. A new check run inside
+// the hold makes the listener ask again in a new episode, and the verify loop asks a new episode
+// afresh, whatever the last one met; but no read inside the hold can complete: its check runs
+// would be sent on X and thrown away, and its check suites held at Y. Two passes after the new
+// episode, inside Y's hold, ask GitHub for nothing more.
+func TestAWindowHoldOfAVerifyHeadLastsThroughANewEpisode(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	h.listHead()
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	request := h.waitForRequest(0)
+	h.holdOnTwoWindows(checkRunsPath, checkSuitesPath)
+	before := h.github.count()
+	h.verifyPass()
+	if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("the first verify pass asked GitHub for the check runs %d times and the check suites %d times, want each once (Y refuses the suites)", runs, suites)
+	}
+	lint := checkRun(2, "lint", "completed", "success", otherApp, "2026-11-22T00:06:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run, lint)
+	h.post("check_run", webhookBody("check_run", lint), "d2")
+	renewed := h.waitForRequest(request.Revision)
+	if renewed.Episode == request.Episode {
+		t.Fatalf("the listener asked again in episode %d, the first request's, want a new episode", renewed.Episode)
+	}
+
+	h.verifyPass()
+	h.verifyPass()
+
+	if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("verify passes inside Y's hold, after a new episode, asked GitHub for the head's check runs %d times and its check suites %d times, want each once: the head's read is held until Y's limit ends", runs, suites)
+	}
+}
+
+// A read request's head is held the same way: once a window's refusal stops its read, the verify
+// loop reads it again only after the window's limit ends, and four passes inside Y's hold ask
+// GitHub for its check runs once. The request stays, with no failure counted.
+func TestAWindowHoldStopsAReadRequestsReadsUntilItEnds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	h.pass()
+	running := unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-30T01:00:00Z"))
+	h.post("check_run", webhookBody("check_run", running), "d1")
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-30T01:20:00Z"))
+	h.writeReadRequest(fakePull{number: 7, sha: headSHA})
+	h.holdOnTwoWindows(checkRunsPath, checkSuitesPath)
+	before := h.github.count()
+
+	for range 4 {
+		h.verifyPass()
+	}
+
+	if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("four verify passes inside Y's hold asked GitHub for the read request's check runs %d times and its check suites %d times, want each once", runs, suites)
+	}
+	if failed := h.reconciler.readFailed[verifyHeadKey(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "7", SHA: headSHA})]; failed.failures != 0 || !failed.retryAt.After(h.reconciler.clock()) {
+		t.Fatalf("the read request held by Y is remembered as %+v, want no failure and a read again once the hold ends", failed)
+	}
+	if listed := h.readRequests(); len(listed) != 1 {
+		t.Fatalf("the bucket lists %d read requests after the held reads, want the one written", len(listed))
+	}
+}
+
+// A window's hold longer than an hour holds the head for all of it. GitHub's wait is not cut to an
+// hour, and the verify loop forgets a failed head an hour after its failure (verifyForget): a hold
+// it forgot would read the head again inside it, its check runs sent on X and thrown away at Y's
+// hold. Y resets two hours on and refuses the head's check suites once; passes 70 minutes later,
+// on the loop's clock, still ask GitHub for nothing, count no failure and give nothing up, for a
+// verify request and for a read request alike.
+func TestAWindowHoldLongerThanAnHourHoldsTheHeadThroughIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		read bool
+	}{
+		{"a verify request", false},
+		{"a read request", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var h *harness
+			if row.read {
+				h = newHarness(t, verdictAppID)
+				h.listHead()
+				h.pass()
+				running := unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-30T01:00:00Z"))
+				h.post("check_run", webhookBody("check_run", running), "d1")
+				h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-30T01:20:00Z"))
+				h.writeReadRequest(fakePull{number: 7, sha: headSHA})
+			} else {
+				h = newVerifyHarness(t, verdictAppID)
+				h.listHead()
+				run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+				h.github.setCheckRuns(gitHubRepository, headSHA, run)
+				h.post("check_run", webhookBody("check_run", run), "d1")
+				h.waitForRequest(0)
+			}
+			h.holdOnTwoWindows(checkRunsPath, checkSuitesPath)
+			h.github.answerOnWindow(checkSuitesPath, 2*time.Hour)
+			advance := h.clockAt(h.ciClock.Now())
+			before := h.github.count()
+
+			h.verifyPass()
+			advance(70 * time.Minute)
+			h.verifyPass()
+			h.verifyPass()
+
+			if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
+				t.Fatalf("verify passes 70 minutes into Y's two-hour hold asked GitHub for the head's check runs %d times and its check suites %d times, want each once", runs, suites)
+			}
+			failures := h.reconciler.verifyFailed
+			if row.read {
+				failures = h.reconciler.readFailed
+			}
+			failed, held := failures[verifyHeadKey(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "7", SHA: headSHA})]
+			if !held || failed.failures != 0 || failed.gaveUp || !failed.limitUntil.After(h.reconciler.clock()) {
+				t.Fatalf("the head held by Y is remembered as %+v (%t), want no failure, no give-up and the hold still to end", failed, held)
+			}
+		})
+	}
+}
+
+// A window's hold on the verify loop's read of a request's own pull request holds the head's reads
+// until it ends. GitHub still runs a check suite of the head, so the loop holds its answer and reads
+// the pull request by its number (retireObsolete); Y refuses that read for two hours. The running
+// suite's own retry, and the thirty minutes between such pull request reads, both pass well inside
+// the hold: a loop that kept only the suite's retry would read the head whole again there, its
+// check runs and suites sent and its pull request read held. Passes 70 minutes on ask GitHub for
+// nothing, count no failure and give nothing up.
+func TestAHoldOnTheNamedPullRequestReadHoldsTheVerifyHeadUntilItEnds(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.holdOnTwoWindows(checkRunsPath, namedPullPath)
+	h.github.answerOnWindow(namedPullPath, 2*time.Hour)
+	advance := h.clockAt(h.ciClock.Now())
+	before := h.github.count()
+
+	h.verifyPass()
+	if pulls := len(h.github.sincePath(before, namedPullPath)); pulls != 1 {
+		t.Fatalf("control: the first verify pass read the pull request %d times, want once, refused by Y", pulls)
+	}
+	advance(70 * time.Minute)
+	h.verifyPass()
+	h.verifyPass()
+
+	runs, suites, pulls := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)), len(h.github.sincePath(before, namedPullPath))
+	if runs != 1 || suites != 1 || pulls != 1 {
+		t.Fatalf("verify passes 70 minutes into Y's two-hour hold asked GitHub for the head's check runs %d times, its check suites %d times and its pull request %d times, want each once", runs, suites, pulls)
+	}
+	failed, held := h.reconciler.verifyFailed[verifyHeadKey(request.Head)]
+	if !held || failed.failures != 0 || failed.gaveUp || !failed.limitUntil.After(h.reconciler.clock()) {
+		t.Fatalf("the head held by Y is remembered as %+v (%t), want no failure, no give-up and the hold still to end", failed, held)
 	}
 }
 

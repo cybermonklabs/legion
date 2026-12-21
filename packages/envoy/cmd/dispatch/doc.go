@@ -332,9 +332,11 @@
 // bound on a call.
 //
 // envoy_dispatch_github_graphql_points_total{installation, caller} is the GraphQL points the calls
-// with an installation's token cost, as the reading's graphql_points_own counts them
-// (runRateReading in ratereading.go). It can include points another holder spent, since GitHub's
-// used count covers the whole installation.
+// with an installation's token measured, as the reading's graphql_points_own counts them
+// (runRateReading in ratereading.go): each answer's rise over the largest used count the process's
+// earlier answers in its own GraphQL window named, none for an answer with none before it, on every
+// live window of the installation's GraphQL counter. It can include points another holder spent,
+// since GitHub's used count covers the whole installation.
 //
 // An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
 // three series. No label holds a repository, a path or a token.

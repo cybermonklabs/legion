@@ -24,16 +24,18 @@ import (
 
 // The rate reading logs, for each installation GitHub lists for each App the daemon holds a key
 // for, one github_rate_reading line (githubrate.Write): GitHub's used count, limit and reset of the
-// installation's REST core counter and of its GraphQL counter, the daemon's own answered calls on
-// each since that counter's reset, by the code path that made them (githubrate.Counter), and the
-// GraphQL points of those calls, measured and bounded, by the same paths. A pass runs as the
-// workflow starts, and each next one when githubrate.Next says it is due after the last: an
-// Interval later, or BeforeReset before the earliest reset the reading holds of any installation,
-// which is how the last minute of each counter's hour is read. GitHub budgets each installation,
-// not each program, so every installation an App has is read, whichever project the daemon
-// serves, and the counters are the whole installation's, other programs' calls included; the own
-// counts are calls, not GitHub's units, so the used count less them is no measure of anyone else's
-// use.
+// installation's REST core counter and of its GraphQL counter as the reading's own answer named
+// them, every live window of each counter (core_windows, graphql_windows), the daemon's own
+// answered calls by the code path that made them (githubrate.Counter), in each window and summed
+// over the windows (core_own, graphql_own), and the GraphQL points of those calls, measured and
+// bounded, by the same paths. A pass runs as the workflow starts, and each next one when
+// githubrate.Next says it is due after the last: an Interval later, or BeforeReset before the
+// earliest reset the reading holds of any installation and no line has read in its last minute,
+// which is how the last minute of each live window's hour is read (githubrate.Resets). GitHub
+// budgets each installation, not each program, so every installation an App has is read, whichever
+// project the daemon serves, and the counters are the whole installation's, other programs' calls
+// included; the own counts are calls, not GitHub's units, so the used count less them is no measure
+// of anyone else's use.
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
@@ -133,38 +135,35 @@ type rateApp struct {
 
 // rateKept is what the reading keeps of one installation an App listed, from one pass to the next:
 // the first repository the installation listed, zero until it is listed, whose answer the core
-// counter is read from; each counter's reset as the last reading that read that counter found
-// it, kept while later readings of the installation fail, which schedules the passes before them;
-// and the owner and permissions the App's last list gave it, which the line of a pass whose list
-// GitHub refuses still names.
+// counter is read from; for each counter, the resets of its live windows and of the reading's own
+// answer as the last reading that read that counter found them, and which of them a line has read
+// in its last minute (githubrate.Resets), kept while later readings of the installation fail,
+// which schedules the passes before them; and the owner and permissions the App's last list gave
+// it, which the line of a pass whose list GitHub refuses still names.
 type rateKept struct {
 	repository    ghrepo.Repository
-	core, graphQL rateReset
+	core, graphQL githubrate.Resets
 	owner         string
 	permissions   map[string]string
 }
 
-// rateReset is one counter's reset as the reading holds it, zero where none is known or the one
-// known has passed, and whether a pass read the installation in that reset's last minute. Only a
-// reset not so read schedules the reading before it (githubrate.Next), so a reset GitHub names a
-// second later at the next read, as it does within one hour, schedules no second early pass.
-type rateReset struct {
-	at      time.Time
-	sampled bool
+// inLastMinute is whether at is in the last minute before one of the resets k holds, of either
+// counter: a line written at at says before_reset.
+func (k rateKept) inLastMinute(at time.Time) bool {
+	return k.core.InLastMinute(at) || k.graphQL.InLastMinute(at)
 }
 
-// readAt is the counter's reset once a reading taken at at read reset, zero where it read none: a
-// reset read replaces the one held, and the reset held is marked sampled where at is in its last
-// minute. A reading that failed there marks it too, so an installation whose reading keeps failing
-// is read once in each last minute rather than pass after pass until the reset.
-func (h rateReset) readAt(reset, at time.Time) rateReset {
-	if !reset.IsZero() {
-		h = rateReset{at: reset}
+// lastMinute is the soonest reset k holds of either counter whose last minute holds at and that no
+// line has read in its last minute, zero where there is none. A reset not after at is not one: it
+// is held only until the next reading replaces it (githubrate.Resets.Untried).
+func (k rateKept) lastMinute(at time.Time) time.Time {
+	var first time.Time
+	for _, reset := range slices.Concat(k.core.Untried(at), k.graphQL.Untried(at)) {
+		if githubrate.InLastMinute(at, reset) && (first.IsZero() || reset.Before(first)) {
+			first = reset
+		}
 	}
-	if githubrate.InLastMinute(at, h.at) {
-		h.sampled = true
-	}
-	return h
+	return first
 }
 
 // rateReader is the rate reading of one daemon. Only run's goroutine touches its fields once
@@ -257,34 +256,29 @@ func (r *rateReader) run(ctx context.Context) {
 	}
 }
 
-// heldResets is every reset the reading holds of any installation that is still to come at now
-// and that no pass has read in its last minute: what githubrate.Next schedules the next pass by,
-// due at once for one already in its last minute. A reset now past is dropped.
+// heldResets is every reset the reading holds of any installation, each live window's of either
+// counter among them, that is still to come at now and that no pass has read in its last minute:
+// what githubrate.Next schedules the next pass by, due at once for one already in its last minute.
+// A reset now past is not scheduled (githubrate.Resets.Untried).
 func (r *rateReader) heldResets(now time.Time) []time.Time {
 	var resets []time.Time
 	for _, installations := range r.installations {
-		for id, kept := range installations {
-			for _, held := range []*rateReset{&kept.core, &kept.graphQL} {
-				if !held.at.After(now) {
-					*held = rateReset{}
-				} else if !held.sampled {
-					resets = append(resets, held.at)
-				}
-			}
-			installations[id] = kept
+		for _, kept := range installations {
+			resets = append(resets, kept.core.Untried(now)...)
+			resets = append(resets, kept.graphQL.Untried(now)...)
 		}
 	}
 	return resets
 }
 
 // pass lists every keyed App's installations, then writes one line for each installation listed,
-// reading first, across every App, the installations in a counter's last minute by the resets the
-// reading holds of them, the soonest reset first, then the rest in the order the Apps listed them,
-// and keeps what the next pass needs. Listing every App before reading any one keeps an App's
-// last-minute reading from waiting on every installation of the Apps before it. An installation
-// whose mint or read fails has its line all the same, carrying the failure. A failed reading
-// keeps the resets the installation's last readings
-// read. A list GitHub refuses writes the lines of the installations the reading holds of the App
+// reading first, across every App, the installations with a reset the reading holds in its last
+// minute that no line has read there, the soonest reset first, then the rest in the order the Apps
+// listed them, and keeps what the next pass needs. Listing every App before reading any one keeps
+// an App's last-minute reading from waiting on every installation of the Apps before it. An
+// installation whose mint or read fails has its line all the same, carrying the failure. A failed
+// reading keeps the resets the installation's last readings read. A list GitHub refuses writes the
+// lines of the installations the reading holds of the App
 // (refusedList); a list naming no installation writes one line naming none and carrying the empty
 // list: a pass that wrote nothing for an App the daemon holds a key for would be silent, with
 // nothing to tell a refused or empty list from a reading never taken. A list GitHub answered keeps
@@ -322,25 +316,17 @@ func (r *rateReader) pass(ctx context.Context) {
 		}
 	}
 	now := r.now()
-	soonest := func(target rateTarget) (time.Time, bool) {
-		held := r.installations[target.app.id][target.installation.ID]
-		var first time.Time
-		for _, reset := range []time.Time{held.core.at, held.graphQL.at} {
-			if githubrate.InLastMinute(now, reset) && (first.IsZero() || reset.Before(first)) {
-				first = reset
-			}
-		}
-		return first, !first.IsZero()
+	soonest := func(target rateTarget) time.Time {
+		return r.installations[target.app.id][target.installation.ID].lastMinute(now)
 	}
 	slices.SortStableFunc(targets, func(a, b rateTarget) int {
-		aReset, aLast := soonest(a)
-		bReset, bLast := soonest(b)
+		aReset, bReset := soonest(a), soonest(b)
 		switch {
-		case aLast && bLast:
+		case !aReset.IsZero() && !bReset.IsZero():
 			return aReset.Compare(bReset)
-		case aLast:
+		case !aReset.IsZero():
 			return -1
-		case bLast:
+		case !bReset.IsZero():
 			return 1
 		default:
 			return 0
@@ -368,11 +354,11 @@ func (r *rateReader) pass(ctx context.Context) {
 // refusedList writes the lines of a pass whose list of app's installations GitHub refused with
 // err: one error line for each installation the reading holds of the App, in the order of their
 // ids, with the owner, the permissions and the count the App's last list gave, and before_reset
-// from the resets the reading knows of that installation, so an owner whose list fails in a last
-// minute still has a line for that minute; and the one line naming no installation for an App the
-// reading holds none of. What the reading held of the App is kept, each reset among it that is in
-// its last minute marked tried, as a failed reading marks it, so a list that keeps failing there
-// schedules no pass at once after pass.
+// from the resets the reading knows of that installation, every live window's among them, so an
+// owner whose list fails in a last minute still has a line for that minute; and the one line
+// naming no installation for an App the reading holds none of. What the reading held of the App is
+// kept, each reset among it that is in its last minute marked tried, as a failed reading marks it,
+// so a list that keeps failing there schedules no pass at once after pass.
 func (r *rateReader) refusedList(app rateApp, err error) {
 	refusal := fmt.Sprintf("list the %s App's installations: %v", app.role, err)
 	held := r.installations[app.id]
@@ -383,8 +369,9 @@ func (r *rateReader) refusedList(app rateApp, err error) {
 	at := r.now()
 	for _, id := range slices.Sorted(maps.Keys(held)) {
 		kept := held[id]
-		beforeReset := githubrate.InLastMinute(at, kept.core.at, kept.graphQL.at)
-		kept.core, kept.graphQL = kept.core.readAt(time.Time{}, at), kept.graphQL.readAt(time.Time{}, at)
+		beforeReset := kept.inLastMinute(at)
+		kept.core.Tried(at)
+		kept.graphQL.Tried(at)
 		held[id] = kept
 		r.write(githubrate.Reading{AppID: app.id, AppSlug: r.slugs[app.id], Owner: kept.owner, InstallationID: id,
 			Installations: len(held), Permissions: kept.permissions, BeforeReset: beforeReset, Error: refusal})
@@ -398,9 +385,12 @@ func (r *rateReader) write(reading githubrate.Reading) {
 }
 
 // readInstallation reads installation's counters under its own installation-wide read lease, then
-// the daemon's own calls on each and the GraphQL points they measured and bounded
-// (githubrate.Counter.OwnWithPoints), read last so the reading's own calls are among them. It
-// returns the counters, or the failure alone. The line says before_reset when the
+// each live window of each counter, with the daemon's own calls in it, and the GraphQL points those
+// calls measured and bounded, read last and at once (githubrate.Counter.Snapshot), so the reading's
+// own calls are among them. The line names those windows (core_windows, graphql_windows), and its
+// own counts (core_own, graphql_own) are their sum, taken from the same snapshot, so the line's own
+// count is exactly the sum of its windows'. It returns the counters, the windows and the points, or
+// the failure alone. The line says before_reset when the
 // reading was taken in the last minute before one of the installation's known resets, the ones it
 // read or, where it read none, the ones the reading holds from before: so a failed try in a last
 // minute is a before_reset line carrying its error, which says that minute was tried and read
@@ -409,35 +399,41 @@ func (r *rateReader) write(reading githubrate.Reading) {
 // counts the new one's.
 //
 // state is what the reading keeps of the installation: the first repository the core read lists
-// and forgets, and each counter's reset, which a reading that read it replaces, a failed reading
-// that read the core counter before it failed among them, and which is marked read in its last
-// minute where this reading was taken there (rateReset.readAt). The mint and every read share
-// readBound, independently of every other installation.
+// and forgets, and each counter's resets, which a reading that read the counter replaces with the
+// resets of its live windows and of its own answer, a failed reading that read the core counter
+// before it failed among them, each marked read in its last minute where this reading was taken
+// there (githubrate.Resets.Read). The mint and every read share readBound, independently of every
+// other installation.
 func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installation appauth.ListedInstallation, state *rateKept) githubrate.Reading {
 	ctx, cancel := context.WithTimeout(ctx, r.readBound)
 	defer cancel()
 	core, graphQL, err := r.readCounters(ctx, app, installation, state)
+	var coreWindows, graphQLWindows []githubrate.Window
 	var points, bound map[string]int
-	if err == nil {
-		core.Own, graphQL.Own, points, bound = r.counter.OwnWithPoints(installation.ID)
+	if !core.Reset.IsZero() || !graphQL.Reset.IsZero() {
+		coreWindows, graphQLWindows, points, bound = r.counter.Snapshot(installation.ID)
 	}
 	at := r.now()
-	state.core = state.core.readAt(core.Reset, at)
-	state.graphQL = state.graphQL.readAt(graphQL.Reset, at)
-	beforeReset := githubrate.InLastMinute(at, state.core.at, state.graphQL.at)
+	state.core.Read(coreWindows, core.Reset, at)
+	state.graphQL.Read(graphQLWindows, graphQL.Reset, at)
+	beforeReset := state.inLastMinute(at)
 	if err != nil {
 		return githubrate.Reading{Error: err.Error(), BeforeReset: beforeReset}
 	}
 	if !at.Before(core.Reset) || !at.Before(graphQL.Reset) {
 		return githubrate.Reading{Error: "a counter reset before its own-call snapshot; the reading spans two rate windows", BeforeReset: beforeReset}
 	}
-	return githubrate.Reading{Core: core, GraphQL: graphQL, GraphQLPoints: points, GraphQLPointsBound: bound, BeforeReset: beforeReset}
+	core.Own, graphQL.Own = githubrate.OwnOf(coreWindows), githubrate.OwnOf(graphQLWindows)
+	return githubrate.Reading{Core: core, GraphQL: graphQL, CoreWindows: coreWindows, GraphQLWindows: graphQLWindows,
+		GraphQLPoints: points, GraphQLPointsBound: bound, BeforeReset: beforeReset}
 }
 
 // readCounters is readInstallation's reads: the counters as far as GitHub answered them, a core
-// counter read before the GraphQL read failed among them, and the failure. An installation GitHub
-// lists as suspended is read no further, since GitHub mints no token of it, and neither is one a
-// secondary limit holds (secondaryHeld), before any call and between its calls.
+// counter read before the GraphQL read failed among them, and the failure. Each counter's answer
+// goes into the window of the daemon's Counter it names (githubrate.Counter.Observe); an answer
+// that counts in no window is a failure. An installation GitHub lists as suspended is read no
+// further, since GitHub mints no token of it, and neither is one a secondary limit holds
+// (secondaryHeld), before any call and between its calls.
 func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation appauth.ListedInstallation, state *rateKept) (core, graphQL githubrate.Bucket, err error) {
 	if installation.Suspended {
 		return core, graphQL, errors.New("GitHub lists the installation as suspended, and mints no token of a suspended installation")
@@ -455,12 +451,9 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	if core, err = r.core(ctx, installation.ID, lease.Token, state); err != nil {
 		return core, graphQL, err
 	}
-	accepted, conflict := r.counter.Observe(installation.ID, githubrate.Core, core)
-	if conflict != nil {
-		reading := githubrate.Reading{Program: "daemon", Process: r.process, AppID: app.id, Owner: installation.Owner, InstallationID: installation.ID}
-		githubrate.WriteConflict(r.log, &reading, githubrate.Core, &core, conflict)
+	if core, err = r.counter.Observe(installation.ID, githubrate.Core, core); err != nil {
+		return core, graphQL, err
 	}
-	core = accepted
 	if err := r.secondaryHeld(installation.ID); err != nil {
 		return core, graphQL, err
 	}
@@ -471,12 +464,9 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	if graphQL, err = githubrate.GraphQLBucket(limits); err != nil {
 		return core, graphQL, fmt.Errorf("read the GraphQL counter: %w", err)
 	}
-	accepted, conflict = r.counter.Observe(installation.ID, githubrate.GraphQL, graphQL)
-	if conflict != nil {
-		reading := githubrate.Reading{Program: "daemon", Process: r.process, AppID: app.id, Owner: installation.Owner, InstallationID: installation.ID}
-		githubrate.WriteConflict(r.log, &reading, githubrate.GraphQL, &graphQL, conflict)
+	if graphQL, err = r.counter.Observe(installation.ID, githubrate.GraphQL, graphQL); err != nil {
+		return core, graphQL, err
 	}
-	graphQL = accepted
 	return core, graphQL, nil
 }
 

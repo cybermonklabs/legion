@@ -1461,8 +1461,8 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, "ghs_rate_7_1", "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the refused token: status %d, %v", status, err)
 		}
-		if core, graphql, _, _ := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
-			t.Fatalf("installation 7's own calls after a read with the refused token are core %v and GraphQL %v, want none", core, graphql)
+		if coreWindows, graphqlWindows, _, _ := client.RateSnapshot(7); len(coreWindows) != 0 || len(graphqlWindows) != 0 {
+			t.Fatalf("installation 7's windows after a read with the refused token are core %+v and GraphQL %+v, want none: no call of its counted", coreWindows, graphqlWindows)
 		}
 		fake.answerPermissions(`{"contents":"read","metadata":"read"}`)
 		token, err := client.Token(ctx, 7)
@@ -1472,8 +1472,8 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
 		}
-		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
-			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[other:1]", core)
+		if coreWindows, _, _, _ := client.RateSnapshot(7); fmt.Sprint(githubrate.OwnOf(coreWindows)) != "map[other:1]" {
+			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[other:1]", githubrate.OwnOf(coreWindows))
 		}
 	})
 }

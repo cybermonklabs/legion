@@ -131,7 +131,7 @@ type nativeTransport func(*http.Request) (*http.Response, error)
 func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
 // The real shared emitter reproduces the reusable receipts, not a second test
-// accumulator. GraphQL reset changes outside the legacy drift bound discard no
+// accumulator. GraphQL answers on two windows of the counter, an hour apart, discard no
 // native price, and two callers sharing one token remain separate.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
 	manifest, membership, want := nativeFixture(t)
@@ -192,7 +192,7 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 		finish(body)
 	}
 	_, own := counter.Own("101")
-	wantCounts(t, "legacy drift filter", own, map[string]int{"merge_window": 1})
+	wantCounts(t, "every window", own, map[string]int{"merge_window": 2, "api": 1})
 	now = manifest.End.Add(time.Minute)
 	stream.Checkpoint()
 	now = manifest.Start.Add(-time.Minute)

@@ -120,24 +120,33 @@ func (h unreadHead) key() headKey {
 
 // headWait is what the pass remembers of one head it left to read again, or stamped beside the
 // older listener: how many reads in a row failed, how many in a row left no record that carries
-// it, when the pass last read the head, or tried to (readAt), when it retries a failed read
-// (retryAt), and whether its row is stamped at that read (stamped), which only the round beside
-// the older listener reads again.
+// it, when the pass last read the head, or tried to (readAt), when it reads again a head whose
+// read failed or a rate limit stopped (retryAt, zero for any other head), when the rate limit that
+// stopped its last read ends (limitUntil, zero where none did), and whether its row is stamped at
+// that read (stamped), which only the round beside the older listener reads again. No cut-off and
+// no expiry of the head's record forgets a wait whose limit has not ended (held).
 type headWait struct {
 	failures   int
 	unrecorded int
 	readAt     time.Time
 	retryAt    time.Time
+	limitUntil time.Time
 	stamped    bool
 }
 
+// held is whether a rate limit that stopped the head's last read still holds it at now.
+func (w headWait) held(now time.Time) bool {
+	return now.Before(w.limitUntil)
+}
+
 // dueAt is when the pass reads the head again, beside a listener that marks records or not
-// (marks): a failed read at its retry, beside either; a head whose read left a record that carries
-// nothing, beside a listener that marks records unrecordedRetryAfter its read, and beside the
-// older listener at its read itself, so the next pass reads it again.
+// (marks): a read that failed or a rate limit stopped at its retry, beside either; a head whose
+// read left a record that carries nothing, beside a listener that marks records
+// unrecordedRetryAfter its read, and beside the older listener at its read itself, so the next
+// pass reads it again.
 func (w headWait) dueAt(marks bool) time.Time {
 	switch {
-	case w.failures > 0:
+	case !w.retryAt.IsZero():
 		return w.retryAt
 	case marks:
 		return w.readAt.Add(unrecordedRetryAfter(w.unrecorded))
@@ -206,11 +215,13 @@ type pendingHeads struct {
 // or not (marks): those it waits on, and beside the older listener those due again with when it
 // read each (pendingHeads). It forgets a head no pass has taken up for long enough: beside a
 // listener that marks records verifyForget past the time it was due at, and beside the older
-// listener UnrecordedRetryMax after its last read.
+// listener UnrecordedRetryMax after its last read, but never one a rate limit still holds (held),
+// whose hold can outlast either, a stamped head's among them: the pass waits on it until the limit
+// ends.
 func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 	var pending pendingHeads
 	for key, wait := range r.headWaits {
-		if wait.stamped && marks {
+		if wait.stamped && marks && !wait.held(now) {
 			// Beside a listener that marks records no read takes up a stamped head, so the pass
 			// neither waits on it nor orders it.
 			if now.Sub(wait.readAt) > UnrecordedRetryMax {
@@ -219,7 +230,7 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			continue
 		}
 		due := wait.dueAt(marks)
-		if (marks && now.Sub(due) > verifyForget) || (!marks && now.Sub(wait.readAt) > UnrecordedRetryMax) {
+		if !wait.held(now) && ((marks && now.Sub(due) > verifyForget) || (!marks && now.Sub(wait.readAt) > UnrecordedRetryMax)) {
 			delete(r.headWaits, key)
 			continue
 		}
@@ -250,6 +261,21 @@ func (r *Reconciler) headFailed(head unreadHead, now time.Time) time.Duration {
 	return retry
 }
 
+// headHeld remembers that the rate limit at stopped a read of head, where it is a limit on the
+// head's installation or one of its windows (holdUntil): the pass reads the head again when the
+// limit ends, with no failure of the head's counted. A limit on the App's ends the pass, and the
+// check before every read (limited) sees it, so it leaves the head's wait as it was.
+func (r *Reconciler) headHeld(head unreadHead, at *stop) {
+	until := holdUntil(at)
+	if until.IsZero() {
+		return
+	}
+	wait := r.headWaits[head.key()]
+	wait.failures = 0
+	wait.readAt, wait.retryAt, wait.limitUntil = r.clock(), until, until
+	remember(&r.headWaits, head.key(), wait)
+}
+
 // headRetryNextPass forgets any wait for head after a refused verify-stop clear, so the next pass
 // reads its carriage again without the unrecorded heads' wait.
 func (r *Reconciler) headRetryNextPass(head unreadHead) {
@@ -262,7 +288,7 @@ func (r *Reconciler) headRetryNextPass(head unreadHead) {
 // where the next pass reads it (marks, the listener the pass runs beside as it began).
 func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time, marks bool) time.Duration {
 	wait := r.headWaits[head.key()]
-	wait.failures = 0
+	wait.failures, wait.retryAt = 0, time.Time{}
 	wait.unrecorded++
 	wait.readAt = now
 	wait.stamped = false

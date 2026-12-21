@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate/githubratetest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -47,9 +48,22 @@ type limitGitHub struct {
 	mintsArrived chan struct{}
 	// graphQL is what POST /graphql answers, which a test sets to one of the shapes GitHub
 	// answers a rate-limited query with (answerGraphQL); unset, the query is answered as every
-	// other read is.
+	// other read is, or where windows is set, with the viewer's login.
 	graphQL *graphQLAnswer
+	// windows, where a test sets it, answers every request carrying an installation token from
+	// the REST window its route names, as GitHub does (githubratetest.RateWindows): a request at
+	// its window's limit is refused there, and any other is answered as below.
+	windows *githubratetest.RateWindows
+	// limitAnswer, where a test sets it, is what a request to limitPath is answered with in place
+	// of GitHub's exhausted rate limit.
+	limitAnswer func(http.ResponseWriter)
+	// elsewhere, where a test sets it, is a host off the API's origin that a request under
+	// movedAway is redirected to, as GitHub redirects an artifact's download to its storage.
+	elsewhere string
 }
+
+// movedAway is the path prefix limitGitHub redirects to elsewhere.
+const movedAway = "/repos/acme/moved/"
 
 // graphQLAnswer is one answer to a query: the status, the headers and the body GitHub gives.
 // The three together are all a client may read a GraphQL rate limit from.
@@ -92,7 +106,12 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	mints := f.mints
 	query := f.graphQL
+	windows, limitAnswer, elsewhere := f.windows, f.limitAnswer, f.elsewhere
 	f.mu.Unlock()
+	if elsewhere != "" && strings.HasPrefix(r.URL.Path, movedAway) {
+		http.Redirect(w, r, elsewhere+r.URL.Path, http.StatusFound)
+		return
+	}
 	if held != nil {
 		// The mint waits for the last of the mints awaited, or for its request to end. A row that
 		// holds mints builds its client with each call's end at the shared wait's give-up
@@ -106,11 +125,24 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if limited {
+		if limitAnswer != nil {
+			limitAnswer(w)
+			return
+		}
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("Retry-After", stagedRetryAfter)
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
+	}
+	if windows != nil && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") {
+		if windows.Answer(w, r) {
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/graphql" && query == nil {
+			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"login":"acme-bot"}}}`)
+			return
+		}
 	}
 	if query != nil && r.URL.Path == "/graphql" {
 		if query.write != nil {
@@ -135,10 +167,17 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": fmt.Sprintf("ghs_%s_%d", id, mints), "expires_at": time.Now().Add(time.Hour)})
 	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
 		_ = json.NewEncoder(w).Encode([]map[string]any{{"id": installationID, "app_slug": "dispatch-test", "account": map[string]string{"login": "acme"}}})
+	case strings.HasPrefix(r.URL.Path, renamedRepository):
+		// GitHub's answer to a renamed repository's path: a redirect to the repository by its id.
+		http.Redirect(w, r, "/repositories/9/"+strings.TrimPrefix(r.URL.Path, renamedRepository), http.StatusMovedPermanently)
 	default:
 		fmt.Fprint(w, `{"state":"open"}`)
 	}
 }
+
+// renamedRepository is the path of a repository renamed since, which GitHub answers with a
+// redirect to the repository by its id, /repositories/9.
+const renamedRepository = "/repos/acme/old/"
 
 // limit makes every later request to path answer an exhausted rate limit; "" stops it.
 func (f *limitGitHub) limit(path string) {

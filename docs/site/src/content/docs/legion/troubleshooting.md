@@ -497,6 +497,11 @@ Check, in order:
    limit, a 5xx, a 401 or nothing, the architect or the worker waiting for it does not start: the
    daemon retries, backing off to about a minute, and logs each failure as an error whose `msg` is
    `outbox row failed`, with `kind` `issue_branch`.
+   A rate limit that one row met also defers each later row of a kind that spends the same GitHub
+   budget, until the limit ends, and each such deferral logs `outbox row deferred behind a GitHub
+   rate limit` at INFO, with the deferred `row`, its `kind` and `issue`, the limit's `budget` and
+   `until`, the row that met it (`behind`), and the window GitHub's primary refusal named
+   (`resource`, `reset`), both empty for a secondary limit or a refusal that names no window.
 
    A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
    409, a create's 422, a base ref that names no commit, or a branch name the deployment's

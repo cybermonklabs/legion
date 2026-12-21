@@ -179,6 +179,11 @@ type RateLimitError struct {
 	// wording is GitHub's wording of a limit answered at a 2xx status (graphQLLimitWording),
 	// which answeredLimit alone sets.
 	wording string
+	// resource and reset are the window a REST primary refusal names (rateLimitAt), which
+	// LimitScope records the limit under: empty for every other limit, a secondary one among them,
+	// whose headers name the counter it met and not the limit.
+	resource string
+	reset    time.Time
 }
 
 func (e *RateLimitError) Error() string {
@@ -221,13 +226,19 @@ func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 	return rateLimitAt(status, header, body, time.Now())
 }
 
-// rateLimitAt is RateLimit with the wait read against now.
+// rateLimitAt is RateLimit with the wait read against now. A primary limit that names its window
+// (githubrate.NamedWindow) carries that window, the one reading of the answer every scope rule
+// takes (LimitScope).
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
 	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
 	if kind == githubrate.NoLimit {
 		return nil
 	}
-	return answeredLimit(status, header, body, wait)
+	limited := answeredLimit(status, header, body, wait)
+	if kind == githubrate.PrimaryLimit {
+		limited.resource, limited.reset, _ = githubrate.NamedWindow(header)
+	}
+	return limited
 }
 
 // answeredLimit builds the error for a limit GitHub answered with status, header and body.

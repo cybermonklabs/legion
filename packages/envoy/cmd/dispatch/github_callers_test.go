@@ -67,11 +67,11 @@ import (
 // nine name go-github's type github.CheckRun, which shares the CheckRun method's name
 // (api/results_ci.go, cireconcile/heads.go and cireconcile/verify.go). The
 // methods include every exported githubapp.Client method that sends a request: each
-// `func (c *Client)` of the package but RequestDeadline, TokenScope, RateBucket, OwnCalls,
-// AppJWTCalls and SecondaryUntil, which read the client's own state. ReadToken, WriteToken, Read,
-// ReadListPages and ForceCancel also cover each exported method of the cancel App's own client
-// (githubapp.CancelClient). The reached call sites are grouped by the code path that reaches each
-// one, one row for each path a tag of its own covers:
+// `func (c *Client)` of the package but RequestDeadline, TokenScope, RateBucket, RateSnapshot,
+// AppJWTCalls and SecondaryUntil, which read the client's own state. ReadToken,
+// WriteToken, Read, ReadListPages and ForceCancel also cover each exported method of the cancel
+// App's own client (githubapp.CancelClient). The reached call sites are grouped by the code path
+// that reaches each one, one row for each path a tag of its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).

@@ -61,9 +61,17 @@ const objectsPerPage = 100
 // either status is the *RateLimitError instead. Any other status is the error CheckResponse
 // makes, named by the target as ShownBody shows it. repoFull is the `owner/repo` the error names.
 // A rate limit's wait is read against time.Now; the client's own reads take it against its clock
-// (checkRepositoryResponseAt, limitNow).
+// (checkRepositoryResponseAt, limitNow), and so does Client.CheckRepositoryResponse.
 func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
 	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
+}
+
+// CheckRepositoryResponse is the package's CheckRepositoryResponse with a rate limit's wait read
+// against the client's clock (limitNow), the clock its own reads, and the limits it records, read
+// it against: a caller of a raw read (Read) classifies the answer so, and its wait is the one the
+// client recorded.
+func (c *Client) CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
+	return checkRepositoryResponseAt(status, header, body, repoFull, target, c.limitNow(), handled...)
 }
 
 // checkRepositoryResponseAt is CheckRepositoryResponse with a rate limit's wait read against now.

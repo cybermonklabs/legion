@@ -64,6 +64,12 @@ type rateInstallation struct {
 	// graphQLUsed and graphQLAhead override nonzero values on the rate-limit answer.
 	graphQLUsed  int
 	graphQLAhead time.Duration
+	// pullsAhead, when set, is how long after the stand-in's start the core window a read of the
+	// installation's pull request 1 answers on resets, used pullsUsed: a second core window of the
+	// installation, GitHub choosing the window that charges a call by its endpoint. Zero answers that
+	// read on the installation's own core counter.
+	pullsAhead time.Duration
+	pullsUsed  int
 	// permissions is what the list names the installation granted (listedPermissions), and
 	// suspended lists it as suspended.
 	permissions map[string]string
@@ -366,7 +372,11 @@ func (g *rateGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Request
 		counterHeaders(w, githubrate.Core, coreUsed(installation.id), reset)
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, installation.repository)
 	case repository + "/pulls/1":
-		counterHeaders(w, githubrate.Core, coreUsed(installation.id), reset)
+		if installation.pullsAhead != 0 {
+			counterHeaders(w, githubrate.Core, installation.pullsUsed, g.start.Add(installation.pullsAhead))
+		} else {
+			counterHeaders(w, githubrate.Core, coreUsed(installation.id), reset)
+		}
 		fmt.Fprint(w, `{"number":1}`)
 	default:
 		githubtest.Unexpected(t, w, r)
@@ -521,8 +531,20 @@ type rateLine struct {
 	GraphQLLimit   *int              `json:"graphql_limit"`
 	GraphQLReset   string            `json:"graphql_reset"`
 	GraphQLOwn     map[string]int    `json:"graphql_own"`
+	CoreWindows    []rateWindow      `json:"core_windows"`
+	GraphQLWindows []rateWindow      `json:"graphql_windows"`
 	PointsOwn      map[string]int    `json:"graphql_points_own"`
 	PointsBound    map[string]int    `json:"graphql_points_bound"`
+}
+
+// rateWindow is one live window of a counter as a reading line names it (core_windows,
+// graphql_windows): GitHub's used count, limit and reset (RFC 3339), and the daemon's own calls in
+// it by caller kind.
+type rateWindow struct {
+	Used  int            `json:"used"`
+	Limit int            `json:"limit"`
+	Reset string         `json:"reset"`
+	Own   map[string]int `json:"own"`
 }
 
 // rateLines is the reading lines of logs, a JSON log, in their order, each line of the log parsed
@@ -1508,10 +1530,11 @@ func TestRateReadingReadsAtOnceAnInstallationWhoseLastMinuteBeganDuringThePass(t
 // A reset whose last minute a line has read schedules no second early pass, whatever GitHub's
 // header says of it at the next read: GitHub names the same reset a second apart within one hour.
 // acme's core counter resets 50 s after the first pass, which reads it in that last minute;
-// initech's, 80 s after, schedules the second pass BeforeReset before it, where acme is read again
-// in its last minute with the reset GitHub now names a second later. Each line read in its last
-// minute marks that reset read, so no reset is left for the next pass but the GraphQL counters',
-// half an hour on, and the third pass is due an Interval after the second.
+// initech's, 80 s after, schedules the second pass BeforeReset before it, which reads initech
+// first, the one installation with a reset in its last minute that no line has read there, and
+// then acme, again in its last minute, with the reset GitHub now names a second later. Each line
+// read in its last minute marks that reset read, so no reset is left for the next pass but the
+// GraphQL counters', half an hour on, and the third pass is due an Interval after the second.
 func TestRateReadingSchedulesNoSecondPassForASampledResetThatDrifts(t *testing.T) {
 	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 50 * time.Second}
@@ -1526,10 +1549,10 @@ func TestRateReadingSchedulesNoSecondPassForASampledResetThatDrifts(t *testing.T
 
 	second := github.coreReset(initech).Add(-githubrate.BeforeReset)
 	checkDueAt(t, "the second pass", dues[0], second)
-	if ids := lineIDs(passes[1]); !slices.Equal(ids, []string{"77", "78"}) {
-		t.Fatalf("the second pass read %v, want 77 and 78", ids)
+	if ids := lineIDs(passes[1]); !slices.Equal(ids, []string{"78", "77"}) {
+		t.Fatalf("the second pass read %v, want 78, whose last minute no line has read, then 77", ids)
 	}
-	checkReadLine(t, github, passes[1][0], drifted)
+	checkReadLine(t, github, passes[1][1], drifted)
 	if !passes[1][0].BeforeReset || !passes[1][1].BeforeReset {
 		t.Errorf("the second pass's lines say before_reset %t and %t, want both read in their last minute", passes[1][0].BeforeReset, passes[1][1].BeforeReset)
 	}
@@ -1603,7 +1626,17 @@ func TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails(t *testing.
 	checkDueAt(t, "the second pass", dues[0], github.coreReset(acme).Add(-githubrate.BeforeReset))
 }
 
-func TestRateReadingRejectsConflictingWindows(t *testing.T) {
+// A reading whose own answer names another window of its counter than the one the reading held is
+// that window's reading, and no conflict: GitHub keeps several windows of one installation's
+// counter at once, the endpoint choosing which one charges a call. For each counter, the second
+// pass's read names a window 70 minutes out (core) or three hours out (GraphQL), and the passes
+// after it name the first window again. The second pass's line carries no error, the answer's used
+// count and reset, and both windows in <counter>_windows, the held window and the answer's, in the
+// order of their resets; no github_rate_conflict line is written; the last pass is still due in the
+// held window's last minute, and its line says before_reset. The core answer on the second window
+// is one of the reading's own calls in that window: the first core window's own count holds every
+// other one, and core_own, the sum over every window, holds both.
+func TestDaemonRateReadingNamesTheOtherWindowItAnswered(t *testing.T) {
 	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
 		t.Run(resource, func(t *testing.T) {
@@ -1616,9 +1649,9 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 				passCount, addedCoreCalls = 4, 3
 			}
 			github := rateStandIn(t, installation)
-			heldReset := github.coreReset(installation)
+			heldUsed, heldReset := coreUsed(installation.id), github.coreReset(installation)
 			if resource == githubrate.GraphQL {
-				heldReset = github.graphQLReset
+				heldUsed, heldReset = graphQLUsed(installation.id), github.graphQLReset
 			}
 			app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
 			rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
@@ -1641,45 +1674,138 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 					t.Fatalf("want one installation in each pass: %+v", passes)
 				}
 			}
-			checkReadLine(t, github, passes[1][0], installation)
-			conflicts := 0
-			var normal map[string]any
-			for _, text := range strings.Split(strings.TrimSpace(rig.logs.String()), "\n") {
-				var line map[string]any
-				if err := json.Unmarshal([]byte(text), &line); err != nil {
-					t.Fatal(err)
-				}
-				if line["msg"] == githubrate.Msg {
-					normal = line
-				}
-				if line["msg"] != githubrate.ConflictMsg {
-					continue
-				}
-				conflicts++
-				if _, hasError := line["error"]; hasError || line["conflict"] == nil || line["conflict"] == "" {
-					t.Errorf("a conflict must have conflict text and no error field: %v", line)
-				}
-				if line["counter"] != resource || line[resource+"_used"] != float64(rawUsed) || line[resource+"_limit"] != float64(readingLimit) || line[resource+"_reset"] != github.start.Add(rawAhead).UTC().Format(time.RFC3339) {
-					t.Errorf("the conflict must carry the raw counter: %v", line)
-				}
-				for _, field := range []string{"program", "process", "app_id", "owner", "installation_id"} {
-					if normal == nil || line[field] == nil || line[field] == "" || line[field] != normal[field] {
-						t.Errorf("the conflict identity differs from the reading's at %s: conflict %v, reading %v", field, line, normal)
-					}
-				}
+			second := passes[1][0]
+			used, reset, windows := second.CoreUsed, second.CoreReset, second.CoreWindows
+			if resource == githubrate.GraphQL {
+				used, reset, windows = second.GraphQLUsed, second.GraphQLReset, second.GraphQLWindows
 			}
-			if conflicts != 1 {
-				t.Fatalf("got %d conflict diagnostics, want 1: %s", conflicts, rig.logs.String())
+			rawReset := github.start.Add(rawAhead).UTC().Format(time.RFC3339)
+			if second.Error != "" || used == nil || *used != rawUsed || reset != rawReset {
+				t.Errorf("the second pass's line = %+v, want no error, and %s_used %d and %s_reset %s, the answer's", second, resource, rawUsed, resource, rawReset)
+			}
+			want := []rateWindow{
+				{Used: heldUsed, Limit: readingLimit, Reset: heldReset.UTC().Format(time.RFC3339)},
+				{Used: rawUsed, Limit: readingLimit, Reset: rawReset},
+			}
+			if !slices.EqualFunc(windows, want, func(got, want rateWindow) bool {
+				return got.Used == want.Used && got.Limit == want.Limit && got.Reset == want.Reset
+			}) {
+				t.Errorf("the second pass's %s_windows = %+v, want the held window and the answer's, %+v", resource, windows, want)
+			}
+			if strings.Contains(rig.logs.String(), `"msg":"github_rate_conflict"`) {
+				t.Errorf("the log holds a github_rate_conflict line, want none:\n%s", rig.logs.String())
 			}
 			checkDueAt(t, "the last pass", dues[passCount-2], heldReset.Add(-githubrate.BeforeReset))
 			last := passes[passCount-1][0]
 			checkReadLine(t, github, last, installation)
 			if !last.BeforeReset {
-				t.Errorf("the recovered reading missed the established window's last minute: %+v", last)
+				t.Errorf("the last pass's line = %+v, want it read in the held window's last minute", last)
 			}
-			if last.CoreOwn["rate_reading"] != passes[0][0].CoreOwn["rate_reading"]+addedCoreCalls {
-				t.Errorf("the conflicting response changed the own counts: first %v, last %v", passes[0][0].CoreOwn, last.CoreOwn)
+			firstWindow := github.coreReset(installation).UTC().Format(time.RFC3339)
+			inFirst, summed := 0, 0
+			for _, window := range last.CoreWindows {
+				summed += window.Own["rate_reading"]
+				if window.Reset == firstWindow {
+					inFirst = window.Own["rate_reading"]
+				}
+			}
+			wantFirst := passes[0][0].CoreOwn["rate_reading"] + addedCoreCalls
+			wantSum := wantFirst
+			if resource == githubrate.Core {
+				// The second pass's workflows read, which GitHub answered on the 70-minute window.
+				wantSum++
+			}
+			if inFirst != wantFirst || summed != wantSum || last.CoreOwn["rate_reading"] != wantSum {
+				t.Errorf("the last line's own reading calls = %d in the first core window, %d over core_windows and %d in core_own; want %d, %d and %d: %+v",
+					inFirst, summed, last.CoreOwn["rate_reading"], wantFirst, wantSum, wantSum, last)
 			}
 		})
+	}
+}
+
+// The daemon's reading line names every live window of each counter of an installation: GitHub
+// keeps several windows of one installation's core counter at once, the endpoint choosing which one
+// charges a call. Before the first pass the outbox reads acme's pull request 1, whose answer names
+// a second core window, 25 minutes after the window the reading's own reads name. The first line's
+// core_windows holds both, in the order of their resets, each with its used count, limit, reset and
+// the daemon's own calls in it; core_own is their sum, and core_reset the window of the reading's
+// own answer. The reading reads the last minute of each window: the second pass is due in the
+// earlier window's last minute, and after two passes an Interval apart, the fifth in the later
+// window's, whose line says before_reset and still names the outbox's call in that window. From
+// the third pass on, the reading's own read names the earlier window's next hour, as GitHub's
+// answer would once that window has reset.
+func TestDaemonRateReadingLinesNameEveryLiveWindow(t *testing.T) {
+	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
+	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 5 * time.Minute,
+		pullsAhead: 30 * time.Minute, pullsUsed: 803, graphQLAhead: 2 * time.Hour}
+	github := rateStandIn(t, acme)
+	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
+	outbox := githubrate.WithCaller(context.Background(), "outbox")
+	lease, err := rig.tokens.Token(outbox, appauth.Implement, "acme")
+	if err != nil {
+		t.Fatalf("mint acme's write token: %v", err)
+	}
+	if err := (githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(github.url, ghrepo.MustParse("acme/widgets"))}).Get(outbox, "/pulls/1", nil); err != nil {
+		t.Fatalf("read acme/widgets#1: %v", err)
+	}
+	earlier, later := github.coreReset(acme), github.start.Add(acme.pullsAhead)
+	nextHour := acme
+	nextHour.coreAhead = 65 * time.Minute
+
+	dues, passes := rig.passes(t, 5, func(next int) {
+		if next == 3 {
+			github.list("1", nextHour)
+		}
+	})
+
+	for pass, lines := range passes {
+		if len(lines) != 1 {
+			t.Fatalf("pass %d wrote %+v, want acme's one line", pass+1, lines)
+		}
+	}
+	sameWindow := func(got, want rateWindow) bool {
+		return got.Used == want.Used && got.Limit == want.Limit && got.Reset == want.Reset && maps.Equal(got.Own, want.Own)
+	}
+	first := passes[0][0]
+	want := []rateWindow{
+		{Used: coreUsed(acme.id), Limit: readingLimit, Reset: earlier.UTC().Format(time.RFC3339), Own: map[string]int{"outbox": 1, "rate_reading": 2}},
+		{Used: acme.pullsUsed, Limit: readingLimit, Reset: later.UTC().Format(time.RFC3339), Own: map[string]int{"outbox": 1}},
+	}
+	if !slices.EqualFunc(first.CoreWindows, want, sameWindow) {
+		t.Errorf("the first line's core_windows = %+v, want the reading's window and the pull request's, %+v", first.CoreWindows, want)
+	}
+	if wantOwn := map[string]int{"outbox": 2, "rate_reading": 2}; !maps.Equal(first.CoreOwn, wantOwn) {
+		t.Errorf("the first line's core_own = %v, want %v, the sum over both windows", first.CoreOwn, wantOwn)
+	}
+	if first.CoreReset != earlier.UTC().Format(time.RFC3339) {
+		t.Errorf("the first line's core_reset = %q, want %s, the window of the reading's own answer", first.CoreReset, earlier.UTC().Format(time.RFC3339))
+	}
+	graphQL := github.start.Add(acme.graphQLAhead).UTC().Format(time.RFC3339)
+	if len(first.GraphQLWindows) != 1 || first.GraphQLWindows[0].Reset != graphQL {
+		t.Errorf("the first line's graphql_windows = %+v, want the one window that resets at %s", first.GraphQLWindows, graphQL)
+	}
+	for pass, lines := range passes {
+		if lines[0].Error != "" {
+			t.Errorf("pass %d's line carries error %q, want acme's counters", pass+1, lines[0].Error)
+		}
+	}
+	lastMinute := earlier.Add(-githubrate.BeforeReset)
+	for n, want := range []time.Time{lastMinute, lastMinute.Add(githubrate.Interval), lastMinute.Add(2 * githubrate.Interval), later.Add(-githubrate.BeforeReset)} {
+		checkDueAt(t, fmt.Sprintf("pass %d", n+2), dues[n], want)
+	}
+	var beforeReset []bool
+	for _, lines := range passes {
+		beforeReset = append(beforeReset, lines[0].BeforeReset)
+	}
+	if !slices.Equal(beforeReset, []bool{false, true, false, false, true}) {
+		t.Errorf("the lines say before_reset %v, want only the second, in the earlier window's last minute, and the fifth, in the later window's", beforeReset)
+	}
+	var named bool
+	for _, window := range passes[4][0].CoreWindows {
+		named = named || (window.Reset == later.UTC().Format(time.RFC3339) && maps.Equal(window.Own, map[string]int{"outbox": 1}))
+	}
+	if !named {
+		t.Errorf("the fifth line's core_windows = %+v, want the later window with the outbox's one call", passes[4][0].CoreWindows)
 	}
 }

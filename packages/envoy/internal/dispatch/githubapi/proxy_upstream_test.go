@@ -175,6 +175,14 @@ func (l *holdingLimits) Wait(context.Context, string) (time.Duration, time.Time,
 	return 0, time.Time{}, nil
 }
 
+// Held answers the scope's own limit as Wait does, the one row a REST call reads before it is sent.
+func (l *holdingLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
+	if !l.hold.Load() {
+		return nil, nil
+	}
+	return []ratelimit.Limit{{Scope: scope, Until: time.Now().Add(30 * time.Second), Wait: 30 * time.Second}}, nil
+}
+
 func (*holdingLimits) Record(context.Context, string, time.Duration) error { return nil }
 
 func (*holdingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {

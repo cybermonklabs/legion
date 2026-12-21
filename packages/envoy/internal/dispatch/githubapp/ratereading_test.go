@@ -173,12 +173,13 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	if _, _, _, err := client.Read(githubrate.WithCaller(ctx, "api"), "ghs_not_minted_here", "/repos/acme/web/pulls/1"); err != nil {
 		t.Fatalf("read with a token the client did not mint: %v", err)
 	}
-	core, graphql, _, _ := client.OwnCalls(7)
+	coreWindows, graphqlWindows, _, _ := client.RateSnapshot(7)
+	core, graphql := githubrate.OwnOf(coreWindows), githubrate.OwnOf(graphqlWindows)
 	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
 		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core, graphql)
 	}
 	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
-		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what OwnCalls answers", core, graphql)
+		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what RateSnapshot's windows hold", core, graphql)
 	}
 }
 
@@ -208,7 +209,8 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 			if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 				t.Fatalf("read as the API: status %d, %v", status, err)
 			}
-			if core, graphql, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
+			if coreWindows, graphqlWindows, _, _ := client.RateSnapshot(7); fmt.Sprint(githubrate.OwnOf(coreWindows)) != "map[api:1]" || len(graphqlWindows) != 0 {
+				core, graphql := githubrate.OwnOf(coreWindows), githubrate.OwnOf(graphqlWindows)
 				t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:1] and none: the read sent through the given HTTP client, counted", core, graphql)
 			}
 			if given.Transport != nil {
@@ -218,8 +220,8 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	}
 }
 
-// A client built without a Counter reads as before and counts nothing: its OwnCalls answers four
-// empty maps, never nil, as does a nil client's.
+// A client built without a Counter reads as before and counts nothing: its RateSnapshot answers
+// two empty window lists and two empty maps, never nil, as does a nil client's.
 func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	_, client := startRateGitHub(t)
 	ctx := context.Background()
@@ -232,9 +234,9 @@ func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 		t.Fatalf("read: %d %q %v, want GitHub's 200 answer", status, body, err)
 	}
 	for name, own := range map[string]*Client{"a client without a Counter": client, "a nil client": nil} {
-		core, graphql, points, bound := own.OwnCalls(7)
+		core, graphql, points, bound := own.RateSnapshot(7)
 		if core == nil || graphql == nil || points == nil || bound == nil || len(core) != 0 || len(graphql) != 0 || len(points) != 0 || len(bound) != 0 {
-			t.Errorf("%s's own calls are %#v and %#v, and their GraphQL points %#v and point bound %#v, want four empty maps, never nil", name, core, graphql, points, bound)
+			t.Errorf("%s's windows are %#v and %#v, and their GraphQL points %#v and point bound %#v, want each empty, never nil", name, core, graphql, points, bound)
 		}
 	}
 }
@@ -417,9 +419,10 @@ func TestAppIdentityIsTheIDAndSlugGitHubAnswers(t *testing.T) {
 
 // ReadPastHold is sent while the shared ledger holds the token's installation, where Read is not
 // sent at all, and it answers GitHub's refusal at the limit as an answer, with the headers that name
-// the counter. The limit it met is noted on the attempt its context carries and recorded under the
-// installation's scope, as Read's would be, so every other read of the installation holds. An
-// answer under the limit is the answer GitHub gave.
+// the counter. The limit it met is noted on the attempt its context carries and recorded as Read's
+// would be: GitHub's refusal names its window (X-RateLimit-Resource and X-RateLimit-Reset), so it is
+// recorded under that window's scope (WindowScope), which holds the reads whose route last answered
+// on that window. An answer under the limit is the answer GitHub gave.
 func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *testing.T) {
 	limits := &holdingLimits{held: InstallationScope(7)}
 	fake, client := startRateGitHub(t, WithLimits(limits))
@@ -441,11 +444,12 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 	if err != nil || status != http.StatusForbidden {
 		t.Fatalf("ReadPastHold = %d %q %v, want GitHub's 403 answered", status, body, err)
 	}
-	if bucket, err := githubrate.CoreBucket(header); err != nil || bucket.Used != 5000 || bucket.Limit != 5000 {
+	bucket, err := githubrate.CoreBucket(header)
+	if err != nil || bucket.Used != 5000 || bucket.Limit != 5000 {
 		t.Errorf("the refusal's headers read as %+v, %v; want the core counter at 5000 of 5000", bucket, err)
 	}
-	if want := []string{InstallationScope(7)}; fmt.Sprint(limits.recordedScopes()) != fmt.Sprint(want) {
-		t.Errorf("the ledger was asked to record %v, want the limit GitHub answered under %v", limits.recordedScopes(), want)
+	if want := []string{WindowScope(InstallationScope(7), githubrate.Core, bucket.Reset)}; fmt.Sprint(limits.recordedScopes()) != fmt.Sprint(want) {
+		t.Errorf("the ledger was asked to record %v, want the limit GitHub answered under its window, %v", limits.recordedScopes(), want)
 	}
 	if _, failed, cause := attempt.Outcome(); !failed || !strings.Contains(cause, "rate-limited by GitHub (status 403)") {
 		t.Errorf("the attempt failed %t with %q, want the limit GitHub answered noted", failed, cause)
@@ -461,7 +465,8 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 }
 
 // A token can expire and be removed by another mint while its last request is still in flight.
-// The refusal belongs to the installation that sent the request even after that cache cleanup.
+// The refusal belongs to the installation that sent the request even after that cache cleanup:
+// it is recorded under the window of that installation it names (WindowScope).
 // GitHub holds the request while the row mints anew, however long that takes.
 // githubtest.RequestDeadlineAtTheGiveUp ends the held call at the test's deadline.
 // RequestTimeout would end the held request as GitHub's failure.
@@ -523,8 +528,8 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	if err := testwait.Receive(t, "ReadPastHold's answer once GitHub's hold on it is released", done); err != nil {
 		t.Fatal(err)
 	}
-	if got := limits.recordedScopes(); len(got) != 1 || got[0] != InstallationScope(7) {
-		t.Errorf("the in-flight refusal recorded scopes %v, want installation:7", got)
+	if want := WindowScope(InstallationScope(7), githubrate.Core, time.Unix(fake.reset, 0)); len(limits.recordedScopes()) != 1 || limits.recordedScopes()[0] != want {
+		t.Errorf("the in-flight refusal recorded scopes %v, want %s, installation 7's window it names", limits.recordedScopes(), want)
 	}
 }
 
@@ -544,6 +549,14 @@ func (l *holdingLimits) Wait(_ context.Context, scope string) (time.Duration, ti
 		return 30 * time.Minute, time.Now().Add(-time.Minute), nil
 	}
 	return 0, time.Time{}, nil
+}
+
+// Held answers the limit Wait answers on held, the REST transport's read (heldLimit).
+func (l *holdingLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
+	if scope == l.held {
+		return []ratelimit.Limit{{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
+	}
+	return nil, nil
 }
 
 func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) error {

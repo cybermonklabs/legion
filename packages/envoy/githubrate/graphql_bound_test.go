@@ -61,11 +61,11 @@ func (r *boundRig) answer(t *testing.T, reset time.Time, used int, caller string
 	call(t, r.client, r.url, "Bearer ghs_first", caller)
 }
 
-// wantPoints fails t unless installation 101's measured points and point bound in its live window
-// are points and bound.
+// wantPoints fails t unless installation 101's measured points and point bound in its live windows
+// (Snapshot) are points and bound.
 func (r *boundRig) wantPoints(t *testing.T, what string, points, bound map[string]int) {
 	t.Helper()
-	_, _, gotPoints, gotBound := r.counter.OwnWithPoints("101")
+	_, _, gotPoints, gotBound := r.counter.Snapshot("101")
 	wantCounts(t, what+": the measured points", gotPoints, points)
 	wantCounts(t, what+": the point bound", gotBound, bound)
 }
@@ -159,9 +159,44 @@ func TestTheFirstAnswerAfterAReadingOpensTheWindowIsBounded(t *testing.T) {
 		t.Fatalf("the reading's GraphQL counter: %v", err)
 	}
 	rig.answer(t, reset, 8001, "api")
-	_, _, points, bound := rig.counter.OwnWithPoints("101")
+	_, _, points, bound := rig.counter.Snapshot("101")
 	if sum := points["api"] + bound["api"]; sum != 8001 {
 		t.Fatalf("the first answer's points %v and bound %v add up to %d, want its used count 8001", points, bound, sum)
 	}
 	rig.wantPoints(t, "the first answer after the reading", map[string]int{}, map[string]int{"api": 8001})
+}
+
+// GitHub keeps several GraphQL windows of one installation at once, and each keeps its own points
+// and its own bound: an answer's rise is measured from the largest used count the Counter's own
+// answers named in its window alone, and the first own answer of each window is bounded by its
+// whole used count, a window a reading opened among them. The reading's figures (Snapshot) sum
+// every live window's, and a window that resets takes its own with it and leaves the other
+// window's, and that window's baseline, as they were.
+func TestEachLiveGraphQLWindowKeepsItsOwnPointsAndBound(t *testing.T) {
+	reset := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	x, y := reset, reset.Add(20*time.Minute)
+	rig := newBoundRig(t, reset.Add(-30*time.Minute))
+	want := func(what string, points, bound map[string]int) {
+		t.Helper()
+		rig.wantPoints(t, what, points, bound)
+	}
+	rig.answer(t, x, 4, "api")
+	rig.answer(t, x, 9, "api")
+	// A reading opens Y, 20 minutes past X's first reset: no point and no bound, and no count of
+	// the Counter's own in Y to rise from.
+	if _, err := rig.counter.Observe("101", GraphQL, Bucket{Used: 7999, Limit: 10000, Reset: y}); err != nil {
+		t.Fatalf("the reading's GraphQL counter on Y: %v", err)
+	}
+	want("X's two answers and the reading that opened Y", map[string]int{"api": 5}, map[string]int{"api": 4})
+	rig.answer(t, y, 8001, "api")
+	rig.answer(t, y, 8008, "api")
+	want("both windows", map[string]int{"api": 5 + 7}, map[string]int{"api": 4 + 8001})
+	if windows := snapshotWindows(rig.counter, "101", GraphQL); len(windows) != 2 {
+		t.Fatalf("GraphQL windows = %+v, want X and Y", windows)
+	}
+
+	rig.now = x
+	want("at X's reset", map[string]int{"api": 7}, map[string]int{"api": 8001})
+	rig.answer(t, y, 8010, "api")
+	want("Y's next answer, measured from Y's own 8008", map[string]int{"api": 9}, map[string]int{"api": 8001})
 }

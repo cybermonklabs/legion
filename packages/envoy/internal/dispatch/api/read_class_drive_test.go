@@ -134,10 +134,11 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
 	},
-	// The handler asks GitHub; its one statement is the GitHub client's read of the rate limit
-	// GitHub last answered, which it reads before it asks.
+	// The handler asks GitHub; its one statement is the GitHub client's read of the rate limits in
+	// force on the App's scope and on its windows (ratelimit.Store.Held), which it reads before it
+	// asks.
 	"GET /api/v1/github/app-installation/{owner}/{repo}": {target: "/api/v1/github/app-installation/acme/widgets",
-		statement: statementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
+		statement: statementOf(`\bfrom\s+github_rate_limits\s+where\s+\(\s*scope\s*=\s*\$1\s+or\s+starts_with\(\s*scope\s*,`)},
 	// The drive project's default repository is driveRepo, so the caller sees a project that names
 	// it: on every request the handler reads whether one does (projectsNameRepositoryQuery), and
 	// the first request reads the file at the link's commit through driveGitHub, which the process

@@ -284,6 +284,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
   The loop reads a head it failed on again 1 minute later, and after each further failure of the episode waits twice as long, up to 8 minutes (`verifyRetryAfter`); a new episode is read at once.
   A status listing GitHub refuses costs the answer the head's statuses alone; a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
+  A limit on the installation, or on one of its windows, that stopped a head's read holds that head, for verify and read requests alike, until the limit ends, with no failure counted: neither a new episode of the head, nor a request written again, nor the hour after which the loop forgets a failed head reads it sooner.
 
 - While another App's check suite of the head has not completed and has a positive `latest_check_runs_count`, the loop writes what it read and no answer.
   A GitHub Actions suite that has not completed and has a positive `latest_check_runs_count` holds the answer while one of its runs on the head is unfinished, while its newest change is inside `actionsSuiteQuiet`, or while one of those times does not parse.
@@ -424,8 +425,12 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Deploy the listener first, then each Legion daemon, then Dispatch.
   A rollback of the listener below the release that records commit statuses goes with a rollback of Dispatch: an earlier listener drops the statuses of each record it writes, and nothing writes them back while GitHub's answer for that head stays the same.
 
-- The shared GitHub rate limits in `github_rate_limits` are read before the pass, before each head it reads from GitHub, and before each page of a listing of CI-results runs and each read of such a run, and the first limit — one this process read, or one GitHub answered with — ends the pass where it stands, with the heads and the runs it did not reach left for the pass after it.
-  Reads are held under the App's scope and the installation's.
+- The shared GitHub rate limits in `github_rate_limits` are read before the pass, before each head it reads from GitHub, and before each page of a listing of CI-results runs and each read of such a run, and the first limit on the App's budget or on an installation's own — one this process read, or one GitHub answered with — ends the pass where it stands, with the heads and the runs it did not reach left for the pass after it.
+  Reads are held under the App's scope and the installation's; the GitHub client holds a call on a window of the installation where its route last answered on that window ([Credentials and scopes](/legion/dispatch/server/credentials-and-scopes/)).
+  A head whose read such a window's hold stopped is read again at the first pass at or after the limit ends, with no failure counted, however long GitHub's wait is.
+  The pass then takes up no more heads of that installation, in either of its head phases, which a whole read would each send a call on another window before the held one stopped it; it leaves those heads for the next pass, with no read, no failure and no wait of their own, and goes on with the other installations' heads and the CI-results runs.
+  It finds a head's installation by its ID from the client's cache of each repository's installation, with no token mint; a head whose installation it cannot find while it holds an installation is left for the next pass in the same way.
+  Neither the age cut-offs of the heads it remembers nor the expiry of a head's CI record forget a head such a hold still holds.
   The pass records no limit of its own beyond that: the App client records GitHub's own answer, as every process's App call does.
 
 - A deployment bounds each pass at its loop's interval.

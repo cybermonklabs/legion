@@ -82,12 +82,14 @@ go_test(
         "shown_err_test.go",
         "token_bound_test.go",
         "user_scopes_test.go",
+        "window_holds_test.go",
     ],
     embed = [":githubapp"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/githubratetest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture/notes",
@@ -102,6 +104,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_google_go_github_v93//github",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
