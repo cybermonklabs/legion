@@ -791,6 +791,14 @@ func (meter *measuredRelationMeter) measure(t *testing.T, label string, statemen
 	return execution
 }
 
+// spreadFailures holds read, a live read measured on the spread seed with its planner setting
+// (storetext.LiveReadPageCost), to alone, the same statement measured without it: the heap and the
+// indexes of claims within the seed's allowances, every other user relation (user, which counts a
+// user table's TOAST relations) to alone's blocks, and the plan's own shared blocks within both
+// allowances. A catalog relation (pg_catalog, information_schema, a catalog's TOAST) is not
+// compared: its counters come from pg_statio across the window, and a backend's syscache or
+// relcache miss there (the role check behind the pg_stat views after an invalidation, say) is not
+// a read of the measured plan, which the whole-statement bound still holds.
 func spreadFailures(t *testing.T, read, alone relationExecution, seed spreadSeed) []string {
 	t.Helper()
 	var failures []string
@@ -802,7 +810,7 @@ func spreadFailures(t *testing.T, read, alone relationExecution, seed spreadSeed
 	for name, access := range read.relations {
 		if access.index && access.table == "public.claims" {
 			indexes += access.blocks
-		} else if name != "public.claims" && access.blocks > alone.relations[name].blocks {
+		} else if name != "public.claims" && access.user && access.blocks > alone.relations[name].blocks {
 			failures = append(failures, fmt.Sprintf("relation %s: %d blocks exceeds alone's %d", name, access.blocks, alone.relations[name].blocks))
 		}
 	}
@@ -849,7 +857,7 @@ func TestTheSpreadSeedBarsCountEachRelation(t *testing.T) {
 		{"one extra walk of the live index allowed", execution(17820, 17625, 48, 133, 0), ""},
 		{"indexes above their allowance", execution(17821, 17625, 49, 133, 0), "indexes of claims"},
 		{"another user relation", execution(17797, 17625, 24, 134, 0), "public.pending_task_deliveries"},
-		{"a catalog relation", execution(17797, 17625, 24, 133, 1), "pg_catalog.pg_am"},
+		{"a catalog relation, not read by the plan", execution(17797, 17625, 24, 133, 1), ""},
 		{"whole statement at its allowance", execution(17827, 17625, 24, 133, 0), ""},
 		{"whole statement above its allowance", execution(17828, 17625, 24, 133, 0), "whole statement"},
 		{"token-ordered control", execution(25356, 25199, 24, 133, 0), "heap of claims"},
