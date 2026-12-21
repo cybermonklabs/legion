@@ -299,6 +299,10 @@ type identifierWToBFixture struct {
 	// the write_recipients value the case's inputs predict (identifierWToBPrediction,
 	// wtobPredictedWant).
 	Predicted map[string]identifierWToBPrediction
+	// DirectRoot is the direct message a reply case sent a session, from the values the case sends
+	// it with, which WB-1's person-inbox read (2) of a session's reply in its thread is built from
+	// (wtobDirectRootPerson).
+	DirectRoot *identifierWToBDirectRoot
 }
 
 // identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,
@@ -314,6 +318,14 @@ type identifierWToBPlannedAttempt struct {
 // none, wtobRoleClaimed where it seeded one, held by the session Holder.
 type identifierWToBRoleRoute struct {
 	Issue, Role, Claim, Holder string
+}
+
+// identifierWToBDirectRoot is a person's message on no issue, replying to nothing, that a case sent:
+// the login of the person it was sent as (Author), its target and its body, and whether the case
+// accepted a delivery of it as the session's user turn (TakenAsTurn).
+type identifierWToBDirectRoot struct {
+	Author, Target, Body string
+	TakenAsTurn          bool
 }
 
 // identifierWToBObservationCase is an R4 observation as the registry chooses entries by.
