@@ -1056,7 +1056,8 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 }
 
 // The child's completion must start the merger with the same joined evidence
-// that an immediate transition supplies, in either stored join order.
+// that an immediate transition supplies, in either stored join order. While the child
+// works, the final join leaves the task's native terminal wait owning the merge start.
 func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
@@ -1081,10 +1082,17 @@ func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
 				testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
 				reviewerDecides(t, pool, engine, "approved", headOne, "read the head")
 				if child {
-					if got := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(got) {
-						t.Fatalf("after the final join: phase %s, hold %+v; want held for child", got.Phase, got.Hold)
+					assertTerminalChildrenWait(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentChild)
+					if reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+						t.Fatal("reconciliation started the merge while the child was open")
+					}
+					if starts := startsIn(t, pool, root.Key, claim.RoleMerger, phase.Merging); len(starts) != 0 {
+						t.Fatalf("merger starts while the child works = %+v, want none", starts)
 					}
 					childLeavesDone(t, pool, engine)
+					if !reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+						t.Fatal("the child's leave did not release the saved merge")
+					}
 				}
 				starts := startsIn(t, pool, root.Key, claim.RoleMerger, phase.Merging)
 				if len(starts) != 1 {
