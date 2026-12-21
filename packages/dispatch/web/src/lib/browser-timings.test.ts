@@ -2188,8 +2188,8 @@ test("a comment whose bound's timer fires while the clock reads short of the bou
   }
 });
 
-// The press's own bound is cancelled once a watch takes its frame bound, so a watch armed again
-// after that ends a result still incomplete at the bound itself.
+// The first watch's estimate turns the press's own bound off, and its stop arms that bound again:
+// the bound and the watch armed again both end a result still incomplete at the bound, once.
 test("an Inbox open armed again after a frame bound ends over its bound when its result is still incomplete there", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
     const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
@@ -2247,6 +2247,85 @@ test("an Inbox open armed again after a frame bound whose timer fires while the 
       [
         "dispatch.inbox.open",
         { element_timing: "supported", over_bound_ms: 15_000, press_to_mark_ms: 15_001 },
+      ],
+    ]);
+  });
+});
+
+// A frame estimate turns the press's own bound off while its watch waits for the native paint. The
+// page stops that watch and arms none in its place when the result's data turns undefined while the
+// open is still the selection, or when its inputs change past the bound, where no watch arms.
+test.each([
+  {
+    stopped: "its result's data turns undefined",
+    armedAt: 200,
+    stopAt: 500,
+    drawsAgain: false,
+    markAt: 15_100,
+    pressToMark: 15_000,
+  },
+  {
+    stopped: "its inputs change past the bound",
+    armedAt: 14_900,
+    stopAt: 15_300,
+    drawsAgain: true,
+    markAt: 15_300,
+    pressToMark: 15_200,
+  },
+] as const)(
+  "an Inbox open whose watch stops after its frame estimate, as $stopped, ends over its bound",
+  async ({ armedAt, stopAt, drawsAgain, markAt, pressToMark }) => {
+    await withNativeInboxOpen(({ timings, press, screen, frame, to }) => {
+      to(armedAt);
+      const stop = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(armedAt + 16);
+      frame(armedAt + 32);
+      to(stopAt);
+      stop?.();
+      if (drawsAgain) {
+        expect(
+          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX)
+        ).toBeUndefined();
+      }
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(markAt);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            element_timing: "supported",
+            over_bound_ms: 15_000,
+            press_to_mark_ms: pressToMark,
+          },
+        ],
+      ]);
+      to(20_000);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+    });
+  }
+);
+
+test("an Inbox open whose watch stops while another of its watches waits past its frame estimate ends at that watch's paint", async () => {
+  await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+    to(14_900);
+    const stop = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(14_916);
+    frame(14_932);
+    to(15_000);
+    stop?.();
+    to(15_300);
+    screen.emit([elementPaint(content, 15_050)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 14_950,
+          element_timing: "supported",
+          estimate_ms: 14_832,
+          press_to_mark_ms: 15_200,
+          render_source: "element",
+        },
       ],
     ]);
   });
