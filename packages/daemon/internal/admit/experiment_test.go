@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -79,15 +78,16 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	}
 }
 
-func TestHashCutoffKeepsUnenrolledIssuesOnTheNormalLaunchPrompt(t *testing.T) {
+func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, _ := quietDrawing(t, 6)
+	admission, _ := quietDrawing(t, 7)
 	cfg := workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow },
 		ExperimentSource: refusingSource(t)}
 	engine := workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
 	const historical, before, root, child, unknown, malformed = "LEGION-1", "LEGION-3", "LEGION-2", "LEGION-4", "LEGION-5", "LEGION-6"
+	const newIssue = "LEGION-7"
 	const cutoff = "2026-09-22T12:00:00Z"
 	startsAt := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	deliver := func(key, parent, createdField string, seq int, status string) {
@@ -154,34 +154,57 @@ func TestHashCutoffKeepsUnenrolledIssuesOnTheNormalLaunchPrompt(t *testing.T) {
 	deliver(malformed, "", `,"created_at":"not a timestamp"`, 1, "todo")
 	deliver(historical, "", `,"created_at":"`+cutoff+`"`, 2, "in_progress")
 
+	originalRows := map[string][]record.Assignment{
+		root:  assignments(t, pool, root),
+		child: assignments(t, pool, child),
+	}
+	primary := declared
+	primary.EndsAt = startsAt.Add(time.Hour)
+	holdback := config.Experiment{Name: "holdback-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue, StartsAt: primary.EndsAt,
+		Variants: []config.Variant{
+			{Name: "holdback", Weight: 10000, InstructionsPath: "/example/holdback.md"},
+			{Name: "shipped", Weight: 1, InstructionsPath: "/example/shipped.md"},
+		}}
 	state := t.TempDir()
-	texts := map[string]string{"current": "fixture current", "rewrite": "fixture rewrite"}
-	for _, arm := range declared.Variants {
-		if err := config.WriteVariantInstructions([]byte(texts[arm.Name]), state, testProject, declared.Name, arm); err != nil {
-			t.Fatal(err)
+	texts := map[string]string{
+		"current": "fixture current", "rewrite": "fixture rewrite",
+		"holdback": "fixture holdback", "shipped": "fixture shipped",
+	}
+	for _, declaration := range []config.Experiment{primary, holdback} {
+		for _, arm := range declaration.Variants {
+			if err := config.WriteVariantInstructions([]byte(texts[arm.Name]), state, testProject, declaration.Name, arm); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	changed := declared
-	changed.StartsAt = startsAt.Add(time.Hour)
-	admission.UseExperiments([]config.Experiment{changed, planLength})
+
+	cfg.Experiments = []config.Experiment{primary, holdback, planLength}
+	engine = workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
+	admission.UseExperiments(cfg.Experiments)
 	deliver(root, "", `,"created_at":"`+cutoff+`"`, 2, "in_progress")
-	switchLaunch := experiment.ForLaunch([]config.Experiment{changed}, state)
+	deliver(child, root, `,"created_at":"2026-09-22T12:00:00.001Z"`, 2, "todo")
+	deliver(newIssue, "", `,"created_at":"2026-09-22T13:00:00Z"`, 1, "todo")
+	switchLaunch := experiment.ForLaunch([]config.Experiment{primary, holdback}, state)
 	base := runtime.PromptParts{Addressing: "fixture baseline"}
 	baseline, err := runtime.ComposePrompt(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ key, tree, arm string }{
-		{historical, historical, ""}, {before, before, ""}, {root, root, "current"},
-		{child, root, "rewrite"}, {unknown, unknown, ""}, {malformed, malformed, ""},
+	for _, tc := range []struct{ key, tree, experiment, arm string }{
+		{historical, historical, "", ""}, {before, before, "", ""}, {root, root, primary.Name, "current"},
+		{child, root, primary.Name, "rewrite"}, {unknown, unknown, "", ""}, {malformed, malformed, "", ""},
+		{newIssue, newIssue, holdback.Name, "holdback"},
 	} {
 		rows := assignments(t, pool, tc.key)
+		if original, ok := originalRows[tc.key]; ok && !reflect.DeepEqual(rows, original) {
+			t.Fatalf("%s: assignments changed from %+v to %+v", tc.key, original, rows)
+		}
 		if tc.key != historical && answerFor(t, pool, tc.key, planLength.Name) != drawnAs("short", "on", &fixedNow) {
 			t.Fatalf("%s did not record the independent issue experiment", tc.key)
 		}
 		var hashRows []record.Assignment
 		for _, row := range rows {
-			if row.Experiment == declared.Name {
+			if row.Mode == "hash" {
 				hashRows = append(hashRows, row)
 			}
 		}
@@ -198,19 +221,13 @@ func TestHashCutoffKeepsUnenrolledIssuesOnTheNormalLaunchPrompt(t *testing.T) {
 			}
 			continue
 		}
-		if len(hashRows) != 1 || hashRows[0].Mode != "hash" || hashRows[0].Variant != tc.arm ||
-			len(arms.Variants) != 1 || arms.Variants[0].Name != tc.arm ||
-			!strings.HasPrefix(prompt, baseline) || !strings.HasSuffix(prompt, texts[tc.arm]) || strings.Contains(prompt, texts[otherLiveArm(tc.arm)]) {
-			t.Fatalf("%s: assignments %+v, arms %+v, prompt %q; want only %s added to the normal launch", tc.key, hashRows, arms.Variants, prompt, tc.arm)
+		wantPrompt := baseline + "\n\n# " + tc.experiment + "/" + tc.arm + " instructions (" + testProject + ")\n\n" + texts[tc.arm]
+		if len(hashRows) != 1 || hashRows[0].Experiment != tc.experiment || hashRows[0].Variant != tc.arm ||
+			len(arms.Variants) != 1 || arms.Variants[0].Experiment != tc.experiment || arms.Variants[0].Name != tc.arm ||
+			prompt != wantPrompt {
+			t.Fatalf("%s: assignments %+v, arms %+v, prompt %q; want only %s/%s added to the normal launch", tc.key, hashRows, arms.Variants, prompt, tc.experiment, tc.arm)
 		}
 	}
-}
-
-func otherLiveArm(arm string) string {
-	if arm == "current" {
-		return "rewrite"
-	}
-	return "current"
 }
 
 // Admission draws each tree and issue it records with its engine's random source, the one source

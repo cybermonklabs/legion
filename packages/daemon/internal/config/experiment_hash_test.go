@@ -75,6 +75,58 @@ func TestHashExperimentRequiresUTCWholeSecondStart(t *testing.T) {
 	}
 }
 
+func TestHashExperimentValidatesOptionalEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, field, refusal string
+		want                 time.Time
+	}{
+		{name: "absent"},
+		{name: "unquoted", field: "ends_at: 2026-09-22T13:00:00Z, ", want: time.Date(2026, 9, 22, 13, 0, 0, 0, time.UTC)},
+		{name: "quoted", field: `ends_at: "2026-09-22T13:00:00Z", `, want: time.Date(2026, 9, 22, 13, 0, 0, 0, time.UTC)},
+		{name: "equal to start", field: "ends_at: 2026-09-22T12:00:00Z, ", refusal: "ends_at must be after starts_at"},
+		{name: "before start", field: "ends_at: 2026-09-22T11:59:59Z, ", refusal: "ends_at must be after starts_at"},
+		{name: "date only", field: "ends_at: 2026-09-23, ", refusal: "ends_at must be a UTC RFC 3339 timestamp"},
+		{name: "impossible day", field: "ends_at: 2026-09-31T13:00:00Z, ", refusal: "ends_at must be a UTC RFC 3339 timestamp"},
+		{name: "one-digit hour", field: "ends_at: 2026-09-23T2:00:00Z, ", refusal: "ends_at must be a UTC RFC 3339 timestamp"},
+		{name: "fractional seconds", field: "ends_at: 2026-09-22T13:00:00.001Z, ", refusal: "ends_at must be a UTC RFC 3339 timestamp"},
+		{name: "numeric offset", field: "ends_at: 2026-09-22T13:00:00+00:00, ", refusal: "ends_at must be a UTC RFC 3339 timestamp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			block := "{live-v1: {mode: hash, unit: issue, starts_at: 2026-09-22T12:00:00Z, " + tc.field + "variants: [{name: current}, {name: rewrite}]}}"
+			cfg, err := Load(writeConfigFile(t, experimentsFile(block, "")), noEnv)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("config check = %v; want a refusal containing %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Projects["DEMO"].Experiments[0].EndsAt; !got.Equal(tc.want) {
+				t.Fatalf("ends_at = %s; want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIndependentHashExperimentsCanOverlap(t *testing.T) {
+	t.Parallel()
+	block := `{
+		live-v1: {mode: hash, unit: issue, starts_at: 2026-09-22T12:00:00Z, ends_at: 2026-09-22T14:00:00Z, variants: [{name: current}, {name: rewrite}]},
+		independent: {mode: hash, unit: issue, starts_at: 2026-09-22T13:00:00Z, variants: [{name: a}, {name: b}]}
+	}`
+	cfg, err := Load(writeConfigFile(t, experimentsFile(block, "")), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Projects["DEMO"].Experiments; len(got) != 2 || got[0].Name != "live-v1" || got[1].Name != "independent" {
+		t.Fatalf("experiments = %+v; want both declarations", got)
+	}
+}
+
 func TestHashExperimentRefusesWeightsOutsideBothClientsRange(t *testing.T) {
 	block := "{live-v1: {mode: hash, unit: issue, starts_at: 2026-09-22T12:00:00Z, variants: [{name: current, weight: 4503599627370496}, {name: rewrite, weight: 4503599627370496}]}}"
 	_, err := Load(writeConfigFile(t, experimentsFile(block, "")), noEnv)

@@ -86,6 +86,8 @@ type Experiment struct {
 	Mode ExperimentMode
 	// StartsAt is the inclusive Dispatch issue creation cutoff for hash draws.
 	StartsAt time.Time
+	// EndsAt is the exclusive cutoff for hash draws; zero leaves the window open.
+	EndsAt time.Time
 	// Unit is `unit`: what one draw covers and is recorded against, a tree or an issue. A block
 	// that names no unit is ExperimentTree.
 	Unit ExperimentUnit
@@ -409,12 +411,17 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 		}
 	}
 	if start := fields["starts_at"]; start != nil {
-		const layout = "2006-01-02T15:04:05Z"
-		at, err := time.Parse(layout, start.Value)
-		if start.Kind != yaml.ScalarNode || len(start.Value) != len(layout) || err != nil || at.IsZero() {
-			return Experiment{}, fmt.Errorf("%s.starts_at must be a UTC RFC 3339 timestamp with whole seconds and a Z suffix", key)
+		if experiment.StartsAt, err = readExperimentTimestamp(start, key+".starts_at"); err != nil {
+			return Experiment{}, err
 		}
-		experiment.StartsAt = at
+	}
+	if end := fields["ends_at"]; end != nil {
+		if experiment.EndsAt, err = readExperimentTimestamp(end, key+".ends_at"); err != nil {
+			return Experiment{}, err
+		}
+		if experiment.StartsAt.IsZero() || !experiment.EndsAt.After(experiment.StartsAt) {
+			return Experiment{}, fmt.Errorf("%s.ends_at must be after starts_at", key)
+		}
 	}
 	if roles := fields["roles"]; roles != nil {
 		if experiment.Roles, err = readExperimentRoles(roles, key+".roles"); err != nil {
@@ -455,6 +462,15 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 		return Experiment{}, fmt.Errorf("%s.on_variant names %q, which is no variant of the experiment (%s)", key, experiment.OnVariant, listed)
 	}
 	return experiment, nil
+}
+
+func readExperimentTimestamp(node *yaml.Node, key string) (time.Time, error) {
+	const layout = "2006-01-02T15:04:05Z"
+	at, err := time.Parse(layout, node.Value)
+	if node.Kind != yaml.ScalarNode || len(node.Value) != len(layout) || err != nil || at.IsZero() {
+		return time.Time{}, fmt.Errorf("%s must be a UTC RFC 3339 timestamp with whole seconds and a Z suffix", key)
+	}
+	return at, nil
 }
 
 // readExperimentRoles is an experiment's `roles`: a sequence of at least one Legion issue role

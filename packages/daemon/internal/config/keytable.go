@@ -684,6 +684,8 @@ var nestedKeys = []memberGroup{
 			Description: "What the experiment draws one at a time: a whole `tree`, or each `issue` on its own."},
 		{Name: "starts_at", Default: "none: a block with `mode: hash` must name a timestamp", RequiredBy: "when `mode` is `hash`",
 			Description: "The earliest Dispatch issue creation time eligible for a hash draw, inclusive, in UTC RFC 3339 with whole seconds and a `Z` suffix. Issues created earlier or with no known creation time receive no hash arm. Recorded arms do not change."},
+		{Name: "ends_at", Default: "no upper cutoff", RequiredBy: "no",
+			Description: "The exclusive upper bound on Dispatch issue creation time for a hash draw, in UTC RFC 3339 with whole seconds and a `Z` suffix. It must be later than `starts_at`. Recorded arms do not change."},
 		{Name: "roles", Default: "every issue role", RequiredBy: "no",
 			Description: "The Legion issue roles whose launches load the experiment's arms; a launch of another role loads none of this experiment's overlays or instructions while its unit keeps the arm it drew, so the roles that judge the work can stay out of what the experiment changes."},
 		{Name: "on_variant", Default: "none: a block whose mode is `on` is refused without it", RequiredBy: "when `mode` is `on`: that mode gives every unit one named variant",

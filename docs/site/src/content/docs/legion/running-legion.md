@@ -873,8 +873,12 @@ What each part is for:
   Use the [GrowthBook v2 hash](https://docs.growthbook.io/lib/build-your-own) with the experiment name as the seed.
   For a bucket `b` from 0 to 9,999, choose the first arm with `b × total weight < 10,000 × cumulative weight`.
   A range that contains no integer bucket gets no issues, even with a positive weight.
-  Set `starts_at` to the trial's UTC activation timestamp with whole seconds.
+  Set `starts_at` to a future UTC activation timestamp with whole seconds.
+  Confirm that Legion and every other client have loaded the same experiment before the cutoff.
+  Do not backdate the cutoff: the daemon does not redraw already recorded issues.
   An issue with an earlier Dispatch creation time keeps the ordinary text and is outside the trial.
+  During holdback, keep both declarations and set the primary `ends_at` to the holdback `starts_at`.
+  The end is exclusive and does not change recorded arms.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
   Deploy a daemon that accepts hash mode before applying the configuration.
   Remove `mode: hash` from configuration before rolling back to a daemon that does not accept it.

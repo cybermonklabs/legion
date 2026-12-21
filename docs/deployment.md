@@ -1603,8 +1603,11 @@ A name in no row of this table is the pane's as the daemon holds it.
   weights.
   `hash` requires `unit: issue` and assigns each issue to an arm by its exact issue key.
   It uses the GrowthBook v2 hash with the experiment name as the seed and compares its bucket to exact cumulative weight ratios.
-  Set `starts_at` to a UTC timestamp with whole seconds.
+  Set `starts_at` to a future UTC timestamp with whole seconds.
+  Confirm both the daemon and any independent client use the same declaration before that time.
+  Do not backdate the cutoff: the daemon does not redraw already recorded issues.
   Issues created in Dispatch before that time keep the ordinary text and are outside the trial.
+  Keep the primary and holdback declarations side by side; set primary `ends_at` to the holdback `starts_at` so the transition never reassigns an issue.
   Deploy a daemon that accepts hash mode before applying the configuration.
   Remove `mode: hash` before rolling back to a daemon that does not accept it.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
