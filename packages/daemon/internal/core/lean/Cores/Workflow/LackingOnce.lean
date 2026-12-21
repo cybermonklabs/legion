@@ -1027,7 +1027,8 @@ theorem forwardWaits_no_state (s : State) (t : Task) (hs : t.state ≠ TaskPasse
     (hw : t.state = TaskRunning → t.wait ≠ WaitAttestation) : (forwardWaits s t).2 = false := by
   by_cases hrun : t.state = TaskRunning
   · have hwait := hw hrun
-    simp [forwardWaits, hrun, hs, hwait, waitsAtMergeGate]
+    have hne : TaskRunning ≠ TaskPassed := by decide
+    simp [forwardWaits, hrun, hs, hwait, waitsAtMergeGate, hne]
   · simp [forwardWaits, hrun, hs]
 
 /-- Forward reads depend on the plan, the tree, and this task's own row, not other tasks' rows. -/
@@ -1067,16 +1068,17 @@ theorem returnLacking_forward_asked (st : Stepping) (hc : Contract st.s) (t : Ta
   have hstay : t = X ∧ (rejoinsUnread st.s X && !X.line.isEmpty) = false ∧
       (rejoinsUnread st.s X = true → (stepAt X (firstAttesting X)).2 = false) := by
     cases hq : rejoinsUnread st.s X
-    · exact ⟨hget.symm.trans (hU hret hq), by simp [hq], fun h => by rw [hq] at h; contradiction⟩
+    · exact ⟨hget.symm.trans (hU hret hq), by simp [hq], by simp [hq]⟩
     · cases hok : (stepAt X (firstAttesting X)).2
       · have he : t = X := hget.symm.trans ((hJ hq).2 hok)
         have hempty : X.line = [] := by
-          by_contra hn
-          have hlen : 0 < X.line.length := List.length_pos_iff.mpr hn
-          have hv := Progress.Close.firstAttesting_ok X hlen (hc.2.2 X (getD_mem hj'))
-          rw [hok] at hv
-          contradiction
-        exact ⟨he, by simp [hempty], fun _ => hok⟩
+          by_cases hn : X.line = []
+          · exact hn
+          · have hlen : 0 < X.line.length := List.length_pos_iff.mpr hn
+            have hv := Progress.Close.firstAttesting_ok X hlen (hc.2.2 X (getD_mem hj'))
+            rw [hok] at hv
+            contradiction
+        exact ⟨he, by simp [hempty], fun _ => rfl⟩
       · have he : t = Rejoined X := hget.symm.trans ((hJ hq).1 hok)
         have hs : t.state ≠ TaskPassed := by rw [he]; decide
         have hw : t.state = TaskRunning → t.wait ≠ WaitAttestation := by
