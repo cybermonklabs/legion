@@ -6,7 +6,7 @@ import (
 )
 
 func (pk *pkgIndex) natsType(t ast.Expr, depth int) string {
-	if t == nil || depth > 12 {
+	if t == nil || depth > maxDepth {
 		return ""
 	}
 	switch t := t.(type) {

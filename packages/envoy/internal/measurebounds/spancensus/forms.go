@@ -222,7 +222,7 @@ func (pk *pkgIndex) forms(f *srcFile, names map[string]bool, taken map[int]bool)
 				ids = append(ids, id)
 			}
 		}
-		out = append(out, entry{file: f.path, line: l, kind: 3, col: lf.col, ids: strings.Join(ids, ","),
+		out = append(out, entry{file: f.path, line: l, kind: kindForm, col: lf.col, ids: ids,
 			flag: strings.Join(lf.names, ","), text: clean(f.lines[l-1])})
 	}
 	return out

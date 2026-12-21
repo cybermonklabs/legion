@@ -443,6 +443,17 @@ func (pk *pkgIndex) constSource(name string, durations map[string]bool) (spanSou
 	}, v.f, line, true
 }
 
+func holdsField(e ast.Node, names map[string]bool) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if s, ok := n.(*ast.SelectorExpr); ok && names[s.Sel.Name] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
 // fallbacks are the directory-level duration constants that a function of
 // the package's non-test files returns, passes to cmp.Or beside x.field, or
 // assigns, when it reads x.field: what the client arms where no option set
@@ -636,7 +647,7 @@ func (pk *pkgIndex) defaultCalls(f *srcFile, t *defaultTable) []entry {
 			if len(call.Args) > a.fixed {
 				opts = call.Args[a.fixed:]
 			}
-			var states []string
+			var states, flags []string
 			for _, s := range a.spans {
 				w := &optionWalk{pk: pk, t: t, f: f, encl: decl, setters: t.setters[s], opt: s.opt, visited: map[*ast.Object]bool{}}
 				for i, o := range opts {
@@ -644,11 +655,13 @@ func (pk *pkgIndex) defaultCalls(f *srcFile, t *defaultTable) []entry {
 						w.expr(o, call.Ellipsis.IsValid() && i == len(opts)-1)
 					}
 				}
-				states = append(states, s.name+"="+w.state())
+				state, flag := w.state()
+				states = append(states, state)
+				flags = append(flags, s.name+"="+flag)
 			}
 			line := f.tf.Line(at)
-			out = append(out, entry{file: f.path, line: line, kind: 2, col: f.tf.Position(at).Column,
-				ids: a.spans[0].id, flag: strings.Join(states, ";"), text: clean(f.lines[line-1])})
+			out = append(out, entry{file: f.path, line: line, kind: kindDefault, col: f.tf.Position(at).Column,
+				ids: []string{a.spans[0].id}, flag: strings.Join(flags, ";"), states: states, text: clean(f.lines[line-1])})
 			return true
 		})
 	}
@@ -669,14 +682,24 @@ type optionWalk struct {
 	set, unseen string
 }
 
-func (w *optionWalk) state() string {
+// A default span's states in a call, as a default record's flag spells each
+// before any ":" and value.
+const (
+	stateLeft   = "left"
+	stateSet    = "set"
+	stateUnseen = "unseen"
+)
+
+// state is the span's state in the call and its flag: the state, and its
+// setter or the option it cannot see.
+func (w *optionWalk) state() (string, string) {
 	switch {
 	case w.set != "":
-		return "set:" + w.set
+		return stateSet, stateSet + ":" + w.set
 	case w.unseen != "":
-		return "unseen:" + w.unseen
+		return stateUnseen, stateUnseen + ":" + w.unseen
 	}
-	return "left"
+	return stateLeft, stateLeft
 }
 
 func (w *optionWalk) text(e ast.Node) string {
