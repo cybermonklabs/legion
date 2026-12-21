@@ -1043,7 +1043,7 @@
     },
     {
       "script": "dispatch-task-form-rows.sh",
-      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and pinned builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
     },
     {
       "script": "dispatch-witness-classes.sh",
@@ -1051,7 +1051,7 @@
     },
     {
       "script": "daemon-go-job.sh",
-      "needs": "git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
+      "needs": "git with origin/main, jq, python3, gcc, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; it runs in a build Job, never on a hosted runner"
     },
     {
       "script": "dispatch-two-builds.sh",
@@ -1083,7 +1083,7 @@
     },
     {
       "script": "dispatch-served-addresses.sh",
-      "needs": "a commit of this repository's own history to build the base commit's envoy-dispatch from, which it takes with `git archive` from BASE_COMMIT (by default the script's BASE_COMMIT default, the main commit the branch's latest merge of main took) unless BASE_BIN names a build of it: a CI checkout is shallow and carries none but its own head, and c-l-served (6) holds this build's answers with no served or former list equal to that build's. It is the live proof of INFRA-5491's c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs and c-l-cli through the real envoy-dispatch, dev-oidc-issuer and the dispatch command, run by hand from a full checkout with go, bun and this repository's node_modules, python3 (which runs the loopback guard), git and tar, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
+      "needs": "a checkout whose commit is on origin and is not its own merge base with main, unless BASE_COMMIT names the base commit in the checkout's history (for an unpushed head, say) or BASE_BIN names a build of it: by default the script reads the merge base of main and the checkout's commit from origin, fetches that commit where the checkout lacks it, shallow or not, and builds the base envoy-dispatch from its tree, taken with `git archive`; c-l-served (6) holds this build's answers with no served or former list equal to that build's. It is the live proof of INFRA-5491's c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs and c-l-cli through the real envoy-dispatch, dev-oidc-issuer and the dispatch command, run by hand with go, bun and this repository's node_modules, python3 (which runs the loopback guard), git and tar, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
     },
     {
       "script": "hnsw-freeze-scenarios.sh",
