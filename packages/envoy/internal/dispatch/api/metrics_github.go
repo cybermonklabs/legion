@@ -1,6 +1,8 @@
 package api
 
 import (
+	"strconv"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -22,19 +24,13 @@ const (
 // it lands in the top bucket or past it.
 var gitHubRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, githubapp.RequestTimeout.Seconds()}
 
-// RegisterGitHubCalls adds the three series of the process's calls to GitHub to registry and
-// sets counter's recorder to count each call there: envoy_dispatch_github_requests_total by
-// installation, resource, caller and status class; envoy_dispatch_github_request_seconds by
-// resource and caller; and envoy_dispatch_github_graphql_points_total, the points by which a
-// GraphQL call's answer rose over this process's earlier answers in its window, by installation
-// and caller. cmd/dispatch calls it once, where it makes the registry, before it builds any
-// GitHub client or starts any loop that calls GitHub, since a call the Counter sees before its
-// recorder is set is in no series; a second call would add each series to registry a second
-// time. A nil registry or a nil counter registers and sets nothing.
+// RegisterGitHubCalls adds the process's request metrics and its quota response snapshot.
+// Dispatch calls it once at startup, before starting any GitHub traffic.
 func RegisterGitHubCalls(registry *metrics.Registry, counter *githubrate.Counter) {
 	if registry == nil || counter == nil {
 		return
 	}
+	registerGitHubQuota(registry, counter.EnableQuotaObservation())
 	requests := registry.NewCounter(gitHubRequestsMetric,
 		"Calls this process made to GitHub, by installation (app-<id> for the App's JWT, none for neither), the budget GitHub's X-RateLimit-Resource named (none where it named none or there was no answer), caller kind and status class (2xx to 5xx, or error for no answer); a 304 and GET /rate_limit, which cost nothing, are not counted")
 	seconds := registry.NewHistogram(gitHubRequestSecondsMetric,
@@ -48,4 +44,74 @@ func RegisterGitHubCalls(registry *metrics.Registry, counter *githubrate.Counter
 		seconds.Observe(call.Duration.Seconds(), resource, caller)
 		points.Add(int64(call.Points), installation, caller)
 	})
+}
+
+func registerGitHubQuota(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
+	const prefix = "github_api_rate_limit_"
+	const (
+		used = iota
+		remaining
+		limit
+		reset
+		ratio
+		observed
+		latest
+		refusal
+		overflow
+	)
+	families := []metrics.GaugeFamily{
+		used:      {Name: prefix + "used", Help: "Used quota in the observed response with peak utilization"},
+		remaining: {Name: prefix + "remaining", Help: "Remaining quota from the same peak response"},
+		limit:     {Name: prefix + "limit", Help: "Quota limit from the same peak response"},
+		reset:     {Name: prefix + "reset_timestamp_seconds", Help: "Unix time of the reset in the same peak response"},
+		ratio:     {Name: prefix + "utilization_ratio", Help: "Peak used quota divided by the limit from the same response"},
+		observed:  {Name: prefix + "observed_timestamp_seconds", Help: "Unix time when the peak response arrived"},
+		latest:    {Name: prefix + "latest_response_timestamp_seconds", Help: "Unix time of the latest usable response for the same reset, even if it was below the peak"},
+		refusal:   {Name: prefix + "last_refusal_timestamp_seconds", Help: "Unix time of the latest actual upstream rate-limit refusal by class"},
+		overflow:  {Name: prefix + "window_overflow", Help: "1 when an observed reset did not fit the retained window slots and coverage is incomplete"},
+	}
+	registry.NewGaugeGroupFunc(families, func() [][]metrics.GaugeSample {
+		snapshot := quota.Snapshot()
+		samples := make([][]metrics.GaugeSample, len(families))
+		for i := range samples {
+			size := len(snapshot.Windows)
+			switch i {
+			case refusal:
+				size = len(snapshot.Refusals)
+			case overflow:
+				size = len(snapshot.Overflow)
+			}
+			samples[i] = make([]metrics.GaugeSample, 0, size)
+		}
+		for _, window := range snapshot.Windows {
+			labels := quotaLabels(window.QuotaSource, [2]string{"window_slot", strconv.Itoa(window.Slot)})
+			samples[used] = append(samples[used], metrics.GaugeSample{Labels: labels, Value: int64(window.Used)})
+			samples[remaining] = append(samples[remaining], metrics.GaugeSample{Labels: labels, Value: int64(window.Remaining)})
+			samples[limit] = append(samples[limit], metrics.GaugeSample{Labels: labels, Value: int64(window.Limit)})
+			samples[reset] = append(samples[reset], metrics.GaugeSample{Labels: labels, Value: window.Reset.Unix()})
+			samples[ratio] = append(samples[ratio], metrics.NewFloatGaugeSample(labels, float64(window.Used)/float64(window.Limit)))
+			samples[observed] = append(samples[observed], metrics.GaugeSample{Labels: labels, Value: window.ObservedAt.Unix()})
+			samples[latest] = append(samples[latest], metrics.GaugeSample{Labels: labels, Value: window.LatestAt.Unix()})
+		}
+		for _, event := range snapshot.Refusals {
+			labels := quotaLabels(event.QuotaSource, [2]string{"class", event.Class})
+			samples[refusal] = append(samples[refusal], metrics.GaugeSample{Labels: labels, Value: event.At.Unix()})
+		}
+		for _, source := range snapshot.Overflow {
+			samples[overflow] = append(samples[overflow], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{}), Value: 1})
+		}
+		return samples
+	})
+}
+
+func quotaLabels(source githubrate.QuotaSource, extra [2]string) [][2]string {
+	labels := make([][2]string, 0, 4)
+	if source.Installation != "" {
+		labels = append(labels, [2]string{"installation", source.Installation})
+	}
+	labels = append(labels, [2]string{"resource", source.Resource}, [2]string{"source", "response"})
+	if extra[0] != "" {
+		labels = append(labels, extra)
+	}
+	return labels
 }
