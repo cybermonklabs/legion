@@ -460,6 +460,18 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_ = window.Pass(t.Context())
 		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
+			const url = "https://github.com/acme/window/pull/5"
+			at := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: "acme/window", Number: 5, HeadSHA: fmt.Sprintf("%040d", 5), HeadRef: "work", BaseRef: "main",
+				State: "open", URL: url, CheckedAt: &at, AttributionComplete: true, AttributionSource: "none",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Refresh repairs an owed link or queue read, not ordinary eligibility.
+			if err := attributor.LeaveLinkedHeadsUnread(t.Context(), database.Pool, []string{url}); err != nil {
+				t.Fatal(err)
+			}
 			_ = window.Refresh(t.Context())
 		}},
 		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.Pass)", "merge_window", func(t *testing.T) {
