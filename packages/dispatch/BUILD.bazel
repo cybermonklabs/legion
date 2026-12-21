@@ -128,7 +128,8 @@ bun_test(
 # missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
 # replace-blocks-guard.test.ts and migration-tables.test.ts run on the Postgres its postgres_bun
 # service starts, skip where psql is missing from PATH, and fail under GITHUB_ACTIONS where
-# LEGION_TEST_PG_DSN names no server (hostGate).
+# LEGION_TEST_PG_DSN names no server (hostGate). preview-postgres.test.ts starts its own server
+# and runs in bun_test_preview_postgres below, not here.
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
@@ -141,6 +142,13 @@ _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",
 ]
+
+# e2e/__tests__/preview-postgres.test.ts starts the preview's PostgreSQL (e2e/preview/postgres.sh)
+# from initdb and holds that a TCP connection without the pod's password is refused. Its server is
+# the pinned PostgreSQL 18 tree of //bazel/postgres (the postgresql_server tool: its bin/ first on
+# PATH and in PGBIN), so the test runs wherever the target does, whatever the runner has installed.
+# DISPATCH_REQUIRE_PREVIEW_POSTGRES makes a missing server fail this target rather than skip it.
+_PREVIEW_POSTGRES_TESTS = ["e2e/__tests__/preview-postgres.test.ts"]
 
 # The population index's test reads the index this package builds, which only its own target
 # declares, so the harness lane leaves it out rather than running it over a file that is not there.
@@ -159,7 +167,7 @@ bun_test(
     name = "bun_test_harness_cached",
     srcs = glob(
         ["e2e/**/*.test.ts"],
-        exclude = _BLACKHOLE_TESTS + [_POPULATION_TEST],
+        exclude = _BLACKHOLE_TESTS + _PREVIEW_POSTGRES_TESTS + [_POPULATION_TEST],
     ),
     before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
@@ -218,6 +226,17 @@ bun_test(
     tags = ["requires-network"],
 )
 
+bun_test(
+    name = "bun_test_preview_postgres",
+    srcs = _PREVIEW_POSTGRES_TESTS,
+    before = _SAME_TEST_SCRIPT,
+    bun_args = ["e2e/__tests__/preview-postgres.test.ts"],
+    data = _LANE_DATA,
+    env = {"DISPATCH_REQUIRE_PREVIEW_POSTGRES": "1"},
+    script = "test:harness",
+    tools = ["postgresql_server"],
+)
+
 # The population index's own test (e2e/population.bzl writes the index; the macro call is at the
 # end of this file): every spec file of this package is in the index with a target or a reason,
 # the index's targets and specs agree both ways, each target carries one identity, and each
@@ -235,13 +254,14 @@ bun_test(
     script = "test:harness",
 )
 
-# The harness lane's one label: Bazel's tests() expands it to both tests, leaving the rest of the
-# harness sandboxed and cacheable.
+# The harness lane's one label: Bazel's tests() expands it to its three tests, leaving the rest of
+# the harness sandboxed and cacheable.
 test_suite(
     name = "bun_test_harness",
     tests = [
         ":bun_test_harness_blackhole",
         ":bun_test_harness_cached",
+        ":bun_test_preview_postgres",
     ],
 )
 
