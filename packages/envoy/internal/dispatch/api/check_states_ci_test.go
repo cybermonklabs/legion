@@ -893,16 +893,38 @@ func (r *ciSettlementRig) awaitAcked(t *testing.T, last uint64, what string) {
 }
 
 // pushed publishes the listener's `pull_request` envelope of a push to pull request number of
-// ciJobRepository, from before to head at at, its title naming issue, and answers the stream
-// sequence it was stored at.
+// ciJobRepository, from a branch of that repository, from before to head at at, its title naming
+// issue and its body's `Dispatch:` trailer naming it too, and answers the stream sequence it was
+// stored at. The trailer outranks every commit, so the intake credits issue with no read of the
+// pull request's history, which the rig's GitHub never answers, and writes the row complete with
+// its whole-read marker: a head the settler trusts.
 func (r *ciSettlementRig) pushed(t *testing.T, number int, before, head, issue string, at time.Time) uint64 {
 	t.Helper()
-	payload, err := json.Marshal(map[string]string{
+	return r.publishPush(t, number, before, head, issue, at, true)
+}
+
+// pushedWithoutHeadRepository is pushed as a listener older than the envelope's head_repo sends
+// it, with no body: the intake writes the row incomplete, which keeps the issue the row credits and
+// takes its whole-read marker, so the row stays that issue's, one no whole read proved.
+func (r *ciSettlementRig) pushedWithoutHeadRepository(t *testing.T, number int, before, head, issue string, at time.Time) uint64 {
+	t.Helper()
+	return r.publishPush(t, number, before, head, issue, at, false)
+}
+
+// publishPush publishes pushed's envelope, naming the head repository and carrying the body's
+// trailer only where whole is true.
+func (r *ciSettlementRig) publishPush(t *testing.T, number int, before, head, issue string, at time.Time, whole bool) uint64 {
+	t.Helper()
+	fields := map[string]string{
 		"kind": "pr", "action": "synchronize", "repo": ciJobRepository, "number": strconv.Itoa(number), "author": "octocat",
 		"state": "open", "before": before, "head_sha": head, "head_ref": "legion/work", "base_ref": "main",
 		"title": issue + ": a change", "url": fmt.Sprintf("https://github.com/%s/pull/%d", ciJobRepository, number),
 		"updated_at": at.UTC().Format(time.RFC3339),
-	})
+	}
+	if whole {
+		fields["head_repo"], fields["body"] = ciJobRepository, "Dispatch: "+issue
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatalf("encode the push of #%d: %v", number, err)
 	}

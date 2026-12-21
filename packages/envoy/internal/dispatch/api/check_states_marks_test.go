@@ -893,7 +893,10 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 				t.Fatalf("seed the issues and their heads as the release before the backfill left them: %s: %v", statement.sql, err)
 			}
 		}
-		if err := database.Migrate(ctx); err != nil {
+		// A later migration marks issues of its own: the one that takes trust from the rows no whole
+		// read wrote owes the check states of each issue such a row credits, a merged row's among
+		// them. So the row stops at the backfill and reads its marks alone.
+		if err := database.MigrateThrough(ctx, checkStatesBackfillVersion); err != nil {
 			t.Fatalf("migrate through the backfill: %v", err)
 		}
 		requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3", "ACME-4"})
@@ -969,7 +972,10 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
 		rig.awaitDueMark(t, rig.issue)
-		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
+		// A push the intake reads whole would credit #70 to nobody, since linked, an issue of another
+		// repository, links it, and a link outranks every other source; a push naming no head
+		// repository keeps #70 the rig's issue's, whose marks the case counts.
+		rig.awaitAcked(t, rig.pushedWithoutHeadRepository(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
 		if head := rig.headOf(t, 70); head != eachHeadH4 {
 			t.Fatalf("#70 is at %.7s after the push, want H4", head)
 		}
