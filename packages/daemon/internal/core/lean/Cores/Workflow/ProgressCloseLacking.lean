@@ -8,6 +8,7 @@ import Cores.Workflow.SettleAttest
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.ProgressSettle
 import Cores.Workflow.SettleFixpoint
+set_option maxErrors 100000
 
 /-!
 # The close of a fact: its settle's last pass, and the state that pass reads (INFRA-6532)
@@ -820,7 +821,7 @@ attestations (`ProgressReport.settleAttestations_keeps`) and the run end keep it
 settle mints ids above 0 (`CloseOK`), so it did not, and no task is held for its children. -/
 theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     releaseHeldRetro (endOverRuns (settleFix s «at») none) = endOverRuns (settleFix s «at») none := by
-  have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs
+  have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs.base
   have h1 : ProgressEntry.Keeps [] (settleFix s «at») := ProgressReport.settleAttestations_keeps _ h0
   have h2 : ProgressEntry.Keeps [] (endOverRuns (settleFix s «at») none) :=
     ProgressSettle.endOverRuns_keeps h1 (fun x hx => hx) (fun p hp => by cases hp)

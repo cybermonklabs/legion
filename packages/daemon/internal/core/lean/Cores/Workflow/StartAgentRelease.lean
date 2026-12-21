@@ -1,4 +1,5 @@
 import Cores.Workflow.StartAgentMove
+set_option maxErrors 100000
 
 /-!
 # The per-agent invariant through a release, a delivery and a pull request event
@@ -697,7 +698,8 @@ theorem pullRequest_keeps_of
       (head : String), ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (applyOnMain st at' ti carried ended worked head).effects →
       AgentInv (applyOnMain st at' ti carried ended worked head).s)
-    (hgroup : ∀ (st : Stepping) (ti : Nat), ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
+    (hgroup : ∀ (st : Stepping) (ti : Nat), ti < st.s.tasks.length → st.group = none →
+      AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (settleGroup st ti).effects → AgentInv (settleGroup st ti).s)
     (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt)
     (hids : IdsPositive (pullRequestEvent s at_ p).2) :
@@ -716,7 +718,7 @@ theorem pullRequest_keeps_of
     simp only [Stepping.out]
     split
     · intro hids
-      exact hgroup _ _ (groupEvent_index hge) (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
+      exact hgroup _ _ (groupEvent_index hge) rfl (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
     · intro _
       exact hc _ rfl rfl rfl rfl rfl rfl rfl
   split
