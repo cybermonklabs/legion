@@ -467,9 +467,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		}
 	}
 	// admitPartitions adds to outside each partition, at any depth, that pg_partition_tree gives
-	// for a table of listed. inspect runs it before each inspection, since a store makes the
-	// partition of its version of text_trees when it first stores at that version
-	// (store.InsertTextTrees), which a read can do between two inspections.
+	// for a table of listed. inspect runs it before each inspection.
 	admitPartitions := func() error {
 		rows, err := database.Pool.Query(t.Context(), `
 			select n.nspname || '.' || c.relname
