@@ -1963,7 +1963,8 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 	if err != nil || !held || row.Generation != fact.Generation || !slices.Contains(row.SiblingHeads, fact.Candidate) {
 		return err
 	}
-	if fact.Pull != nil && row.CloseRevision != fact.CloseRevision {
+	observed := fact.Pull != nil || fact.Missing
+	if observed && row.CloseRevision != fact.CloseRevision {
 		return fmt.Errorf("a close of %s arrived during sibling cleanup; read GitHub again",
 			prName(fact.Candidate.Repo, fact.Candidate.Number))
 	}
@@ -1972,7 +1973,7 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 		return err
 	}
 	var pr *record.PullRequest
-	if issue != nil && issue.Generation == fact.Generation && fact.Pull != nil {
+	if issue != nil && issue.Generation == fact.Generation && observed {
 		pr, err = e.pullRequest(ctx, tx, fact.Candidate.Repo, fact.Candidate.Number)
 		if err != nil {
 			return err
@@ -1990,7 +1991,7 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 	if err := record.WriteSiblingClose(ctx, tx, fact.RowID, row); err != nil {
 		return err
 	}
-	if pull := fact.Pull; closedAt != nil && pull != nil && pull.Number == fact.Candidate.Number {
+	if closedAt != nil && (fact.Missing || fact.Pull != nil && fact.Pull.Number == fact.Candidate.Number) {
 		// This binds a GitHub webhook, not a task. Keep the mark even if the issue has
 		// changed generation since the cleanup began.
 		head := fact.Candidate
@@ -1999,8 +2000,22 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 			return err
 		}
 	}
+	if fact.CommentFailure != "" {
+		e.warnOnCommit(ctx, "sibling pull request closed without its merge comment",
+			"repo", fact.Candidate.Repo, "pullRequest", fact.Candidate.Number, "error", fact.CommentFailure)
+	}
+	if fact.Missing {
+		e.warnOnCommit(ctx, "sibling pull request cleanup passed over a pull request GitHub did not find",
+			"repo", fact.Candidate.Repo, "pullRequest", fact.Candidate.Number)
+	}
 	if issue == nil || issue.Generation != fact.Generation {
 		return nil
+	}
+	if fact.Missing && pr != nil && pr.Issue == issue.Key && pr.State == record.PullRequestOpen &&
+		pr.Task == fact.Candidate.Task {
+		if err := e.store.DeletePullRequest(ctx, tx, pr.Repo, pr.Number); err != nil {
+			return err
+		}
 	}
 	if pull := fact.Pull; pull != nil && pull.Number == fact.Candidate.Number {
 		if pull.IsMerged() {

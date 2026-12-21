@@ -187,6 +187,18 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Parallel()
 	t.Run("the proved head stays put", func(t *testing.T) { siblingCloseInVerifying(t, siblingCloseScenario{}) })
+	t.Run("a missing comment route does not hold a proved close", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{commentMissing: true})
+	})
+	t.Run("a PATCH 404 settles a missing pull request", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{patchMissing: true})
+	})
+	t.Run("a PATCH 5xx retries after checking the unchanged head", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, serverError: true})
+	})
+	t.Run("a rate-limited PATCH still retries", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, rateLimited: true})
+	})
 	t.Run("the head moves during the close", func(t *testing.T) { siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true}) })
 	t.Run("the head moved before the close", func(t *testing.T) { siblingCloseInVerifying(t, siblingCloseScenario{pushBefore: true}) })
 	t.Run("a rejected close retries the unchanged head", func(t *testing.T) { siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true}) })
@@ -218,6 +230,9 @@ type siblingCloseScenario struct {
 	recloseDuringRecovery, reopenOnComment   bool
 	reopenBeforeRead, changeGenerationOnRead bool
 	lostClose, closeDuringRead               bool
+	commentMissing                           bool
+	patchMissing, serverError                bool
+	rateLimited                              bool
 }
 
 func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
@@ -278,8 +293,17 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	var writes []string
 	loseClose, closeDuringRead := scenario.lostClose, scenario.closeDuringRead
 	var humanClose time.Time
+	var refusedComments int
+	var reads int
 	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/pulls/1" {
+			if scenario.commentMissing && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/1/comments" {
+				mu.Lock()
+				refusedComments++
+				mu.Unlock()
+				http.Error(w, "pull request comment not found", http.StatusNotFound)
+				return
+			}
 			if scenario.reopenOnComment && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/1/comments" {
 				mu.Lock()
 				state = "open"
@@ -297,6 +321,13 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			reads++
+		}
+		if state == "missing" {
+			http.Error(w, "pull request not found", http.StatusNotFound)
+			return
+		}
 		if r.Method == http.MethodGet && loseReopenRead {
 			loseReopenRead = false
 			http.Error(w, "the reopen succeeded but its read failed", http.StatusServiceUnavailable)
@@ -329,9 +360,23 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				http.Error(w, "invalid state change", http.StatusBadRequest)
 				return
 			}
+			if scenario.patchMissing {
+				state = "missing"
+				writes = append(writes, state)
+				http.Error(w, "pull request not found", http.StatusNotFound)
+				return
+			}
 			if reject {
 				reject = false
-				http.Error(w, "request rejected before any write", http.StatusUnprocessableEntity)
+				status := http.StatusUnprocessableEntity
+				if scenario.serverError {
+					status = http.StatusServiceUnavailable
+				} else if scenario.rateLimited {
+					status = http.StatusForbidden
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("Retry-After", "1")
+				}
+				http.Error(w, "request failed before any write", status)
 				return
 			}
 			state = body.State
@@ -389,6 +434,12 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	if scenario.rejectOnce {
 		if runErr == nil {
 			t.Fatal("the failed PATCH did not request a retry")
+		}
+		mu.Lock()
+		readCount := reads
+		mu.Unlock()
+		if scenario.serverError && readCount < 2 {
+			t.Fatalf("a PATCH 5xx was retried without reconciling the live pull request: %d reads, want the pre- and post-close reads", readCount)
 		}
 		var due time.Time
 		var attempting bool
@@ -530,6 +581,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	mu.Lock()
 	gotWrites, gotState := slices.Clone(writes), state
 	firstClose := closedAt
+	gotRefusals := refusedComments
 	mu.Unlock()
 	if scenario.changeGenerationOnRead {
 		after := recordOf(t, rig.pool, rig.records, issue.Key)
@@ -539,11 +591,31 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		return
 	}
+	if scenario.patchMissing {
+		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" ||
+			!slices.Equal(gotWrites, []string{"missing"}) || gotState != "missing" || len(closing.calls()) != 0 {
+			t.Fatalf("PATCH 404: phase = %s, GitHub state writes = %q, state = %q, comments = %q",
+				got.Phase, gotWrites, gotState, closing.calls())
+		}
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			pr, err := rig.records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 1)
+			if err == nil && pr != nil {
+				t.Errorf("GitHub reported #1 absent, but its record is still %+v", pr)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if !scenario.pushDuring && !scenario.pushBefore {
 		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" ||
 			!slices.Equal(gotWrites, []string{"closed"}) || gotState != "closed" {
 			t.Fatalf("unchanged proved head: phase = %s, GitHub state writes = %q, final state = %q, want done and one close",
 				got.Phase, gotWrites, gotState)
+		}
+		if scenario.commentMissing && gotRefusals != 1 {
+			t.Fatalf("GitHub refused %d comments, want one refusal before the completed close", gotRefusals)
 		}
 		return
 	}

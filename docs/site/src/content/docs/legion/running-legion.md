@@ -291,12 +291,14 @@ webhook or a separate read:
   other task's open pull request. For a merge into another issue's branch, this happens after a
   later merge carries the work out of that branch, even if the issue is already done. A path
   through another issue's join branch does not start this cleanup.
-  Legion closes a pull request with `Merged in #<n>.` only if its exact head is on the default
-  branch and GitHub still shows that head. GitHub does not make the close conditional on the head.
+  Legion closes a pull request only if its exact head is on the default branch and GitHub still
+  shows that head. GitHub does not make the close conditional on the head.
   Legion checks the head again after closing. If it changed during the close, Legion reopens
   the pull request. The new head still needs its own evidence.
   If the close response is lost and GitHub shows the pull request open, Legion does not close it
   again at that head. The issue waits for its architect to settle the open pull request.
+  A pull request GitHub reports absent does not hold the close. Legion attempts the `Merged in #<n>.`
+  comment after it confirms the closure. A failed comment is logged and does not hold the issue open.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict

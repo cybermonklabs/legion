@@ -80,13 +80,18 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 	}
 	var before record.SiblingCloseBaseline
 	var revision int64
-	var unconfirmedOpen bool
+	var unconfirmedOpen, missing bool
+	var commentFailure string
 	settle := func(pull *githubrest.PullRequest) error {
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("sibling-close:%d:%s:%d", row.ID, row.LeaseToken, head.Number),
 			intake.SiblingCloseSettled{Issue: row.Issue, Generation: payload.Generation, RowID: row.ID,
 				Lease: row.LeaseToken, Candidate: head, Before: before, Pull: pull,
-				CloseRevision: revision, UnconfirmedOpen: unconfirmedOpen}, r.handlers...)
+				CloseRevision: revision, UnconfirmedOpen: unconfirmedOpen, Missing: missing, CommentFailure: commentFailure}, r.handlers...)
 		return err
+	}
+	settleMissing := func() error {
+		missing = true
+		return settle(nil)
 	}
 	if !head.Complete() {
 		return settle(nil)
@@ -157,13 +162,11 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			r.log.Warn("outbox could not prove the sibling head before cleanup", "repo", head.Repo, "pullRequest", head.Number, "error", err)
 			return settle(nil)
 		}
-		if r.privateNameRules != nil {
-			if err := r.privateNameRules.Check(ctx, "the write", leakguard.Record{Label: "the pull request's comment", Text: payload.Comment}); err != nil {
-				return err
-			}
-		}
 	}
 	live, err := read(recovering)
+	if githubAnswered(err, http.StatusNotFound) {
+		return settleMissing()
+	}
 	if err != nil {
 		return err
 	}
@@ -182,10 +185,14 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		if !saved {
 			return settle(nil)
 		}
+		prior, updatedAt := before, live.UpdatedAt
 		var closed githubrest.PullRequest
 		writeErr := github.Patch(ctx, path, map[string]string{"state": "closed"}, &closed)
 		var refusal *githubrest.Answer
 		if errors.As(writeErr, &refusal) && refusal.Status >= 400 && refusal.Status < 500 && refusal.Status != http.StatusRequestTimeout {
+			if refusal.Status == http.StatusNotFound {
+				return settleMissing()
+			}
 			return errors.Join(writeErr, r.clearSiblingCloseCheckpoint(ctx, row, head))
 		}
 		if writeErr == nil {
@@ -201,6 +208,9 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			}
 		}
 		live, err = read(true)
+		if githubAnswered(err, http.StatusNotFound) {
+			return settleMissing()
+		}
 		if err != nil {
 			return errors.Join(writeErr, err)
 		}
@@ -208,6 +218,13 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			return settle(&live)
 		}
 		if live.State == "open" {
+			// An HTTP server error can be retried only if the fresh read and the record
+			// still show the same head and no close or reopen during the attempt.
+			if refusal != nil && refusal.Status >= 500 && refusal.Status < 600 &&
+				live.Head.SHA == head.Head && revision == 0 && before == prior &&
+				!updatedAt.IsZero() && live.UpdatedAt.Equal(updatedAt) {
+				return errors.Join(writeErr, r.clearSiblingCloseCheckpoint(ctx, row, head))
+			}
 			unconfirmedOpen = payload.ClosedAt == nil
 			return settle(&live)
 		}
@@ -239,7 +256,13 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			return fmt.Errorf("GitHub has not confirmed the original close of %s#%d or a later explicit close", head.Repo, head.Number)
 		}
 		writeErr := github.Patch(ctx, path, map[string]string{"state": "open"}, nil)
+		if githubAnswered(writeErr, http.StatusNotFound) {
+			return settleMissing()
+		}
 		reopened, err := read(true)
+		if githubAnswered(err, http.StatusNotFound) {
+			return settleMissing()
+		}
 		if err != nil {
 			return errors.Join(writeErr, err)
 		}
@@ -256,10 +279,27 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			return err
 		}
 	}
-	if err := github.Post(ctx, fmt.Sprintf("/issues/%d/comments", head.Number), map[string]string{"body": payload.Comment}, nil); err != nil {
-		return err
+	if err := r.trySiblingCloseComment(ctx, github, head.Number, payload.Comment); err != nil {
+		commentFailure = err.Error()
 	}
 	return settle(&live)
+}
+
+// The note is not part of settling the pull request. Leave time for the settlement even
+// when GitHub does not answer the comment. Keep the lifecycle fence across the write.
+func (r *outbox) trySiblingCloseComment(ctx context.Context, github githubrest.Client, number int, comment string) error {
+	budget := branchRowTimeout / 6
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/2)
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if r.privateNameRules != nil {
+		if err := r.privateNameRules.Check(ctx, "the write", leakguard.Record{Label: "the pull request's comment", Text: comment}); err != nil {
+			return err
+		}
+	}
+	return github.Post(ctx, fmt.Sprintf("/issues/%d/comments", number), map[string]string{"body": comment}, nil)
 }
 
 func laterSiblingClose(pull githubrest.PullRequest, first *time.Time) bool {

@@ -1782,8 +1782,9 @@ func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
 
 // SiblingCloseSettled is the executor's observation after trying an ancestry-checked sibling
 // close. The row and lease bind the result to its durable checkpoint. This fact is never
-// decoded from an external event. A nil Pull settles a candidate the executor did not mutate.
-// Before is the record read immediately before GitHub supplied Pull.
+// decoded from an external event. Missing is GitHub's answer that the pull request is gone.
+// Before is the record read before observing Pull or Missing. A nil Pull without Missing
+// retires a candidate that the executor did not need to change.
 type SiblingCloseSettled struct {
 	Issue           string
 	Generation      uint64
@@ -1794,6 +1795,8 @@ type SiblingCloseSettled struct {
 	Pull            *githubrest.PullRequest
 	CloseRevision   int64
 	UnconfirmedOpen bool
+	Missing         bool
+	CommentFailure  string
 }
 
 func (f SiblingCloseSettled) namedIssue() (string, bool) { return f.Issue, true }
