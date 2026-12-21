@@ -1316,7 +1316,7 @@ multiprocess specs hold a page to this tree's preconditions: a released page is 
 fleet whose creatable elements grew (`pageWritable`, e2e/cross-build.multiprocess.e2e.ts), and
 e2e/schema-switch.multiprocess.e2e.ts needs two servers on this tree's schema. So the dashboard
 step after it runs them with B serving A's dist, and e2e/playwright.config.ts runs the two-builds
-spec only in a run that names a B. The cross-build targets run against a previous release's
+spec only in a run that names a B. The cross-build target runs against the previous release's
 server and dist.
 
 Its stack starts its own declared PostgreSQL with the same connection limit as the dashboard
