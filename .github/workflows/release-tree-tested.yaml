@@ -52,16 +52,15 @@ jobs:
                 .path == ".github/workflows/ci.yaml" and .event == "workflow_dispatch" and
                 .head_branch == "main" and .actor.login == "github-actions[bot]" and
                 (.head_sha | test("^[0-9a-f]{40}$")) and (.check_suite_id | type == "number")) |
-              [.head_sha, .check_suite_id, (if .status == "completed" then .conclusion else .status end)] | @tsv
+              [.head_sha, .check_suite_id,
+                (if .status == "completed" then .conclusion
+                 elif .status == "in_progress" then "in_progress"
+                 else "not completed (\(.status))" end)] | @tsv
             ' <<< "$run") || { echo '::error::The CI relay is not a main CI run from this repository.'; exit 1; }
             IFS=$'\t' read -r source suite verdict <<< "$row"
             if [[ ! "$suite" =~ ^[1-9][0-9]*$ ]]; then
               echo '::error::The CI relay has no valid check suite id.'
               exit 1
-            fi
-            if [[ "$source" != "$GITHUB_SHA" ]]; then
-              echo '::notice::Main moved before the release dispatch captured the relay source; no build started.'
-              exit 0
             fi
             case "$verdict" in
               success)
@@ -71,6 +70,9 @@ jobs:
                 if [[ -z "$passed" ]]; then
                   echo "::error::CI run $CI_RUN_ID has no passing ci-ok in its own check suite."
                   exit 1
+                fi
+                if [[ "$source" != "$GITHUB_SHA" ]]; then
+                  echo '::notice::Main moved after the bypass CI run. Checking the receiving source independently.'
                 fi
                 echo 'match=true' >> "$GITHUB_OUTPUT"
                 exit 0
@@ -99,10 +101,11 @@ jobs:
         if: inputs.ci_run_id == '' || steps.relay.outputs.match == 'true'
         env:
           RELEASE_SHA: ${{ steps.check.outputs.release_sha }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
         run: |
           if [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]]; then
             printf 'release_sha=%s\n' "$RELEASE_SHA" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || -n "$RELEASE_SHA" ]]; then
+          elif [[ -n "$RELEASE_SHA" || ( "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$CI_RUN_ID" ) ]]; then
             echo '::error::The run source is not a verified release commit on main.'
             exit 1
           fi

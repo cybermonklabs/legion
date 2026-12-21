@@ -62,10 +62,12 @@ A dispatched or `release.yaml` build that failed for a cause outside the change,
 a failure the change caused needs a fix and a new build.
 A merge group's failed build may be re-run on the same commit the same way, GitHub's standard retry, while the queue still holds the group; a group the queue let go gets no verdict, and the queue tests the change again in a new group, which builds the image again.
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
-npm reuses a published version, the tag step accepts its own tag, the push to `main` pushes nothing once `main` holds that version, and the release step reuses a published release.
-A whole-run rerun or dispatch skips building when all three publishers already completed for that
-exact commit. Otherwise it checks the source and repeats the release, reusing the worker image
-when the first attempt attested it. If a newer arrival replaced a pending production run, use the
+npm reuses a published version, the tag step accepts its own tag, and the release step reuses a
+published release.
+A dispatch or whole-run rerun skips builds only if a different run completed all three publishers
+for the exact same commit. A rerun cannot use its own earlier attempt as that receipt, so it can
+repeat builds. The worker-image job can still reuse an already attested digest. If a newer arrival
+replaced a pending production run, use the
 [shared release queue's recovery procedure](../../.github/ci-notes/release.md#why-the-queue-covers-all-production-publishers).
 
 The build has no prerequisites outside this repository.

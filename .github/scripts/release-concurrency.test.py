@@ -621,6 +621,8 @@ class ReleaseConcurrencyTest(unittest.TestCase):
         for file in {LISTENER, INFRA}:
             self.assertIn("workflow_call", triggers(self.flows.docs[file]))
 
+        self.replay_push_and_dispatch(gates)
+
         self.assertNotIn("dispatch_release", package_jobs, "production requires a second, synthetic dispatch")
         stage = replace(FINAL_PUSH, event="workflow_run", id=-2)
         bypass = replace(BYPASS_PUSH, event="workflow_dispatch", id=-3)
@@ -729,11 +731,6 @@ class ReleaseConcurrencyTest(unittest.TestCase):
         self.assertEqual(retry["outputs"]["release_sha"], older)
         self.assertEqual(self.flows.reached_builds(verified_ctx, gates, roots, retry), roots)
 
-        _, moved_relay = self.flows.production_slot(replace(bypass, head_sha=latest), ci_run_id=str(BYPASS_CI.id))
-        reject = repo.preflight(latest, root=moved_relay)
-        self.assertFalse(reject["outputs"].get("release_sha"))
-        self.assertEqual(self.flows.reached_builds(moved_relay, gates, builds, reject), set())
-
         finished = {"id": OVERLAP_DISPATCH.id, "head_branch": "main", "head_sha": older,
                     "run_attempt": 1, "status": "completed", "conclusion": "success"}
         marker = {"id": 2001, "name": "Release graph finished", "conclusion": "success"}
@@ -749,6 +746,81 @@ class ReleaseConcurrencyTest(unittest.TestCase):
                 self.assertEqual(decision["outputs"].get("release_sha", ""), expected)
                 actual = self.flows.reached_builds(final_ctx, gates, roots if expected else builds, decision)
                 self.assertEqual(actual, roots if expected else set())
+
+    def replay_push_and_dispatch(self, gates):
+        packages = self.flows.docs[PACKAGES]
+        caller_name, caller = next((name, job) for name, job in packages["jobs"].items() if called(job) == LISTENER)
+        listener = self.flows.docs[LISTENER]
+        for first, second in ((OVERLAP_PUSH, OVERLAP_DISPATCH), (OVERLAP_DISPATCH, OVERLAP_PUSH)):
+            with self.subTest(overlap=f"{first.event} then {second.event}"):
+                repo = GitReceipts(self.flows)
+                queue = Queue()
+                receipts = []
+                # Historical event types and run IDs, with two local tested
+                # commits and synthetic group-request order for each arm.
+                active, waiting = [(run, *self.flows.production_slot(run)) for run in
+                                   (replace(first, head_sha=repo.older), replace(second, head_sha=repo.newest))]
+
+                def start(request):
+                    run, _, root = request
+                    gate = repo.preflight(run.head_sha, root=root)
+                    self.assertEqual(gate["outputs"]["release_sha"], run.head_sha)
+                    self.assertEqual(self.flows.reached_builds(root, gates, {caller_name}, gate), {caller_name})
+                    call_ctx = {**root, "needs": {name: gate for name in gates}}
+                    inputs = expressions.workflow_inputs(listener, caller["with"], call_ctx)
+                    pin = inputs["release_sha"]
+                    self.assertEqual(pin, run.head_sha)
+
+                    github = root["github"]
+                    ref_step = repo.listener_step("ref", "id", "ref")
+                    ref_outputs = repo.run_step(
+                        ref_step, pin, GITHUB_REF=github["ref"], GITHUB_REPOSITORY=github["repository"],
+                        GITHUB_WORKFLOW_REF=f"{github['repository']}/.github/workflows/{PACKAGES}@{github['ref']}",
+                        **expressions.evaluated_env(ref_step, expressions.Evaluator({"inputs": inputs})),
+                    )
+                    build_ctx = {**root, "inputs": inputs, "needs": {"ref": result(**ref_outputs)}}
+                    self.assertTrue(enabled(listener["jobs"]["release_build"], build_ctx))
+                    # Recreate the pinned shallow checkout; use the workflow's
+                    # actual history/tag fetch and then its real version step.
+                    repo.git("fetch", "--no-tags", "--depth=1", "origin", pin)
+                    history = repo.listener_step("release_build", "name",
+                                                 "Fetch the run's history and the legion-envoy-v* tags")
+                    repo.run_step(history, pin, RELEASE_SHA=pin)
+                    receipts.append((run.id, repo.version(pin)))
+
+                def arrive(request):
+                    run, slot, ctx = request
+                    self.assertTrue(receives(packages, ctx))
+                    state = queue.enter(slot, run.id)
+                    if state == "running":
+                        start(request)
+                    return state
+
+                self.assertEqual(arrive(active), "running")
+                waiting_state = arrive(waiting)
+                self.assertEqual(receipts, [(first.id, "1.0.1")])
+                self.assertEqual(waiting_state, "pending")
+
+                # Only the external write is replaced: persist the tag made
+                # by the actual tag command in the private bare repository.
+                # Remove its local copy so the waiting build must fetch it.
+                repo.tag(repo.older, "1.0.1")
+                tag = "legion-envoy-v1.0.1"
+                first_tag = repo.git("rev-parse", f"refs/tags/{tag}")
+                self.assertEqual(first_tag, repo.older)
+                repo.git("--git-dir", str(repo.path / "origin.git"), "update-ref", f"refs/tags/{tag}", first_tag)
+                repo.git("tag", "-d", tag)
+                self.assertEqual(repo.git("tag", "--list", tag), "")
+                self.assertEqual(queue.active[active[1].group], first.id)
+                self.assertEqual(receipts, [(first.id, "1.0.1")])
+                self.assertEqual(queue.cancelled, [])
+                self.assertEqual(queue.finish(active[1]), second.id)
+                start(waiting)
+                self.assertEqual(receipts, [(first.id, "1.0.1"), (second.id, "1.0.2")])
+                repo.tag(repo.newest, "1.0.2")
+                self.assertEqual(repo.git("rev-parse", f"refs/tags/{tag}"), repo.older)
+                self.assertEqual(repo.git("rev-parse", "refs/tags/legion-envoy-v1.0.2"), repo.newest)
+                self.assertIsNone(queue.finish(waiting[1]))
 
     def replay_ci_relay(self, repo, gates, roots, builds):
         bot = "github-actions[bot]"  # Both actor fields of 50568649894 and 50568654781.
@@ -799,6 +871,56 @@ class ReleaseConcurrencyTest(unittest.TestCase):
         self.assertEqual(cancelled["steps"]["relay"], {})
         self.assertNotIn("check", cancelled["steps"])
         self.assertEqual(self.flows.reached_builds(cancelled_receiver, gates, builds, cancelled), set())
+
+        # The CI run is a wake-up, not the release pin. The fixture's
+        # native dispatch captured the newer commit instead of the CI head.
+        moved = replace(FINAL_DISPATCH, id=-8, head_sha=repo.newest)
+        moved_slot, moved_ctx = self.flows.production_slot(moved, ci_run_id=ci_run_id)
+        holder = replace(FINAL_PUSH, id=-9, head_sha=repo.seed)
+        holder_slot, _ = self.flows.production_slot(holder)
+        trace = repo.path / "gh.trace"
+        for tip_tested in (True, False):
+            with self.subTest(moved_relay="tested receiver" if tip_tested else "untested receiver"):
+                push = replace(FINAL_PUSH, head_sha=repo.newest if tip_tested else repo.older)
+                push_slot, push_ctx = self.flows.production_slot(push)
+                # Independently qualify the push: the queued copy must never
+                # reach this check if the receiver replaces it.
+                control = repo.preflight(push.head_sha, root=push_ctx, tested_tip=tip_tested)
+                self.assertEqual(control["outputs"]["release_sha"], push.head_sha)
+                self.assertEqual(self.flows.reached_builds(push_ctx, gates, roots, control), roots)
+
+                queue = Queue()
+                self.assertEqual(queue.enter(holder_slot, holder.id), "running")
+                self.assertEqual(queue.enter(push_slot, push.id), "pending")
+                self.assertEqual(queue.enter(moved_slot, moved.id), "pending")
+                self.assertEqual(queue.cancelled, [push.id])
+                self.assertEqual(queue.active[holder_slot.group], holder.id)
+                self.assertEqual(queue.finish(holder_slot), moved.id)
+                decision = repo.preflight(repo.newest, root=moved_ctx, tested_tip=tip_tested)
+                self.assertEqual(decision["outputs"].get("release_sha", ""), repo.newest if tip_tested else "",
+                                 "the promoted relay must publish the receiving commit only if it passed CI")
+                reads = trace.read_text().splitlines()
+                self.assertEqual(reads[:2], [f"run:{BYPASS_CI.id}", f"checks:{repo.older}"],
+                                 "the supplied older run's own suite must be validated first")
+                self.assertEqual(decision["result"], "success")
+                self.assertEqual(decision["steps"]["relay"]["match"], "true")
+                self.assertEqual(decision["steps"]["check"]["tested"], "true" if tip_tested else "false")
+                reached = self.flows.reached_builds(moved_ctx, gates, roots if tip_tested else builds, decision)
+                self.assertEqual(reached, roots if tip_tested else set())
+                self.assertIsNone(queue.finish(moved_slot))
+
+        for description, source, evidence in (
+            ("failed own suite", BYPASS_CI, {"tested_bypass": False}),
+            ("foreign passing suite", BYPASS_CI, {"tested_bypass": False, "foreign_bypass": True}),
+            ("cancelled source run", BYPASS_CANCELLED, {}),
+        ):
+            with self.subTest(moved_relay=description):
+                _, invalid = self.flows.production_slot(moved, ci_run_id=str(source.id))
+                decision = repo.preflight(repo.newest, root=invalid, **evidence)
+                self.assertEqual(decision["result"], "failure", "moving main must not hide an invalid relay receipt")
+                self.assertNotIn("check", decision["steps"])
+                self.assertFalse(any(line.startswith("ci:") for line in trace.read_text().splitlines()))
+                self.assertEqual(self.flows.reached_builds(invalid, gates, builds, decision), set())
 
     def test_real_off_main_candidate_receiver_has_no_production_slot(self):
         doc = self.flows.docs[CANDIDATE]

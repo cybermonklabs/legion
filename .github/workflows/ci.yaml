@@ -1034,7 +1034,9 @@ jobs:
 
   release_cue:
     needs: ci-ok
+    # A full dispatch skips jobs such as gate and daily-report even when ci-ok succeeds.
     if: >-
+      !cancelled() && needs.ci-ok.result == 'success' &&
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.triggering_actor == 'github-actions[bot]' && inputs.job == '' &&
       inputs.two-builds-previous == '' && !inputs.daily-comparison

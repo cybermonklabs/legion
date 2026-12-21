@@ -32,11 +32,12 @@ nothing. The job has no Environment, secrets or write permission.
 
 The main bypass check dispatches full CI for an untested direct push. The CI job `release_cue`,
 after `ci-ok`, dispatches `release.yaml` for a full main run started by GitHub Actions. The receiving
-run waits briefly for that exact CI run to finish and requires a passing plain `ci-ok` in
-that run's own check suite before checking the tree. CI dispatch completions do not enter
-the production queue as `workflow_run` events.
-A relay whose dispatch captures a different commit starts no build. For a manual release of the
-current tip, run `gh workflow run release.yaml --ref main`; an untested tip is an error.
+run waits briefly for that exact CI run to finish: a passing `ci-ok` alone is not a successful
+CI run. The relay requires both overall success and a passing plain `ci-ok` in that run's own
+check suite. CI dispatch completions do not enter the production queue as `workflow_run` events.
+A relay is only a cue: if its dispatch captures a different commit, the normal gate independently
+checks that receiving source. An untested relay starts no build. For a manual release of the
+current tip, run `gh workflow run release.yaml --ref main`; an untested manual dispatch is an error.
 Use `release-envoy-listener.yaml` only for a branch candidate.
 
 ## Why the workflow level permissions block is empty, and the stages a release waits for
@@ -100,9 +101,9 @@ tip can publish the accumulated changes. If the tip stays untested, rerun the or
 arrival with `gh run rerun <run-id>` to keep its main source digest rather than dispatching the
 untested tip. Rerun an arrival of the shared production workflow while its CI evidence is still valid.
 
-An exact duplicate skips builds only when a successful release run for that SHA has a successful
-`Release graph finished` job. A failed run, missing job receipt or successful inspection that
-started no builds does not qualify.
+An exact duplicate skips builds only when a different release run succeeded for the same commit
+and has a successful `Release graph finished` job. An earlier attempt of the current run, a
+failed run, or an inspection that started no builds does not qualify.
 
 ## What the version argument lists are, and the Envoy plugin's own
 

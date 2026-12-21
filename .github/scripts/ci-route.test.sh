@@ -33,7 +33,7 @@
 # pr-title, independently of the text check's draft eligibility and verdict.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$@" <<'PY'
 import importlib.util
 import json
 import os
@@ -1140,8 +1140,16 @@ class Shape(unittest.TestCase):
                  inputs={"job": "test-x86_64"}),
             Case("staging push", "push", STAGING_REF, actor="github-actions[bot]"),
         ]
-        self.assertEqual([case.name for case in cases if runs(relay, Evaluator(case.context(document)), case.name)],
+        results = {case.name: started(document, case, refused=False) for case in cases}
+        bypass = results["full bot dispatch"]
+        # Full main dispatch 50568649894 passed ci-ok with both of these skipped.
+        self.assertEqual({name: bypass[name] for name in ("gate", "daily-report", "ci-ok")},
+                         {"gate": "skipped", "daily-report": "skipped", "ci-ok": "success"})
+        self.assertEqual([name for name, jobs in results.items() if jobs["release_cue"] == "success"],
                          ["full bot dispatch"])
+        for ci_ok, cancelled in (("failure", False), ("skipped", False), ("success", True)):
+            context = {**cases[0].context(document), "needs": {"ci-ok": {"result": ci_ok}}}
+            self.assertFalse(runs(relay, Evaluator(context, cancelled=cancelled), cases[0].name))
 
     @staticmethod
     def workflow_documents():
@@ -2461,5 +2469,5 @@ class Gate(unittest.TestCase):
                                                           ("unapproved", "posts a failed ci-ok")])
 
 
-unittest.main(argv=[sys.argv[0]], verbosity=2)
+unittest.main(argv=[sys.argv[0], *sys.argv[2:]], verbosity=2)
 PY
