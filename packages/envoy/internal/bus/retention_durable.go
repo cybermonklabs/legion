@@ -299,7 +299,7 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if ours, err := c.ensureRetentionDurableLogged(ctx, js, info); !ours || err != nil {
 		return err
 	}
-	switching := c.retention.interest && info.Config.Retention != nats.InterestPolicy && !c.operatorMade
+	switching := c.retention.interest && info.Config.Retention != nats.InterestPolicy
 	if !retire && !switching {
 		return nil
 	}
