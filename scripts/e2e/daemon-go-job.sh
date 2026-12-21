@@ -272,12 +272,18 @@ main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapsh
 patch_gen=none tools_gen=none tools_sha=none config_gen=none
 daemon_go_pin_snapshot() {
   local copy
-  copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" refresh daemon_go_snapshot "$anchor") || refuse "no snapshot of $anchor at $snapshot"
+  copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" refresh daemon_go_snapshot "$anchor") || {
+    echo "daemon-go-job: no snapshot of $anchor at $snapshot" >&2
+    return 1
+  }
   read -r snapshot_gen snapshot_sha <<<"$copy"
 }
 daemon_go_pin_modules() {
   local copy
-  copy=$(daemon_go_shared "$modules" "$work/gomodcache.tar" refresh daemon_go_modules) || refuse "no Go module cache at $modules"
+  copy=$(daemon_go_shared "$modules" "$work/gomodcache.tar" refresh daemon_go_modules) || {
+    echo "daemon-go-job: no Go module cache at $modules" >&2
+    return 1
+  }
   read -r modules_gen modules_sha <<<"$copy"
 }
 if [ "$dry" = false ]; then
@@ -295,7 +301,7 @@ if [ "$dry" = false ]; then
   anchor=$(git -C "$root" rev-list -1 --first-parent --before="@$window" "$base")
   anchor=${anchor:-$base}
   snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.trees.pack"
-  daemon_go_pin_snapshot
+  daemon_go_pin_snapshot || exit 2
   # The objects REF's tree adds are those of its tree that the anchor's tree lacks, read tree against
   # tree: a walk of REF --not the anchor would also drop an object an older commit's tree holds, which
   # the snapshot does not.
@@ -312,7 +318,7 @@ if [ "$dry" = false ]; then
   mapfile -t module_dirs < <(jq -r '.[].dir' <<<"$step_json" | sort -u)
   modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; echo 'cache with toolchain'; } | sha256sum | cut -d ' ' -f1)
   modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
-  daemon_go_pin_modules
+  daemon_go_pin_modules || exit 2
   if [ -n "$patch" ]; then
     gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
@@ -372,8 +378,8 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
       echo "Shared cache changed before Job $job could read it; resolving the inputs again." >&2
       kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
       job='' create_started=false
-      daemon_go_pin_snapshot
-      daemon_go_pin_modules
+      daemon_go_pin_snapshot || exit 3
+      daemon_go_pin_modules || exit 3
       [ "$SECONDS" -lt "$wait_end" ] || { echo 'wait limit reached while resolving the shared cache' >&2; exit 3; }
       replayed=true admission='' downloaded=false
       daemon_go_submit

@@ -1718,39 +1718,48 @@ test("the client retries a Job read and reports missing evidence", () => {
 });
 
 test.each([
-  ["replays a bootstrap failure once for a matching shared-cache marker", "fixture-job-1", true],
-  ["does not replay a bootstrap failure for another Job's shared-cache marker", "fixture-job-2", false],
-] as const)(
-  "the client %s",
-  (_, marker, replay) => {
-    const dir = scratch();
-    const repo = checkout(dir);
-    const bin = join(dir, "bin");
-    const out = join(dir, "out");
-    const initial = {
-      SNAPSHOT_GENERATION: "7",
-      SNAPSHOT_SHA256: "1".repeat(64),
-      MODULES_GENERATION: "8",
-      MODULES_SHA256: "2".repeat(64),
-    };
-    const refreshed = {
-      SNAPSHOT_GENERATION: "17",
-      SNAPSHOT_SHA256: "3".repeat(64),
-      MODULES_GENERATION: "18",
-      MODULES_SHA256: "4".repeat(64),
-    };
-    const failure = {
-      status: {
-        conditions: [{ type: "Failed", status: "True", reason: "BackoffLimitExceeded" }],
-      },
-    };
-    mkdirSync(bin);
-    for (const tool of ["go", "sleep"]) {
-      writeFileSync(join(bin, tool), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
-    }
-    writeFileSync(
-      join(bin, "kubectl"),
-      `#!/bin/bash
+  ["replays a bootstrap failure once for a matching shared-cache marker", "fixture-job-1", ""],
+  [
+    "does not replay a bootstrap failure for another Job's shared-cache marker",
+    "fixture-job-2",
+    "",
+  ],
+  [
+    "reports evidence failure if replacement cannot re-pin the snapshot",
+    "fixture-job-1",
+    "snapshot",
+  ],
+  ["reports evidence failure if replacement cannot re-pin the modules", "fixture-job-1", "modules"],
+] as const)("the client %s", (_, marker, unavailable) => {
+  const replay = marker === "fixture-job-1" && !unavailable;
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  const out = join(dir, "out");
+  const initial = {
+    SNAPSHOT_GENERATION: "7",
+    SNAPSHOT_SHA256: "1".repeat(64),
+    MODULES_GENERATION: "8",
+    MODULES_SHA256: "2".repeat(64),
+  };
+  const refreshed = {
+    SNAPSHOT_GENERATION: "17",
+    SNAPSHOT_SHA256: "3".repeat(64),
+    MODULES_GENERATION: "18",
+    MODULES_SHA256: "4".repeat(64),
+  };
+  const failure = {
+    status: {
+      conditions: [{ type: "Failed", status: "True", reason: "BackoffLimitExceeded" }],
+    },
+  };
+  mkdirSync(bin);
+  for (const tool of ["go", "sleep"]) {
+    writeFileSync(join(bin, tool), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+  }
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
 set -eu
 case "$*" in
   *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
@@ -1770,17 +1779,18 @@ case "$*" in
   *) exit 2;;
 esac
 `,
-      { mode: 0o755 }
-    );
-    writeFileSync(
-      join(bin, "gcloud"),
-      `#!/bin/bash
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
 set -eu
 printf '%s\\n' "$*" >> "$TRACE/cloud"
 for arg; do last=$arg; done
 case "$*" in
   *"objects describe"*"/legion-snapshot/"*)
     if [ -f "$TRACE/fixture-job-1.deleted" ]; then
+      if [ "$UNAVAILABLE" = snapshot ]; then printf '17\\n'; exit 0; fi
       printf '%s\\t%s\\n' '${refreshed.SNAPSHOT_GENERATION}' '${refreshed.SNAPSHOT_SHA256}'
     else
       printf '%s\\t%s\\n' '${initial.SNAPSHOT_GENERATION}' '${initial.SNAPSHOT_SHA256}'
@@ -1788,6 +1798,7 @@ case "$*" in
     exit 0;;
   *"objects describe"*"/gomodcache/"*)
     if [ -f "$TRACE/fixture-job-1.deleted" ]; then
+      if [ "$UNAVAILABLE" = modules ]; then printf '18\\n'; exit 0; fi
       printf '%s\\t%s\\n' '${refreshed.MODULES_GENERATION}' '${refreshed.MODULES_SHA256}'
     else
       printf '%s\\t%s\\n' '${initial.MODULES_GENERATION}' '${initial.MODULES_SHA256}'
@@ -1807,100 +1818,107 @@ case "$*" in
   *) exit 2;;
 esac
 `,
-      { mode: 0o755 }
-    );
-    const result = client(
-      repo,
-      [
-        "--ref",
-        "HEAD",
-        "--step",
-        "packages/daemon:./internal/intake:TestExample",
-        "--no-nats",
-        "--session",
-        "abc",
-        "--session-title",
-        "fixture",
-        "--out",
-        out,
-      ],
-      {
-        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
-        MARKER: marker,
-        TRACE: dir,
-        PATH: `${bin}:${process.env.PATH}`,
-      }
-    );
-    expect(result.exitCode).toBe(3);
-    expect(result.stderr.toString()).toContain("fixture bootstrap failure");
-
-    const submittedEnv = (n: number): Record<string, string> => {
-      const yaml = Bun.YAML.parse(readFileSync(join(dir, `job-${n}.yaml`), "utf8")) as {
-        spec: { template: { spec: { containers: [{ env: { name: string; value?: string }[] }] } } };
-      };
-      const values: Record<string, string> = {};
-      for (const { name, value } of yaml.spec.template.spec.containers[0].env) {
-        if (value !== undefined) values[name] = value;
-      }
-      return values;
-    };
-    const first = submittedEnv(1);
-    expect(first).toMatchObject({
-      ...initial,
-      SOURCE_GENERATION: "11",
-      TOOLS_GENERATION: "11",
-      CONFIG_GENERATION: "11",
-    });
-    const lifecycle = readFileSync(join(dir, "lifecycle"), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => line.replace(customTimeFlag, "--custom-time=<time>"));
-    const update = (object: string, gen: string) =>
-      `storage objects update ${object} --custom-time=<time> --if-generation-match=${gen}`;
-    expect(lifecycle).toEqual([
-      update(first.SNAPSHOT, initial.SNAPSHOT_GENERATION),
-      update(first.MODULES, initial.MODULES_GENERATION),
-      "create fixture-job-1",
-      "delete fixture-job-1",
-      ...(replay
-        ? [
-            update(first.SNAPSHOT, refreshed.SNAPSHOT_GENERATION),
-            update(first.MODULES, refreshed.MODULES_GENERATION),
-            "create fixture-job-2",
-            "delete fixture-job-2",
-          ]
-        : []),
-    ]);
-    const cloud = readFileSync(join(dir, "cloud"), "utf8").trim().split("\n");
-    expect(
-      cloud.some((line) =>
-        line.startsWith(`storage cp ${first.OUTPUT}/shared-cache-miss-fixture-job-1 `)
-      )
-    ).toBe(true);
-    expect(
-      cloud.filter(
-        (line) =>
-          line.startsWith("storage cp ") &&
-          (line.endsWith(` ${first.SNAPSHOT}`) || line.endsWith(` ${first.MODULES}`))
-      )
-    ).toEqual([]);
-    expect(
-      cloud
-        .filter((line) => line.startsWith("storage cp ") && line.includes(" gs://example/in/builds/"))
-        .map((line) => line.split(" ").at(-1))
-    ).toEqual(
-      ["prepush-strace", "legion.pack", "tools.tar", "config.json"].map(
-        (name) => `${first.INPUT}/${name}`
-      )
-    );
-    if (replay) {
-      expect(submittedEnv(2)).toEqual({ ...first, ...refreshed });
-      expect(readFileSync(join(out, "job.yaml"), "utf8")).toBe(
-        readFileSync(join(dir, "job-2.yaml"), "utf8")
-      );
+    { mode: 0o755 }
+  );
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--no-nats",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      out,
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      MARKER: marker,
+      UNAVAILABLE: unavailable,
+      TRACE: dir,
+      PATH: `${bin}:${process.env.PATH}`,
     }
+  );
+  expect(result.exitCode).toBe(3);
+  expect(result.stderr.toString()).toContain("fixture bootstrap failure");
+  if (unavailable) {
+    expect(result.stderr.toString()).toContain(
+      unavailable === "snapshot" ? "no snapshot of" : "no Go module cache"
+    );
+    expect(result.stdout.toString()).not.toContain("VERDICT");
   }
-);
+
+  const submittedEnv = (n: number): Record<string, string> => {
+    const yaml = Bun.YAML.parse(readFileSync(join(dir, `job-${n}.yaml`), "utf8")) as {
+      spec: { template: { spec: { containers: [{ env: { name: string; value?: string }[] }] } } };
+    };
+    const values: Record<string, string> = {};
+    for (const { name, value } of yaml.spec.template.spec.containers[0].env) {
+      if (value !== undefined) values[name] = value;
+    }
+    return values;
+  };
+  const first = submittedEnv(1);
+  expect(first).toMatchObject({
+    ...initial,
+    SOURCE_GENERATION: "11",
+    TOOLS_GENERATION: "11",
+    CONFIG_GENERATION: "11",
+  });
+  const lifecycle = readFileSync(join(dir, "lifecycle"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => line.replace(customTimeFlag, "--custom-time=<time>"));
+  const update = (object: string, gen: string) =>
+    `storage objects update ${object} --custom-time=<time> --if-generation-match=${gen}`;
+  expect(lifecycle).toEqual([
+    update(first.SNAPSHOT, initial.SNAPSHOT_GENERATION),
+    update(first.MODULES, initial.MODULES_GENERATION),
+    "create fixture-job-1",
+    "delete fixture-job-1",
+    ...(unavailable === "modules" ? [update(first.SNAPSHOT, refreshed.SNAPSHOT_GENERATION)] : []),
+    ...(replay
+      ? [
+          update(first.SNAPSHOT, refreshed.SNAPSHOT_GENERATION),
+          update(first.MODULES, refreshed.MODULES_GENERATION),
+          "create fixture-job-2",
+          "delete fixture-job-2",
+        ]
+      : []),
+  ]);
+  const cloud = readFileSync(join(dir, "cloud"), "utf8").trim().split("\n");
+  expect(
+    cloud.some((line) =>
+      line.startsWith(`storage cp ${first.OUTPUT}/shared-cache-miss-fixture-job-1 `)
+    )
+  ).toBe(true);
+  expect(
+    cloud.filter(
+      (line) =>
+        line.startsWith("storage cp ") &&
+        (line.endsWith(` ${first.SNAPSHOT}`) || line.endsWith(` ${first.MODULES}`))
+    )
+  ).toEqual([]);
+  expect(
+    cloud
+      .filter((line) => line.startsWith("storage cp ") && line.includes(" gs://example/in/builds/"))
+      .map((line) => line.split(" ").at(-1))
+  ).toEqual(
+    ["prepush-strace", "legion.pack", "tools.tar", "config.json"].map(
+      (name) => `${first.INPUT}/${name}`
+    )
+  );
+  if (replay) {
+    expect(submittedEnv(2)).toEqual({ ...first, ...refreshed });
+    expect(readFileSync(join(out, "job.yaml"), "utf8")).toBe(
+      readFileSync(join(dir, "job-2.yaml"), "utf8")
+    );
+  }
+});
 
 test("the client refuses noncanonical wait slack before creating a Job", () => {
   const dir = scratch();
