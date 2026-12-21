@@ -67,7 +67,7 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	}
 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: checker, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, _, _, err := sup.Create(ctx, supervise.Claim{Token: checker, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.Role("checker"), Generation: 1, Session: "ses_checker", State: supervise.StateReady, Locator: workingPane(checker)}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 			token   claim.Token
 			session string
 		}{{impl1, "ses_impl_1"}, {impl2, "ses_impl_2"}} {
-			m, _, err := sup.Create(ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
+			m, _, _, err := sup.Create(ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
 				Role: claim.RoleImplementer, Generation: 1, Session: spec.session, State: supervise.StateWorking,
 				Locator: workingPane(spec.token), ActivityAt: reported}, "")
 			if err != nil {
@@ -533,7 +533,7 @@ func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
 		token   claim.Token
 		session string
 	}{{impl1, "ses_impl_1"}, {impl2, "ses_impl_2"}} {
-		if _, _, err := sup.Create(ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
+		if _, _, _, err := sup.Create(ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, Generation: 1, Session: spec.session, State: supervise.StateReady,
 			Locator: workingPane(spec.token), ActivityAt: reported}, ""); err != nil {
 			t.Fatal(err)

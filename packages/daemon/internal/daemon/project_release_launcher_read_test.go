@@ -20,7 +20,7 @@ func launcherReadRelease(t *testing.T, pods *releasePods, dryRun bool) api.Relea
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	if _, _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
 		t.Fatal(err)
 	}

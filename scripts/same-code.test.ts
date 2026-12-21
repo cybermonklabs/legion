@@ -288,7 +288,12 @@ const readByTheToolchain: [string, string, string, string][] = [
   ["a Python # flake8: noqa removed", "p.py", "# flake8: noqa\nimport os\n", "import os\n"],
   ["a Python # ruff: noqa removed", "p.py", "# ruff: noqa: F401\nimport os\n", "import os\n"],
   ["a Python # pyright: strict removed", "p.py", "# pyright: strict\nx = 1\n", "x = 1\n"],
-  ["a stub's # type: ignore removed", "p.pyi", "def f() -> int: ...  # type: ignore\n", "def f() -> int: ...\n"],
+  [
+    "a stub's # type: ignore removed",
+    "p.pyi",
+    "def f() -> int: ...  # type: ignore\n",
+    "def f() -> int: ...\n",
+  ],
   [
     "a TSX {/* @ts-expect-error */} removed",
     "x.tsx",
@@ -373,8 +378,18 @@ const onlyComments: [string, string, string, string][] = [
     "x = 1\ny = 2\n# coding: latin-1\n",
     "x = 1\ny = 2\n",
   ],
-  ["a stub's comment that no tool reads", "p.pyi", "# Stubs for p.\ndef f() -> int: ...\n", "def f() -> int: ...\n"],
-  ["a Python comment that names noqa in its words", "p.py", "import os  # see the noqa docs\n", "import os\n"],
+  [
+    "a stub's comment that no tool reads",
+    "p.pyi",
+    "# Stubs for p.\ndef f() -> int: ...\n",
+    "def f() -> int: ...\n",
+  ],
+  [
+    "a Python comment that names noqa in its words",
+    "p.py",
+    "import os  # see the noqa docs\n",
+    "import os\n",
+  ],
   [
     "a Python comment that names flake8 and pyright in its words",
     "p.py",

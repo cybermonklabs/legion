@@ -154,7 +154,7 @@ func TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow(t *testing.
 			t.Parallel()
 			stored := stoppedByRelease(t, tc.role)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := sup.Create(context.Background(), stored, ""); err != nil {
+			if _, _, _, err := sup.Create(context.Background(), stored, ""); err != nil {
 				t.Fatalf("supervise the %s: %v", tc.role, err)
 			}
 			runner := &outbox{supervisor: sup, log: quietLogger()}

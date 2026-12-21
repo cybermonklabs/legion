@@ -140,7 +140,7 @@ func stoppedByRelease(t *testing.T, role claim.Role) supervise.Claim {
 // supervise gives held its machine, as the boot's restore gives each stored claim one.
 func (r *releaseDeliveryRig) supervise(t *testing.T, held supervise.Claim) *supervise.Machine {
 	t.Helper()
-	machine, _, err := r.sup.Create(context.Background(), held, "")
+	machine, _, _, err := r.sup.Create(context.Background(), held, "")
 	if err != nil {
 		t.Fatalf("supervise %s: %v", held.Token, err)
 	}

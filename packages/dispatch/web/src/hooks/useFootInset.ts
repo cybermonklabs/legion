@@ -1,5 +1,7 @@
 import { type RefObject, useLayoutEffect } from "react";
 
+import { putTheBoxAt } from "../features/doc/readers-place";
+
 /**
  * The layers of the foot of the screen, from the bottom up. Everything fixed or stuck at the foot
  * of the screen stacks through them, so no float lies over a foot element and no float leaves the
@@ -68,11 +70,19 @@ import { type RefObject, useLayoutEffect } from "react";
  * - `status` (`--foot-status-inset`): the shell's status corner - Pending changes, the note on
  *   drafts the tab cannot keep, and the connection pill (`app.tsx`). It reads the banner layer's
  *   property, and its floor is 5rem below `xl` and 0 from `xl` up.
- * - `top` (no property): the Conversation's `Jump to latest` (`ConversationTab`) while it shows,
- *   with a floor of 5rem, 9rem from `sm` up and 6rem from `xl` up; and the chord indicator
- *   (`ChordIndicator`) while a chord is pending, with a floor of 8rem, and 4rem from `xl` up.
- *   Both read the status layer's property. No float sits above them, so this layer publishes no
- *   property.
+ * - `top` (`--foot-top-inset`): the Conversation's `Jump to latest` (`ConversationTab`) while it
+ *   shows, with a floor of 5rem, 9rem from `sm` up and 6rem from `xl` up. It reads the status
+ *   layer's property.
+ * - `chord` (no property): the chord indicator (`ChordIndicator`) while a chord is pending, with a
+ *   floor of 8rem, and 4rem from `xl` up. It reads the top layer's property, so it stands above
+ *   `Jump to latest` while both show: both keep to the right edge of the page, where in one layer
+ *   they would stand in one band, one over the other. No float sits above it, so this layer
+ *   publishes no property. It gives no end room (`room: false`): it shows for a second, between
+ *   two keys, and room that came and went with it would move content under the reader - where
+ *   the browser's scroll anchoring holds the reader at the end of the document, the room scrolls
+ *   the page by its height as it comes, and the reader then stands in it, so it stays after the
+ *   indicator has gone (below, "Why room the reader stands in stays"). For that second it lies
+ *   over what is under it, as a tooltip does.
  *
  * Not in the stack: the search palette and the phone Contents sheet, each a whole-screen surface
  * over the page while it is open, with nothing at the foot beside it; the margin's expanded sheet
@@ -269,16 +279,16 @@ import { type RefObject, useLayoutEffect } from "react";
  *   but room taken away while the reader stands in it shortens the scroll under them: its
  *   `scrollTop` clamps to the new end, and the content they read jumps down by what was taken.
  *   A reader at the end of the issues table's box who discards Pending changes stands in room it
- *   gave: at 1280x720 the table's last row jumped 58px down as it went. A float that shows after
- *   the reader reached the end - the chord indicator - adds room below them, which they do not
- *   stand in. So room a scroller would lose - all it holds, where no float lies over it any
- *   more, or the part above what the floats left still need - stays whole while the reader
- *   stands in that part: while the scroll that room lengthens (the document's for the element
- *   that carries `data-document-scroll`) is off its start and has less than that part left to
- *   its end (`standsInRoom`). The first frame after a scroll that leaves it - the scroll's update
- *   or a pass - takes it away, and then nothing clamps. A scroller whose reader is out of its room
- *   loses it at once, at the pass that no longer needs it, and a window resize, which moves the
- *   content anyway, reads every mark afresh and keeps none.
+ *   gave: at 1280x720 the table's last row jumped 58px down as it went. Room a float adds as it
+ *   shows after the reader reached the end lies below them, and they do not stand in it, unless
+ *   something carries them into it. So room a scroller would lose - all it holds, where no float
+ *   lies over it any more, or the part above what the floats left still need - stays whole while
+ *   the reader stands in that part: while the scroll that room lengthens (the document's for the
+ *   element that carries `data-document-scroll`) is off its start and has less than that part
+ *   left to its end (`standsInRoom`). The first frame after a scroll that leaves it - the
+ *   scroll's update or a pass - takes it away, and then nothing clamps. A scroller whose reader
+ *   is out of its room loses it at once, at the pass that no longer needs it, and a window
+ *   resize, which moves the content anyway, reads every mark afresh and keeps none.
  * - Why the document's room is kept for a box it holds too. The document's room is padding, and
  *   a page that gives way to it rather than lengthening passes the clamp on: the issues table
  *   sizes its box to the window less that padding, so taking the padding grows the box by it and
@@ -292,11 +302,12 @@ import { type RefObject, useLayoutEffect } from "react";
  *   lies over content, so no scroller needs room, and a pass reads layout on every scroll. So
  *   while no float has a box and no scroller holds room, nothing asks for a pass: the hook listens
  *   for none of the events below (`listenWhileNeeded`). While a float has a box, or a scroller
- *   holds room, it listens for any scroll, a window resize, and elements that join or leave the
- *   page (a `MutationObserver` over `body`, for `childList` and `subtree` only, whose records ask
- *   for a pass only where one adds or removes an element). A resize or an element that joins or
- *   leaves asks for a pass at the next animation frame; a scroll asks for its update at the next
- *   frame and, where it can move what lies under a float, for a pass once it settles (below).
+ *   holds room, it listens for any scroll, a window resize, elements that join or leave the page
+ *   (a `MutationObserver` over `body`, for `childList` and `subtree` only, whose records ask for a
+ *   pass only where one adds or removes an element), and a change of width of a box the last pass
+ *   read (below). A resize or an element that joins or leaves asks for a pass at the next
+ *   animation frame; a scroll asks for its update at the next frame and, where it can move what
+ *   lies under a float, for a pass once it settles (below), and so does a change of width.
  *   While a float has a box, each `publish` asks for a pass too, except one where a scroll moved
  *   the page element that published and every float stands where it stood, which asks only for
  *   the scroll's update. Passes asked for in one frame run once. A `publish` that leaves no float
@@ -335,15 +346,31 @@ import { type RefObject, useLayoutEffect } from "react";
  *   scroll asked for the pass or the update - once it settled, or for a box the last pass had not
  *   read - and it gives more room to a box whose own scroll is the latest that moved it since the
  *   last pass, and whose reader holds it at its end, off its start, it scrolls that box to its new
- *   end, as if the room had been there when the reader arrived. A scroll of the document, or of a
- *   box that holds it, moves the box whole, and from then on the reader is wheeling the page, not
- *   the box: room the box gains as the page carries it toward the foot moves nothing in it, and
- *   goes again as the page carries it back, since the reader never stood in it. Room a
- *   float gives when it shows, with no scroll asking, moves no one: a float that shows after the
- *   reader reached the end - the chord indicator - adds room below them and moves no content. The
- *   document's scroller is left out: its room is padding the page can give way to (the issues
- *   table's box does), so a scroll of the document for it would move the page itself, not only
- *   the content at its end.
+ *   end, as if the room had been there when the reader arrived. That scroll is the page's own, so
+ *   it goes through `putTheBoxAt` (`features/doc/readers-place.ts`), which records it as the
+ *   page's for each watch that tells the page's scroll from the reader's
+ *   (`refocus-when-settled.ts`). A scroll of the document, or of a box that holds it, moves the
+ *   box whole, and from then on the reader is wheeling the page, not the box: room the box gains
+ *   as the page carries it toward the foot moves nothing in it, and goes again as the page
+ *   carries it back, since the reader never stood in it. Room a
+ *   float gives when it shows, with no scroll asking, moves no one: it lies below a reader who
+ *   reached the end before it showed, and moves no content. The document's scroller is left out:
+ *   its room is padding the page can give way to (the issues table's box does), so a scroll of
+ *   the document for it would move the page itself, not only the content at its end.
+ * - Why a box the last pass read that changes width asks for a pass once the change settles. A
+ *   column beside the page that the reader resizes - the Review margin, by its handle - moves
+ *   boxes sideways under the floats with no scroll, no window resize and no element that joins or
+ *   leaves, so nothing else asks for a pass, and a scroller it brings under a float would take no
+ *   end room until the reader next scrolled. Every such change resizes the page's column too, and
+ *   with it the scroller the floats lie over or a box its walk went through. So
+ *   the hook watches the width of each scroller the last pass found and each box it walked
+ *   through (`watchLayout`, a `ResizeObserver`), as the pass read it; a box that changes width asks
+ *   for the pass once no change has arrived for `SCROLL_SETTLE_MS`, so a drag of the handle, which
+ *   resizes the column at each frame, hit-tests the page once, at its end, as a scroll does. A
+ *   change of height is not watched: the document's scroller grows with every line of its content,
+ *   which moves nothing sideways, and an element that joins, a scroll or the next pass reads what it
+ *   moves. The pass reads the width of each box it watches before it writes, so the change a window
+ *   resize makes, which asks for its own pass, asks for no second one.
  * - Why text that joins or leaves asks for no pass. Text added or removed adds and removes no
  *   element, and the lines it changes move what text changed in place would, which the observer
  *   never hears (`characterData`): the next pass - once a scroll settles, at a resize, a
@@ -357,17 +384,21 @@ import { type RefObject, useLayoutEffect } from "react";
  *   resize listener, and each page element that has a box and is neither fixed nor sticky to the
  *   top also keeps a capture scroll listener and the same observer over its parent (`followMoves`).
  *   Each of them measures its element and publishes again, and with no float shown that `publish`
- *   asks for no pass.
+ *   asks for no pass. A float's own observer publishes only where the float's box changed as the
+ *   hook holds it - its height, its floor or its edges: a resize that leaves a float with no
+ *   height, as it had, changes nothing a pass reads, and the status corner, there with no height
+ *   while it shows nothing, resizes at each frame of a drag of the margin's handle.
  *
  * `--foot-clearance` is registered as not inherited (`styles.css`), so a scroller inside a marked
  * one, while it holds no room of its own, reads 0, never the room of the scroller around it. The
  * spacer takes its own scroller's value by `inherit`, which reaches that scroller alone.
  */
 export const FOOT_LAYERS = [
-  { name: "page", property: "--foot-page-inset" },
-  { name: "banner", property: "--foot-banner-inset" },
-  { name: "status", property: "--foot-status-inset" },
-  { name: "top", property: null },
+  { name: "page", property: "--foot-page-inset", room: true },
+  { name: "banner", property: "--foot-banner-inset", room: true },
+  { name: "status", property: "--foot-status-inset", room: true },
+  { name: "top", property: "--foot-top-inset", room: true },
+  { name: "chord", property: null, room: false },
 ] as const;
 
 /** The name of one layer of `FOOT_LAYERS`. */
@@ -395,12 +426,13 @@ interface Float {
 }
 
 /** A float with a box, placed at the property `publish` last chose for it: its element, its band
- *  and its left and right edges. */
+ *  and its left and right edges, and whether it gives end room (its layer's `room`). */
 interface PlacedFloat {
   readonly band: Band;
   readonly element: Element;
   readonly left: number;
   readonly right: number;
+  readonly room: boolean;
 }
 
 /** How a marked scroller takes its end room (`FOOT_LAYERS` says which way and why), and `room`,
@@ -487,13 +519,25 @@ let listening = false;
 /** The frame a scroll's update (`followScroll`) waits for, or 0 while none is asked. */
 let scrollFrame = 0;
 
-/** How long no scroll may arrive before a scroll counts as settled, in milliseconds: longer than
- *  the gaps between the scroll events of one wheel or touch gesture, so that a gesture hit-tests
- *  once, at its end (`FOOT_LAYERS` says why). */
+/** How long no scroll, or no change of width of a box the last pass read, may arrive before it
+ *  counts as settled, in milliseconds: longer than the gaps between the scroll events of one wheel
+ *  or touch gesture, or the frames of one drag, so that a gesture hit-tests once, at its end
+ *  (`FOOT_LAYERS` says why). */
 export const SCROLL_SETTLE_MS = 200;
 
 /** The timer for the pass once a scroll settles (`passWhenScrollSettles`), while one is set. */
 let settleTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** What hears a box the last pass read change width (`watchLayout`), from the first pass that finds
+ *  a float placed until the hook stops listening. */
+let layoutSizes: ResizeObserver | undefined;
+
+/** The width of each box `layoutSizes` watches, as the last pass or the last change read it. */
+const watchedWidths = new Map<Element, number>();
+
+/** The timer for the pass once a change of width settles (`passWhenLayoutSettles`), while one is
+ *  set. */
+let layoutTimer: ReturnType<typeof setTimeout> | undefined;
 
 function floatsOf(layer: FootLayer): Map<Element, Float> {
   const floats = layerFloats.get(layer) ?? new Map<Element, Float>();
@@ -937,11 +981,11 @@ function floatPoint(stack: readonly Element[], float: Element): FloatPoint {
 }
 
 /**
- * Finds the scroller under each point of each float (`floatPoint`, then `scrollerUnder`) and the
- * floats found over each scroller (`FOOT_LAYERS` says which points and why). A point where
- * another layer covers the float counts nothing, and neither does any point of a float covered at
- * every point where it is hit. It holds what it found, and every element it found under a point,
- * for the scrolls until the next pass (`lastFound`, `lastHits`).
+ * Finds the scroller under each point of each float that gives end room (`floatPoint`, then
+ * `scrollerUnder`) and the floats found over each scroller (`FOOT_LAYERS` says which points and
+ * why). A point where another layer covers the float counts nothing, and neither does any point
+ * of a float covered at every point where it is hit. It holds what it found, and every element it
+ * found under a point, for the scrolls until the next pass (`lastFound`, `lastHits`).
  */
 function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   const found = new Map<HTMLElement, FoundUnder>();
@@ -950,6 +994,7 @@ function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   askedChecks.clear();
   const blockScrolls = new Map<HTMLElement, boolean>();
   for (const float of placedFloats) {
+    if (!float.room) continue;
     const { band, element, left, right } = float;
     const points: FloatPoint[] = [];
     for (const offset of [band.hi - 2, (band.hi + band.lo) / 2, band.lo + 2]) {
@@ -1048,7 +1093,9 @@ function giveRoom(
     if (!next.has(scroller) && !kept.has(scroller)) unmark(scroller);
   }
   for (const [scroller, taken] of next) if (!kept.has(scroller)) mark(scroller, taken);
-  for (const scroller of toEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+  for (const scroller of toEnd) {
+    putTheBoxAt(scroller, scroller.scrollHeight - scroller.clientHeight);
+  }
 }
 
 /**
@@ -1060,7 +1107,8 @@ function giveRoom(
  * so each mark it keeps is read afresh. Once the floats are placed it reads every box before it
  * writes anything. It stands for any scroll's update or pass still asked for, and then listens,
  * or stops, as `listenWhileNeeded` says. Where a scroll asked for it, it keeps at its end each
- * box that scrolled since the last pass and that the reader holds there (`giveRoom`).
+ * box that scrolled since the last pass and that the reader holds there (`giveRoom`). It watches
+ * the width of each box it read before it writes (`watchLayout`).
  */
 function clearScrollers(): void {
   clearFrame = 0;
@@ -1068,10 +1116,13 @@ function clearScrollers(): void {
   scrollFrame = 0;
   clearTimeout(settleTimer);
   settleTimer = undefined;
+  clearTimeout(layoutTimer);
+  layoutTimer = undefined;
   const forScroll = scrollAskedPass;
   scrollAskedPass = false;
   measureHeldFloats();
   const found = findScrollers(window.innerHeight);
+  watchLayout();
   if (resized) for (const scroller of marks.keys()) unmark(scroller);
   resized = false;
   giveRoom(found, forScroll ? scrolledBoxes : NO_BOXES);
@@ -1163,6 +1214,54 @@ function passWhenScrollSettles(): void {
   clearNextFrame();
 }
 
+/** Asks for the pass at the next animation frame, once a change of width has settled. */
+function passWhenLayoutSettles(): void {
+  layoutTimer = undefined;
+  clearNextFrame();
+}
+
+/**
+ * Where one of `entries` tells that a box the hook watches is no longer as wide as the last read
+ * of it, asks for the pass once no such change has arrived for `SCROLL_SETTLE_MS` (`FOOT_LAYERS`
+ * says why), and holds the width it read.
+ */
+function followLayoutResize(entries: readonly ResizeObserverEntry[]): void {
+  let changed = false;
+  for (const { target } of entries) {
+    const held = watchedWidths.get(target);
+    if (held === undefined) continue;
+    const { width } = target.getBoundingClientRect();
+    if (width === held) continue;
+    watchedWidths.set(target, width);
+    changed = true;
+  }
+  if (!changed) return;
+  clearTimeout(layoutTimer);
+  layoutTimer = setTimeout(passWhenLayoutSettles, SCROLL_SETTLE_MS);
+}
+
+/**
+ * Watches the width of each scroller the last pass found and each box it walked through
+ * (`lastFound`, `lastChecked`), as it is now, and of no other box (`FOOT_LAYERS` says why). Run in
+ * the pass after its hit test and before it writes, so each width it reads is the one the hit
+ * test saw. Watches nothing while no float is placed.
+ */
+function watchLayout(): void {
+  if (placedFloats.length === 0 && layoutSizes === undefined) return;
+  layoutSizes ??= new ResizeObserver(followLayoutResize);
+  const watched = new Set<Element>(lastChecked);
+  for (const scroller of lastFound.keys()) watched.add(scroller);
+  for (const box of watchedWidths.keys()) {
+    if (watched.has(box)) continue;
+    layoutSizes.unobserve(box);
+    watchedWidths.delete(box);
+  }
+  for (const box of watched) {
+    if (!watchedWidths.has(box)) layoutSizes.observe(box);
+    watchedWidths.set(box, box.getBoundingClientRect().width);
+  }
+}
+
 /**
  * Whether the scroll of `target` can move what lies under a float (`FOOT_LAYERS` says why): it is
  * the document's own, which moves all that is neither fixed nor stuck, or the box that scrolled
@@ -1232,8 +1331,9 @@ function clearAfterElementsJoinOrLeave(records: readonly MutationRecord[]): void
  * holds end room, and stops once neither holds (`FOOT_LAYERS` says why): a scroll asks for its
  * update and, where it can move what lies under a float, the pass once it settles, and at the
  * next frame for a box the last pass had not read (`followScrollEvent`); a window resize and an
- * element that joins or leaves ask for a pass. A pass leaves a scroller its room while the reader
- * stands in it, and only an update or a pass after the scroll that leaves it takes it away.
+ * element that joins or leaves ask for a pass, and a box the last pass read that changes width
+ * the pass once that change settles (`watchLayout`). A pass leaves a scroller its room while the
+ * reader stands in it, and only an update or a pass after the scroll that leaves it takes it away.
  */
 function listenWhileNeeded(): void {
   const wanted = placedFloats.length > 0 || marks.size > 0;
@@ -1253,6 +1353,11 @@ function listenWhileNeeded(): void {
   scrollFrame = 0;
   clearTimeout(settleTimer);
   settleTimer = undefined;
+  layoutSizes?.disconnect();
+  layoutSizes = undefined;
+  watchedWidths.clear();
+  clearTimeout(layoutTimer);
+  layoutTimer = undefined;
   // Once listening stops no float shows and no scroller holds room, so no box waits to be kept at
   // its end; the boxes held for that are let go, as one the page removes would stay in memory.
   scrolledBoxes.clear();
@@ -1319,13 +1424,14 @@ function publishFloats(): PlacedFloat[] {
   const placed: PlacedFloat[] = [];
   for (const [index, { property }] of FOOT_LAYERS.entries()) {
     if (property === null) break;
-    const floats = floatsOf(FOOT_LAYERS[index + 1].name);
+    const above = FOOT_LAYERS[index + 1];
+    const floats = floatsOf(above.name);
     const inset = freeInset([...floats.values()], obstacles, gap, screen);
     writePixels(style, property, inset);
     for (const [element, float] of floats) {
       const band = floatBand(float, inset, gap);
       obstacles.push(band);
-      placed.push({ band, element, left: float.left, right: float.right });
+      placed.push({ band, element, left: float.left, right: float.right, room: above.room });
     }
   }
   return placed;
@@ -1392,7 +1498,10 @@ export function useFootInset(
   useLayoutEffect(() => {
     const element = ref.current;
     if (!active || element === null) return;
-    const sizes = new ResizeObserver(() => measure());
+    // A float's observer publishes only where its box changed as the hook holds it (`onResize`):
+    // the shell's status corner is there with no height while it shows nothing, and its width
+    // follows the page's region, which changes at each frame of a drag of the margin's handle.
+    const sizes = new ResizeObserver(() => onResize());
     let frame = 0;
     const measureNextFrame = () => {
       if (frame !== 0) return;
@@ -1456,6 +1565,12 @@ export function useFootInset(
       publish();
     };
     const measure = layer === "page" ? measurePage : measureLayerFloat;
+    const onResize =
+      layer === "page"
+        ? measurePage
+        : () => {
+            if (measureFloat(floats, element)) publish();
+          };
     sizes.observe(element);
     window.addEventListener("resize", measure);
     if (topProperty !== undefined) {

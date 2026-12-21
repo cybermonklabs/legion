@@ -62,6 +62,23 @@ func NewOrigin(t testing.TB) *Origin {
 	return o
 }
 
+// NewOriginFormat is NewOrigin of the same commit graph in format, sha1 or sha256: a SHA-256
+// origin, whose commits are 64 hex digits, is built afresh by testdata/origin.sh for the test, and
+// a SHA-1 one is NewOrigin's.
+func NewOriginFormat(t testing.TB, format string) *Origin {
+	t.Helper()
+	if format == "sha1" {
+		return NewOrigin(t)
+	}
+	o := &Origin{root: t.TempDir(), home: t.TempDir()}
+	shas, err := buildOriginFormat(o.root, format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.shas = shas
+	return o
+}
+
 // originScript is testdata/origin.sh's path, found from this file's own, as a test's runfiles
 // hold it under Bazel (testcheckout.Runfile). It answers an error rather than failing a test, which
 // requireTemplate does with the error.
@@ -76,11 +93,16 @@ func originScript() (string, error) {
 // buildOrigin runs testdata/origin.sh into dir, an empty directory it also runs in, and answers
 // the 33 commits the script names, by name. Its error carries the script's output.
 func buildOrigin(dir string) (map[string]string, error) {
+	return buildOriginFormat(dir, "sha1")
+}
+
+// buildOriginFormat is buildOrigin of an origin whose objects are named in format.
+func buildOriginFormat(dir, format string) (map[string]string, error) {
 	script, err := originScript()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("bash", script, dir)
+	cmd := exec.Command("bash", script, dir, format)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -89,7 +111,7 @@ func buildOrigin(dir string) (map[string]string, error) {
 	shas := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && len(fields[1]) == 40 {
+		if len(fields) == 2 && (len(fields[1]) == 40 || len(fields[1]) == 64) {
 			shas[fields[0]] = fields[1]
 		}
 	}
@@ -119,7 +141,7 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 	if !ok || owner != "o" {
 		t.Fatalf("Serve(%q): want a repository of owner o", repo)
 	}
-	if err := os.Symlink(o.repository(), filepath.Join(o.root, "server", "o", name+".git")); err != nil {
+	if err := os.Symlink(o.Repository(), filepath.Join(o.root, "server", "o", name+".git")); err != nil {
 		t.Fatalf("Serve(%q): %v", repo, err)
 	}
 }
@@ -164,15 +186,17 @@ func (o *Origin) fetchRefs(ctx context.Context, work string) error {
 }
 
 // Environment is the whole environment of the fixture's git commands: a HOME of the test's own,
-// no system or global configuration, no prompt, and the fixture's file origin allowed.
-// No variable of the test process reaches them. The git that runs is the one on the test process's
-// PATH, and it finds its own helpers through its exec path.
+// no system or global configuration, no template directory, no prompt, and the fixture's file
+// origin allowed. No variable of the test process reaches them. The git that runs is the one on
+// the test process's PATH, and it finds its own helpers through its exec path. An empty
+// GIT_TEMPLATE_DIR copies no template into a repository the fixture makes: git's own template
+// directory is a host path that no test target declares.
 //
 // Automatic maintenance is off for these commands because detached Git maintenance can keep
 // mutating fixture repositories after a command returns and invalidate repository snapshot
 // assertions. testdata/origin.sh sets the same keys on the bare origin for receive-pack.
 func (o *Origin) Environment() []string {
-	return []string{"HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+	return []string{"HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TEMPLATE_DIR=", "GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always",
 		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 		"GIT_CONFIG_KEY_2=maintenance.auto", "GIT_CONFIG_VALUE_2=false"}
@@ -236,7 +260,7 @@ func (o *Origin) Commit(t testing.TB, work, parent, message string, files map[st
 		o.Push(t, work, sha)
 		return sha
 	}
-	if got := o.fastImport(t, o.repository(), "refs/fixture/"+sha, identity, commit)[0]; got != sha {
+	if got := o.fastImport(t, o.Repository(), "refs/fixture/"+sha, identity, commit)[0]; got != sha {
 		t.Fatalf("git fast-import wrote commit %s into the origin, where it wrote %s in %s", got, sha, work)
 	}
 	o.hold(sha)
@@ -353,7 +377,7 @@ const pendingRef = "refs/pending"
 func (o *Origin) commitOnOrigin(t testing.TB, parent, message string, files map[string]string) string {
 	t.Helper()
 	stream := importStream(t, pendingRef, fixtureIdentity(), []ImportedCommit{{Parent: parent, Message: message, Files: files}})
-	cmd := o.command(t.Context(), o.repository(), nil, "fast-import", "--quiet")
+	cmd := o.command(t.Context(), o.Repository(), nil, "fast-import", "--quiet")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
@@ -421,7 +445,7 @@ func (o *Origin) hold(shas ...string) {
 // MoveAway moves the origin's repository aside, so every fetch from it fails until MoveBack.
 func (o *Origin) MoveAway(t testing.TB) {
 	t.Helper()
-	if err := os.Rename(o.repository(), o.repository()+".away"); err != nil {
+	if err := os.Rename(o.Repository(), o.Repository()+".away"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -429,10 +453,11 @@ func (o *Origin) MoveAway(t testing.TB) {
 // MoveBack puts back the repository MoveAway moved aside.
 func (o *Origin) MoveBack(t testing.TB) {
 	t.Helper()
-	if err := os.Rename(o.repository()+".away", o.repository()); err != nil {
+	if err := os.Rename(o.Repository()+".away", o.Repository()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// repository is repo o/r's directory under URL.
-func (o *Origin) repository() string { return filepath.Join(o.root, "server", "o", "r.git") }
+// Repository is repo o/r's bare repository under URL, the directory a test that adds a hook or
+// reads its configuration names.
+func (o *Origin) Repository() string { return filepath.Join(o.root, "server", "o", "r.git") }

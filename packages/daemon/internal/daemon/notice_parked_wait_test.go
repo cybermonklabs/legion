@@ -57,7 +57,7 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 				sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Hour)
 			}
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+			machine, _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
 				Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
 				SuspendedBy: supervise.SuspendedByReleased, Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 			if err != nil {

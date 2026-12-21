@@ -14,8 +14,13 @@ import (
 )
 
 // wakeOutbox is the records' wake (projectRecords.wake): it reaches the outbox attach stored, and
-// nothing before attach.
+// nothing before attach, but for a row of the gateway-class lane, which reaches the boot's own
+// runner of that lane where the boot started one (startGatewayClassLane), from its start on.
 func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
+	if r := w.gatewayClassLane.Load(); r != nil && record.LaneOf(kind) == record.LaneGatewayClass {
+		r.wake(issue, kind)
+		return
+	}
 	if r := w.outboxWake.Load(); r != nil {
 		r.wake(issue, kind)
 	}
@@ -114,7 +119,10 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
 // zero deployment. The claims a boot found stopped by a project release are the set supervision
 // read from the store at the boot (readReleaseStoppedClaims), before any machine exists and so
-// before the boot's start of any of them runs.
+// before the boot's start of any of them runs. Where the boot started its own runner of the
+// gateway-class lane (startGatewayClassLane), the outbox leaves that lane to it, so the lane keeps
+// one runner; under a runtime that writes no mark the outbox runs the lane, and each of its rows
+// finishes with no act (outbox.gatewayClass).
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
@@ -146,6 +154,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
+	if w.gatewayClassLane.Load() != nil {
+		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)

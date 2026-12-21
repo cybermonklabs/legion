@@ -75,7 +75,9 @@ func (r *projectReleaser) suspend(ctx context.Context, tokens []claim.Token, req
 	for _, token := range tokens {
 		m, ok := r.machines.Machine(token)
 		if !ok {
-			refused.set(token, releaseNoMachine)
+			if !r.endedUnsupervised(ctx, token) {
+				refused.set(token, releaseNoMachine)
+			}
 			continue
 		}
 		go requestSuspend(pg.Worker(ctx, pg.ClassSupervise), m, token, request, refused)
@@ -85,10 +87,11 @@ func (r *projectReleaser) suspend(ctx context.Context, tokens []claim.Token, req
 
 // requestSuspend asks m request's suspension of token and writes a refusal of it to refused. A
 // suspension already held for a turn (supervise.ErrSuspendHeld) is no refusal, since the machine
-// ends it itself.
+// ends it itself, and neither is a machine supervision evicted meanwhile (supervise.ErrEvicted):
+// only a retired claim's machine is evicted, and a retired claim is settled (stopSettled).
 func requestSuspend(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestSuspend, refused *refusals) {
 	request.Claim = token
-	if err := m.Handle(ctx, request); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
+	if err := m.Handle(ctx, request); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) && !errors.Is(err, supervise.ErrEvicted) {
 		refused.set(token, err.Error())
 	}
 }
@@ -167,6 +170,15 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 		}
 		return pending
 	}
+}
+
+// endedUnsupervised reports whether token, which the daemon supervises no machine for, is stored
+// failed or retired. Supervision evicts a retired claim's machine once nothing holds it, so a claim
+// of the stop set that retired before the release came to it has no machine, and a stop or a hold
+// has nothing to ask of it: it is settled (stopSettled), and awaitSettled reads no refusal of it.
+func (r *projectReleaser) endedUnsupervised(ctx context.Context, token claim.Token) bool {
+	row, found, err := r.store.ReadClaim(ctx, token)
+	return err == nil && found && (row.State == supervise.StateFailed || row.State == supervise.StateRetired)
 }
 
 func (r *projectReleaser) storedSettled(ctx context.Context, c supervise.Claim, byOperator bool) (string, bool) {

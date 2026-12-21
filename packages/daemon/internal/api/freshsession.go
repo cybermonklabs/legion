@@ -133,6 +133,7 @@ func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	_, notRestarted, effect, ok := s.freshSession(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return

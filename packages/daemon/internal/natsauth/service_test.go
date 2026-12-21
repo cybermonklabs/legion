@@ -707,50 +707,6 @@ func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing
 	})
 }
 
-// The connection reads its token file again at every CONNECT: the kubelet rewrites a projected
-// token in place well before it lapses, and the auth service admits the user it answers only until
-// the token it was given lapses, so a reconnect presents the token the file holds then. Here the
-// file is rewritten with a later token (whole, by a rename, as the kubelet does) and the connection
-// is cut (ForceReconnect): the auth service is given the later token at the reconnect, after the
-// first one at the connect and never the first after the rewrite, and admits the reconnect as the
-// daemon; the connection ends connected, as a new client of the hub's.
-func TestAServiceTokenConnectionReadsItsFileAgainAtEachConnectThroughTheAuthService(t *testing.T) {
-	t.Parallel()
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
-	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour))
-	later := testnkeys.ServiceToken(daemonAccount, time.Now().Add(50*time.Minute))
-	file := tokenFile(t, first)
-	conn := connectService(t, hub, file, nil)
-	before, err := conn.GetClientID()
-	if err != nil {
-		t.Fatalf("the connection's client id: %v", err)
-	}
-
-	writeToken(t, file, later)
-	if err := conn.ForceReconnect(); err != nil {
-		t.Fatalf("cut the connection: %v", err)
-	}
-	testwait.Eventually(t, "the reconnect presenting the file's later token, connected", func() bool {
-		given := hub.Tokens()
-		return conn.IsConnected() && len(given) >= 2 && given[len(given)-1] == later
-	})
-	given := hub.Tokens()
-	if given[0] != first {
-		t.Errorf("the first CONNECT presented another token than the file held")
-	}
-	requirePresentedInOrder(t, given, first, later)
-	after, err := conn.GetClientID()
-	if err != nil {
-		t.Fatalf("the reconnected connection's client id: %v", err)
-	}
-	if after == before {
-		t.Errorf("the connection kept client id %d across the cut: it never reconnected", before)
-	}
-	if user := authorizedAs(t, hub, conn); user != daemonUser {
-		t.Errorf("the hub authorized the reconnect as %q, want %s", user, daemonUser)
-	}
-}
-
 // keeperBound is how long a test waits for natscred's keeper to move a connection to a later
 // token: it wakes ServiceRenewBefore before the token it presented lapses, two seconds after the
 // test began here, reads the file each second and reconnects once its probe is admitted, so a few
@@ -758,51 +714,17 @@ func TestAServiceTokenConnectionReadsItsFileAgainAtEachConnectThroughTheAuthServ
 // life, which is what a keeper that never runs is measured against.
 const keeperBound = 30 * time.Second
 
-// The connection moves to a later token before the one it presented lapses (natscred's keeper,
-// which ConnectService starts beside the connection and the connection's close ends): the auth
-// service answers the daemon's user with its token's expiry, and the server closes the connection
-// when that user expires. Here the first token lapses natscred.ServiceRenewBefore and two seconds
-// from now, and the kubelet's rewrite of the file is a later token; the auth service is given the
-// later token by the keeper's probe and again by the reconnect the keeper makes once the probe is
-// admitted, well before the first lapses, and the connection is connected after them, admitted as
-// the daemon. The control is a connection whose keeper does not run: it never presents the later
-// token, and the wait fails at keeperBound naming it.
-func TestAServiceTokenConnectionMovesToALaterTokenBeforeItLapsesThroughTheAuthService(t *testing.T) {
-	t.Parallel()
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
-	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
-	file := tokenFile(t, first)
-	conn := connectService(t, hub, file, nil)
-
-	later := testnkeys.ServiceToken(daemonAccount, time.Now().Add(50*time.Minute))
-	writeToken(t, file, later)
-	testwait.WithinPolling(t, keeperBound, 100*time.Millisecond,
-		"the keeper's probe and its reconnect presenting the later token before the first lapsed, the connection connected after them", func() bool {
-			return presentations(hub.Tokens(), later) >= 2 && conn.IsConnected()
-		})
-	given := hub.Tokens()
-	if given[0] != first {
-		t.Errorf("the first CONNECT presented another token than the file held")
-	}
-	requirePresentedInOrder(t, given, first, later)
-	if user := authorizedAs(t, hub, conn); user != daemonUser {
-		t.Errorf("the hub authorized the keeper's reconnect as %q, want %s", user, daemonUser)
-	}
-}
-
 // Every connection a service-token connection opens presents the token its file holds at that
 // moment, and each is admitted as the daemon: the class "every NATS connection the daemon opens"
 // (R1) at the connection's level, whose members are its first connect, each reconnect nats.go
 // makes and the keeper's probe dial. In one run the connection connects with a token that lapses
-// soon; the keeper probes with the kubelet's later token and reconnects with it (as
-// TestAServiceTokenConnectionMovesToALaterTokenBeforeItLapsesThroughTheAuthService); then the file
-// is rewritten again and the connection cut (as
-// TestAServiceTokenConnectionReadsItsFileAgainAtEachConnectThroughTheAuthService). Each token the
-// auth service was given is one the file held, given in the order the file held them, so none came
-// from anywhere else or outlived its rewrite; the service refused nothing as no_credential; and the
-// hub lists, open or closed, one connection for each token the service was given, the keeper's
-// closed probe (named for the connection, with " probe") among them, every one of them but the
-// hub's two static users' (the admin and the auth service's own) authorized as daemon/<account>.
+// soon; the keeper probes with the kubelet's later token and reconnects with it; then the file is
+// rewritten again and the connection cut. Each token the auth service was given is one the file
+// held, given in the order the file held them, so none came from anywhere else or outlived its
+// rewrite; the service refused nothing as no_credential; and the hub lists, open or closed, one
+// connection for each token the service was given, the keeper's closed probe (named for the
+// connection, with " probe") among them, every one of them but the hub's two static users' (the
+// admin and the auth service's own) authorized as daemon/<account>.
 func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.Start(t, daemonServices, readServiceToken)

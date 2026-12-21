@@ -11,6 +11,7 @@ A row is one test in one project.
 Its time is the duration of every attempt it ran, summed, since a retry is time its leg spent.
 An attempt Playwright skipped counts no time, and a file whose every row was skipped is not listed.
 `e2e/tools/shard-weights.ts` reads a row's time the same way.
+`e2e/tools/lane-cost.ts` counts it the same way and prints a run's row-seconds by target, spec, project and stack, from the run's merged report or its target outputs.
 A test runs once in each project that takes it:
 `chromium` and `chromium-layout` by their files, and `iphone`, `webkit` and `firefox` by a tag in its title (packages/dispatch/e2e/README.md, "Projects").
 So a spec that four projects run can cost up to four times its tests.
@@ -51,7 +52,7 @@ gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | selec
 ```
 
 To measure a new spec, read the full lane's report from its pull request's merge group with the commands above.
-A pull request runs only the full lane's fast jobs, so its report does not include the held shard rows.
+A pull request's own run leaves the full lane's group targets out, as their timeout is long, so it uploads no report of their rows.
 
 One run's times move with its runners.
 Compare a spec's row-seconds with the lane's in the same run, not with another run's.

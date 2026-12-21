@@ -9,7 +9,7 @@ import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(async () => ({ person: "alice" }));
 
-test("an authenticated user sees their empty inbox @pr", async ({ page, scene }, testInfo) => {
+test("an authenticated user sees their empty inbox", async ({ page, scene }, testInfo) => {
   await page.goto("/");
 
   await expect(page.getByText(`Signed in as ${scene.person}`)).toBeVisible();

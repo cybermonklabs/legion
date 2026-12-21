@@ -748,7 +748,7 @@ func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, other
 	take := func(token claim.Token, holds bool) {
 		m, ok := r.machines.Machine(token)
 		if !ok {
-			if holds {
+			if holds && !r.endedUnsupervised(ctx, token) {
 				run.heldRefused.set(token, releaseNoMachine)
 			}
 			return

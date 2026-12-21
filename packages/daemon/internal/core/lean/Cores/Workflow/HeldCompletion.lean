@@ -678,39 +678,46 @@ theorem merged_own_head_applies :
     (step held (merged "h2" true)).1.tasks.map (·.«at») = [3] ∧ owedPlaces (step held (merged "h2" true)) = [("a", 3)] := by
   decide +kernel
 
-/-- The refusal's words at a pull request merged at `h7`: they name the merged head. -/
-def mergedWords : String :=
+/-- The refusal's words at a pull request merged at `h7` into another issue's branch: the route that works is a new
+pull request of the task's branch to its base. -/
+def mergedIntoIssueWords : String :=
   "pull request o/r#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " ++
-    "If h7 holds your work, complete again with a report whose head is h7; otherwise your architect decides this issue's phase."
+    "If h7 holds your work, complete again with a report whose head is h7; otherwise open a pull request of the task's branch to its base and complete again."
+
+/-- The refusal's words at a pull request merged at `h7` to main: the implementer tells its architect what `h7` lacks,
+which stops the task with stop_task and gives a plan version with a new task in its place. -/
+def mergedToMainWords : String :=
+  "pull request o/r#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " ++
+    "If h7 holds your work, complete again with a report whose head is h7; otherwise tell your architect what h7 lacks: it stops task a with stop_task, then gives a plan version with a new task in its place for that work."
 
 /-- Merged at another head (LEGION 2026-12-18 15:40Z): into another issue's branch or into the issue's base, the
-completion at `h2` is refused 409 HANDOFF_NO_PULL_REQUEST with words that name the merged head `h7`; the state is as it
-was but for the effect allocator, so `a` stays at its implementing step. -/
+completion at `h2` is refused 409 HANDOFF_NO_PULL_REQUEST with words that name the merged head `h7` and the route that
+works; the state is as it was but for the effect allocator, so `a` stays at its implementing step. -/
 theorem merged_other_head_refused :
     (step (mergedPull "h7" true) (NewReport 200 implementer)).1 =
       { mergedPull "h7" true with lastEffect := (mergedPull "h7" true).lastEffect + 1 } ∧
     ((step (mergedPull "h7" true) (NewReport 200 implementer)).2.map fun f =>
       (f.kind, f.refuse.status, f.refuse.code, f.refuse.words)) =
-      [(EffectRefuse, 409, "HANDOFF_NO_PULL_REQUEST", mergedWords)] ∧
+      [(EffectRefuse, 409, "HANDOFF_NO_PULL_REQUEST", mergedIntoIssueWords)] ∧
     (step (mergedPull "h7" false) (NewReport 200 implementer)).1 =
       { mergedPull "h7" false with lastEffect := (mergedPull "h7" false).lastEffect + 1 } ∧
     ((step (mergedPull "h7" false) (NewReport 200 implementer)).2.map fun f =>
       (f.kind, f.refuse.status, f.refuse.code, f.refuse.words)) =
-      [(EffectRefuse, 409, "HANDOFF_NO_PULL_REQUEST", mergedWords)] ∧
+      [(EffectRefuse, 409, "HANDOFF_NO_PULL_REQUEST", mergedToMainWords)] ∧
     (mergedPull "h7" true).tasks.map (·.«at») = [2] := by
   decide +kernel
 
 /-- Merged into another issue's branch at another head while held (LEGION 2026-12-18 16:29Z): the completion held at
 `h2` with no pull request known yet; #42 merges at `h7` into another issue's branch. The hold ends as the refusal the
-completion would have had (`mergedWords`, naming `h7`): the implementer is owed again at place 2 with those words, its
-start opened; the held run ends failed, returned to place 2; `a` stays at place 2, its pass count raised; and its
-implementer's row no longer holds the completion. `a` has a next move at place 2. (Merged to main at `h7`, the hold
-ends as work on main instead: `merged_to_main_applies`.) -/
+completion would have had (`mergedIntoIssueWords`, naming `h7`): the implementer is owed again at place 2 with those
+words, its start opened; the held run ends failed, returned to place 2; `a` stays at place 2, its pass count raised;
+and its implementer's row no longer holds the completion. `a` has a next move at place 2. (Merged to main at `h7`, the
+hold ends as work on main instead: `merged_to_main_applies`.) -/
 theorem merged_other_head_ends_hold :
     ((step held (merged "h7" true)).2.map (·.kind)) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     owedPlaces (step held (merged "h7" true)) = [("a", 2)] ∧
     ((step held (merged "h7" true)).2.getD 0 default).owe.role = Implementer ∧
-    ((step held (merged "h7" true)).2.getD 0 default).owe.reason = mergedWords ∧
+    ((step held (merged "h7" true)).2.getD 0 default).owe.reason = mergedIntoIssueWords ∧
     ((step held (merged "h7" true)).2.getD 2 default).step.result = ResultFailed ∧
     ((step held (merged "h7" true)).2.getD 2 default).step.returnedTo = 2 ∧
     (step held (merged "h7" true)).1.tasks.map (fun u => (u.«at», u.pass)) =
