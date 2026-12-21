@@ -195,13 +195,6 @@ async function openWithReadLast(
 // SLOW(>=2s): three opens, each a fresh page because only a page with no history entry is a
 // first open (`history.length` 1 above), each holding the 300 ms margin the partial-data state
 // has no in-page signal for, plus the top-of-page control the fixture needs to stay honest.
-// No `@pr` tag: the pull-request lane is at its budget (dispatch://INFRA-1407's R1), and of the
-// lane's three rows that run on both Chromium and the iPhone this is the one it answers least.
-// Since 2026-10-01 its file changed for its own claim once, in the fix it was written for
-// (#2221), and otherwise only with changes to the whole suite and the three that changed the reads
-// it holds (#2324, #2449, #7761); the phone shell's row (phone.e2e.ts) and the artifacts' row
-// (artifacts.e2e.ts) changed with 27 and 34 pull requests, most of them changes to what they draw.
-// It runs on the full lane at the merge queue and the nightly.
 test("on a phone, the Conversation opens with its newest message in view whichever read answers last @phone", async ({
   browser,
 }) => {
