@@ -821,6 +821,25 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 	}]`, commit, base))
 	t.Chdir(repo)
 	const ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+	type refusalCase struct {
+		code, ambiguity     string
+		status, calls, exit int
+	}
+	refusals := []refusalCase{
+		{"BROKER_TOKEN_RATE_LIMITED", "", http.StatusTooManyRequests, 2, 0},
+		{"BROKER_UNAVAILABLE", "", http.StatusServiceUnavailable, 2, 0},
+		{"", "", http.StatusServiceUnavailable, 1, 1},
+		{"", "", http.StatusBadGateway, 1, 1},
+		{"", "", http.StatusGatewayTimeout, 1, 1},
+	}
+	for _, code := range []string{"CHECK_RUN_UNREADABLE", "WORKFLOW_UNREADABLE", "REPOSITORY_IDS_UNREADABLE", "DEFAULT_BRANCH_UNREADABLE"} {
+		refusals = append(refusals,
+			refusalCase{code, "", http.StatusServiceUnavailable, 2, 0},
+			refusalCase{code, "proxy_error", http.StatusServiceUnavailable, 1, 1},
+			refusalCase{code, "forwarding_unknown", http.StatusServiceUnavailable, 1, 1},
+			refusalCase{code, "stored_id", http.StatusServiceUnavailable, 1, 1},
+		)
+	}
 	for _, row := range []struct {
 		route  string
 		report bazelReport
@@ -862,24 +881,28 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 				}
 			})
 		}
-		for _, tc := range []struct {
-			refusal             string
-			status, calls, exit int
-		}{
-			{"BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests, 2, 0},
-			{"BROKER_UNAVAILABLE", http.StatusServiceUnavailable, 2, 0},
-			{"", http.StatusServiceUnavailable, 1, 1},
-			{"", http.StatusBadGateway, 1, 1},
-			{"", http.StatusGatewayTimeout, 1, 1},
-		} {
-			t.Run(fmt.Sprintf("%s/post-%d-%s", row.route, tc.status, tc.refusal), func(t *testing.T) {
+		for _, tc := range refusals {
+			name := fmt.Sprintf("%s/post-%d-%s", row.route, tc.status, tc.code)
+			if tc.ambiguity != "" {
+				name += "/" + tc.ambiguity
+			}
+			t.Run(name, func(t *testing.T) {
 				stub := newDispatchStub(t, func(w http.ResponseWriter, r *http.Request, index int) {
 					if index == 0 {
 						w.Header().Set("Retry-After", "0")
-						if tc.refusal != "" {
+						if tc.code != "" {
+							var id string
+							switch tc.ambiguity {
+							case "proxy_error":
+								w.Header().Set(proxyCodeHeader, "UNAVAILABLE")
+							case "forwarding_unknown":
+								w.Header().Set(proxyForwardedHeader, "unknown")
+							case "stored_id":
+								id = "already-stored"
+							}
 							w.Header().Set("Content-Type", "application/json")
 							w.WriteHeader(tc.status)
-							_, _ = fmt.Fprintf(w, `{"code":%q,"error":"rejected before writing"}`, tc.refusal)
+							_, _ = fmt.Fprintf(w, `{"code":%q,"error":"rejected before writing","id":%q}`, tc.code, id)
 							return
 						}
 						http.Error(w, http.StatusText(tc.status), tc.status)
