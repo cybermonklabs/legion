@@ -49,10 +49,8 @@ var SessionIdentityNames = []string{
 	"PI_SESSION_FILE", "PI_SESSION_ID",
 }
 
-// GitConfigurationNames are the variables that carry git configuration in the environment, which
-// outranks every file a repository holds and can name a credential helper. A pane inherits
-// neither them nor a name of GitConfigurationPrefixes (tmux.PaneEnvironment), for the reason
-// provisioning strips the same names from the git commands it runs (workspace's config.go).
+// The host's environment must not choose credential helpers for a pane or for host provisioning.
+// Kubernetes provisioning takes its numbered Git configuration from the pod instead.
 var GitConfigurationNames = []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
 
 // GitConfigurationPrefixes begin the numbered keys and values GIT_CONFIG_COUNT counts

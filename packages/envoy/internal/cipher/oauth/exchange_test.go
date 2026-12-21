@@ -2547,14 +2547,22 @@ func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	f.exchanged(t, exchangeForm(f.signInToken(t, listKey, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), listKey)
 }
 
-func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
+func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
 	t.Parallel()
 	const controllerAccount = "system:serviceaccount:example-ns:example-controller"
+	const controllerPod = "example-project-controller"
 	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = append(id.accounts, kubernetes.AccountEntry{
-			Account: controllerAccount, Project: project, Person: person, IssueCreate: true,
+			Account: controllerAccount, Project: project, Person: person, IssueCreatePod: controllerPod,
 		})
 	})
+	// controllerToken is the token of controllerAccount's pod named controllerPod, of uid.
+	controllerToken := func(uid string) string {
+		return f.podToken(t, uid, func(claims map[string]any) {
+			claims["sub"] = controllerAccount
+			claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid, "name": controllerPod}}
+		})
+	}
 	key := newKey(t)
 	jkt := thumbprint(t, key)
 
@@ -2567,8 +2575,8 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 		{"request naming machine scope still grants issue-create alone", "pod-uid-ctrl-3", "ses_ctrl_2", oauthwire.Scope},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			f.registers(t, controllerAccount, step.uid, step.session)
-			form := exchangeForm(f.podTokenOf(t, controllerAccount, step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
+			f.registersBound(t, controllerAccount, step.uid, step.session, jkt)
+			form := exchangeForm(controllerToken(step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
 			if step.askScope != "" {
 				form.Set("scope", step.askScope)
 			}
@@ -2592,8 +2600,8 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 	}
 
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
-		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
-		readForm := exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
+		f.registersBound(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2", jkt)
+		readForm := exchangeForm(controllerToken("pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
 		readForm.Set("scope", oauthwire.ScopeRead)
 		answer := f.introspected(t, f.exchanged(t, readForm, key))
 		want := oauthwire.Introspection{
@@ -2617,10 +2625,10 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 	f.registers(t, account, workerUID, workerSession)
 
 	t.Run("requesting scope=issue-create is refused invalid_scope", func(t *testing.T) {
-		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
+		f.registersBound(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2", jkt)
 		before := f.count(t, "oauth_access_tokens")
 		for _, form := range []url.Values{
-			exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
+			exchangeForm(controllerToken("pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
 			exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession),
 		} {
 			form.Set("scope", oauthwire.ScopeIssueCreate)
@@ -2642,6 +2650,51 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 			t.Fatalf("unmarked account Introspect = %+v, want empty scope and named [%s]", answer, project)
 		}
 	})
+}
+
+// TestOnlyTheRegisteredNamedPodOfASharedAccountHoldsIssueCreate: the controller and an issue pod
+// run as one account whose entry names the controller's pod. The issue pod holds no scope. The
+// controller pod must have a registration bound to the key it proves to get issue-create.
+func TestOnlyTheRegisteredNamedPodOfASharedAccountHoldsIssueCreate(t *testing.T) {
+	t.Parallel()
+	const controllerPod = "example-project-controller"
+	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) { id.accounts[0].IssueCreatePod = controllerPod })
+	trade := func(uid, name, session string) url.Values {
+		return exchangeForm(f.podToken(t, uid, func(c map[string]any) {
+			c["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid, "name": name}}
+		}), oauthwire.SubjectTokenTypeKubernetes, session)
+	}
+	ctrlKey, issueKey := newKey(t), newKey(t)
+	f.registersBound(t, account, "uid-ctrl-1", "ses_ctrl", thumbprint(t, ctrlKey))
+	f.registersBound(t, account, "uid-issue-7", "ses_issue", thumbprint(t, issueKey))
+	if got := f.introspected(t, f.exchanged(t, trade("uid-ctrl-1", controllerPod, "ses_ctrl"), ctrlKey)); got.Scope != oauthwire.ScopeIssueCreate {
+		t.Fatalf("controller pod's scope = %q, want %q", got.Scope, oauthwire.ScopeIssueCreate)
+	}
+	if got := f.introspected(t, f.exchanged(t, trade("uid-issue-7", "example-project-issue-7", "ses_issue"), issueKey)); got.Scope != "" {
+		t.Errorf("issue pod of the same account holds %q, want no scope", got.Scope)
+	}
+	const unboundUID, unboundSession = "uid-ctrl-unbound", "ses_ctrl_unbound"
+	f.registers(t, account, unboundUID, unboundSession)
+	if got := f.introspected(t, f.exchanged(t, trade(unboundUID, controllerPod, unboundSession), ctrlKey)); got.Scope != "" || got.ProjectScope != oauthwire.ProjectScopeNamed {
+		t.Errorf("named pod with an unbound registration has scope %q and project scope %q, want no scope and named project scope", got.Scope, got.ProjectScope)
+	}
+	readForm := trade(unboundUID, controllerPod, unboundSession)
+	readForm.Set("scope", oauthwire.ScopeRead)
+	if got := f.introspected(t, f.exchanged(t, readForm, ctrlKey)); got.Scope != oauthwire.ScopeRead {
+		t.Fatalf("read from an unbound registration has scope %q, want %q", got.Scope, oauthwire.ScopeRead)
+	}
+	for _, c := range []struct {
+		name string
+		form url.Values
+		key  *ecdsa.PrivateKey
+	}{
+		{"controller pod's token proved with another key", trade("uid-ctrl-1", controllerPod, "ses_ctrl"), newKey(t)},
+		{"a pod of the controller's name nobody registered", trade("uid-ctrl-2", controllerPod, "ses_ctrl"), ctrlKey},
+	} {
+		if status, body := f.exchange(t, c.form, c.key); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+			t.Errorf("%s: %d %v, want 400 invalid_grant and no token", c.name, status, body)
+		}
+	}
 }
 
 // storedExpiry is the expiry the store keeps for access token token, read from the token's own row

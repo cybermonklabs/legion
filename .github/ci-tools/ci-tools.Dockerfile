@@ -13,11 +13,10 @@
 #     The build graph declares tmux (bazel/deb/packages.lock.json's tmux, 3.4-1ubuntu0.3 of
 #     noble, run with the system's libc and libtinfo), so this image's system is noble's, whose
 #     libtinfo is the one that tmux was built against, and the tmux on PATH is that same package
-#     version for the tests that run the first tmux on PATH (stage1-skeleton.sh). gh and yq are
-#     the releases packages/daemon/docker/worker.Dockerfile pins (ARG GH_TOOL with GH_SHA256, ARG
-#     YQ_VERSION with YQ_SHA256): their amd64 digests are those ARGs. Ubuntu's own yq package is
-#     another program (worker.Dockerfile's comment on ARG YQ_VERSION says why), so yq is never an
-#     apt package here.
+#     version for the tests that run the first tmux on PATH (stage1-skeleton.sh). The CI tool
+#     registry pins gh for both architectures; its amd64 release matches the worker image's.
+#     yq uses the worker image's release and amd64 digest, not Ubuntu's own yq package, which
+#     is another program.
 #   - what the measurement's image did carry, so a test that passed there passes here: its apt
 #     list (git, zsh, gcc, g++, make, patch, e2fsprogs, libc6-dev, util-linux, procps, iproute2,
 #     curl, ca-certificates, python3 with PyYAML, perl, jq, openssl, xz-utils), PostgreSQL's
@@ -42,8 +41,8 @@
 # preference ranks the snapshot's origin above any installed version (Pin-Priority 1001), and a
 # check fails the build unless each of the three is installed at a version the snapshot serves. So
 # the image keeps no package of the live archive. Each download is held to its SHA-256 for the
-# architecture BuildKit's TARGETARCH names, and the last step runs every program and fails the
-# build if one is missing or answers for another architecture.
+# architecture BuildKit's TARGETARCH names. The build also checks the installed commands and
+# refuses a binary built for the wrong architecture.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -83,42 +82,35 @@ RUN set -eu; \
     locale-gen; \
     rm -rf /var/lib/apt/lists/*
 
-ARG GH_VERSION=2.98.0
-ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 ARG YQ_VERSION=4.54.1
 ARG YQ_SHA256=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
 ARG NODE_VERSION=24.22.1
 ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
-# The arm64 builds of the same releases, read on 2026-12-20: gh's line for
-# gh_${GH_VERSION}_linux_arm64.tar.gz in the release's gh_${GH_VERSION}_checksums.txt; yq's field
-# 19 (SHA-256, by checksums_hashes_order) of the yq_linux_arm64 row of the release's `checksums`
-# file, the file whose yq_linux_amd64 row gives YQ_SHA256; Node's line for
-# node-v${NODE_VERSION}-linux-arm64.tar.xz in the release's SHASUMS256.txt.
-# Each gh and yq address is written whole for its architecture, because each is a
-# `no_second_source` entry of .github/ci-tools.yaml, which holds the address to this text and its
-# digest to the ARG named beside it.
-ARG GH_SHA256_ARM64=cf689084f3a3618f7eae4a2420d335d74626d65f5e594b9828d125d69f800d86
+# The arm64 pins are for yq_linux_arm64 in yq's release checksums and for the arm64 archive in
+# Node's SHASUMS256.txt. Both yq URLs match their no_second_source entries in .github/ci-tools.yaml.
 ARG YQ_SHA256_ARM64=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
 ARG NODE_SHA256_ARM64=dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e
 ARG TARGETARCH
-RUN set -eu; \
+RUN --mount=type=bind,source=ci-tools.yaml,target=/tmp/ci-tools.yaml \
+    --mount=type=bind,source=scripts/ci-tools.sh,target=/tmp/ci-tools.sh \
+    set -eu; \
     case "${TARGETARCH}" in \
-      amd64) gh_arch=amd64; node_arch=x64; \
-        gh_url="https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz"; \
+      amd64) gh_row=gh; node_arch=x64; \
         yq_url="https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
-        gh_sha256=${GH_SHA256}; yq_sha256=${YQ_SHA256}; node_sha256=${NODE_SHA256} ;; \
-      arm64) gh_arch=arm64; node_arch=arm64; \
-        gh_url="https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_arm64.tar.gz"; \
+        yq_sha256=${YQ_SHA256}; node_sha256=${NODE_SHA256} ;; \
+      arm64) gh_row=gh-aarch64; node_arch=arm64; \
         yq_url="https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_arm64"; \
-        gh_sha256=${GH_SHA256_ARM64}; yq_sha256=${YQ_SHA256_ARM64}; node_sha256=${NODE_SHA256_ARM64} ;; \
+        yq_sha256=${YQ_SHA256_ARM64}; node_sha256=${NODE_SHA256_ARM64} ;; \
       *) echo "this file pins no download for TARGETARCH '${TARGETARCH}'" >&2; exit 1 ;; \
     esac; \
     t=$(mktemp -d); \
     fetch() { curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o "$1" "$2"; }; \
-    fetch "$t/gh.tar.gz" "$gh_url"; \
-    echo "${gh_sha256}  $t/gh.tar.gz" | sha256sum --check --strict; \
-    tar -xzf "$t/gh.tar.gz" -C "$t" "gh_${GH_VERSION}_linux_${gh_arch}/bin/gh"; \
-    install -m 0755 "$t/gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /usr/local/bin/gh; \
+    CI_TOOLS_MANIFEST=/tmp/ci-tools.yaml; \
+    source /tmp/ci-tools.sh; \
+    gh_version=$(ci_tools_field "$gh_row" version); \
+    ci_tools_fetch "$gh_row" /usr/local/bin/gh; \
+    chmod 0755 /usr/local/bin/gh; \
+    gh --version | grep -F "gh version ${gh_version} "; \
     fetch "$t/yq" "$yq_url"; \
     echo "${yq_sha256}  $t/yq" | sha256sum --check --strict; \
     install -m 0755 "$t/yq" /usr/local/bin/yq; \
@@ -132,9 +124,8 @@ RUN set -eu; \
 
 ENV LANG=C.UTF-8
 
-# The image's own test: every program this file installs runs, at the version it pins where it
-# pins one, for the architecture the build is for. A program a later edit drops from a list above
-# fails here, by name, and no image is pushed.
+# The image's final check confirms that the tools are on PATH, checks their architecture, and
+# checks the pinned yq, Node and tmux versions and the locale.
 RUN set -eu; \
     case "${TARGETARCH}" in amd64) machine=x86_64 ;; arm64) machine=aarch64 ;; *) exit 1 ;; esac; \
     [ "$(uname -m)" = "$machine" ] || { echo "uname -m is $(uname -m), not $machine" >&2; exit 1; }; \
@@ -144,7 +135,6 @@ RUN set -eu; \
       command -v "$program" >/dev/null || { echo "$program is not on PATH" >&2; exit 1; }; \
     done; \
     yq --version | grep -Fx "yq (https://github.com/mikefarah/yq/) version v${YQ_VERSION}"; \
-    gh --version | grep -F "gh version ${GH_VERSION} "; \
     [ "$(node --version)" = "v${NODE_VERSION}" ]; \
     npm --version; \
     file --version | sed -n 1p; \

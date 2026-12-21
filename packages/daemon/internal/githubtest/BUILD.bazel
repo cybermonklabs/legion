@@ -3,14 +3,17 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubtest",
     srcs = [
+        "ghshim.go",
         "githubtest.go",
         "gitrepo.go",
+        "world.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/githubtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/envoy/programfile",
     ],
 )
 
@@ -19,13 +22,19 @@ go_test(
     srcs = [
         "gitrepo_test.go",
         "main_test.go",
+        "world_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # TestTheRealGhReachesTheWorldThroughTheShim runs the declared gh through the gh shim.
+    data = glob(["testdata/**"]) + ["//packages/daemon/internal/githubtest/cmd/ghshim"],  # keep
     deadline = 900,  # keep
     embed = [":githubtest"],
+    env = {"LEGION_TEST_GHSHIM": "$(rlocationpath //packages/daemon/internal/githubtest/cmd/ghshim)"},  # keep
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/testbin",
     ],
 )

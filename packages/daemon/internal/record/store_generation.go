@@ -232,9 +232,11 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // A pull request that is not open goes, and its clock — the updated_at of the newest lifecycle
 // event it applied — is kept in cleared_pull_requests at its repository and number, the latest of
 // every clear's, with the issue whose row the latest clear deleted and the moment of the clear's
-// transaction (clearPullRequests): GitHub can deliver an opened or a reopen of it after the clear,
-// late or replayed from a message the intake gave up on, however late, and the workflow records
-// such an event only when it is newer than that clock (workflow's pullRequestOpened,
+// transaction (clearPullRequests). A row whose close or merge was written on it alone while its
+// issue worked on another repository stays, with its mark and no clock (notOpen). GitHub can
+// deliver an opened or a reopen of a deleted row after the clear, late or replayed from a message
+// the intake gave up on, however late, and the workflow records such an event only when it is
+// newer than that clock (workflow's pullRequestOpened,
 // ClearedPullRequestClock). The merge task's merged row, where present, is saved as the issue's
 // snapshot before the rows go, so the merge outlives them (clearPullRequests, which chooses that
 // row in generation for issue key, the current generation for every other issue).
@@ -433,17 +435,23 @@ func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe
 }
 
 // notOpen is where, a clear's predicate over its issues' rows, narrowed to the pull requests that
-// are not open: a clear keeps an open pull request across a new generation, and clears its own
-// stale reading of it beside the generation's other facts (clearGeneration).
+// are not open and carry no end written while their issue worked on another repository: a clear
+// keeps an open pull request across a new generation, and clears its own stale reading of it beside
+// the generation's other facts (clearGeneration). It keeps a row whose close or merge was written
+// on the row alone while its issue worked elsewhere (ended_while_left, MarkPullRequestEndedWhileLeft)
+// too: that end is no fact of the issue's work, so its merge is never the issue's snapshot and its
+// clock fences nothing, and the row and its mark must stand until a return or a link reopens it and
+// a read applies the end in full (ReopenPullRequestsEndedWhileLeft, ReopenPullRequestEndedWhileLeft).
 func notOpen(where string) string {
-	return where + " and state <> 'open'"
+	return where + " and state <> 'open' and not ended_while_left"
 }
 
 // clearPullRequests deletes the pull requests where selects, with args from $1, and keeps each
 // deleted row's clock, in the caller's transaction. It is the one writer of a clear's clocks, so
 // the clock of a deleted row is recorded one way whichever writer deleted it: the clear of a whole
 // generation and the clear a next change makes (ClearChangeGeneration), which take every row of
-// the issues they cover that is not open (notOpen), whichever task's branch it is on, the
+// the issues they cover that is not open, whichever task's branch it is on, but a row whose end
+// was written on it alone while its issue worked on another repository (notOpen), the
 // rename pass's delete of each row a configured rename would hold twice, the issue's row on the
 // old name and that row's branch alone (RenameIssueRepository), which takes the row whatever its
 // state, and the delete of one open row of an issue whose pull request a read of its link or its

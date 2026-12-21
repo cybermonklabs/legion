@@ -188,6 +188,7 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	if s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
 		return
 	}
@@ -220,6 +221,7 @@ func (s *server) agentEventAction(w http.ResponseWriter, r *http.Request, op age
 	if !ok {
 		return
 	}
+	defer target.release()
 	ev, ok := event(w, r, target)
 	if !ok {
 		return

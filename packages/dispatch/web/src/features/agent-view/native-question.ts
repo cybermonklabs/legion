@@ -1,4 +1,4 @@
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 
 const NON_ANSWER_INPUTS: Record<string, true> = {
   button: true,

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
   commandName,
@@ -564,6 +565,16 @@ export async function runDispatchCli(
       bytes
     );
     return refuse(messageFor(refusal), REFUSED, tool);
+  }
+  if (parsed.tool === "dispatch_ask") {
+    const problem = askInputProblem(parsed.args);
+    if (problem !== undefined) {
+      return refuse(
+        new ToolInputError(parsed.tool, [problem], { aboutAFlag: false }).message,
+        USAGE,
+        parsed.tool
+      );
+    }
   }
   for (const field of documentFields) {
     const text = parsed.args[field];

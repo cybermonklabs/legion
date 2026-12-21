@@ -11,10 +11,10 @@
 #                          before KEEP's whose key is the readers' key or starts with it and a `-`.
 #                          ci-caches.yaml's fills run one at a time, so no entry is newer and every
 #                          other one goes. <family> names the entries in the messages alone.
-#   hash <family>          envoy-infra-superseded, prepush-strace-superseded and codeql.yaml's
-#                          gomod-superseded: KEEP is a key holding one 64-hex inputs hash (module
-#                          files, or the strace recipe), and no other part of the key may be 64 hex
-#                          digits. Deletes every other entry of REF of the family whose key is KEEP
+#   hash <family>          envoy-infra, tar, prepush-strace and CodeQL's Go module cache: KEEP
+#                          is a key holding one 64-hex inputs hash, and no other part of the
+#                          key may be 64 hex digits. Deletes every other entry of REF of the
+#                          family whose key is KEEP
 #                          but for that hash, whatever its age: the same runner, Go or platform,
 #                          other inputs, the hashless key included.
 #   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build

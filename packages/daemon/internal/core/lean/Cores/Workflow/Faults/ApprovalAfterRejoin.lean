@@ -240,11 +240,11 @@ theorem fires_ii :
 `reviewed approval oldRejoined` meets every premise of the settle's clause, and the plant's settle passes `c`. -/
 theorem refutes_ii : ¬ ApprovalAfterRejoin oldRejoin oldSettle := by
   intro h
-  have h1 := h before 1 (by decide +kernel) (by decide +kernel)
+  have h1 := h before 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
   dsimp only at h1
   have h2 := h1.2 (reviewed approval oldRejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd (congrArg Task.state h2) (by decide +kernel)
 
 /-- The stall, LEGION's ruling (A): on the same path the copy without the ruling leaves `c` waiting for its attestation
@@ -271,6 +271,7 @@ theorem refutes_stall : ¬ UnreportedRejoins stalledSettle := by
   intro h
   have h2 := h (reviewed approval rejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
   exact absurd (congrArg Task.wait h2) (by decide +kernel)
 
 /-- Ruling (A)'s end: after the copy joins `c` again, its join ends and its reviewer, started on the new join (entry
@@ -331,7 +332,7 @@ theorem fires_iv :
 /-- CLOSED: `RejoinClears` refuses `oldRejoin`: the rejoin of `c` keeps the request for changes on its reviewer's row. -/
 theorem refutes_iv : ¬ RejoinClears oldRejoin := by
   intro h
-  have h1 := h before 1 (by decide +kernel) (by decide +kernel)
+  have h1 := h before 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
   dsimp only at h1
   exact absurd h1.2.2.1 (by decide +kernel)
 
