@@ -608,14 +608,15 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case model.CheckStateChangedEventType:
-		// The settler marks two kinds of state quiet in the payload
-		// (model.CheckStateChangedEventPayload.Quiet), neither a change anybody made now, so no
-		// follower of the issue is shown them: each state a release that withheld the event stored
-		// before the first start of a release that appends it, one event per check of every open
-		// head; and a state of no result before any CI run of its check ended, where the check held
-		// no state at the head (each check of a push's new head, a check a version of the
-		// Verification document adds) or after a state of no result there. Every other change of
-		// state is not quiet.
+		// The settler marks quiet in the payload (model.CheckStateChangedEventPayload.Quiet) each
+		// event that tells a follower of no change it can act on, so no follower of the issue is
+		// shown it: each state a release that withheld the event stored before the first start of
+		// a release that appends it, one event per check of every open head; a state of no result
+		// before any CI run of its check ended, where the check held no state at the head (each
+		// check of a push's new head, a check a version of the Verification document adds) or after
+		// a state of no result there; the yes of a check new at a head that already holds states;
+		// and the set form of a head whose set lost checks, unless the loss made the head ready.
+		// Every other change is not quiet.
 		if quietCheckState(e.Payload) {
 			return true
 		}
