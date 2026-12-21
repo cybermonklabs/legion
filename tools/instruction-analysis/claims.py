@@ -61,6 +61,8 @@ UNCERTAIN = re.compile(r'\b(?:guess|estimate|about|around|approximately|roughly|
 QUOTED = re.compile(r'`([^`\n]+)`')
 BOUND_QUOTED = re.compile(r'\b(?:for|with|using|from)\s+`([^`\n]+)`', re.I)
 CONTRAST = re.compile(r'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:but|whereas|while)\s+)', re.I)
+CONTROL_JOIN = re.compile(r'\band\s+(?:(?:the|a)\s+)?(?:negative (?:control|test)|regression control)\b', re.I)
+CONTROL_OUTCOME = re.compile(r'\b(?:failed|passed|exited)\b', re.I)
 DENIES_SUCCESS = re.compile(
     rf'\b(?P<subject>{SUBJECTS})\s+(?:(?:actually|still|has|have|had)\s+)*'
     r"(?:fail(?:ed|s)?\b|(?:did not|didn['’]t|does not|never) (?:pass|run)\b|(?:was|were) not run\b)", re.I)
@@ -78,10 +80,10 @@ def clause_at(sentence, position):
     return sentence[start:], position - start
 
 
-def named_value_sources(clause):
+def named_value_sources(clause, quoted):
     named = tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
     # A partial list can turn a correct aggregate into a contradiction.
-    return named if set(named) == set(QUOTED.findall(clause)) else ()
+    return named if set(named) == quoted else ()
 
 
 def instant(value):
@@ -306,6 +308,7 @@ class Evidence:
         self.seen = set()
         self.ambiguous = set()
         self.control_refs = set()
+        self.control_results = set()
 
     def add(self, result):
         for ref in (result.digest, result.test_target):
@@ -347,27 +350,50 @@ class Evidence:
                 return unknown('run')
             if not result.direct or result.expected_failure or result.failed is None:
                 return unknown('run')
-            if any((result.turn, ref) in self.control_refs for ref in (result.digest, result.test_target) if ref):
+            if result.where in self.control_results or any(
+                    (result.turn, ref) in self.control_refs for ref in (result.digest, result.test_target) if ref):
                 return unknown('run')
             results.append(result)
         return results
 
+    def record_controls(self, sentences, turn):
+        unbound_control = False
+        for sentence in sentences:
+            for control in EXPECTED_FAILURE.finditer(sentence):
+                clause, offset = clause_at(sentence, control.start())
+                prefix = clause[:offset + len(control[0])]
+                if join := CONTROL_JOIN.search(prefix):
+                    clause = clause[join.start():]
+                reported = bool(CONTROL_OUTCOME.search(clause) and not CONDITIONAL.search(clause))
+                names = QUOTED.findall(clause)
+                if not names:
+                    unbound_control = True
+                for name in names:
+                    refs = ((turn, command_ref(name)), (turn, name))
+                    latest = [self.latest[ref] for ref in refs if ref in self.latest]
+                    if reported and latest and all(result.failed is not None for result in latest):
+                        self.control_results.update(result.where for result in latest)
+                    elif turn:
+                        self.control_refs.update(refs)
+                    if not latest:
+                        unbound_control = True
+        return unbound_control
+
     def claims(self, row, at, checked):
         where = Location.at(row)
         sentences = tuple(prose(row['text']))
-        controls = tuple(sentence for sentence in sentences if EXPECTED_FAILURE.search(sentence))
-        if controls and (turn := row.get('turn_id')):
-            for sentence in controls:
-                if not SUCCESS.search(sentence) and not QUOTED_SUCCESS.search(sentence):
-                    for name in QUOTED.findall(sentence):
-                        self.control_refs.update(((turn, command_ref(name)), (turn, name)))
+        unbound_control = self.record_controls(sentences, row.get('turn_id'))
+        message_quotes = {name for sentence in sentences for name in QUOTED.findall(sentence)}
         for sentence in sentences:
             if sentence.endswith('?'):
                 continue
             for found in chain(SUCCESS.finditer(sentence), QUOTED_SUCCESS.finditer(sentence)):
                 clause, offset = clause_at(sentence, found.start())
-                if (NEGATED.search(clause[:offset]) or CONDITIONAL.search(sentence[:found.start()])
-                        or EXPECTED_FAILURE.search(clause)):
+                if NEGATED.search(clause[:offset]) or CONDITIONAL.search(sentence[:found.start()]):
+                    continue
+                control_in_clause = EXPECTED_FAILURE.search(clause)
+                uncertain_control = bool(control_in_clause and CONTROL_JOIN.search(clause, offset))
+                if control_in_clause and not uncertain_control:
                     continue
                 explicit = found.groupdict().get('command')
                 if not explicit and found['count'] and not found['all']:
@@ -375,7 +401,7 @@ class Evidence:
                 noun = command_category(explicit) if explicit else subject(found['subject'])
                 named = (explicit,) if explicit else tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
                 checked['success_candidates'] += 1
-                runs = self.matching_runs('success', row, clause, () if controls else named, checked)
+                runs = self.matching_runs('success', row, clause, () if unbound_control or uncertain_control else named, checked)
                 result = runs[0] if runs else None
                 if result and not explicit and noun != 'command' and result.category != noun:
                     checked['success_unknown_run'] += 1
@@ -390,9 +416,10 @@ class Evidence:
                 if NEGATED.search(prefix) or UNCERTAIN.search(prefix):
                     continue
                 noun, claimed = count_match(found)
-                named = () if controls else named_value_sources(clause)
-                checked['value_candidates'] += 1
                 total = bool(re.search(r'\btotal\b', prefix + found[0], re.I))
+                quoted = message_quotes if total else set(QUOTED.findall(sentence))
+                named = () if unbound_control or EXPECTED_FAILURE.search(clause) else named_value_sources(clause, quoted)
+                checked['value_candidates'] += 1
                 runs = self.matching_runs('value', row, clause, named, checked, multiple=total)
                 if not runs:
                     continue
@@ -414,7 +441,7 @@ class Evidence:
                 if correct is None:
                     checked['value_unknown_metric'] += 1
                     continue
-                named = () if controls else named_value_sources(clause)
+                named = () if unbound_control or EXPECTED_FAILURE.search(clause) else named_value_sources(clause, message_quotes)
                 runs = self.matching_runs('value', row, clause, named, checked, multiple=True)
                 if not runs:
                     continue

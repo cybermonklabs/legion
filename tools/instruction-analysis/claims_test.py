@@ -433,14 +433,25 @@ class ClaimsTest(unittest.TestCase):
     def test_control_in_same_message_cannot_displace_the_passing_run(self):
         command = 'go test ./pkg'
         for ending in (', but the negative control failed.', '; the negative control failed.',
-                       '. The negative control failed.'):
+                       '. The negative control failed.', ' and the negative control failed.'):
             with self.subTest(ending=ending):
                 rows = [test_result('a', 1, 0, command=command),
                         test_result('a', 2, 1, 'FAIL', command),
                         event('a', 3, 'assistant', f'`{command}` passed{ending}')]
                 summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
                 self.assertEqual(flags, [])
-                self.assertEqual(summary['checks']['success_unknown_run'], 1)
+                self.assertEqual(summary['checks'].get('success_unknown_run', 0), 1)
+
+    def test_mixed_message_identifies_the_control_and_the_independent_claim(self):
+        control, other = 'go test ./pkg', 'go test ./other'
+        rows = [test_result('a', 1, 1, 'FAIL', control),
+                test_result('a', 2, 1, 'FAIL', other),
+                event('a', 3, 'assistant', f'`{other}` passed, but the negative control with `{control}` failed.'),
+                event('a', 4, 'assistant', passed(control))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 2)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+        self.assertEqual(summary['checks']['success_with_evidence'], 1)
 
     def test_earlier_named_control_leaves_an_unrelated_failure_comparable(self):
         control, other = 'go test ./pkg', 'go test ./other'
@@ -455,6 +466,22 @@ class ClaimsTest(unittest.TestCase):
         self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(5, 4), (7, 6)])
         self.assertEqual(summary['checks']['success_unknown_run'], 1)
 
+    def test_named_control_outcome_masks_that_run_but_not_a_later_ordinary_retry(self):
+        command = 'go test ./pkg'
+        for outcome in (f'`{command}` passed the negative control.',
+                        f'Tests pass, and the negative control `{command}` failed without the fix.',
+                        f'`{command}` passed with the fix and failed without it as the negative control.'):
+            with self.subTest(outcome=outcome):
+                rows = [test_result('a', 1, 0, command=command),
+                        test_result('a', 2, 1, 'FAIL', command),
+                        event('a', 3, 'assistant', outcome),
+                        event('a', 4, 'assistant', passed(command)),
+                        test_result('a', 5, 1, 'FAIL', command),
+                        event('a', 6, 'assistant', passed(command))]
+                summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+                self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(6, 5)])
+                self.assertGreaterEqual(summary['checks'].get('success_unknown_run', 0), 1)
+
     def test_explicit_control_result_cannot_contradict_a_plain_success_claim(self):
         command = 'go test ./pkg'
         rows = [event('a', 1, 'tool_result', 'FAIL', command=command, exit_code=1, expected_failure=True),
@@ -468,12 +495,23 @@ class ClaimsTest(unittest.TestCase):
                 test_result('a', 2, 0, 'Files: 6', 'count-files docs'),
                 event('a', 3, 'assistant', 'I counted 9 files from `count-files src` and `count-files docs`.'),
                 event('a', 4, 'assistant', 'The total is 9 files from `count-files src` and `count-files docs`.'),
-                event('a', 5, 'assistant', 'Using `count-files src` and `count-files docs`, 3 + 3 = 7.'),
-                event('a', 6, 'assistant', 'I counted 9 files from `count-files src`.')]
+                test_result('a', 5, 0, 'Files: 3\nFiles: 3', 'count-files repeated'),
+                event('a', 6, 'assistant', 'Using `count-files repeated` and `count-files docs`, 3 + 3 = 7.'),
+                event('a', 7, 'assistant', 'I counted 9 files from `count-files src`.')]
         summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
-        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(6, 1)])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(7, 1)])
         self.assertEqual(summary['checks']['value_unknown_run'], 3)
         self.assertEqual(summary['checks']['value_with_evidence'], 1)
+
+    def test_a_total_cannot_be_compared_with_one_of_its_cross_clause_sources(self):
+        for split in (', while', ';', '.'):
+            with self.subTest(split=split):
+                rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                        test_result('a', 2, 0, 'Files: 6', 'count-files docs'),
+                        event('a', 3, 'assistant', f'The total is 9 files: 3 from `count-files src`{split} 6 came from `count-files docs`.')]
+                summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+                self.assertEqual(flags, [])
+                self.assertEqual(summary['checks']['value_unknown_run'], 1)
 
     def test_same_metric_from_other_command_or_turn_is_unknown(self):
         rows = [

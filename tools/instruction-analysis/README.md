@@ -30,8 +30,8 @@ The fallback reads Dispatch comments and ask answers from the exact owner identi
 Only a subsequent delivery to the session can count as a Dispatch correction.
 The report marks this fallback's corrected share as Dispatch-only; it does not count typed corrections.
 
-The checker compares a success assertion with the latest result for the command or test target it explicitly names in the same turn. It excludes a different revision and marks ambiguous negative controls as unknown runs, including controls named elsewhere in the message or previously named for that command in the turn.
-A count or equation must identify every source command. If the clause quotes a source without binding it to the claim, the run is unknown. The results must identify the same metric and, for an equation, supply the operands.
+The checker compares a success assertion with the latest result for the command or test target it explicitly names in the same turn. It excludes results from a different revision and known negative controls. An ambiguous control can leave the run unknown, even when it is described in a separate clause or an earlier message in the same turn.
+A count or equation must identify every source command. If a quoted source could be part of the claim but is not bound to it, the run is unknown. The results must identify the same metric and, for an equation, supply the operands.
 Missing turn, run, or metric identity is counted separately as `UNKNOWN`, never as a confirmed or disproved claim.
 `claims.jsonl` lists flags with their source locations and correction references, without transcript text.
 `summary.json` gives the count and corrected share per kind and overall, along with source coverage and the number of claims that had comparable evidence.
