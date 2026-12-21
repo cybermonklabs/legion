@@ -18,9 +18,9 @@ const (
 // there, so a later fail of the same work links to that defect and writes none. A row of the
 // release before holds no key (NULL), and the unique index of a key on its issue leaves such rows
 // out. It adds phases.failed_tasks, the tasks a row's accepted report named failed
-// (record.PhaseRow.FailedTasks), null on every row the release before wrote. Its way back drops
-// the columns and the index, and leaves the store the release before migrated; the roll forward
-// adds them again.
+// (record.PhaseRow.FailedTasks), and phases.failed_tasks_report, the stamp of the report that list
+// belongs to, both null on every row the release before wrote. Its way back drops the columns and
+// the index, and leaves the store the release before migrated; the roll forward adds them again.
 func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	const version = 20261221115904
@@ -29,8 +29,10 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	if got := columnShape(t, before, "defects", "failure_key"); got != "" {
 		t.Fatalf("before the migration defects holds failure_key: %s", got)
 	}
-	if got := columnShape(t, before, "phases", "failed_tasks"); got != "" {
-		t.Fatalf("before the migration phases holds failed_tasks: %s", got)
+	for _, column := range []string{"failed_tasks", "failed_tasks_report"} {
+		if got := columnShape(t, before, "phases", column); got != "" {
+			t.Fatalf("before the migration phases holds %s: %s", column, got)
+		}
 	}
 	beforeShape := schemaShape(t, before)
 
@@ -45,6 +47,9 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	}
 	if got := columnShape(t, st, "phases", "failed_tasks"); got != "ARRAY nullable=YES default=" {
 		t.Fatalf("after the migration phases.failed_tasks is %q, want a nullable array with no default", got)
+	}
+	if got := columnShape(t, st, "phases", "failed_tasks_report"); got != "text nullable=YES default=" {
+		t.Fatalf("after the migration phases.failed_tasks_report is %q, want nullable text with no default", got)
 	}
 	// Rows with no key are left out of the index: a second one on the issue is taken, and so is one
 	// key on two issues.
@@ -66,8 +71,10 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	if got := rowsAsText(t, st, `select count(*)::text from defects`); !reflect.DeepEqual(got, []string{"4"}) {
 		t.Fatalf("the way back left %q defects, want all four", got)
 	}
-	if got := columnShape(t, st, "phases", "failed_tasks"); got != "" {
-		t.Fatalf("after the way back phases holds failed_tasks: %s", got)
+	for _, column := range []string{"failed_tasks", "failed_tasks_report"} {
+		if got := columnShape(t, st, "phases", column); got != "" {
+			t.Fatalf("after the way back phases holds %s: %s", column, got)
+		}
 	}
 	migrateThrough(t, st, version)
 	if got := schemaShape(t, st); !reflect.DeepEqual(got, afterShape) {
@@ -97,11 +104,14 @@ func TestTheReleaseBeforeReadsAndWritesDefectsBesideTheFailureKey(t *testing.T) 
 	}
 }
 
-// A daemon of the release before 20261221115904 names no failed_tasks: its insert of a phases row
-// leaves the column null, a row that keeps no record of its report's failed tasks, and its upsert
-// of a row this release wrote leaves the tasks that row keeps as they stand; its read of the rows
-// stands with the column present. This release reads null as no record, and an empty array as a
-// report that named none.
+// A daemon of the release before 20261221115904 names neither failed_tasks nor its stamp: its
+// insert of a phases row leaves both null, a row that keeps no record of its report's failed tasks,
+// and its upsert of a row this release wrote leaves both as they stand; its read of the rows stands
+// with the columns present. This release reads null as no record, and an empty array as a report
+// that named none. A binary-only rollback is the upsert of the reviewer's row here: the release
+// before replaces the h1 report with an h2 report and leaves {a} and its stamp of the h1 report
+// behind, so a reader of this release, after the re-upgrade, finds the stamp naming no report the
+// row holds and takes the row as one of no record (record.PhaseRow.NamedFailedTasks).
 func TestTheReleaseBeforeReadsAndWritesPhasesBesideTheFailedTasks(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -109,17 +119,19 @@ func TestTheReleaseBeforeReadsAndWritesPhasesBesideTheFailedTasks(t *testing.T) 
 	const releaseBeforesUpsert = `insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place) values `
 	const releaseBeforesTarget = ` on conflict (issue, role, step_task, step_place) do update set handoff_commit = excluded.handoff_commit, verdict = excluded.verdict`
 	execAll(t, st, doneByChecksIssue("LEGION-208", "LEGION-208", "reviewing", "in_progress", 7, 7),
-		`insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place, failed_tasks)
-		 values ('LEGION-208', 'reviewer', '', 'h1', 'fail', 'c', 1, '{a}'), ('LEGION-208', 'tester', '', 'h1', 'pass', 'c', 2, '{}')`,
+		`insert into phases (issue, role, claim, handoff_commit, handoff_record, handoff_version, verdict, step_task, step_place, failed_tasks, failed_tasks_report)
+		 values ('LEGION-208', 'reviewer', '', 'h1', 'rec', 1, 'fail', 'c', 1, '{a}', 'rec|1|h1'),
+		        ('LEGION-208', 'tester', '', 'h1', 'rec', 1, 'pass', 'c', 2, '{}', 'rec|1|h1')`,
 		releaseBeforesUpsert+`('LEGION-208', 'reviewer', '', 'h2', 'fail', 'c', 1)`+releaseBeforesTarget,
 		releaseBeforesUpsert+`('LEGION-208', 'implementer', '', 'h1', '', 'c', 3)`+releaseBeforesTarget)
 	got := rowsAsText(t, st, `select concat_ws('|', role, handoff_commit, verdict) from phases where issue = 'LEGION-208' order by role`)
 	if !reflect.DeepEqual(got, []string{"implementer|h1|", "reviewer|h2|fail", "tester|h1|pass"}) {
 		t.Fatalf("the release before read the rows %q, want its own and this release's", got)
 	}
-	if got := rowsAsText(t, st, `select role || '=' || coalesce(failed_tasks::text, 'null') from phases where issue = 'LEGION-208' order by role`); !reflect.DeepEqual(got,
-		[]string{"implementer=null", "reviewer={a}", "tester={}"}) {
-		t.Fatalf("the failed tasks = %q, want null for the release before's row and this release's lists as they stand", got)
+	if got := rowsAsText(t, st, `select role || '=' || coalesce(failed_tasks::text, 'null') || '@' || coalesce(failed_tasks_report, 'null')
+		from phases where issue = 'LEGION-208' order by role`); !reflect.DeepEqual(got,
+		[]string{"implementer=null@null", "reviewer={a}@rec|1|h1", "tester={}@rec|1|h1"}) {
+		t.Fatalf("the failed tasks = %q, want null for the release before's row and this release's lists and stamps as they stand", got)
 	}
 }
 

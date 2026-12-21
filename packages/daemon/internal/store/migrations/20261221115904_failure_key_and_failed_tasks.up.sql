@@ -7,11 +7,16 @@
 -- A phases row keeps the tasks its accepted report named failed (record.PhaseRow.FailedTasks), so
 -- a later fact reads the report's own names and not GitHub's failure evidence beside it: an empty
 -- array for a report that named none, and null for a row that keeps no record of them, a row with
--- no report or one an older release wrote, which this release reads as that release did. The
--- release before names no failed_tasks: its insert leaves it null, and its update leaves it as it
--- stands.
+-- no report or one an older release wrote, which this release reads as that release did. The list
+-- is kept under the report it belongs to (failed_tasks_report, record.PhaseRow.ReportStamp: the
+-- report's record, that record's version and the commit it reported), since a daemon of the
+-- release before writes a new report on the row and leaves the list and its stamp as they stand: a
+-- reader of this release takes the list only where the stamp still names the row's report
+-- (NamedFailedTasks), and reads the row as one of no record otherwise. The release before names
+-- neither column: its insert leaves both null, and its update leaves them as they stand.
 --
 -- begin;
+-- alter table phases drop column if exists failed_tasks_report;
 -- alter table phases drop column if exists failed_tasks;
 -- drop index if exists defects_failure_key;
 -- alter table defects drop column if exists failure_key;
@@ -23,3 +28,5 @@ alter table defects add column failure_key text check (failure_key is null or fa
 create unique index defects_failure_key on defects (issue, failure_key) where failure_key is not null;
 
 alter table phases add column failed_tasks text[];
+
+alter table phases add column failed_tasks_report text;

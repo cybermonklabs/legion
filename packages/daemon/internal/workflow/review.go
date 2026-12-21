@@ -1958,7 +1958,8 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	// outside its merge gate (rejoinAttester returns for one, core/workflow/attest.go:1345), and
 	// GitHub-only evidence is no fail of its own report either: its review step starts again at the
 	// step it stands at (requeueJoin), a fresh review on main whose report decides its own work.
-	if row.FailedTasks == nil && row.Verdict != "fail" && len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
+	_, keeps := row.NamedFailedTasks()
+	if !keeps && row.Verdict != "fail" && len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
 		if s.plan.Implements(task.Task) {
 			return true, e.requeueJoin(ctx, tx, s.issue, s.plan, task)
 		}
@@ -1997,9 +1998,16 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 			return false, err
 		}
 	}
-	// The move carries the settlement's reading (reportedMove): the head the report decides at and
-	// its verdict, which the move's own writes (the passed head it records) do not read again.
+	// The move carries the settlement's reading (reportedMove): the head the report decides at, its
+	// verdict, and the inputs its fail names (fails, namedFailures: the report's own list, else the
+	// evidence, else the one input of a step that attests one). The move's own writes do not read
+	// the head again, and its return sends back the inputs this settlement resolved rather than
+	// deriving them from the evidence again (returnAttested), which holds a read where GitHub still
+	// decided the step.
 	s.reported = &reportedMove{head: reportedReviewHead(s, pulls.own, task, row, ""), passed: step.passed()}
+	if len(fails) > 0 {
+		s.reported.named = fails[0].named
+	}
 	if step.passed() {
 		if err := e.passAttestedByReport(ctx, tx, s, task, step); err != nil {
 			return false, err
@@ -2031,6 +2039,10 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 type reportedMove struct {
 	head   string
 	passed bool
+	// named is the inputs the report's fail names, as the settlement resolved them
+	// (namedFailures), which its return sends back (returnAttested); none for a move its
+	// settlement took no fail of.
+	named []string
 }
 
 // reportedMoveOf is the reading a move on trigger of s's task carries: s's own where its settlement
