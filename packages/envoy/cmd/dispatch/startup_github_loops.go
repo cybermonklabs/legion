@@ -149,6 +149,9 @@ func (startup *startupState) startGitHubLoops() {
 	// merge state (internal/mergestate), and this loop reads them, five to a GraphQL query, and
 	// confirms each conflict with a second read a minute later for the listener to publish. It runs
 	// in every process with no lease, since each record is claimed for its read.
+	if natsClient != nil {
+		waitForLaterAfterReadiness(natsClient, slog.Default())
+	}
 	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open the merge-state reader", "error", err)
