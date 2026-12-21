@@ -1175,6 +1175,31 @@ func wtobV3TestWB36(t *testing.T) {
 		wtobFxExpect(t, name, false, wtobFxAnswers(compareWToB, read(w, bText), wtobWB36Answer))
 	}
 	wtobFxExpect(t, "W after 2 attempts", false, wtobFxAnswers(compareWToB, read(head+"page 1 (after 2 attempts): status 422: R4P10CAL1REPAIRSHRINKS", b), wtobWB36Answer))
+	const (
+		mintW   = head + "page 1: mint installation token: GET http://github-stand-in/repos/acme/deploy/installation: status 422: UNLISTAA"
+		mintB   = head + "mint installation token for workflow runs (page 1): GET http://github-stand-in/repos/acme/deploy/installation: status 422: UNLISTAA"
+		mintB2  = head + "mint installation token for workflow runs (page 2): GET http://github-stand-in/repos/acme/deploy/installation: status 422: UNLISTAA"
+		decodeW = head + "decode page 1: invalid character 'i' looking for beginning of object key string"
+		decodeB = head + "decode workflow runs (page 1): invalid character 'i' looking for beginning of object key string"
+	)
+	wtobFxExpect(t, "the recorded mint read", true, wtobFxAnswers(compareWToB, read(mintW, mintB), wtobWB36Answer))
+	wtobFxExpect(t, "the recorded decode read", true, wtobFxAnswers(compareWToB, read(decodeW, decodeB), wtobWB36Answer))
+	wtobFxExpect(t, "W's mint words where B names a decode", false, wtobFxAnswers(compareWToB, read(mintW, decodeB), wtobWB36Answer))
+	wtobFxExpect(t, "the mint read on another page", false, wtobFxAnswers(compareWToB, read(mintW, mintB2), wtobWB36Answer))
+	healthz := func(wText, bText string) identifierWToBCase {
+		body := func(text string) string {
+			raw, err := json.Marshal(map[string]any{"github": map[string]any{"delivery_reconcile": map[string]any{"cause": text}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw)
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/github/workflow/all-failures/404-check-response", Answer: "healthz",
+			W: wtobFxAnswer(http.MethodGet, http.StatusOK, body(wText), nil, nil, nil), B: wtobFxAnswer(http.MethodGet, http.StatusOK, body(bText), nil, nil, nil)}
+	}
+	wtobFxExpect(t, "the recorded healthz delivery reconcile cause", true, wtobFxAnswers(compareWToB, healthz(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "the healthz delivery reconcile cause on another page", false,
+		wtobFxAnswers(compareWToB, healthz(w, head+"list workflow runs (page 2): status 422: R4P10CAL1REPAIRSHRINKS"), wtobWB36Answer))
 
 	window := func(wText, bText string) identifierWToBCase {
 		row := func(text string) r4TableRow {
@@ -1197,36 +1222,58 @@ func wtobV3TestWB36(t *testing.T) {
 	wtobFxExpect(t, "the healthz row in B-to-H", false, wtobFxR4(compareBToH, observed(w, b), wtobWB36Observation))
 	wtobFxExpect(t, "the healthz row with go-github's mint words", false,
 		wtobFxR4(compareWToB, observed(w, head+"mint installation token for workflow runs (page 1): status 422: R4P10CAL1REPAIRSHRINKS"), wtobWB36Observation))
+	for table, columns := range map[string]func(text string) map[string]any{
+		"pass_log":         func(text string) map[string]any { return map[string]any{"step": "runs/deploy", "error": text} },
+		"diagnostics":      func(text string) map[string]any { return map[string]any{"copy": "cause", "text": text} },
+		"named":            func(text string) map[string]any { return map[string]any{"read": "delivery_reconcile", "cause": text} },
+		"freshness_notify": func(text string) map[string]any { return map[string]any{"last_error": text} },
+		"live_frame": func(text string) map[string]any {
+			return map[string]any{"freshness": map[string]any{"last_error": text}}
+		},
+		"backfill_log": func(text string) map[string]any { return map[string]any{"line": "window", "error": text} },
+	} {
+		rows := func(text string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"r4/github|" + table: {{Key: "row", Columns: columns(text)}}}
+		}
+		pair := func(wText, bText string) identifierWToBObservationCase {
+			return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/github/named-vs-unlisted-shared-error/lone-cr", W: r4Observation{Tables: rows(wText)}, B: r4Observation{Tables: rows(bText)}}
+		}
+		wtobFxExpect(t, "the recorded "+table+" row", true, wtobFxR4(compareWToB, pair(mintW, mintB), wtobWB36Observation))
+		wtobFxExpect(t, "the "+table+" row on another page", false, wtobFxR4(compareWToB, pair(mintW, mintB2), wtobWB36Observation))
+	}
 
-	t.Run("error-log", func(t *testing.T) {
-		const stream = "repair-shrinks|error-log"
-		// The case judges the line's error by a run-scoped check, exact here, which the entry's path
-		// rule must reach before it.
-		exact := func(left, right string) error {
-			if left != right {
-				return fmt.Errorf("differs outside its window fragments")
-			}
-			return nil
+	for _, stream := range []string{"repair-shrinks|error-log", "pass-log", "backfill-log|backfill/runs/deploy"} {
+		t.Run(stream, func(t *testing.T) { wtobV3TestWB36Lines(t, stream, w, b, head) })
+	}
+}
+
+// wtobV3TestWB36Lines holds WB-36 to the error attribute of stream's lines, which the case judges
+// by a run-scoped check, exact here, that the entry's path rule must reach before it.
+func wtobV3TestWB36Lines(t *testing.T, stream, w, b, head string) {
+	exact := func(left, right string) error {
+		if left != right {
+			return fmt.Errorf("differs outside its window fragments")
 		}
-		compare := func(mode identifierComparisonMode, wText, bText string) identifierComparisonResult {
-			observe := func(text string) r4Observation {
-				return r4Observation{Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{}, Probes: map[string]int64{},
-					Logs: map[string][]r4LogEntry{stream: {wtobFxLogLine("ERROR", "dispatch: delivery reconcile failed", "error", text)}}}
-			}
-			c := identifierWToBObservationCase{Mode: mode, CaseID: "r4/last-error/repair-shrinks", W: observe(wText), B: observe(bText)}
-			var rules identifierWToBRules
-			var errs []string
-			if err := wtobWB36Observation(&c, &rules); err != nil {
-				errs = append(errs, "compat rule: "+err.Error())
-			}
-			cfg := r4ComparisonConfig{Mode: mode, LogRunScopedAttrs: map[string]func(left, right string) error{stream + ".error": exact}}
-			identifierWToBApplyR4(&cfg, identifierWToBObservationRules{Observation: rules}, errs)
-			return compareR4ObservationsUnrecorded(c.W, c.B, cfg)
+		return nil
+	}
+	compare := func(mode identifierComparisonMode, wText, bText string) identifierComparisonResult {
+		observe := func(text string) r4Observation {
+			return r4Observation{Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{}, Probes: map[string]int64{},
+				Logs: map[string][]r4LogEntry{stream: {wtobFxLogLine("ERROR", "dispatch: delivery reconcile failed", "error", text)}}}
 		}
-		wtobFxExpect(t, "the recorded error-log line", true, compare(compareWToB, w, b))
-		wtobFxExpect(t, "the error-log line in B-to-H", false, compare(compareBToH, w, b))
-		wtobFxExpect(t, "the error-log line with another page", false, compare(compareWToB, w, head+"list workflow runs (page 2): status 422: R4P10CAL1REPAIRSHRINKS"))
-	})
+		c := identifierWToBObservationCase{Mode: mode, CaseID: "r4/last-error/repair-shrinks", W: observe(wText), B: observe(bText)}
+		var rules identifierWToBRules
+		var errs []string
+		if err := wtobWB36Observation(&c, &rules); err != nil {
+			errs = append(errs, "compat rule: "+err.Error())
+		}
+		cfg := r4ComparisonConfig{Mode: mode, LogRunScopedAttrs: map[string]func(left, right string) error{stream + ".error": exact}}
+		identifierWToBApplyR4(&cfg, identifierWToBObservationRules{Observation: rules}, errs)
+		return compareR4ObservationsUnrecorded(c.W, c.B, cfg)
+	}
+	wtobFxExpect(t, "the recorded line", true, compare(compareWToB, w, b))
+	wtobFxExpect(t, "the line in B-to-H", false, compare(compareBToH, w, b))
+	wtobFxExpect(t, "the line with another page", false, compare(compareWToB, w, head+"list workflow runs (page 2): status 422: R4P10CAL1REPAIRSHRINKS"))
 }
 
 func wtobV3TestWB39(t *testing.T) {
