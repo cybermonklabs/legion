@@ -32,6 +32,9 @@ func TestTaskStatesSettleOnMissingRouteOrAcknowledgement(t *testing.T) {
 	}{
 		{"older router", 404, `{"code":"NO_ROUTE","error":"no route for PUT /api/v2/issues/LEGION-1/task-state-set"}`, 1, true, "waits for a Dispatch that serves the route"},
 		{"bare 404", 404, `404 page not found`, 1, true, "404 page not found"},
+		{"missing issue", 404, `{"code":"ISSUE_NOT_FOUND","error":"issue does not exist"}`, 0, false, "ISSUE_NOT_FOUND"},
+		{"invalid snapshot", 400, `{"code":"INVALID_BODY","error":"invalid task state snapshot"}`, 0, false, "INVALID_BODY"},
+		{"refused writer", 403, `{"code":"STEP_WRITER","error":"only a proven Legion daemon can publish task states"}`, 0, false, "STEP_WRITER"},
 		{"superseded", 200, `{"plan_generation":2,"seq":1,"superseded":true}`, 0, false, ""},
 		{"missing acknowledgement", 200, `{}`, 1, false, ""},
 		{"wrong acknowledgement then exact retry", 200, `{"plan_generation":1,"seq":1,"superseded":false}`, 1, true, ""},

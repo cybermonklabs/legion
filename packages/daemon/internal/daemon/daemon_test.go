@@ -2959,6 +2959,24 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
+	if key := issueOfDispatchPath(r.URL.Path); r.Method == http.MethodPut && key != "" &&
+		r.URL.Path == "/api/v2/issues/"+key+"/task-state-set" {
+		var snapshot struct {
+			Generation uint64            `json:"plan_generation"`
+			Seq        int64             `json:"seq"`
+			Tasks      []json.RawMessage `json:"tasks"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&snapshot); err != nil || snapshot.Generation == 0 || snapshot.Seq <= 0 || snapshot.Tasks == nil {
+			t.Errorf("invalid task state snapshot for %s: %+v, %v", key, snapshot, err)
+			http.Error(w, "invalid task state snapshot", http.StatusBadRequest)
+			return true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprintf(w, `{"plan_generation":%d,"seq":%d,"superseded":false}`, snapshot.Generation, snapshot.Seq); err != nil && !clientGone(r, err) {
+			t.Errorf("acknowledge task states of %s: %v", key, err)
+		}
+		return true
+	}
 	if r.Method != http.MethodGet {
 		return false
 	}

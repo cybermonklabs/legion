@@ -129,6 +129,10 @@ func TestTaskStateBootReadsOnlyTheStartingProjectsCurrentTasks(t *testing.T) {
 			putTasks(t, tx, key, 2, 1, "old-generation")
 			putTasks(t, tx, key, 3, 1, "current")
 		}
+		closed := closedIssueFixture("LEGION-210", 3)
+		closed.Project = "LEGION"
+		must(t, records.PutStanding(ctx, tx, closed, PhaseCopy{Phase: closed.Phase}))
+		putTasks(t, tx, closed.Key, 3, 1, "archived")
 		must(t, records.QueueCurrentTaskStates(ctx, tx, "LEGION", planGivenAt))
 		must(t, records.QueueCurrentTaskStates(ctx, tx, "LEGION", planGivenAt))
 		var issues []string

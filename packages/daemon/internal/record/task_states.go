@@ -61,13 +61,14 @@ const previousTaskState = `with previous as materialized (
 // QueueCurrentTaskStates runs at each project's boot before its outbox
 // starts. A database migration would sample projects still running an older
 // daemon, which could then change a task without ever publishing that change.
+// The boot does not replay closed issues; it leaves pending writes to the outbox.
 func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, project string, at time.Time) error {
 	_, err := tx.Exec(ctx, `with snapshots as (
 		select task.issue, task.generation,
 			jsonb_build_object('plan_generation', task.generation, 'tasks',
 				jsonb_agg(jsonb_build_object('task_id', task.task, 'state', task.state) order by task.task)) as payload
 		from plan_tasks task join issues issue on issue.key = task.issue and issue.generation = task.generation
-		where issue.project = $1 and task.generation > 0
+		where issue.project = $1 and issue.dispatch_status <> 'done' and task.generation > 0
 		group by task.issue, task.generation
 	), replacements as materialized (
 		select snapshot.* from snapshots snapshot
