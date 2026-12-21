@@ -62,6 +62,7 @@ type Log interface {
 	Checkpoints(ctx context.Context, sid uuid.UUID) ([]CheckpointRef, error)
 	NewestRewind(ctx context.Context, sid uuid.UUID) (*CheckpointRef, error)
 	// Line returns the line at at, including each retained source prefix of a fork.
+	// It returns ErrNoSession if sid does not exist.
 	Line(ctx context.Context, sid uuid.UUID, at int64) ([]SeqRange, error)
 	// ConfirmRewound returns the committed checkpoint's seq or zero under the shared answer lock.
 	ConfirmRewound(ctx context.Context, sid uuid.UUID, requestSeq int64) (int64, error)
@@ -220,6 +221,8 @@ var (
 	ErrEnded = errors.New("sessionlog: the session has ended")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
+	// ErrSessionExists is a creation whose id is taken but whose key does not match a session.
+	ErrSessionExists = errors.New("sessionlog: session id already exists")
 	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
 	ErrNoDefinition = errors.New("sessionlog: no such agent definition")
 	// ErrNoExecutor is a ResolveExecutor of an id the log does not hold.

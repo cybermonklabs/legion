@@ -333,12 +333,19 @@ func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s Se
 			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors,
 			forkSession, forkSeq, keep, headSeq, s.OneTurn, parentSeq, s.WorktreePending)).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if s.Parent == nil {
-				return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
-					ownerText, key)).Scan(&created)
+			if key != nil {
+				if s.Parent == nil {
+					err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
+						ownerText, key)).Scan(&created)
+				} else {
+					err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
+						*s.Parent, key)).Scan(&created)
+				}
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
 			}
-			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
-				*s.Parent, key)).Scan(&created)
+			return fmt.Errorf("%w: %s", ErrSessionExists, id)
 		}
 		if err == nil && open != nil {
 			_, _, err = appendEvents(ctx, tx, id, nil, forkDoor, event.Actor{}, nil, AppendOpts{}, []event.Event{*open})

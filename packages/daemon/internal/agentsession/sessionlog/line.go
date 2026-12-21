@@ -2,12 +2,14 @@ package sessionlog
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"slices"
 	"sort"
 	"strconv"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -114,16 +116,30 @@ func InRewindGap(refs []CheckpointRef, seq int64) bool {
 
 // The inherited prefix has the same seqs as its source, and only the owner of an event can put it in a gap.
 func pointInRewindGap(ctx context.Context, tx pg.Tx, sid uuid.UUID, seq int64) (bool, error) {
-	var gap bool
-	err := tx.QueryRow(ctx, pg.Read(`with recursive lineage as (
+	rows, err := tx.Query(ctx, pg.Read(`with recursive lineage as (
 			select id, fork_session, fork_seq from sessions where id = $1
 			union all
 			select s.id, s.fork_session, s.fork_seq from lineage l join sessions s on s.id = l.fork_session
 			where $2 <= l.fork_seq
 		)
-		select exists (select 1 from lineage l join checkpoint_index c on c.session_id = l.id
-			where (l.fork_seq is null or l.fork_seq < $2) and c.method = 'rewind' and c.covers_to_seq < $2 and $2 < c.seq)`, sid, seq)).Scan(&gap)
-	return gap, err
+		select c.seq, c.covers_to_seq, c.method from lineage l join checkpoint_index c on c.session_id = l.id
+		where (l.fork_seq is null or l.fork_seq < $2) and c.rewind_request_seq is not null`, sid, seq))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ref CheckpointRef
+		var method string
+		if err := rows.Scan(&ref.Seq, &ref.CoversTo, &method); err != nil {
+			return false, err
+		}
+		ref.Method = event.Method(method)
+		if InRewindGap([]CheckpointRef{ref}, seq) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // RewindAnswerKey is the advisory lock key shared by confirmations of this request.
@@ -148,6 +164,16 @@ func (l *PG) Line(ctx context.Context, sid uuid.UUID, at int64) ([]SeqRange, err
 			refs, err := readCheckpointRefs(ctx, tx, id)
 			if err != nil {
 				return err
+			}
+			if len(refs) == 0 {
+				// A nonempty index already proves the row exists through its foreign key.
+				var exists bool
+				if err := tx.QueryRow(ctx, pg.Read(`select true from sessions where id = $1`, id)).Scan(&exists); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return ErrNoSession
+					}
+					return err
+				}
 			}
 			segments, point = appendLineReversed(segments, refs, point)
 			if point == 0 {

@@ -66,6 +66,13 @@ func TestCreateFork(t *testing.T) {
 	for i := range 7 {
 		mustAppend(t, l, source, input(t, fmt.Sprint(i), false, "source"), AppendOpts{})
 	}
+	t.Run("duplicate UUID without key", func(t *testing.T) {
+		spec := SessionSpec{Fork: &ForkPoint{Session: source, Seq: 5}}
+		got, err := l.CreateFork(ctx, source, testOwner, spec, forkOpen(t, source, 5))
+		if got != uuid.Nil || !errors.Is(err, ErrSessionExists) || !strings.Contains(err.Error(), source.String()) {
+			t.Fatalf("duplicate fork UUID %s: got %s, %v; want a conflict naming that id", source, got, err)
+		}
+	})
 	for _, tc := range []struct {
 		name  string
 		actor event.Actor
@@ -90,6 +97,38 @@ func TestCreateFork(t *testing.T) {
 			}
 		})
 	}
+	t.Run("child authority", func(t *testing.T) {
+		spec := SessionSpec{Fork: &ForkPoint{Session: source, Seq: 5}, Parent: &source, ParentSeq: 6}
+		id, other := uuid.New(), newSession(t, l)
+		creator := event.SessionActor(source)
+		denied := spec
+		denied.Parent = &other
+		if _, err := l.CreateFork(ctx, id, creator, denied, forkOpen(t, source, 5)); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("fork as a child of another session: %v, want ErrForbidden", err)
+		}
+		if _, err := l.Head(ctx, id); !errors.Is(err, ErrNoSession) {
+			t.Fatalf("refused child fork became visible: %v", err)
+		}
+		if got, err := l.CreateFork(ctx, id, creator, spec, forkOpen(t, source, 5)); got != id || err != nil {
+			t.Fatalf("create child fork: %s, %v", got, err)
+		}
+		h := forkHead(t, l, id)
+		if h.Owner != testOwner || !slices.Equal(h.Ancestors, []uuid.UUID{source}) || h.Spec.ParentSeq != 6 {
+			t.Fatalf("child fork did not inherit its parent's authority and start seq: %+v", h)
+		}
+	})
+	t.Run("workspace claim", func(t *testing.T) {
+		ws := &event.WorkspaceRef{ExecutorID: "executor", Dir: "/claimed"}
+		createAs(t, l, event.Person("other@example.com"), SessionSpec{Workspace: ws})
+		spec := SessionSpec{Fork: &ForkPoint{Session: source, Seq: 5}, Workspace: ws}
+		id := uuid.New()
+		if _, err := l.CreateFork(ctx, id, testOwner, spec, forkOpen(t, source, 5)); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("fork into another owner's directory: %v, want ErrForbidden", err)
+		}
+		if _, err := l.Head(ctx, id); !errors.Is(err, ErrNoSession) {
+			t.Fatalf("refused workspace fork became visible: %v", err)
+		}
+	})
 	for _, keep := range [][]string{nil, {}} {
 		id := uuid.New()
 		spec := SessionSpec{Fork: &ForkPoint{Session: source, Seq: 5, Keep: keep}, WorktreePending: true, Key: id.String()}
@@ -200,6 +239,9 @@ func TestRewindRequested(t *testing.T) {
 func TestLineThroughFork(t *testing.T) {
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
+	if line, err := l.Line(ctx, uuid.New(), 20); line != nil || !errors.Is(err, ErrNoSession) {
+		t.Fatalf("line for a missing session = %v, %v; want ErrNoSession and no line", line, err)
+	}
 	source := newSession(t, l)
 	srcEpoch := acquire(t, l, source, "source")
 	doc := mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{})
@@ -319,6 +361,12 @@ func TestRewindCheckpointClearsPending(t *testing.T) {
 	}
 	mustAppend(t, l, sid, requestRewind(t, 1, 2), AppendOpts{})
 	for _, bad := range []event.Event{
+		mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodSoft, CoversToSeq: 4}),
+		mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+			Method: event.MethodFork, CoversToSeq: 1, Fork: &event.ForkRef{Session: sid, Seq: 1},
+		}),
+		rewindCheckpoint(t, 2, 3, 3, []int64{1, 2}),
+		rewindCheckpoint(t, 1, 3, 2, []int64{1, 2}),
 		rewindCheckpoint(t, 1, 3, 3, []int64{1}),
 		rewindCheckpoint(t, 1, 99, 3, []int64{1, 2}),
 	} {
@@ -518,6 +566,29 @@ func TestCheckpointAt(t *testing.T) {
 	for _, tc := range []struct{ at, want int64 }{{1, 2}, {39, 2}, {60, 40}, {95, 90}} {
 		if got, err := l.Checkpoint(ctx, sid, tc.at); err != nil || got == nil || got.Seq != tc.want {
 			t.Fatalf("checkpoint at %d: %+v, %v; want %d", tc.at, got, err, tc.want)
+		}
+	}
+	refs, err := l.Checkpoints(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		point int64
+		gap   bool
+	}{{35, false}, {88, false}, {89, true}, {90, false}} {
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			inGap, err := pointInRewindGap(ctx, tx, sid, tc.point)
+			if err != nil {
+				return err
+			}
+			pure := InRewindGap(refs, tc.point)
+			if inGap != pure || inGap != tc.gap {
+				return fmt.Errorf("gap at %d: database=%t pure=%t want=%t", tc.point, inGap, pure, tc.gap)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 }
