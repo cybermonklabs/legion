@@ -86,6 +86,29 @@ test("the card reads its run's stream from the first frame and hands on each fra
   spy.mockRestore();
 });
 
+test("the short stream ignores a block frame and still delivers subsequent text and the end", async () => {
+  const { opens, spy } = serve(
+    'id: 1\nevent: block\ndata: {"kind":"metric","value":42}\n\n' +
+      'id: 2\nevent: text\ndata: {"text":"Forty two."}\n\n' +
+      endFrame
+  );
+  const frames: GoingEvent[] = [];
+  try {
+    await streamGoingAnswer(
+      "run-1",
+      (frame) => frames.push(frame),
+      new AbortController().signal
+    );
+    expect(frames).toEqual([
+      { data: { text: "Forty two." }, event: GOING_EVENT_TEXT },
+      { data: { items: 1, words: 1 }, event: GOING_EVENT_END },
+    ]);
+    expect(opens).toHaveLength(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 test("a stream that drops before its end frame reads on from its last frame, repeating none", async () => {
   await onFakeClock(async () => {
     const { opens, spy } = serve(textFrame + itemFrame, endFrame);

@@ -425,6 +425,13 @@ func TestAnswerThroughAgentloop(t *testing.T) {
 	}
 
 	stream.ended(t)
+	for _, name := range stream.names() {
+		switch name {
+		case contracts.GoingEventText, contracts.GoingEventItem, contracts.GoingEventEnd:
+		default:
+			t.Errorf("the provider supplied a chart but the short stream emitted %q; want only text, item and end", name)
+		}
+	}
 	if got := stream.count(contracts.GoingEventText); got < 2 {
 		t.Errorf("the answer reached the reader in %d text frames, want several: it streams as the answer property grows (%v)", got, stream.names())
 	}
