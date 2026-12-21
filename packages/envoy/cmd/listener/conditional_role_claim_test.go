@@ -50,6 +50,9 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 		if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine"}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+			t.Fatalf("store %s's interest row: %v", sessionID, err)
+		}
 	}
 	// The role bucket itself, read beside the routes: the revision a case builds its request
 	// from comes from the bucket, so each case still reaches the claim it is about on a build

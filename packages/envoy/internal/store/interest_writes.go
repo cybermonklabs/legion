@@ -142,7 +142,8 @@ func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []str
 		if err != nil {
 			return Interest{}, err
 		}
-		row, err := r.UpsertPlanned(ctx, item, plan)
+		var row Interest
+		row, err = r.UpsertPlanned(ctx, item, plan)
 		if !errors.Is(err, ErrInterestPlanConflict) {
 			return row, err
 		}

@@ -158,6 +158,40 @@ func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 	}
 }
 
+// errLeaderUnread is a read the bucket stream's leader did not answer.
+var errLeaderUnread = errors.New("the stream's leader did not answer the read")
+
+// leaderUnreadKV is conflictingInterestKV whose reads from the stream's leader (bus.LeaderReads)
+// fail with errLeaderUnread.
+type leaderUnreadKV struct {
+	*conflictingInterestKV
+}
+
+func (leaderUnreadKV) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	return nil, errLeaderUnread
+}
+
+// An Upsert whose write the bucket refused, and whose plan made again from the stream's leader
+// (PlanInterestAfterConflict) cannot read the row, fails with that read's error after its one
+// write, rather than writing again on a plan it never made.
+func TestAnUpsertWhoseLeaderReadAfterAConflictFailsWritesNoMore(t *testing.T) {
+	t.Parallel()
+	a, _ := podRegistries(t)
+	const sessionID = "ses_replan_unread"
+	if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.agent." + sessionID}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	racing := &conflictingInterestKV{KeyValue: a.interests().Legacy()}
+	useKV(t, a, leaderUnreadKV{racing})
+	_, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.more"})
+	if !errors.Is(err, errLeaderUnread) {
+		t.Fatalf("the Upsert whose leader read fails after a conflict = %v, want errLeaderUnread", err)
+	}
+	if racing.writes != 1 {
+		t.Fatalf("the Upsert made %d write attempts, want 1", racing.writes)
+	}
+}
+
 // An interest and a role claim carry the fields their build knows; a newer build's field, stored by
 // a pod of that build, is kept across a heartbeat, an unsubscribe, a role claim, the claim's renewal
 // and its hand-back through this one.
