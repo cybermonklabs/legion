@@ -89,6 +89,17 @@ RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
 RUN bun run build:web
 
+# The modules the build stage's two downloads read, in the form a GOPROXY serves: go-licenses'
+# (tools/pinned/go-licenses) and this module's (packages/envoy's go.mod and go.sum, built alone).
+# This file leaves both stages empty, so a build that names no context of these names reads the
+# modules from GOPROXY's sources, as the release's build does. //packages/envoy:smoke_image names
+# the declared trees (@go_module_proxy_go_licenses and @go_module_proxy_envoy, MODULE.bazel) and
+# GOPROXY=off, so its build reads no module proxy. go.sum keeps every build off the checksum
+# database: each go command here runs in readonly mode with a go.sum that holds every module it
+# reads, and the image target also passes GOSUMDB=off.
+FROM scratch AS go-licenses-modules
+FROM scratch AS go-modules
+
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
@@ -98,21 +109,27 @@ WORKDIR /src
 # A `|` between proxy entries makes a go command fall through to the next source after any error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
 # go.sum holds each module's hash either way, so this is a second path, not a weaker check
-# (sjawhar/legion#2512).
-ENV GOPROXY=https://proxy.golang.org|direct
+# (sjawhar/legion#2512). Build arguments, which the image target sets to off; GOSUMDB has no
+# default here, so the release's build keeps Go's.
+ARG GOPROXY=https://proxy.golang.org|direct
+ARG GOSUMDB
 
-# The direct fallback uses Git, which the Alpine Go image does not include.
-RUN apk add --no-cache git
+# The direct fallback uses Git, which the Alpine Go image does not include. A build whose GOPROXY
+# names no direct source fetches nothing with Git, so it installs none.
+RUN case "$GOPROXY" in *direct*) apk add --no-cache git ;; esac
 
 # The image's third-party notices: go-licenses (built from tools/pinned/go-licenses, whose go.mod
 # and go.sum go-third-party-notices.sh finds at /usr/local/tools/pinned/go-licenses) is built in a
 # layer of its own, before the module files, so neither a source change nor a dependency bump
-# rebuilds it.
+# rebuilds it. Each download reads its tree first: a `,` falls through to GOPROXY only for a file
+# the tree lacks.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
-RUN go-third-party-notices.sh --install
+RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
+    GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
-RUN go mod download
+RUN --mount=type=bind,from=go-modules,target=/go-modules \
+    GOPROXY="file:///go-modules,$GOPROXY" go mod download
 # Downloading all of infra's requirements would fetch Pulumi SDKs envoy-infra never compiles.
 # Its build and notices below fetch only the dependencies its packages import.
 

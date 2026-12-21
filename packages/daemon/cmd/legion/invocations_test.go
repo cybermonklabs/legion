@@ -294,8 +294,8 @@ func runInvocation(t *testing.T, legion string, args []string) (code int, digest
 	cmd := exec.CommandContext(ctx, legion, args...)
 	home := t.TempDir()
 	cmd.Dir = t.TempDir()
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_STATE_HOME=" + home + "/state", "XDG_CONFIG_HOME=" + home + "/config",
-		leakguard.CheckerVar + "=" + strings.Repeat("5e", 32)}
+	cmd.Env = withTheDeadline([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_STATE_HOME=" + home + "/state", "XDG_CONFIG_HOME=" + home + "/config",
+		leakguard.CheckerVar + "=" + strings.Repeat("5e", 32)})
 	var stdout, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &errb
 	err = cmd.Run()

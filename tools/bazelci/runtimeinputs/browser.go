@@ -14,8 +14,8 @@ var BrowserLanes = [...]string{"full", "pull-request"}
 // stack of a browser leg starts.
 const PostgreSQLServerBinaries = "/usr/lib/postgresql/18/bin"
 
-// browserTools are the programs a browser leg must find on PATH; a missing one is an error.
-// LEGION_RUNNER_TOOLS hashes every one of them as well.
+// browserTools are the programs a browser leg must find on PATH, each keyed by its bytes and those
+// of its libraries (executableInputs); a missing one is an error.
 var browserTools = [...]string{
 	"node", "openssl", "weed", "wget", "timeout", "setsid", "env",
 	"tee", "mkfifo", "awk", "tail", "cat", "tr", "cut", "basename",
@@ -53,7 +53,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	if !known {
 		return nil, nil, fmt.Errorf("unknown browser lane %q: want full or pull-request", b.Lane)
 	}
-	r := newRunner(Host{Path: b.Path})
+	r := newRunner(b.Path)
 	at := func(name string) string { return filepath.Join(b.Root, name) }
 	requiredTree := func(path, name string) (any, error) {
 		files, err := r.tree(path)

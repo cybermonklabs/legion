@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -466,10 +467,16 @@ func fileHolds(path, want string) error {
 	return nil
 }
 
-// buildLegion is the Go legion built from this commit, which runs every init container of the
-// rig.
+// buildLegion is the Go legion of this commit, which runs every init container of the rig: under
+// Bazel the binary the target names in LEGION_TEST_BUILD_LEGION (testbin.Built), and under go test
+// one this test builds in the checkout.
 func buildLegion(t *testing.T) string {
 	t.Helper()
+	if legion, built, err := testbin.Built("LEGION_TEST_BUILD_LEGION"); err != nil {
+		t.Fatal(err)
+	} else if built {
+		return legion
+	}
 	legion := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-o", legion, "github.com/sjawhar/legion/daemon/cmd/legion")
 	build.Dir = testcheckout.Dir(t)

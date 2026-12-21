@@ -489,8 +489,9 @@ func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (
 	return startGrantServer(t, image, grant, core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
 }
 
-// buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
-// the workspace of the repository's root go.work, and returns the binary envoy-<name>.
+// buildEnvoyCommand returns envoy-<name>, packages/envoy/cmd/<name>: under Bazel the binary the
+// target's ENVOY_TEST_BINARIES names (cmdtest), and elsewhere one built from this branch as Envoy's
+// own jobs build it, in the workspace of the repository's root go.work.
 func buildEnvoyCommand(t *testing.T, name string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})

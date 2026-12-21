@@ -64,25 +64,29 @@
 #     neither again) and read back by its ID and its linux/amd64 platform; a part with no
 #     inheritor, in an x86_64 leg or a browser leg, builds neither; a failed build of either, a
 #     build that leaves no image of its tag, an image of another platform, and a part that holds
-#     an image target itself fail by name; each variable reaches the ordinary run; natsd,
-#     fixturebuckets and the listener, built through Bazel where a test inherits
-#     LEGION_ENVOY_STACK_BIN, and exported to the ordinary run; Oh My Pi, laid out from Bazel's
-#     declared repository at a path naming its sha256 in a test-x86_64 leg whose entry's
-#     env_inherit holds LEGION_TEST_OMP and in no other leg, whatever its labels, exported to the
-#     ordinary run, its files read with one cquery expression (the stand-in refuses two, as Bazel
-#     does), a failed build and a row with no sha256 refused by name; gh_read_test's
-#     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
-#     refused by name; no git call at all, so no fetch, where a target of the part links the
-#     contract order or the part holds the worker image's target, since the leg's history step
-#     fetched HEAD's history; the contract-order stamp, where a target of the part links it and
-#     not otherwise, its two options in the frozen runtime.bazelrc; and the usage errors.
+#     an image target itself fail by name; each variable reaches the ordinary run; omp's Oh My Pi,
+#     laid out from Bazel's declared repository at a path naming its sha256 in a test-x86_64 leg
+#     whose entry's env_inherit holds LEGION_TEST_OMP and in no other leg, whatever its labels,
+#     exported to the ordinary run, its files read with one cquery expression (the stand-in refuses
+#     two, as Bazel does), a failed build and a row with no sha256 refused by name; the boundary
+#     check's DISPATCH_MODULES_MODE, dispatch-modules-mode.sh's answer read once where a test
+#     inherits it and not otherwise, exact for `check --exact` and check for `check`, recorded and
+#     exported to the ordinary run, and a failure of the script or an answer of neither refused by
+#     name;
+#     gh_read_test's real Runner.Worker case, run where the part holds that target and not
+#     otherwise, a failure refused by name; no git call at all, so no fetch, where a target of the
+#     part links the contract order or the part holds the worker image's target, since the leg's
+#     history step fetched HEAD's history; the contract-order stamp, where a target of the part
+#     links it and not otherwise, its two options in the frozen runtime.bazelrc; and the usage
+#     errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
-# $TMPDIR (mktemp -d honours it): ci-leg.sh and the script it runs (leg-evidence.sh) beside a
-# ci.yaml, ci-images.yaml and ci-tools.yaml of fixed text, a tools directory and a packages/envoy
-# directory; gh-read.test.sh there is a stand-in too. The real-git cases of validate make their
-# own checkouts, with the real git and the real fetch-main-history.sh, as their comment says.
+# $TMPDIR (mktemp -d honours it): ci-leg.sh and the scripts it runs (leg-evidence.sh and
+# leg-failed-targets.sh) beside a ci.yaml, ci-images.yaml and ci-tools.yaml of fixed text, a tools
+# directory and a packages/envoy directory; gh-read.test.sh, dispatch-e2e-prepare.sh and
+# dispatch-modules-mode.sh there are stand-ins too. The real-git cases of validate make their own
+# checkouts, with the real git and the real fetch-main-history.sh, as their comment says.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
@@ -141,13 +145,13 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 JSON
 
 # The ordinary run's flag that keeps Bazel from restarting the whole command after a lost input,
-# which would truncate its BEP file (.bazelrc's build:ci --rewind_lost_inputs recovers the input).
+# which would truncate its BEP file (bazel/rc/ci.bazelrc's build:ci --rewind_lost_inputs recovers the input).
 lost_flags="--experimental_remote_cache_eviction_retries=0"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
-# on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third and
-# LEGION_TEST_OMP on a fourth, and answers:
+# on one line, its two image variables on the next, LEGION_TEST_OMP on a third, the registry
+# variables on a fourth and DISPATCH_MODULES_MODE on a fifth, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
@@ -216,11 +220,6 @@ case "$command" in
         fi
       done
     fi
-    mkdir -p "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries"
-    for name in natsd fixturebuckets listener; do
-      printf '#!/bin/sh\n' > "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
-      chmod +x "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
-    done
     mkdir -p "$RUNNER_TEMP/fake-bazel-bin/bazel/go"
     rm -f "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
     printf '#!/bin/sh\necho "stand-in test2json $*"\n' > "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
@@ -265,10 +264,10 @@ case "$command" in
       "${GITHUB_EVENT_NAME-unset}" "${CI_COMPARISON_KIND-unset}" >> "$STUB_LOG"
     printf 'images ENVOY_SMOKE_IMAGE=%s ENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' \
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
-    printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
     printf 'omp LEGION_TEST_OMP=%s\n' "${LEGION_TEST_OMP-unset}" >> "$STUB_LOG"
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
+    printf 'dispatch DISPATCH_MODULES_MODE=%s\n' "${DISPATCH_MODULES_MODE-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -449,7 +448,26 @@ cat > "$work/bin/go" <<'STUB'
 set -euo pipefail
 printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
 STUB
-chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
+# The stand-in sudo runs dmesg unprivileged and refuses anything else; the stand-in dmesg prints
+# $STUB_DMESG, or fails with $STUB_DMESG_EXIT where set, as an unprivileged read of a restricted
+# kernel log does.
+cat > "$work/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" != -n ] || shift
+case "${1:-}" in
+  dmesg) exec "$@" ;;
+  *) echo "stand-in sudo: no answer for $*" >&2; exit 1 ;;
+esac
+STUB
+cat > "$work/bin/dmesg" <<'STUB'
+#!/usr/bin/env bash
+if [ -n "${STUB_DMESG_EXIT:-}" ]; then
+  echo "dmesg: read kernel buffer failed: Operation not permitted" >&2
+  exit "$STUB_DMESG_EXIT"
+fi
+printf '%s' "${STUB_DMESG:-}"
+STUB
+chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go" "$work/bin/sudo" "$work/bin/dmesg"
 # The stand-in gh-read.test.sh (--runner-worker) and dispatch-e2e-prepare.sh log their name and
 # arguments to $STUB_SCRIPT_LOG, one line, and exit 1 when its name is $STUB_FAILING_SCRIPT, else 0.
 for name in gh-read.test.sh dispatch-e2e-prepare.sh; do
@@ -463,6 +481,20 @@ if [ "$(basename "$0")" = "${STUB_FAILING_SCRIPT:-}" ]; then
 fi
 STUB
 done
+# The stand-in dispatch-modules-mode.sh logs its name to $STUB_SCRIPT_LOG, one line, exits 2 when its
+# name is $STUB_FAILING_SCRIPT, as the real one exits on a choice it cannot make, and otherwise
+# prints $STUB_DISPATCH_MODE, `check` where that is unset.
+cat > "$root/.github/scripts/dispatch-modules-mode.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$(basename "$0")${*:+ $*}" >> "$STUB_SCRIPT_LOG"
+if [ "$(basename "$0")" = "${STUB_FAILING_SCRIPT:-}" ]; then
+  echo "::error::stand-in $(basename "$0"): the first parent cannot be read" >&2
+  exit 2
+fi
+printf '%s\n' "${STUB_DISPATCH_MODE-check}"
+STUB
+chmod +x "$root/.github/scripts/dispatch-modules-mode.sh"
 
 # new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
 # artifact's directory, a pull-request event, and no stand-in setting left from the case before.
@@ -474,8 +506,8 @@ new_case() {
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_SHALLOW STUB_BASE_MISSING STUB_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_DISPATCH_MODE STUB_DMESG STUB_DMESG_EXIT \
+    STUB_ORDINARY_STALL STUB_CANCEL_SECONDS STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -507,7 +539,7 @@ select_leg() {
 # $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
 leg() {
   status=0
-  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN -u LEGION_TEST_OMP RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_TEST_OMP -u DISPATCH_MODULES_MODE RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" CI_DAILY_PAIR="$daily_pair" \
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
@@ -1171,7 +1203,7 @@ check "verdict asks the reader about exactly the part" \
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
 
-new_case "the ordinary run reports predicted and actual test work and wall time"
+new_case "the ordinary run reports predicted test time, actual test work and wall time"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].predicted_test_seconds = 12.5'
 leg service test-arm64 1
 jq -c 'if .id.testResult.label == "//:pass_test" then
@@ -1186,8 +1218,8 @@ leg ordinary test-arm64 1
 check "ordinary exits 0" "$(is "$status" 0)"
 check "ordinary runs no verdict reader" "$(is "$(count "$calls" "bazel-cache -- verdict")" 0)"
 leg verdict test-arm64 1
-check "compares predicted work with actual executed work and names wall time separately" \
-  "$(contains "$out" 'predicted test work 12\.5 s; actual executed test work 3\.75 s; ordinary wall [0-9][0-9]* s')"
+check "compares predicted time with actual executed work and names wall time separately" \
+  "$(contains "$out" 'predicted test time 12\.5 s; actual executed test work 3\.75 s; ordinary wall [0-9][0-9]* s')"
 check "the existing verdict reader runs once" "$(is "$(count "$calls" "bazel-cache -- verdict")" 1)"
 
 new_case "the verdict labels incomplete and missing work evidence"
@@ -1211,6 +1243,64 @@ check "exits 0" "$(is "$status" 0)"
 check "records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
 check "runs Bazel once: a failed ordinary run is never started again" \
   "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+check "keeps no server logs: 3 is no server error" "$(is "$([ -e "$temp/leg/ordinary/server" ] && echo kept || echo none)" none)"
+
+# fake_server <output base>: a process whose command line names the output base, as a Bazel
+# server's does, detached so that init reaps it once stopped; its pid in <output base>/server/server.pid.txt.
+fake_server() {
+  mkdir -p "$1/server"
+  rm -f "$1/server/server.pid.txt"
+  (bash -c 'echo "$$" > "$1/server/server.pid.txt.new" && mv "$1/server/server.pid.txt.new" "$1/server/server.pid.txt"
+    while :; do sleep 1; done' fake-server "$1" "--output_base=$1" < /dev/null > /dev/null 2>&1 &)
+  local _
+  for _ in $(seq 1 50); do
+    [ -s "$1/server/server.pid.txt" ] && break
+    sleep 0.1
+  done
+}
+
+new_case "a server error stops a server that still runs and keeps its logs and the kernel's out-of-memory lines"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+fake_server "$work/output_base"
+server=$(< "$work/output_base/server/server.pid.txt")
+printf 'Exception in thread "grpc-default-executor-3" java.lang.OutOfMemoryError: Java heap space\n' > "$work/output_base/server/jvm.out"
+{ seq 1 2500 | sed 's/^/INFO: line /'; echo 'SEVERE: uncaught java.lang.Error'; } > "$work/output_base/java.log"
+export STUB_ORDINARY_EXIT=37 STUB_DMESG=$'[  101.2] eth0: link up\n[  202.4] Out of memory: Killed process 4984 (java)\n'
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records 37" "$(is "$(cat "$temp/leg/ordinary/status")" 37)"
+check "reads the output base, with the frozen file, before the run" \
+  "$(is "$(grep -E '^--bazelrc=[^ ]* (info|test) ' <<<"$calls" | cut -d' ' -f2)" "info
+test")"
+check "stops the server, whose command its client left" "$(is "$([ -e "/proc/$server" ] && echo runs || echo stopped)" stopped)"
+check "says so" "$(contains "$out" "the server (pid $server) still runs the command its client left; stopping it")"
+check "keeps its jvm.out" "$(is "$(cat "$temp/leg/ordinary/server/jvm.out")" "$(cat "$work/output_base/server/jvm.out")")"
+check "keeps the last 2,000 lines of its java.log" \
+  "$(is "$(wc -l < "$temp/leg/ordinary/server/java.log.tail" | tr -d ' ') $(tail -n 1 "$temp/leg/ordinary/server/java.log.tail")" "2000 SEVERE: uncaught java.lang.Error")"
+check "keeps the kernel log's out-of-memory line and no other" \
+  "$(is "$(cat "$temp/leg/ordinary/server/kernel-oom.txt")" "[  202.4] Out of memory: Killed process 4984 (java)")"
+check "names the failure in the step's log" "$(contains "$out" 'java.lang.OutOfMemoryError: Java heap space')"
+check "names the kernel's kill in the step's log" "$(contains "$out" 'Killed process 4984')"
+# A leg script that left it running fails the checks above; no case after this one finds it.
+kill "$server" 2> /dev/null || true
+
+new_case "a server error with an unreadable kernel log says so, and stops no process that is not the server"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+sleep 300 > /dev/null 2>&1 &
+other=$!
+printf '%s\n' "$other" > "$work/output_base/server/server.pid.txt"
+export STUB_ORDINARY_EXIT=37 STUB_DMESG_EXIT=1
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "stops no process whose command line names another output base" "$(is "$([ -e "/proc/$other" ] && echo runs || echo stopped)" runs)"
+check "says the server no longer runs" "$(contains "$out" 'the server no longer runs')"
+check "an unreadable kernel log is unknown, never clean" "$(is "$(cat "$temp/leg/ordinary/server/kernel-oom.txt")" "UNKNOWN: the kernel log was not readable")"
+check "and says so" "$(contains "$err" 'UNKNOWN: the kernel log was not readable')"
+kill "$other"
+wait "$other" 2> /dev/null || true
+rm -r "$work/output_base/server" "$work/output_base/java.log"
 
 # --------------------------------------- the ordinary step cut at the leg's deadline or its limit
 
@@ -1855,20 +1945,17 @@ smoke_tag=legion-envoy-smoke:$head_sha
 held_port_tag=legion-envoy-smoke-heldport:$head_sha
 merge_order_test=//packages/daemon/internal/api:api_merge_order_test
 group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
-smoke_role_test=//packages/pi-envoy:smoke_role_takeover
-nats_stall_test=//packages/envoy-client:bun_test_nats_stall
-stack_bin=envoy-stack-bin
 omp_test=//packages/daemon/internal/podsafety:podsafety_test
 omp_dir=omp-$omp_digest
 # with_omp: the jq edit of a leg's entry whose env_inherit holds LEGION_TEST_OMP, as targets.py
 # writes it where a test of the part, or a rule its data reaches, declares the variable.
 with_omp() { echo ".legs[\"$1\"][\"1\"].bun_checkout = true | .legs[\"$1\"][\"1\"].env_inherit = [\"HOME\", \"LEGION_TEST_OMP\"]"; }
-# inherits_all: STUB_INHERITS's lines for each of the three variables prepare asks about, two tests
-# for the last, and the contract order, which the merge-order wrapper's inner links.
+boundary_test=//.github/scripts:dispatch_boundary
+# inherits_all: STUB_INHERITS's lines for each of the three variables prepare asks about, and the
+# contract order, which the merge-order wrapper's inner links.
 inherits_all="ENVOY_SMOKE_IMAGE $smoke_test
 ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test
-LEGION_ENVOY_STACK_BIN $smoke_role_test
-LEGION_ENVOY_STACK_BIN $nats_stall_test
+DISPATCH_MODULES_MODE $boundary_test
 STABLE_DAEMON_CONTRACT_ORDER $merge_order_test ${merge_order_test}_inner"
 
 new_case "prepare publishes @bun_checkout, and does nothing more for a part that needs none of what it readies"
@@ -1883,7 +1970,7 @@ query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:r
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query attr(env_inherit, \"\\bDISPATCH_MODULES_MODE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
@@ -1893,12 +1980,11 @@ check "builds no test2json, and records none" \
   "$(is "$(count "$calls" //bazel/go:test2json) $(test -e "$temp/leg/test2json" && echo record)" "0 ")"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
-check "runs no go, and builds no Envoy stack" "$(is "$go_calls" "")"
-check "records no stack directory, and makes none" \
-  "$(is "$(test -e "$temp/leg/envoy-stack" && echo record) $(test -e "$temp/$stack_bin" && echo directory)" " ")"
+check "runs no go" "$(is "$go_calls" "")"
 check "records no Oh My Pi, and lays none out" \
   "$(is "$(test -e "$temp/leg/omp" && echo record) $(test -e "$temp/$omp_dir" && echo directory)" " ")"
-check "runs neither the Runner.Worker case nor the client's install" "$(is "$script_calls" "")"
+check "runs neither the Runner.Worker case, the client's install nor dispatch-modules-mode.sh" "$(is "$script_calls" "")"
+check "records no boundary check mode" "$(is "$(test -e "$temp/leg/dispatch-modules-mode" && echo yes || echo no)" no)"
 check "fetches no history, and writes no stamp option or record" \
   "$(is "$git_calls $(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" "  ")"
 
@@ -2146,44 +2232,10 @@ for job in test-x86_64 test-browser; do
     "$(is "$script_calls" "dispatch-e2e-prepare.sh $temp/ci-targets/selection.json $job 1")"
 done
 
-new_case "prepare materializes the Bazel-built Envoy stack once for inheriting tests"
-select_leg test-arm64 1 "[\"//:pass_test\", \"$smoke_role_test\", \"$nats_stall_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-check "says which tests use the stack" \
-  "$(is "$(has "$out" "  $smoke_role_test") $(has "$out" "  $nats_stall_test")" "true true")"
-check "builds the graph input once" "$(has "$calls" "build --config=ci //packages/envoy:envoy_stack_binaries")"
-check "does not build the stack with host go" "$(is "$go_calls" "")"
-check "copies the executables" "$(is "$(test -x "$temp/$stack_bin/listener" && test -x "$temp/$stack_bin/natsd" && test -x "$temp/$stack_bin/fixturebuckets" && echo yes || echo no)" yes)"
-check "records the variable, its directory and the tests it built them for" \
-  "$(is "$(cat "$temp/leg/envoy-stack")" "LEGION_ENVOY_STACK_BIN=$temp/$stack_bin $smoke_role_test $nats_stall_test")"
-check "writes no runtime.bazelrc line for it" \
-  "$(is "$(test -e "$temp/runtime.bazelrc.d/envoy-stack.bazelrc" && echo yes || echo no)" no)"
-leg service test-arm64 1
-check "the service step exits 0" "$(is "$status" 0)"
-check "the frozen runtime.bazelrc does not hold the variable" \
-  "$(is "$(grep -c -F LEGION_ENVOY_STACK_BIN "$temp/runtime.bazelrc" || true)" 0)"
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg ordinary test-arm64 1
-check "the ordinary run exits 0" "$(is "$status" 0)"
-check "the ordinary run's environment holds the directory, for the tests that inherit it" \
-  "$(is "$(grep '^stack ' <<<"$calls")" "stack LEGION_ENVOY_STACK_BIN=$temp/$stack_bin")"
-check "the leg built the stack once in all, in prepare" "$(is "$(count "$calls" "build --config=ci //packages/envoy:envoy_stack_binaries")" 1)"
-
-new_case "a failed build of the Envoy stack binaries fails prepare by name"
-select_leg test-arm64 1 "[\"$smoke_role_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy:envoy_stack_binaries
-leg prepare test-arm64 1
-check "exits 1" "$(is "$status" 1)"
-check "names the build and the test that starts the stack" \
-  "$(contains "$err" "building //packages/envoy:envoy_stack_binaries failed, so the tests that start them cannot run: $smoke_role_test")"
-check "records no stack directory" "$(is "$(test -e "$temp/leg/envoy-stack" && echo yes || echo no)" no)"
-
-new_case "prepare lays out Oh My Pi from Bazel's declared repository where the entry's env_inherit holds LEGION_TEST_OMP"
+new_case "omp lays out Oh My Pi from Bazel's declared repository where the entry's env_inherit holds LEGION_TEST_OMP, and prepare builds none"
 select_leg test-x86_64 1 "[\"//:pass_test\", \"$omp_test\"]" '[]' "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "says why" "$(contains "$out" "laying out Oh My Pi from //bazel/tools:omp, since the part's env_inherit holds LEGION_TEST_OMP")"
 check "builds the tool and its row once, asks for their files in one expression and the output base, and fetches nothing itself" \
@@ -2194,6 +2246,8 @@ check "lays out the whole repository at a path that names the archive's sha256" 
   "$(is "$(test -x "$temp/$omp_dir/bin/omp" && test -f "$temp/$omp_dir/lib/asset.txt" && echo yes || echo no)" yes)"
 check "records the variable and the binary" \
   "$(is "$(cat "$temp/leg/omp")" "LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
+leg prepare test-x86_64 1
+check "prepare exits 0" "$(is "$status" 0)"
 leg service test-x86_64 1
 check "the service step exits 0" "$(is "$status" 0)"
 check "the frozen runtime.bazelrc does not hold the variable" \
@@ -2203,14 +2257,14 @@ leg ordinary test-x86_64 1
 check "the ordinary run exits 0" "$(is "$status" 0)"
 check "the ordinary run's environment holds the binary, for the tests that inherit it" \
   "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
-check "the leg built the tool once in all, in prepare" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
+check "the leg built the tool once in all, in omp" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
 
 new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, whose only Linux build is linux-x64, even where its env_inherit holds the variable"
 for job in test-arm64 test-browser; do
   select_leg "$job" 1 "[\"$omp_test\"]" '[]' "$(with_omp "$job")"
   export STUB_INHERITS=$inherits_all
   rm -f "$temp/bazel.log"
-  leg prepare "$job" 1
+  leg omp "$job" 1
   check "$job: exits 0" "$(is "$status" 0)"
   check "$job: builds no tool" "$(is "$(count "$calls" "//bazel/tools:omp")" 0)"
   check "$job: records no Oh My Pi" "$(is "$(test -e "$temp/leg/omp" && echo yes || echo no)" no)"
@@ -2222,30 +2276,77 @@ new_case "an x86_64 part whose env_inherit lacks LEGION_TEST_OMP builds none, wh
 select_leg test-x86_64 1 "[\"//:pass_test\", \"$omp_test\"]" '[]' \
   '.legs["test-x86_64"]["1"].bun_checkout = true | .legs["test-x86_64"]["1"].env_inherit = ["HOME", "LEGION_TEST_OMPX"]'
 export STUB_INHERITS=$inherits_all STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "builds no tool" "$(is "$(count "$calls" "//bazel/tools:omp")" 0)"
 leg service test-x86_64 1
 leg ordinary test-x86_64 1
 check "the ordinary run's environment holds no LEGION_TEST_OMP" "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=unset")"
 
-new_case "a failed build of Oh My Pi fails prepare by name"
+new_case "a failed build of Oh My Pi fails omp by name"
 select_leg test-x86_64 1 "[\"$omp_test\"]" '[]' "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//bazel/tools:omp
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the build and why the leg built it" \
   "$(contains "$err" "building //bazel/tools:omp failed, so the tests that run Oh My Pi cannot run (the part's env_inherit holds LEGION_TEST_OMP)")"
 check "records no Oh My Pi" "$(is "$(test -e "$temp/leg/omp" && echo yes || echo no)" no)"
 
-new_case "a repository row that names no sha256 fails prepare by name"
+new_case "a repository row that names no sha256 fails omp by name"
 select_leg test-x86_64 1 "[\"$omp_test\"]" '[]' "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all STUB_OMP_REPO=omp_bad_row
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the row" "$(contains "$err" "external/omp_bad_row/ci_tools_row.txt names no sha256 of the Oh My Pi archive")"
 check "records no Oh My Pi, and lays none out" \
   "$(is "$(test -e "$temp/leg/omp" && echo record) $(compgen -G "$temp/omp-*" > /dev/null && echo directory)" " ")"
+
+new_case "prepare reads the boundary check's mode once, for the test that inherits it, and exports it to ordinary"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$boundary_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_DISPATCH_MODE="check --exact"
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs dispatch-modules-mode.sh once" "$(is "$script_calls" "dispatch-modules-mode.sh")"
+check "names the mode, the script's answer and the test it is for" \
+  "$(is "$(grep -A1 -F 'DISPATCH_MODULES_MODE=' <<<"$out")" "ci-leg: test-arm64 leg 1: DISPATCH_MODULES_MODE=exact (dispatch-modules-mode.sh chose check --exact), for:
+  $boundary_test")"
+check "records the variable, exact for check --exact, with the test it is for" \
+  "$(is "$(cat "$temp/leg/dispatch-modules-mode")" "DISPATCH_MODULES_MODE=exact $boundary_test")"
+leg service test-arm64 1
+check "the service step exits 0" "$(is "$status" 0)"
+check "the frozen runtime.bazelrc does not hold the variable" \
+  "$(is "$(grep -c -F DISPATCH_MODULES_MODE "$temp/runtime.bazelrc" || true)" 0)"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+check "the ordinary run exits 0" "$(is "$status" 0)"
+check "the ordinary run's environment holds the mode, for the test that inherits it" \
+  "$(is "$(grep '^dispatch ' <<<"$calls")" "dispatch DISPATCH_MODULES_MODE=exact")"
+check "the leg ran dispatch-modules-mode.sh once in all, in prepare" "$(is "$script_calls" "dispatch-modules-mode.sh")"
+
+new_case "prepare gives the boundary check check where dispatch-modules-mode.sh chooses check"
+select_leg test-arm64 1 "[\"$boundary_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_DISPATCH_MODE=check
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records check" "$(is "$(cat "$temp/leg/dispatch-modules-mode")" "DISPATCH_MODULES_MODE=check $boundary_test")"
+
+new_case "a dispatch-modules-mode.sh that fails fails prepare by name"
+select_leg test-arm64 1 "[\"$boundary_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_FAILING_SCRIPT=dispatch-modules-mode.sh
+leg prepare test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the script and the test whose mode is unknown" \
+  "$(contains "$err" "dispatch-modules-mode.sh failed, so whether $boundary_test runs check or check --exact is unknown")"
+check "records no mode" "$(is "$(test -e "$temp/leg/dispatch-modules-mode" && echo yes || echo no)" no)"
+
+new_case "an answer of neither check nor check --exact fails prepare by name"
+select_leg test-arm64 1 "[\"$boundary_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_DISPATCH_MODE="check --exactly"
+leg prepare test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the answer and the test" \
+  "$(contains "$err" "dispatch-modules-mode.sh printed \"check --exactly\", neither check nor check --exact, for $boundary_test")"
+check "records no mode" "$(is "$(test -e "$temp/leg/dispatch-modules-mode" && echo yes || echo no)" no)"
 
 new_case "prepare stamps the leg's runs where a target of the part links the contract order, leaving origin/main alone"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -2308,23 +2409,22 @@ check "a failed case exits 1" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "gh-read.test.sh --runner-worker failed: gh-read.sh did not read this job's start off its Runner.Worker")"
 check "runs no Bazel command after it, as it runs first" "$(is "$calls" "")"
 
-new_case "restores names go-envoy-infra for a part that holds one of the entry's two host-go readers"
+new_case "restores names go-envoy-infra for a part that holds the entry's one host-go reader"
 select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=true for host_pulumilive_test, whose provider build reads it" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
+check "writes no go-envoy-darwin-vet, the entry of the darwin vet nogo replaced" \
+  "$(is "$(grep -c '^go-envoy-darwin-vet=' "$temp/output")" 0)"
 check "runs no Bazel command" "$(is "$calls" "")"
-select_leg test-arm64 2 '["//packages/envoy/infra:go_vet_darwin"]'
-GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
-check "  and for the infra module's darwin vet" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
 
-# Every other test of the infra module reads nothing of the entry: a Bazel go_test, a test on the
-# declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or a host-go build of
-# the envoy module's commands, which go-envoy-test serves (core_natslive_test).
+# Every other test of the infra module reads nothing of the entry: a Bazel go_test, the nogo vet
+# (a Bazel build), a test on a provider Bazel built (plugin_schema), or on Envoy commands Bazel
+# built (core_natslive_test).
 new_case "restores writes go-envoy-infra=false for a part with no host-go reader of the entry"
-select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra:go_vet_darwin_extra", "//packages/envoy/infra/host:host_pulumilive_test_inner"]'
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:nogo", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra/host:host_pulumilive_test_inner"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=false, for other infra tests and near names alike" \
@@ -2339,27 +2439,38 @@ check "writes empty=true, which every restore, install and setup step of ci.yaml
   "$(has "$(cat "$temp/output")" "empty=true")"
 check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
-check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
+check "writes go-envoy-test=false" "$(has "$(cat "$temp/output")" "go-envoy-test=false")"
+check "writes no go-envoy-darwin-vet: no test reads a darwin vet cache of the leg's" \
+  "$(is "$(grep -c '^go-envoy-darwin-vet=' "$temp/output" || true)" 0)"
 check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
 check "runs no Bazel command" "$(is "$calls" "")"
+select_leg test-x86_64 1 '[]'
+GITHUB_OUTPUT="$temp/output-x86" leg restores test-x86_64 1
+check "  and an empty test-x86_64 part writes go-envoy-test=false too" "$(has "$(cat "$temp/output-x86")" "go-envoy-test=false")"
 
-new_case "restores names go-envoy-darwin-vet for a part that holds the envoy module's darwin vet"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]'
+# go-envoy-test: every test-x86_64 leg that runs a test restores it, since that job's host-go tests
+# build the envoy module's commands. The arm64 readme_guard uses declared revision builds with
+# action-local Go caches, so no test-arm64 part restores the host-go entry.
+new_case "restores writes go-envoy-test=true for a test-x86_64 part"
+select_leg test-x86_64 1 '["//:pass_test"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes go-envoy-darwin-vet=true" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")"
-check "writes go-envoy-infra=false, as the vet reads no go-envoy-infra" \
-  "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
-check "says so" "$(contains "$out" "go-envoy-darwin-vet=true")"
+check "writes go-envoy-test=true for a test-x86_64 part that holds a label" "$(has "$(cat "$temp/output")" "go-envoy-test=true")"
+check "says so" "$(contains "$out" "go-envoy-test=true")"
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/cmd/dispatch-readme-guard:readme_guard"]'
+GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 1
+check "  and the test-arm64 restores step exits 0" "$(is "$status" 0)"
+check "  and for a test-arm64 part that holds readme_guard it writes false" "$(has "$(cat "$temp/output-arm")" "go-envoy-test=false")"
+check "  and does not write true for readme_guard" "$(is "$(has "$(cat "$temp/output-arm")" "go-envoy-test=true")" false)"
 check "runs no Bazel command" "$(is "$calls" "")"
 
-new_case "restores writes go-envoy-darwin-vet=false for the other darwin vets and a near name"
-select_leg test-arm64 1 '["//packages/envoy/infra:go_vet_darwin", "//packages/daemon:go_vet_darwin", "//packages/envoy:go_vet_darwin_extra"]'
+new_case "restores writes go-envoy-test=false for a test-arm64 part without readme_guard"
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_natslive_test", "//packages/envoy/scripts:e2e_local", "//packages/envoy/scripts:callout_check_stack_test", "//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test", "//packages/envoy/cmd/dispatch-readme-guard:readme_guard_extra"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
-check "writes no go-envoy-darwin-vet=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")" false)"
-check "writes go-envoy-infra=true for the infra module's vet" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
+check "writes go-envoy-test=false, for the readers Bazel now serves and near names alike" \
+  "$(has "$(cat "$temp/output")" "go-envoy-test=false")"
+check "writes no go-envoy-test=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-test=true")" false)"
 
 # targets.py writes each job's legs 1 to the count its selection needs, and the job's matrix is
 # those numbers: restores, the leg's first step after the download, accepts each and refuses
@@ -2413,7 +2524,7 @@ select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
   '.legs["test-x86_64"]["1"].env_inherit = ["LEGION_TEST_UVX", "XENVOY_INFRA_DOCKER_PLUGIN"]'
 GITHUB_OUTPUT="$temp/output-near" leg restores test-x86_64 1
 check "a variable whose name only holds a tool's variable installs nothing" \
-  "$(is "$(grep -c '=true$' "$temp/output-near" || true)" 0)"
+  "$(is "$(grep -c -E '^(uv|docker-plugin)=true$' "$temp/output-near" || true)" 0)"
 select_leg test-x86_64 1 '[]'
 GITHUB_OUTPUT="$temp/output-empty" leg restores test-x86_64 1
 check "an empty part installs none of them" \
@@ -2500,6 +2611,6 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|omp|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

@@ -201,8 +201,8 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 			return fmt.Sprintf("%d of %d members had dropped interest", without, len(c.Servers)), false
 		}
 		// Only the meta leader answers STREAM.INFO for a stream no member holds, and a member that does
-		// not yet see the meta group leaderless answers nothing (nats-server v2.15.1
-		// jetstream_api.go:2074-2093), so a read made while that leadership moves draws no answer.
+		// not yet see the meta group leaderless answers nothing (nats-server v2.15.4
+		// jetstream_api.go:2079-2098), so a read made while that leadership moves draws no answer.
 		// adminJS waits as long as the test has left, so such a read would hold this wait until the
 		// binary's deadline; bounded, it is asked again.
 		_, err := adminJS.StreamInfo(stream, nats.MaxWait(RequestTimeout))

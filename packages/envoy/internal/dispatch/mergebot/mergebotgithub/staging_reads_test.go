@@ -37,7 +37,7 @@ func stagingAPI(t *testing.T, handle http.HandlerFunc) (mergebotgithub.Reads, *g
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging", PEM: pem}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging", PEM: pem}, base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

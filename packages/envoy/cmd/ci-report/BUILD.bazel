@@ -43,7 +43,7 @@ go_test(
     deadline = 600,  # keep
     embed = [":ci-report_lib"],
     # Its tests run the reporter Bazel built (cmdtest's ENVOY_TEST_BINARIES) and the runner's git
-    # (LEGION_RUNNER_TOOLS), and copy the probe's spec files out of the tree of the files declared
+    # (LEGION_PLATFORM), and copy the probe's spec files out of the tree of the files declared
     # here (source_tree, testcheckout.Path): the runfiles hold links, which the reporter reads as no
     # spec file. So they run in the sandbox and Bazel can reuse their result.
     env = {"ENVOY_TEST_BINARIES": json.encode({

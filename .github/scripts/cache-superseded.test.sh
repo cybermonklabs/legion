@@ -174,36 +174,32 @@ check "names the refusal" "$(contains "$out" 'id that is not a number')"
 
 HASH_NEW=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 HASH_OLD=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
-BASE_KEEP="dispatch-base-build-Linux-X64-$HASH_NEW-$NEW"
 PREVIOUS_KEEP="dispatch-previous-build-Linux-X64-$HASH_NEW-$NEW"
 FIRST_ROLLOUT_KEEP="dispatch-first-rollout-build-Linux-X64-$HASH_NEW-$NEW"
-# builds <commit>: every ref's entries of the three builds, newest first, as GitHub returns for
-# --sort created_at --order desc, with main's older base entry (403) built at <commit>. The
-# stand-in answers every --key with all of them, so each cleanup must pick its own build's entries
-# out of the list.
+# builds <commit>: every ref's entries of the two builds, newest first, as GitHub returns for
+# --sort created_at --order desc, with main's older first-rollout entry (403) built at <commit>.
+# The stand-in answers every --key with all of them, so each cleanup must pick its own build's
+# entries out of the list.
 builds() {
   cat <<JSON
 [
-  {"id": 400, "key": "dispatch-base-build-Linux-X64-$HASH_NEW-$SHA", "ref": "refs/heads/main"},
-  {"id": 401, "key": "$BASE_KEEP", "ref": "refs/heads/main"},
-  {"id": 402, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$NEW", "ref": "refs/heads/main"},
-  {"id": 403, "key": "dispatch-base-build-Linux-X64-$HASH_NEW-$1", "ref": "refs/heads/main"},
-  {"id": 404, "key": "$BASE_KEEP", "ref": "refs/pull/1/merge"},
-  {"id": 405, "key": "dispatch-base-build-Linux-ARM64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
-  {"id": 406, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/feature"},
+  {"id": 400, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_NEW-$SHA", "ref": "refs/heads/main"},
+  {"id": 401, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"},
+  {"id": 402, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$NEW", "ref": "refs/heads/main"},
+  {"id": 403, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_NEW-$1", "ref": "refs/heads/main"},
+  {"id": 404, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/pull/1/merge"},
+  {"id": 405, "key": "dispatch-first-rollout-build-Linux-ARM64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
+  {"id": 406, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/feature"},
   {"id": 500, "key": "$PREVIOUS_KEEP", "ref": "refs/heads/main"},
   {"id": 501, "key": "dispatch-previous-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
-  {"id": 502, "key": "$PREVIOUS_KEEP", "ref": "refs/pull/1/merge"},
-  {"id": 600, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"},
-  {"id": 601, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
-  {"id": 602, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/pull/1/merge"}
+  {"id": 502, "key": "$PREVIOUS_KEEP", "ref": "refs/pull/1/merge"}
 ]
 JSON
 }
 caches_builds=$(builds "$OLD")
 
-echo "case: build mode: a base key is accepted"
-KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "[{\"id\": 401, \"key\": \"$BASE_KEEP\", \"ref\": \"refs/heads/main\"}]" "" build
+echo "case: build mode: a first-rollout key is accepted"
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "[{\"id\": 401, \"key\": \"$FIRST_ROLLOUT_KEEP\", \"ref\": \"refs/heads/main\"}]" "" build
 check "exits 0" "$(is "$status" 0)"
 check "does not refuse its shape" "$(is "$(contains "$out" 'does not have the shape')" false)"
 check "deletes nothing beside the one kept entry" "$(is "$deleted" "")"
@@ -211,12 +207,12 @@ check "reads main's head with git and makes no API read" \
   "$(is "$(git_runs ls-remote)/$(api_reads)" 1/0)"
 check "fetches nothing, since no entry needs an order" "$(is "$(git_runs fetch)" 0)"
 
-echo "case: build mode: older base entries of main and every other ref's base entries are deleted"
-KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+echo "case: build mode: older first-rollout entries of main and every other ref's are deleted"
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
 check "exits 0" "$(is "$status" 0)"
-check "deletes main's older base entries (402, 403) and the other refs' (404, 406)" \
+check "deletes main's older first-rollout entries (402, 403) and the other refs' (404, 406)" \
   "$(is "$deleted" "402 403 404 406")"
-check "keeps main's newer base entry (400), the kept one (401) and ARM64's (405)" \
+check "keeps main's newer first-rollout entry (400), the kept one (401) and ARM64's (405)" \
   "$(is "$(contains " $deleted " ' 400 \| 401 \| 405 ')" false)"
 check "reads main's head and the order of OLD with git, and makes no API read" \
   "$(is "$(git_runs ls-remote)/$(api_reads)" 1/0)"
@@ -224,16 +220,16 @@ check "fetches main's history once, which holds OLD and NEW" "$(is "$(git_runs f
 check "leaves no history repository in RUNNER_TEMP" "$(is "$(ls -A "$work/temp")" "")"
 
 echo "case: build mode: a stale-fill keeps main's entries and deletes only other refs' entries"
-KEEP=$BASE_KEEP REF=refs/heads/main SHA=$LATER run_superseded "$caches_builds" "" build
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main SHA=$LATER run_superseded "$caches_builds" "" build
 check "exits 0" "$(is "$status" 0)"
-check "deletes only the other refs' base entries (404, 406)" "$(is "$deleted" "404 406")"
-check "keeps main's older base entries (402, 403)" \
+check "deletes only the other refs' first-rollout entries (404, 406)" "$(is "$deleted" "404 406")"
+check "keeps main's older first-rollout entries (402, 403)" \
   "$(is "$(contains " $deleted " ' 402 \| 403 ')" false)"
 check "names main's head mismatch" "$(contains "$out" "main's head is $SHA, not this run's commit $LATER")"
 check "fetches nothing" "$(is "$(git_runs fetch)" 0)"
 
 echo "case: build mode: an ahead build commit is kept"
-KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$(builds "$LATER")" "" build
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$(builds "$LATER")" "" build
 check "exits 0" "$(is "$status" 0)"
 check "deletes only the same-commit and other-ref entries (402, 404, 406)" \
   "$(is "$deleted" "402 404 406")"
@@ -242,7 +238,7 @@ check "says entry 403 built a later commit" "$(contains "$out" 'Entry 403 built 
 check "makes no API read" "$(is "$(api_reads)" 0)"
 
 echo "case: build mode: a diverged build commit is kept"
-KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$(builds "$SIDE")" "" build
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$(builds "$SIDE")" "" build
 check "exits 0" "$(is "$status" 0)"
 check "deletes only the same-commit and other-ref entries (402, 404, 406)" \
   "$(is "$deleted" "402 404 406")"
@@ -267,7 +263,7 @@ check "and starts no git maintenance, which would outlive the run" \
 check "makes no API read" "$(is "$(api_reads)" 0)"
 
 echo "case: build mode: an unfetchable build commit keeps the entry whose build order could not be read"
-KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$(builds "$UNFETCHABLE")" "" build
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$(builds "$UNFETCHABLE")" "" build
 check "exits 0" "$(is "$status" 0)"
 check "deletes only the same-commit and other-ref entries (402, 404, 406)" \
   "$(is "$deleted" "402 404 406")"
@@ -281,14 +277,14 @@ check "makes no API read" "$(is "$(api_reads)" 0)"
 echo "case: build mode: after a by-SHA fetch fails, a later commit outside main's history gets a fetch of its own"
 caches_after_failure=$(cat <<JSON
 [
-  {"id": 910, "key": "$BASE_KEEP", "ref": "refs/heads/main"},
-  {"id": 911, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$UNFETCHABLE", "ref": "refs/heads/main"},
-  {"id": 912, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$SIDE", "ref": "refs/heads/main"},
-  {"id": 913, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"}
+  {"id": 910, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"},
+  {"id": 911, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$UNFETCHABLE", "ref": "refs/heads/main"},
+  {"id": 912, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$SIDE", "ref": "refs/heads/main"},
+  {"id": 913, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"}
 ]
 JSON
 )
-KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_after_failure" "" build
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$caches_after_failure" "" build
 check "exits 0" "$(is "$status" 0)"
 check "deletes the entry of NEW's ancestor OLD (913) alone" "$(is "$deleted" "913")"
 check "warns that entry 911's build order could not be read" \
@@ -301,12 +297,12 @@ check "makes no lazy fetch (git's own fetch, which reads the objects it wants fr
   "$(is "$(contains "$(cat "$work/git-trace")" 'built-in: git fetch .*--stdin')" false)"
 
 echo "case: build mode: a kept build commit main's history lacks is fetched by its SHA"
-side_keep="dispatch-base-build-Linux-X64-$HASH_NEW-$SIDE"
+side_keep="dispatch-first-rollout-build-Linux-X64-$HASH_NEW-$SIDE"
 caches_side=$(cat <<JSON
 [
   {"id": 900, "key": "$side_keep", "ref": "refs/heads/main"},
-  {"id": 901, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$NEW", "ref": "refs/heads/main"},
-  {"id": 902, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"}
+  {"id": 901, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$NEW", "ref": "refs/heads/main"},
+  {"id": 902, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"}
 ]
 JSON
 )
@@ -318,53 +314,32 @@ check "warns that entry 901, of NEW, diverged from SIDE" \
 check "fetches main's history, then SIDE by its SHA, once" \
   "$(is "$(git_runs fetch)/$(contains "$(cat "$work/git-trace")" "built-in: git fetch .* origin $SIDE")" 2/true)"
 
-echo "case: build mode: previous and first-rollout entries survive a base cleanup, and base entries survive theirs"
-KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
-check "the base cleanup deletes no previous or first-rollout entry" \
-  "$(is "$(contains " $deleted " ' 50[0-9] \| 60[0-9] ')" false)"
+echo "case: build mode: previous entries survive a first-rollout cleanup, and first-rollout entries survive the previous one"
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+check "the first-rollout cleanup deletes no previous entry" \
+  "$(is "$(contains " $deleted " ' 50[0-9] ')" false)"
 KEEP=$PREVIOUS_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
 check "the previous cleanup exits 0" "$(is "$status" 0)"
 check "the previous cleanup deletes its own older and other-ref entries alone (501, 502)" \
   "$(is "$deleted" "501 502")"
-KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
-check "the first-rollout cleanup exits 0" "$(is "$status" 0)"
-check "the first-rollout cleanup deletes its own older and other-ref entries alone (601, 602)" \
-  "$(is "$deleted" "601 602")"
 
-echo "case: build mode: a rank-first cleanup deletes its own older and other-ref entries alone"
-rank_first_keep="dispatch-rank-first-build-Linux-X64-$HASH_NEW-$NEW"
-caches_rank_first=$(cat <<JSON
-[
-  {"id": 1000, "key": "$rank_first_keep", "ref": "refs/heads/main"},
-  {"id": 1001, "key": "dispatch-rank-first-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
-  {"id": 1002, "key": "$rank_first_keep", "ref": "refs/pull/1/merge"},
-  {"id": 1003, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"}
-]
-JSON
-)
-KEEP=$rank_first_keep REF=refs/heads/main run_superseded "$caches_rank_first" "" build
-check "exits 0" "$(is "$status" 0)"
-check "does not refuse its shape" "$(is "$(contains "$out" 'does not have the shape')" false)"
-check "deletes its own older and other-ref entries alone (1001, 1002)" "$(is "$deleted" "1001 1002")"
-
-echo "case: build mode: the fixed rollback entry survives a newer previous release's cleanup"
-rollback_keep="dispatch-previous-build-Linux-X64-$HASH_NEW-$OLD"
-caches_rollback=$(cat <<JSON
+echo "case: build mode: an older previous-release entry of main is deleted, whatever commit it built"
+older_previous="dispatch-previous-build-Linux-X64-$HASH_NEW-$OLD"
+caches_previous=$(cat <<JSON
 [
   {"id": 800, "key": "$PREVIOUS_KEEP", "ref": "refs/heads/main"},
-  {"id": 801, "key": "$rollback_keep", "ref": "refs/heads/main"},
-  {"id": 802, "key": "$rollback_keep", "ref": "refs/pull/1/merge"},
+  {"id": 801, "key": "$older_previous", "ref": "refs/heads/main"},
+  {"id": 802, "key": "$older_previous", "ref": "refs/pull/1/merge"},
   {"id": 803, "key": "dispatch-previous-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
   {"id": 804, "key": "dispatch-previous-build-Linux-X64-$HASH_OLD-$NEW", "ref": "refs/heads/main"},
   {"id": 805, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"}
 ]
 JSON
 )
-KEEP=$PREVIOUS_KEEP ROLLBACK_KEEP=$rollback_keep REF=refs/heads/main \
-  run_superseded "$caches_rollback" "" build
+KEEP=$PREVIOUS_KEEP REF=refs/heads/main run_superseded "$caches_previous" "" build
 check "exits 0" "$(is "$status" 0)"
-check "keeps main's rollback entry and deletes its other-ref and older-script entries (802, 803, 804)" \
-  "$(is "$deleted" "802 803 804")"
+check "deletes main's entry of the older release OLD (801), the other ref's (802) and the older script's (803, 804)" \
+  "$(is "$deleted" "801 802 803 804")"
 
 echo "case: build mode: an unknown family is refused and nothing is deleted"
 unknown="dispatch-other-build-Linux-X64-$HASH_NEW-$NEW"
@@ -374,15 +349,22 @@ check "exits 1" "$(is "$status" 1)"
 check "deletes nothing" "$(is "$deleted" "")"
 check "names the refusal" "$(contains "$out" 'does not have the shape dispatch-builds gives it')"
 
+echo "case: build mode: the base build, which this repository fills no more, is refused as a family"
+base_keep="dispatch-base-build-Linux-X64-$HASH_NEW-$NEW"
+KEEP=$base_keep REF=refs/heads/main run_superseded \
+  "[{\"id\": 710, \"key\": \"$base_keep\", \"ref\": \"refs/heads/main\"}, {\"id\": 711, \"key\": \"dispatch-base-build-Linux-X64-$HASH_OLD-$OLD\", \"ref\": \"refs/heads/main\"}]" "" build
+check "exits 1, deleting nothing and naming the refusal" \
+  "$(is "$status|$deleted|$(contains "$out" 'does not have the shape dispatch-builds gives it')" "1||true")"
+
 echo "case: build mode: a kept key absent from the listing deletes nothing"
-KEEP="dispatch-base-build-Linux-X64-$HASH_OLD-$SHA" REF=refs/heads/main run_superseded "$caches_builds" "" build
+KEEP="dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$SHA" REF=refs/heads/main run_superseded "$caches_builds" "" build
 check "exits 0" "$(is "$status" 0)"
 check "deletes nothing" "$(is "$deleted" "")"
 check "warns that the kept entry is not among main's" \
-  "$(contains "$out" '::warning::the new dispatch-base-build-Linux-X64- entry is not among this ref')"
+  "$(contains "$out" '::warning::the new dispatch-first-rollout-build-Linux-X64- entry is not among this ref')"
 
 echo "case: build mode: main's head that cannot be read deletes nothing"
-SERVER_URL="file://$work/nowhere" KEEP=$BASE_KEEP REF=refs/heads/main \
+SERVER_URL="file://$work/nowhere" KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main \
   run_superseded "$caches_builds" "" build
 check "exits 0" "$(is "$status" 0)"
 check "deletes nothing" "$(is "$deleted" "")"
@@ -391,7 +373,7 @@ check "warns that main's head could not be read" \
 check "makes no API read" "$(is "$(api_reads)" 0)"
 
 echo "case: build mode: a head read that lists no main deletes nothing"
-SERVER_URL="file://$work/empty" KEEP=$BASE_KEEP REF=refs/heads/main \
+SERVER_URL="file://$work/empty" KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main \
   run_superseded "$caches_builds" "" build
 check "exits 0" "$(is "$status" 0)"
 check "deletes nothing" "$(is "$deleted" "")"

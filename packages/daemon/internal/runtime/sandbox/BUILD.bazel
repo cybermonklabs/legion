@@ -245,19 +245,28 @@ go_test(
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
-        "//packages/daemon:legion_go_srcs",  # keep
+        "//packages/daemon/cmd/legion",  # keep
     ],
     deadline = 900,  # keep
     embed = [":sandbox"],
-    env_inherit = [
-        "LEGION_TEST_OMP",
-        "LEGION_TEST_UV",
-    ],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # The init-container rig's `legion`, which Bazel builds (boundary_test.go's buildLegion).
+    env = {
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services), the `legion` Bazel builds
+    # (env), the declared Oh My Pi (LEGION_TEST_OMP, the pinned x86_64 build) the model and
+    # agent-argv tests run, and the declared uv (LEGION_TEST_UV, the build the worker image ships)
+    # the cache-inode proof runs; none runs a go command. TestMain's fixture guard and the boundary
+    # rows run the declared jj, and the plugin rows' wrapper runs the declared node (`node -e`). So
+    # it runs in the sandbox under block-network, reaches no server a job runs, and its passes are
+    # cached on those binaries' bytes.
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
+    tools = [
+        "jj",
+        "node",
+        "omp",
+        "uv",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",

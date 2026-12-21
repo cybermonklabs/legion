@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
 // plansAnswerEnv names the file a run keeps the answer of the person's plans read in, for a run
@@ -328,14 +329,14 @@ func (l *planRatingsLive) readScript(issue string) (string, int) {
 }
 
 // personsDispatchPATH writes the `dispatch` command of the person's shell into the bin directory
-// of cliHome: root's CLI run under bun, as the installed command runs it. It writes it with
-// execfile.Write, since the daemon forks panes while the shell runs it. It answers the PATH
-// setting that finds that command first.
+// of cliHome: root's CLI run under bun, as the installed command runs it (personsDispatchCLI). It
+// writes it with execfile.Write, since the daemon forks panes while the shell runs it. It answers
+// the PATH setting that finds that command first.
 func personsDispatchPATH(t *testing.T, root, cliHome string) string {
 	t.Helper()
-	cli := dispatchCLI(root)
+	cli := personsDispatchCLI(t, root)
 	if strings.Contains(cli, "'") {
-		t.Fatalf("the checkout's path %s holds a quotation mark the dispatch wrapper cannot quote", root)
+		t.Fatalf("the dispatch CLI's path %s holds a quotation mark the dispatch wrapper cannot quote", cli)
 	}
 	bin := filepath.Join(cliHome, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
@@ -345,6 +346,26 @@ func personsDispatchPATH(t *testing.T, root, cliHome string) string {
 		t.Fatalf("write the dispatch command of the person's shell: %v", err)
 	}
 	return "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// dispatchCLIEnv is a Bazel test's variable naming the runfile of the dispatch CLI bundle its
+// target declares (//packages/envoy-client:dispatch_cli_bundle).
+const dispatchCLIEnv = "LEGION_TEST_BUILD_DISPATCH_CLI"
+
+// personsDispatchCLI is the program a person's `dispatch` runs under bun: the bundle of root's
+// bin/dispatch.ts that envoy-client's build-dispatch-cli.sh writes, which the plugins ship as
+// their `dispatch`, where a Bazel test declares it (dispatchCLIEnv); else root's source entry
+// (dispatchCLI), which resolves its imports from the checkout's node_modules.
+func personsDispatchCLI(t *testing.T, root string) string {
+	t.Helper()
+	declared, _, err := testbin.Runfile(dispatchCLIEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if declared == "" {
+		return dispatchCLI(root)
+	}
+	return filepath.Join(declared, "dispatch.js")
 }
 
 // lastLine is the last line of out.

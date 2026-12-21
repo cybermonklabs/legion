@@ -189,7 +189,9 @@ done
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
 # their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
 # the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
-# no build links). Both run from the work directory, where no go.mod is,
+# no build links). Under Bazel (the go tool of bazel/tools/defs.bzl) the module cache is the
+# test's own and starts empty, so every run takes the fallback, which reads the declared module
+# tree and no network. Both run from the work directory, where no go.mod is,
 # so the module's own go.sum is not touched.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""

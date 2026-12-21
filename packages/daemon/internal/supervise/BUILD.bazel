@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:export_data.bzl", "go_export_data")
 
 # The two pins of the supervision table (supervise_table_pins_test).
 # keep
@@ -242,18 +243,25 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     data = [
+        # The compiled types the outcome-source, process-end and sealed-set walks type-check this
+        # package, stream and claudebridge against (testtypes.CompiledDependencies).
+        ":supervise_export_data",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":supervise"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    env = {
+        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :supervise_export_data)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services) and run no go command: the
+    # walks read the source of this package, stream and claudebridge in the tree of its declared
+    # files (source_tree) and the compiled types supervise_export_data holds. So it runs in the
+    # sandbox under block-network, reaches no server a job runs, and its passes are cached.
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
@@ -294,11 +302,13 @@ go_test_part(
         anchored(TABLE_PINS),
     ],
     deadline = 900,
+    # Its two tests read the package's own source against the compiled types supervise_test's
+    # data and env give it (supervise_export_data), and start no server: not supervise_test's
+    # Postgres, which its cache key would then hold.
+    services = [],
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = [],
+    tools = ["source_tree"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -313,5 +323,19 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
+    ],
+)
+
+# The compiled types of this package, stream and claudebridge and of everything they import, which
+# the outcome-source, process-end and sealed-set walks type-check this package's, stream's and
+# claudebridge's source against (testtypes.CompiledDependencies).
+# keep
+go_export_data(
+    name = "supervise_export_data",
+    testonly = True,
+    deps = [
+        ":supervise",
+        "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/stream",
     ],
 )

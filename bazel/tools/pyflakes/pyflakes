@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# `pyflakes` for the pyflakes tool of bazel/tools/defs.bzl: the runner's python3 runs the pyflakes
+# package of LEGION_PYFLAKES, put ahead of the host's site directories, so a host pyflakes answers
+# nothing.
+set -euo pipefail
+export PYTHONPATH="${LEGION_PYFLAKES:?the pyflakes tool sets LEGION_PYFLAKES}${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m pyflakes "$@"

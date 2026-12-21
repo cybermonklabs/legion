@@ -133,7 +133,7 @@ func (b prepushBound) deadline() int {
 // kitOnce is a kit the whole test binary shares, built once, by the first test that asks for it,
 // in a directory of the one TestMain makes and removes (leakguard.PrepushHarnessDir). Its legion
 // takes its bounds from the test binary's deadline (programbound's linkedDeadline), as
-// cmd/legion's builds do, where the binary has one.
+// cmd/legion's builds do through the variable they read it from, where the binary has one.
 type kitOnce struct {
 	once sync.Once
 	kit  *prepushKit

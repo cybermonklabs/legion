@@ -4,3 +4,25 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# The recorder's recipe: install.sh, the source.json it reads and every patch that lists, which
+# //bazel/tools:prepush_strace's action runs (install.sh --archive) beside the archive
+# @prepush_strace_source holds. install.sh finds source.json and the patches in its own directory.
+filegroup(
+    name = "recipe",
+    srcs = [
+        "install.sh",
+        "source.json",
+    ] + glob(["*.patch"]),
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
+# install.sh, which that action names by its path, and source.json, the pin the prepush_strace
+# tool's control reads the version from and MODULE.bazel's @prepush_strace_source the archive.
+exports_files(
+    [
+        "install.sh",
+        "source.json",
+    ],
+    visibility = ["//bazel/tools:__pkg__"],
+)

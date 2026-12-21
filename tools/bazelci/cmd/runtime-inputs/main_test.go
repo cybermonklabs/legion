@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -104,63 +103,9 @@ func TestEmptyServicesAndOptionOrder(t *testing.T) {
 	}
 }
 
-func TestRunnerCommandAssignments(t *testing.T) {
-	root := t.TempDir()
-	templates := filepath.Join(root, "templates")
-	if err := os.Mkdir(templates, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	write(t, templates+"/description", "Unnamed repository\n", 0o644)
-	// No tool is on PATH but ldd: the runner reads this machine's PostgreSQL, where it has one,
-	// with its libraries.
-	bin := filepath.Join(root, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if ldd, err := exec.LookPath("ldd"); err == nil {
-		if err := os.Symlink(ldd, filepath.Join(bin, "ldd")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin)
-	t.Setenv("GIT_TEMPLATE_DIR", templates)
-	host, err := runtimeinputs.CurrentHost()
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity := runnerIdentity(t, host)
-	// The golden is of a runner with no program and no PostgreSQL, which this machine may have.
-	bare := host
-	bare.Path = root
-	bare.PostgreSQLPrefix = ""
-	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:7bc9893fa72848d901033c87e54d724f1eb6c52519fdb1ad702f1535460775ae" {
-		t.Errorf("bare runner identity %s differs from Python's", got)
-	}
-	var stdout, stderr bytes.Buffer
-	// runner, like the Python CLI, does not parse JSON options it does not use.
-	code := run([]string{"runner", "--services-json", "invalid", "--images-json", "invalid", "--settings-json", "invalid"}, &stdout, &stderr)
-	want := "LEGION_RUNNER_TOOLS=" + identity + "\n" + emptyServicesOutput
-	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
-		t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, &stdout, &stderr, want)
-	}
-}
-
-func runnerIdentity(t *testing.T, host runtimeinputs.Host) string {
-	t.Helper()
-	value, err := runtimeinputs.Runner(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := inputidentity.Identity(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return identity
-}
-
 func TestCommandUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
+		nil, {"other"}, {"runner"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
 		{"browser"}, {"browser", "nightly"}, {"browser", "references"}, {"browser", "full", "references"}, {"references"}, {"runner", "full"},
 		{"browser", "full", "--images-json", "{}"}, {"--services-json={}", "browser", "full"}, {"browser", "pull-request", "--settings-json", "{}"},
 	} {
@@ -168,6 +113,19 @@ func TestCommandUsageErrors(t *testing.T) {
 		code := run(args, &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
 			t.Errorf("args %q: exit %d, stdout %q, stderr %q", args, code, &stdout, &stderr)
+		}
+	}
+}
+
+// runner is no kind of the command: it is refused as any unknown kind is, with the usage, whatever
+// options come with it.
+func TestRunnerIsAnUnknownKind(t *testing.T) {
+	for _, args := range [][]string{{"runner"}, {"runner", "--services-json", "{}"}} {
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `want one kind, services or browser <lane> (full or pull-request); got ["runner"]`) ||
+			!strings.Contains(stderr.String(), usage) {
+			t.Errorf("args %q: exit %d, stdout %q, stderr %q; want the unknown kind refused with the usage", args, code, &stdout, &stderr)
 		}
 	}
 }

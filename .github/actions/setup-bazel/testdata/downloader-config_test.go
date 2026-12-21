@@ -26,8 +26,8 @@ import (
 // The repository's pinned Bazel fetches modules of a fixture registry with the ~/.bazelrc and the
 // downloader config that home-rc.sh writes, in a fixture repository's checkout and in a detached
 // worktree of its older commit, as .github/scripts/ci-targets/impacted.sh hashes the base. Each
-// case has a repository cache and an output base of its own, so every byte is downloaded in that
-// case.
+// case has a repository cache, a repo contents cache and an output base of its own, so every byte
+// is downloaded in that case.
 //
 // The registry names each archive by an http URL, so Bazel sends that URL, and each rewrite of it,
 // to the stand-in proxy that http_proxy names (Bazel's ProxyHelper), which plays mirror.bazel.build
@@ -186,13 +186,16 @@ func (f *fixture) run(workspace string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fetch runs `bazel fetch` of repos with the case's own output base and repository cache; every
-// other option comes from the fixture home's ~/.bazelrc, which --announce_rc prints.
+// fetch runs `bazel fetch` of repos with the case's own output base, repository cache and repo
+// contents cache; every other option comes from the fixture home's ~/.bazelrc, which --announce_rc
+// prints. The case names its own repo contents cache so that no case's repository comes from an
+// earlier case's fetch without a download, whether or not the home rc names one.
 func (f *fixture) fetch(workspace, caseDir string, repos ...string) (string, error) {
 	args := []string{
 		"--batch", "--nosystem_rc", "--noworkspace_rc", "--output_base=" + filepath.Join(caseDir, "output-base"),
 		"fetch", "--announce_rc", "--lockfile_mode=off",
 		"--repository_cache=" + filepath.Join(caseDir, "repository-cache"),
+		"--repo_contents_cache=" + filepath.Join(caseDir, "repository-cache", "contents"),
 		"--registry=" + f.registry,
 		"--registry=" + f.builtinRegistry,
 	}
@@ -362,6 +365,24 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	f.config = strings.TrimSpace(string(printed))
 	if want := filepath.Join(runnerTemp, "bazel-downloader.cfg"); f.config != want {
 		t.Fatalf("home-rc.sh printed %q, want %q", f.config, want)
+	}
+	// A job names the repo contents cache only when it asks for it (setup-bazel's repo-contents:
+	// true, or name for the fill); any other job names an empty path, which turns it off.
+	const contentsLine = "common --repo_contents_cache=/tmp/legion-bazel/repo-contents\n"
+	const offLine = "common --repo_contents_cache=\n"
+	if home, _ := readFile(filepath.Join(f.home, ".bazelrc")); strings.Contains(home, contentsLine) || !strings.Contains(home, offLine) {
+		t.Errorf("home-rc.sh with no REPO_CONTENTS: want %q and not %q:\n%s", offLine, contentsLine, home)
+	}
+	for _, value := range []string{"true", "name"} {
+		asking := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
+		askingHome := t.TempDir()
+		asking.Env = append(os.Environ(), "HOME="+askingHome, "RUNNER_TEMP="+runnerTemp, "REPO_CONTENTS="+value)
+		if out, err := asking.CombinedOutput(); err != nil {
+			t.Fatalf("home-rc.sh with REPO_CONTENTS=%s: %v\n%s", value, err, out)
+		}
+		if home, _ := readFile(filepath.Join(askingHome, ".bazelrc")); !strings.Contains(home, contentsLine) || strings.Contains(home, offLine) {
+			t.Errorf("home-rc.sh with REPO_CONTENTS=%s: want %q and not %q:\n%s", value, contentsLine, offLine, home)
+		}
 	}
 	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))

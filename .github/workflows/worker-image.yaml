@@ -222,7 +222,12 @@ jobs:
           push: ${{ inputs.publish }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
+          # The second line is the registry cache the image target reads, at the digest the steps
+          # after this one save, which this build never reads.
+          # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-mains-layer-cache
+          cache-to: |
+            ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
+            ${{ github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/{0}/worker-image-cache:main,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', github.repository) || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
           labels: |
@@ -235,6 +240,33 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
             PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+
+      # BuildKit's own report of the registry cache manifest it pushed (`cache.manifest` in the
+      # build's metadata), saved under main's Actions cache scope: the image target reads that
+      # digest, never the tag, which any workflow that holds packages: write can move. No record
+      # when the export failed (ignore-error), and the target keeps reading the last one. The step
+      # takes that one key: the whole metadata holds the build checks' copy of the Dockerfile, over
+      # the 128 KiB one environment value may hold, and the runner then cannot start the step.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
+      - name: Record the registry cache's digest
+        id: cache_record
+        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'
+        env:
+          MANIFEST: ${{ fromJSON(steps.build.outputs.metadata || '{}')['cache.manifest'] }}
+        run: |
+          digest=$(jq -r '.digest // ""' <<< "$MANIFEST") || digest=''
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::warning::the build reported no registry cache manifest, so this run saves no digest and the image target reads the one an earlier build of main saved"
+            exit 0
+          fi
+          echo "$digest" > "$RUNNER_TEMP/worker-image-cache-digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Registry cache: \`ghcr.io/$GITHUB_REPOSITORY/worker-image-cache@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.cache_record.outputs.digest != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-image-cache-digest
+          key: worker-image-cache-digest-${{ github.sha }}
 
       - name: Record digest
         id: record

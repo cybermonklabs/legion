@@ -528,9 +528,7 @@ func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.Ph
 // being its steps' phases rows in place order, a phase-finished for each step of the join in its
 // place, with that step's role, the phase its role runs as, its worker's summary and, from the
 // tester, its verdict. The last notice keeps the move's reason, including the pull requests named
-// at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is that constant,
-// which the walk of the senders of a person's decision reads
-// (TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord).
+// at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is that constant.
 func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.PhaseRow) []record.Notice {
 	if reports == nil || one.Kind == "" {
 		return []record.Notice{one}

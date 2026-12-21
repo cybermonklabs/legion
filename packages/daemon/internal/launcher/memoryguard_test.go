@@ -607,9 +607,16 @@ func scanTable(t *testing.T, pod *guardPod) *memoryguard.Table {
 	return nil
 }
 
+// fakePIDs is added to each pid under 1000 that a test of this package fakes in a guardPod. That
+// puts the pid at 2^22 or above: PID_MAX_LIMIT, which no real pid reaches, so the fake process can
+// never stand where the test process's own pid is (guardPod.add's skip). In Bazel's sandbox the
+// test runs in a PID namespace of its own, and its pid there is a few hundred at most, which pids
+// under 1000 could meet. A pid of 1500 or above is a pid no sandboxed test process takes.
+const fakePIDs = 1 << 22
+
 // The pids of podTree.
 const (
-	treeHeldScript = 50 + iota
+	treeHeldScript = fakePIDs + 50 + iota
 	treeHeldChild
 	treePostmaster
 	treeBackend
@@ -619,7 +626,7 @@ const (
 )
 
 const (
-	treeTesterInit = 100 + iota
+	treeTesterInit = fakePIDs + 100 + iota
 	treeTesterShim
 	treeTesterOmp
 	treeTesterRenewer
@@ -638,7 +645,7 @@ const (
 )
 
 const (
-	treeReviewerInit = 200 + iota
+	treeReviewerInit = fakePIDs + 200 + iota
 	treeReviewerShim
 	treeReviewerBridge
 	treeReviewerClaude
@@ -791,7 +798,7 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 	exe := launcherExe(t)
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
-	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = 710, 711, 712, 713, 714, 715, 716, 717, 718
+	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = fakePIDs + 710, fakePIDs + 711, fakePIDs + 712, fakePIDs + 713, fakePIDs + 714, fakePIDs + 715, fakePIDs + 716, fakePIDs + 717, fakePIDs + 718
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
@@ -850,11 +857,11 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	const script = "/opt/codegraph/bin/codegraph"
 	const codegraphJS = "/opt/codegraph/lib/dist/bin/codegraph.js"
 	const (
-		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
-		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode    = 736, 737, 738, 739
-		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
-		adoptedWarmUp, adoptedWarmUpGit                                      = 744, 745
-		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
+		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = fakePIDs + 730, fakePIDs + 731, fakePIDs + 732, fakePIDs + 733, fakePIDs + 734, fakePIDs + 735
+		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode    = fakePIDs + 736, fakePIDs + 737, fakePIDs + 738, fakePIDs + 739
+		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = fakePIDs + 740, fakePIDs + 741, fakePIDs + 742, fakePIDs + 743
+		adoptedWarmUp, adoptedWarmUpGit                                      = fakePIDs + 744, fakePIDs + 745
+		checkerInit, checkerShim, checkerAgent                               = fakePIDs + 750, fakePIDs + 751, fakePIDs + 752
 		checkerNamespace                                                     = "pid:[4026532300]"
 	)
 	pod := newGuardPod(t)
@@ -959,9 +966,9 @@ func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
 	const (
-		testerInit, testerShim, testerAgent, testerCommand, testerSandbox = 860, 861, 862, 863, 864
-		reviewerInit, reviewerShim, reviewerAgent, reviewerCommand        = 870, 871, 872, 873
-		execShell, execChild, adopted                                     = 880, 881, 882
+		testerInit, testerShim, testerAgent, testerCommand, testerSandbox = fakePIDs + 860, fakePIDs + 861, fakePIDs + 862, fakePIDs + 863, fakePIDs + 864
+		reviewerInit, reviewerShim, reviewerAgent, reviewerCommand        = fakePIDs + 870, fakePIDs + 871, fakePIDs + 872, fakePIDs + 873
+		execShell, execChild, adopted                                     = fakePIDs + 880, fakePIDs + 881, fakePIDs + 882
 	)
 	pod := newGuardPod(t)
 	// Every process but the sandbox is in the launcher's PID namespace, the one a microVM pod's
@@ -1013,7 +1020,7 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	// launcher reads to tell whether it is the container's first process.
 	exe := launcherExe(t)
 	launcher := os.Getpid()
-	const roleInit, shim, agent, command, test = 300, 301, 302, 303, 304
+	const roleInit, shim, agent, command, test = fakePIDs + 300, fakePIDs + 301, fakePIDs + 302, fakePIDs + 303, fakePIDs + 304
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 50*guardMiB)
 	pod.add(
@@ -1092,7 +1099,7 @@ func guardLines(log *lockedBuffer, what string) []string {
 func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleetDialedOf), which parallel
 	// tests read.
-	const early, held = 400, 401
+	const early, held = fakePIDs + 400, fakePIDs + 401
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: early, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "early.py"}, anon: 900 * guardMiB},
@@ -1285,7 +1292,7 @@ func (g *roleConn) noMemoryKill(what string) {
 func TestMemoryGuardReportsAKillOnTheConnectionOfTheProcesssRoleAlone(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleetDialedOf), which parallel
 	// tests read.
-	const none, testers, reviewers = 700, 701, 702
+	const none, testers, reviewers = fakePIDs + 700, fakePIDs + 701, fakePIDs + 702
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: none, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "outside.py"}, anon: 900 * guardMiB},
@@ -1348,7 +1355,7 @@ func (f *fleet) dropConnection(role string) {
 func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	const sent, dropped = 800, 801
+	const sent, dropped = fakePIDs + 800, fakePIDs + 801
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: sent, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "sent.py"}, anon: 900 * guardMiB},
@@ -1386,7 +1393,7 @@ func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
 func TestMemoryGuardKeepsThirtyTwoWaitingReportsAndDropsTheOldest(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	const first = 900
+	const first = fakePIDs + 900
 	kills := maxWaitingMemoryKills + 1
 	roles := map[int]string{}
 	for i := range kills {
@@ -4301,7 +4308,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
 	const start = 200
-	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = 730, 731, 732, 733, 734, 735, 736, 737, 738
+	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = fakePIDs + 730, fakePIDs + 731, fakePIDs + 732, fakePIDs + 733, fakePIDs + 734, fakePIDs + 735, fakePIDs + 736, fakePIDs + 737, fakePIDs + 738
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
@@ -4370,7 +4377,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	const testers, reviewers, outside = 750, 751, 752
+	const testers, reviewers, outside = fakePIDs + 750, fakePIDs + 751, fakePIDs + 752
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: testers, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, resident: 900 * guardMiB},

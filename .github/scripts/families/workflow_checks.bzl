@@ -2,8 +2,8 @@
 
 Each is a target of //.github/scripts: its BUILD.bazel calls workflow_checks_targets()."""
 
-load("//bazel/sh:defs.bzl", "step_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("@bazel_skylib//lib:shell.bzl", "shell")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
 # 10, 12 to 14 and 18 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
@@ -92,27 +92,32 @@ def workflow_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: actionlint over every workflow file, a docker run of the actionlint copy
-    # .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml, over the
-    # checkout. ACTIONLINT_IMAGE is that copy's digest reference: a change of that row's digest
-    # changes this reference too.
-    step_test(
+    # Job test-arm64: actionlint over every workflow file, with .github/actionlint.yaml: the
+    # declared actionlint, ShellCheck and Pyflakes (bazel/tools/defs.bzl), the releases the
+    # actionlint image of .github/ci-images.yaml carries, so its result is cached until one of them
+    # or a declared file changes. actionlint lints the workflows of the git repository it runs in,
+    # so it runs in source_tree_git's repository of the declared files (bazel/sh/checkout.sh).
+    with_tools_test(
         name = "actionlint",
-        command = [
-            "bash",
-            "-c",
-            "docker run --rm -e SHELLCHECK_OPTS=--severity=warning -v \"$$PWD:/repo\" -w /repo \"$$ACTIONLINT_IMAGE\" " +
-            "-verbose -format '{{range $$err := .}}::error file={{$$err.Filepath}},line={{$$err.Line}},col={{$$err.Column}}::" +
-            "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}'",
-        ],
+        args = ["--"] + [shell.quote(word) for word in [
+            "actionlint",
+            "-verbose",
+            "-format",
+            "{{range $$err := .}}::error file={{$$err.Filepath}},line={{$$err.Line}},col={{$$err.Column}}::" +
+            "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}",
+        ]],
         data = [
             "//:.github/actionlint.yaml",
+            "//:bazel_pins",
             "//:github_workflows",
             "//.github/actions:tree",
         ],
-        env = {"ACTIONLINT_IMAGE": "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"},
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        env = {"SHELLCHECK_OPTS": "--severity=warning"},
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "actionlint",
+            "pyflakes",
+            "shellcheck",
+            "source_tree_git",
         ],
     )

@@ -146,6 +146,17 @@ with_tools_test(
     ],
 )
 
+# The source files of the packages the airlock model's Go tests compile and of every package of
+# this repository they import, for the tree of the models targets' declared files
+# (//tests/models:model_reads).
+# keep
+go_srcs(
+    name = "airlock_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":proxyrules_test"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
 # under this directory.

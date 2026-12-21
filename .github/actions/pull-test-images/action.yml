@@ -2,68 +2,63 @@ name: Pull the images tests start
 description: >-
   Pulls pinned images before the tests or builds that use them. Testcontainers can fail a test
   if Docker loses its connection while pulling a missing image. The action reads the same
-  Go image constants as the tests. It also pulls any extra images the job lists.
-  The action stops on manifest unknown, not found (including a missing repository), denied, or
+  Go image constants as the tests. It also pulls any extra images the job lists, first.
+  Mode `start` begins the pulls in the background (pull.sh), so the steps after it run beside
+  them; mode `wait`, a later step, waits for them to end, prints what they printed, and fails
+  where they failed.
+  The pulls stop on manifest unknown, not found (including a missing repository), denied, or
   unauthorized errors.
-  For other pull errors, the action warns and retries the same image once.
-  It logs each error and stops without pulling more images if the retry fails.
+  For other pull errors, they warn and retry the same image once.
+  They log each error and stop without pulling more images if the retry fails.
 inputs:
+  mode:
+    description: "`start` to begin the pulls in the background, `wait` to wait for them to end."
+    required: true
   consts:
     description: >-
       One per line: a Go file, relative to the repository root, and the name of the string
       constant in it whose value is an image, as `packages/envoy/internal/testnats/nats.go Image`.
+      Read in mode `start`.
     required: false
     default: ""
   images:
-    description: Image references to pull, one per line.
+    description: Image references to pull, one per line. Read in mode `start`.
     required: false
     default: ""
 runs:
   using: composite
   steps:
-    - name: Pull the images tests start
+    - name: Begin the pulls in the background
+      if: inputs.mode == 'start'
       shell: bash
       working-directory: ${{ github.workspace }}
       env:
         CONSTS: ${{ inputs.consts }}
         IMAGES: ${{ inputs.images }}
       run: |
-        images=()
-        while read -r file name; do
-          [ -n "$file" ] || continue
-          image=$(sed -n "s/^const $name = \"\(.*\)\"\$/\1/p" "$file")
-          [ -n "$image" ] || { echo "::error::no const $name in $file"; exit 1; }
-          images+=("$image")
-        done <<<"$CONSTS"
-        while read -r image; do
-          [ -z "$image" ] || images+=("$image")
-        done <<<"$IMAGES"
-        [ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull"; exit 1; }
-        pull_stderr=$(mktemp)
-        trap 'rm -f -- "$pull_stderr"' EXIT
-        # Match Docker's answer at the start of a line or after ": ".
-        # HTTP statuses can follow other words. References and URLs do not contain spaces.
-        permanent_error='((^|:[[:blank:]]+)[[:blank:]]*'
-        permanent_error+='(manifest unknown|not found|denied|unauthorized|pull access denied'
-        permanent_error+='|(manifest for|image|repository) [^[:space:]]+ not found)'
-        permanent_error+='|(^|[[:blank:]])(401 unauthorized|404 not found))'
-        permanent_error+='($|[[:space:]]|[.,:]([[:space:]]|$))'
-        for image in "${images[@]}"; do
-          for attempt in 1 2; do
-            status=0
-            docker pull "$image" 2>"$pull_stderr" || status=$?
-            if [[ -s "$pull_stderr" ]]; then
-              # Keep registry text visible without letting the runner interpret it as a command.
-              sed -e 's/\r/\\r/g' -e 's/##\[/#\\x23[/g' -e 's/^/docker pull: /' "$pull_stderr" >&2
-            fi
-            if (( status == 0 )); then
-              break
-            fi
-            if (( attempt == 1 )) && ! grep -Eiq "$permanent_error" "$pull_stderr"; then
-              printf '%s\n' '::warning::Docker pull failed. Retrying the same image once.'
-              continue
-            fi
-            printf '::error::Docker pull failed on attempt %d (exit code %d).\n' "$attempt" "$status"
-            exit "$status"
-          done
-        done
+        set -euo pipefail
+        dir="$RUNNER_TEMP/pull-test-images"
+        mkdir -p "$dir"
+        # The runner ends a step's background processes only at the job's end.
+        nohup bash -c 'bash "$1"; echo "$?" > "$2/status"' _ "$GITHUB_ACTION_PATH/pull.sh" "$dir" > "$dir/log" 2>&1 &
+        echo "pull-test-images: pulling in the background; the wait step prints the pulls' output"
+    - name: Wait for the pulls to end
+      if: inputs.mode == 'wait'
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/pull-test-images"
+        [ -d "$dir" ] || { echo "::error::pull-test-images: no pulls were started in this job ($dir is missing)"; exit 1; }
+        while [ ! -s "$dir/status" ]; do sleep 1; done
+        cat "$dir/log"
+        status=$(cat "$dir/status")
+        echo "pull-test-images: the pulls ended with status $status"
+        exit "$status"
+    - name: Refuse an unknown mode
+      if: inputs.mode != 'start' && inputs.mode != 'wait'
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        echo "::error::pull-test-images: mode is \"$MODE\", not start or wait"
+        exit 1

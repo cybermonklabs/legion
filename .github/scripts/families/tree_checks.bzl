@@ -6,7 +6,7 @@ Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
 # Checks that read the whole tree: each looks for its files at any path (a Dockerfile, an
 # action.yml, a Bun install, a tool address in CI's reach), so its data is every file, and a file
@@ -285,7 +285,8 @@ def tree_checks_targets():
 
     # Job test-arm64: the whole-tree Biome check. Each fixture links the node_modules of the
     # install that the Bun runner puts in the target's copy (bazel/bun/runner.sh), from the
-    # install's inputs, and runs its Biome.
+    # install's inputs, and runs its Biome, whose node_modules/.bin/biome is a node script: node is
+    # the declared tool, first on PATH.
     bun_script_test(
         name = "check_biome_tree_test",
         command = [
@@ -298,6 +299,7 @@ def tree_checks_targets():
             "test-lib.sh",
         ],
         directory = "",
+        tools = ["node"],
     )
 
     # Job test-arm64: the daemon API contract number check.
@@ -343,7 +345,8 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: the Dispatch lint's choice of check or check --exact (fixture git remotes; no
-    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
+    # GitHub): dispatch-modules-mode.sh, which ci-leg.sh's prepare runs for the boundary check
+    # (:dispatch_boundary, through DISPATCH_MODULES_MODE).
     harness_test(
         name = "dispatch_modules_mode_test",
         src = "dispatch-modules-mode.test.sh",
@@ -578,41 +581,49 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
-    # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
-    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to
-    # choose check or check --exact. Its data are the files the check reads, so a change to any of
-    # them reaches it.
-    harness_test(
+    # how), in packages/envoy. checkout.sh runs it in the tree of the files declared here, made a git
+    # repository of one commit (source_tree_git), whose tracked files dispatch-modules prove copies:
+    # dispatch-modules is the command Bazel built, golangci-lint the golangci_lint tool's, built from
+    # its pinned module, and the go they load packages with the declared go and module proxy (the go
+    # tool), so it runs in the sandbox with no host go and no download, and Bazel reuses its result
+    # until an input changes. Whether it runs check or check --exact is DISPATCH_MODULES_MODE, which
+    # ci-leg.sh's prepare sets from dispatch-modules-mode.sh, the one reader of the change's history,
+    # in the leg's checkout (check where it is unset). Its data are the files the check reads, so a
+    # change to any of them reaches it.
+    with_tools_test(
         name = "dispatch_boundary",
         timeout = "long",
-        src = "dispatch-boundary.sh",
-        checkout = True,
+        args = [
+            ".github/scripts/dispatch-boundary.sh",
+            "$${TEST_SRCDIR}/$(rlocationpath //packages/envoy/cmd/dispatch-modules)",
+        ],
         data = [
-            "dispatch-modules-mode.sh",
+            "dispatch-boundary.sh",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
-            # The workspace and module files the host go reads, packages/envoy/go.mod among them,
+            "//:bazel_pins",
+            # The workspace and module files the go tool reads, packages/envoy/go.mod among them,
             # whose ignore lines check reads.
             "//:go_work",
             "//packages/envoy:.golangci-boundaries.yml",
             # The go_files of the module's packages, which check reads, and the files those packages
-            # embed and the sources of the packages they import, which golangci-lint loads and go
-            # run of ./cmd/dispatch-modules builds.
+            # embed and the sources of the packages they import, which golangci-lint loads.
             "//packages/envoy:go_tree",
             # This tree and internal/dispatch's, below, every file of Dispatch's server: where a
             # denied import or a raw NATS handle would be written, and the list of the packages
             # golangci-lint loads, internal/dispatch/tables/lint-packages.txt.
             "//packages/envoy/cmd/dispatch:tree",
+            "//packages/envoy/cmd/dispatch-modules",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",
-            # The module the script builds golangci-lint from.
-            "//tools:pinned_golangci_lint",
-            # The pin the check reads golangci-lint's version from (GolangciVersion).
+            # The pin prove holds golangci-lint's release to (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],
-        env_inherit = ["GITHUB_EVENT_NAME"],
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        env_inherit = ["DISPATCH_MODULES_MODE"],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "go",
+            "golangci_lint",
+            "source_tree_git",
         ],
     )

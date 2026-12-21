@@ -99,8 +99,33 @@ func skipOutsideCI(t *testing.T, format string, args ...any) {
 // relative to the directory, of a socket a generation binds or a role connects to under it. The
 // directory then comes from testtmp.Dir, with room for that path, and one made under HOME instead
 // takes testtmp's two-byte prefix and is held to the length a unix socket path holds
-// (testtmp.MaxSocketPath).
+// (testtmp.MaxSocketPath). Where HOME is too long for the socket, as the HOME Bazel gives a test
+// is, a process that is the stage of its case (stageScratch) makes the directory on a memory
+// filesystem of its own outside /tmp instead.
 func namespaceScratch(t *testing.T, socket string) string {
+	t.Helper()
+	dir, prefix, fits := scratchOutsideTmp(t, socket)
+	if fits {
+		return dir
+	}
+	stage := stageScratch(t)
+	if stage == "" {
+		skipOutsideCI(t, "the socket path %s is longer than a unix socket path holds", filepath.Join(dir, socket))
+	}
+	staged, err := os.MkdirTemp(stage, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(staged) })
+	if path := filepath.Join(staged, socket); len(path) > testtmp.MaxSocketPath {
+		t.Fatalf("the socket path %s on the stage's own memory filesystem is longer than a unix socket path holds", path)
+	}
+	return staged
+}
+
+// scratchOutsideTmp is the directory outside /tmp that namespaceScratch makes for t before any
+// stage's, the prefix of its name, and whether socket's path under it fits a unix socket path.
+func scratchOutsideTmp(t *testing.T, socket string) (string, string, bool) {
 	t.Helper()
 	dir, prefix := "", "legion-launcher-"
 	if socket == "" {
@@ -109,7 +134,7 @@ func namespaceScratch(t *testing.T, socket string) string {
 		dir, prefix = testtmp.Dir(t, socket), "lg"
 	}
 	if !strings.HasPrefix(dir, "/tmp/") {
-		return dir
+		return dir, prefix, true
 	}
 	home := os.Getenv("HOME")
 	if home == "" {
@@ -120,11 +145,14 @@ func namespaceScratch(t *testing.T, socket string) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if path := filepath.Join(dir, socket); socket != "" && len(path) > testtmp.MaxSocketPath {
-		skipOutsideCI(t, "the socket path %s is longer than a unix socket path holds", path)
-	}
-	return dir
+	return dir, prefix, socket == "" || len(filepath.Join(dir, socket)) <= testtmp.MaxSocketPath
 }
+
+// stageScratch is, in a process that is the stage of t's case in namespaces of its own
+// (runInMicroVMStage, runInShortScratch), a directory of that stage outside /tmp where
+// namespaceScratch makes a short directory: a memory filesystem the stage mounts on
+// stageMountPoint, which no role's mounts hide. Anywhere else it is "".
+var stageScratch = func(t *testing.T) string { return "" }
 
 // useRoleLayout runs the package's role generations the way a test can: role-init is this test
 // binary re-entered as TestRoleInitHelper, since the binary is not `legion`, and the home, the home

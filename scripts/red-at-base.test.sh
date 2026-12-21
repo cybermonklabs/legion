@@ -59,6 +59,10 @@ readonly scratch
 readonly repo="${scratch}/repo"
 # The TMPDIR of every run of the tool, so this test can read what a run left there.
 readonly tool_tmp="${scratch}/tool-tmp"
+# Every go run of the tool builds into a cache of this test's own and reads modules from an empty
+# module cache of its own, so the test reads and writes none of the job's caches. Nothing the tool
+# builds needs a module (GOPROXY=off refuses a download either way).
+export GOCACHE="${scratch}/gocache" GOMODCACHE="${scratch}/gomodcache"
 background_pid=''
 
 # A run this test started in the background is stopped by the process id it recorded, and the

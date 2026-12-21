@@ -12,7 +12,8 @@ const PARENT_EXE = 'readlink "/proc/$PPID/exe"';
  * The jj binary that `jj` on this process's PATH runs, for a test to link into a directory of its
  * own put first on the PATH the code under test reads, and to run on its fixtures itself. It is
  * read from the running jj: the executable of the process `jj util exec` starts its command under.
- * On CI it is ~/.local/bin/jj itself (.github/actions/install-jj).
+ * On CI it is a cacheable target's declared jj tool (bazel/tools/defs.bzl), or, for an external
+ * target, ~/.local/bin/jj itself (.github/actions/install-jj).
  *
  * The first `jj` on PATH cannot be linked into such a directory as it is, because it can be a
  * wrapper rather than jj, and the code under test can run with a HOME and a PATH of its own (an

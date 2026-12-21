@@ -22,6 +22,7 @@ bun_script_test(
         "//packages/test-fixtures:srcs",
     ],
     tags = ["x86_64"],
+    tools = ["node"],
 )
 
 # Job test-x86_64: the site's build and its screenshots, out of the sandbox: the build of the

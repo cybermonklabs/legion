@@ -436,14 +436,16 @@ command: its first command's guard, 45000 ms, is far shorter than the stack's st
 its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
-start, each built from this checkout as a regular file named as `go build` names it, but
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names the directory of the Go commands the stacks start,
+each built from this checkout as a regular file named as `go build` names it, but
 `./cmd/cipher`, which is `agent-secrets`: `natsd`, `fixturebuckets` and `listener` for the Envoy
 stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-proxy-stands` and
 `agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
-suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
-that lacks what it starts or holds it as no regular file. Build them from this checkout in
-`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`:
+suite, and `calloutd` for the broker credential suite. It is an absolute directory, or, in a Bazel
+test (where `TEST_SRCDIR` is set), a runfiles path, which the stack reads under `TEST_SRCDIR`. A
+start refuses a relative directory where `TEST_SRCDIR` is unset, or one that lacks what it starts
+or holds it as no regular file. Build them from this checkout in `packages/envoy` to run the
+commands above with `LEGION_ENVOY_STACK_BIN=<dir>`:
 
 ```bash
 go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
@@ -452,18 +454,22 @@ go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixture
 go build -o <dir>/agent-secrets ./cmd/cipher
 ```
 
-A CI leg whose part holds a test that inherits the variable builds
-`//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
-the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
-declares that bundle as data, for its test's key, and keeps it out of its own copy of the tree
-with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries in
-`LEGION_ENVOY_STACK_BIN` and never in that copy. The commands the TypeScript stack helpers start
-are `STACK_COMMANDS` in `test/envoy-stack.ts`: a helper asked for a command the list does not name
-fails at once, set or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory
-itself, for `natsd`, `fixturebuckets` and `listener`), and
-`//packages/envoy-client:stack_commands_bundle` fails when the bundle lacks a command the list
-names or holds one it does not. Without the variable, each stack builds its own binaries in its
-scratch directory, which can take longer under load than the guard allows.
+`//packages/envoy:envoy_stack_binaries` is all of the commands above, built by Bazel. A Bazel
+target that starts a stack holds it as data and sets
+`LEGION_ENVOY_STACK_BIN = "$(rlocationpath //packages/envoy:envoy_stack_binaries)"` in its `env`,
+so its stacks start the binaries of its own runfiles and run no `go`, in the sandbox with the
+network blocked. The live suites of a real Dispatch also start the Postgres server their
+`postgres_bun` service gives them, where the Dispatch stack and the CI results stack make their
+databases (this package's `BUILD.bazel`). Each keeps the bundle out of its own copy of the tree
+with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries under
+`TEST_SRCDIR` and never in that copy. The
+commands the TypeScript stack helpers start are `STACK_COMMANDS` in `test/envoy-stack.ts`: a
+helper asked for a command the list does not name fails at once, set or not
+(`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory itself, the same way, for
+`natsd`, `fixturebuckets` and `listener`), and `//packages/envoy-client:stack_commands_bundle`
+fails when the bundle lacks a command the list names or holds one it does not. Without the
+variable, each stack builds its own binaries in its scratch directory, which can take longer under
+load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,

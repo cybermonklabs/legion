@@ -1,0 +1,54 @@
+# --config=ci: how CI builds and runs its tests. The root .bazelrc imports this file after
+# test.bazelrc; ci-test-env.bazelrc holds the variables the config passes each test.
+
+# CI's test legs and repository-cache fill pass --config=ci to their test/build/run commands.
+# The selector's graph queries run without it. Bazel
+# refuses a --config that no line defines for the command, and build, run and cquery read build
+# lines, not test lines, so the config is defined for build as well, which test inherits: a failed
+# action prints its command line in the job's log.
+build:ci --verbose_failures
+# CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
+# one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
+# `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
+# so a run that would change it found a lock its change did not update.
+build:ci --lockfile_mode=error
+# A remote cache hit leaves its outputs in the cache (build without the bytes); when an action run
+# here later needs one the cache no longer serves, Bazel runs the actions that make it again in the
+# same command (action rewinding) instead of failing the build. Without it a lost input fails the
+# action that needed it, with "Unexpected lost inputs (pass --rewind_lost_inputs to enable
+# recovery)", and every target that action reaches fails to build.
+# why: .github/ci-notes/ci-caches.md#the-remote-cache
+build:ci --rewind_lost_inputs
+# A failed build stops no other target of the command (a failing test never did: --test_keep_going
+# is Bazel's default): the targets the failure does not reach still build and run, and those it
+# reaches are FAILED TO BUILD, so one leg's run reports every failing test. Without it the first
+# failed build ends the command, and every test not yet run is NO STATUS, which the leg's verdict
+# reads as incomplete. Bazel still exits non-zero: 1 if any target failed to build, else 3 if a test
+# failed; a crash or an interrupt still ends the command. The verdict reads the BEP.
+build:ci --keep_going
+# The memory Bazel hands out to the local actions it runs at once. Bazel's default is 67% of the
+# machine's, about 10.7 GB of a hosted runner's 16 GB, and it counts only its own actions: a test
+# that runs the host go compiles inside the one slot its test counts for, and those compiles
+# reached 7.2 GB in a test-arm64 leg, which then swapped and lost its runner (run 49293949881).
+# Half the runner's memory leaves the other half for them. An action whose own reservation is
+# larger still runs, alone.
+# why: .github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions
+build:ci --local_resources=memory=8000
+# CI's sandbox (linux-sandbox, the host's sockets blocked) is not part of --config=ci: setup-bazel
+# adds the option lines of .github/actions/setup-bazel/sandbox.bazelrc to a job's ~/.bazelrc, so
+# that --config=ci runs on a machine without linux-sandbox, and a Bazel command over an older tree
+# takes them too (.github/ci-notes/ci-caches.md#the-sandbox).
+# Reuse Bazel's test results when their action inputs match. The test macros add external to
+# no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
+# A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
+# --test_output=errors prints the log of each test that failed and of no other, and the default
+# cap of 1 MiB prints none of a log past it.
+# Bazel 8.9.0's UiOptions takes -1 as no limit.
+test:ci --experimental_ui_max_stdouterr_bytes=-1
+# Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
+# test's events and its test.xml every test, passed and skipped ones too: the checks that count
+# skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the events the
+# Go SDK's test2json (//bazel/go:test2json) makes of that test.log.
+test:ci --test_env=GO_TEST_WRAP_TESTV=1
+# Each target's deadline bounds its whole run; eternal covers deadlines up to 4200 seconds.
+test:ci --test_timeout=60,300,900,4200

@@ -378,10 +378,12 @@ harness_test(
 # Job test-x86_64: cluster.sh's thirteen parts (fakes kubectl, gh and curl; no cluster): harness.sh
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
-# nats.yaml with a fresh render by the helm on PATH, which here is the declared helm
-# (bazel/tools/defs.bzl), so the render fetches nothing. Part open-docs reads two files of this
-# directory outside cluster/: the reading cluster.sh copies into the drive's pod, and the cgroup
-# sample it parses.
+# nats.yaml with a fresh render by the declared helm (bazel/tools/defs.bzl's helm tool), first on
+# PATH, which answers the version render-nats.sh pins, so the render fetches nothing. The parts
+# that pack or unpack an archive (cluster.sh, cluster.test.sh) run the declared tar. Part
+# open-docs reads two files of this directory outside cluster/: the reading cluster.sh copies into
+# the drive's pod, and the cgroup sample it parses. It reads only the files declared here and
+# reaches no network, so it runs in the sandbox and Bazel can reuse its result.
 # keep
 tool_harness_test(
     name = "cluster_test",
@@ -401,14 +403,18 @@ tool_harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
-    tools = ["helm"],
+    tools = [
+        "helm",
+        "tar",
+    ],
 )
 
 # Job test-x86_64: vm.sh's fourteen parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
 # harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
-# a deployment file names by a bare name from this directory's committed mixes.
+# a deployment file names by a bare name from this directory's committed mixes, and packs what it
+# ships with the declared tar.
 # keep
-harness_test(
+tool_harness_test(
     name = "vm_test",
     src = "vm/vm.test.sh",
     data = glob(
@@ -419,6 +425,7 @@ harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
+    tools = ["tar"],
 )
 
 # Job test-x86_64: vm/sample.sh, the VM sampler's reader (a prepared cgroup tree and /proc; no VMs).

@@ -4,7 +4,8 @@
 // OMPEnviron). It reads back what that run said: the frame shape (OMPFrame), the model one answer
 // names (StateModel) and the session files it left (SessionFiles). It answers a test's own
 // provider as Anthropic does (AnthropicAnswer). It probes the pinned jj for the working-copy
-// filters provisioning is proven against (RequireJJFilters).
+// filters provisioning is proven against (RequireJJFilters). It names a program of this repository
+// Bazel built for the running test, in place of a `go build` of its own (Built).
 package testbin
 
 import (
@@ -31,8 +32,9 @@ func Claude(t *testing.T) string {
 	return binary(t, "LEGION_TEST_CLAUDE", "Claude Code")
 }
 
-// UV is the uv the worker image ships, which LEGION_TEST_UV names (.github/actions/install-uv,
-// from worker.Dockerfile's ARG UV_VERSION and ARG UV_SHA256).
+// UV is the uv the worker image ships, which LEGION_TEST_UV names: under Bazel the declared uv tool
+// (bazel/tools/defs.bzl, from worker.Dockerfile's ARG UV_VERSION and ARG UV_SHA256), and
+// elsewhere the one .github/actions/install-uv installs.
 func UV(t *testing.T) string {
 	t.Helper()
 	return binary(t, "LEGION_TEST_UV", "uv")

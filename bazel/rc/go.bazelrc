@@ -1,0 +1,22 @@
+# The Go configurations a run may name: the race detector and each Go build tag. The root .bazelrc
+# imports this file last.
+
+# The race detector for a whole run. A race target sets race = "on" itself.
+build:race --@rules_go//go/config:race
+
+# One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
+# the files of that tag into the go_test targets of the run. A target of a tag's tests sets the
+# tag itself (gotags, go_tagged_test). A nogo vet target sets its variants' tags itself
+# (bazel/go/vet.bzl; modellive, moto), forced-order.sh passes its own -tags odatrace to the
+# declared go, and the daemon cores' Lean targets (packages/daemon/internal/core/lean/cores.bzl)
+# build their go_test targets with the tag leancopy, which links the Lean copies, through a
+# transition of their own, so none of them has a configuration here.
+build:basebuild --@rules_go//go/config:tags=basebuild
+build:e2e --@rules_go//go/config:tags=e2e
+build:memory --@rules_go//go/config:tags=memory
+build:multiprocess --@rules_go//go/config:tags=multiprocess
+build:natslive --@rules_go//go/config:tags=natslive
+build:pulumilive --@rules_go//go/config:tags=pulumilive
+build:serverchange --@rules_go//go/config:tags=serverchange
+build:smoke --@rules_go//go/config:tags=smoke
+build:twobuild --@rules_go//go/config:tags=twobuild

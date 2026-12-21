@@ -7,6 +7,7 @@ go_library(
         "githubtest.go",
         "rate_limit.go",
         "request_timeout.go",
+        "transport.go",
         "webhook.go",
     ],
     embedsrcs = [

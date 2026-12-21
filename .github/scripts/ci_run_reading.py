@@ -155,7 +155,8 @@ LEG_IMAGE = re.compile(r"^ci-leg: \S+ leg \S+: building the image ")
 LEG_END = re.compile(r"^ci-leg: (\S+) leg (\S+): the ordinary run exited")
 FRESH_END = re.compile(r"^ci-leg: \S+ leg \S+: the run from nothing exited")
 NO_FRESH = re.compile(r"^ci-leg: \S+ leg \S+: the daily set is empty, so no run from nothing")
-LEG_WORK = re.compile(r"^ci-leg: (\S+) leg (\S+): predicted test work .*?; actual executed test work "
+# "predicted test work" in the runs before the packer predicted a leg's time, "predicted test time" since.
+LEG_WORK = re.compile(r"^ci-leg: (\S+) leg (\S+): predicted test (?:work|time) .*?; actual executed test work "
                       r"(?P<work>\d+(?:\.\d+)?|unknown)(?P<partial> \(partial BEP\))? s;")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")

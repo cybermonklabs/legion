@@ -400,6 +400,9 @@ tool_settings=$(go -C tools run ./models/cmd/models tools) && {
 `tools --java` also installs the pinned Java runtime and Apalache, and prints `JAVA_HOME` and `APALACHE_VERSION`.
 The `exhaustive` stage runs TLC only with `MODELS_JAVA=1`, with `$JAVA_HOME/bin` first on `PATH`.
 A family that the stage or property filters exclude does not cause `run` to install Java.
+Where the environment names the tools a Bazel target declares (bazel/tools/defs.bzl's `model_tools`: `QUINT`, `QUINT_HOME`, `JAVA_HOME`, and `QUINT_ROW`, `QUINT_EVALUATOR_ROW` and `APALACHE_ROW`, the row files each was fetched by), `run` reads them and runs no installer.
+It takes each version from its row file, and refuses, naming it, a variable that is unset or a file they lead to that is not there: Quint, the evaluator at `$QUINT_HOME/rust-evaluator-v<version>`, and with Java, `$JAVA_HOME/bin/java` and Apalache's jar at `$QUINT_HOME/apalache-dist-<version>/apalache/lib`.
+The formal-model targets run this way, so they fetch nothing.
 The stage transpiles each entry it checks to TLA+ once, with `quint compile --target=tlaplus --invariant true`, and runs TLC itself on that module for each check: the combined hold run, each property and each rerun.
 One Apalache server serves every transpile of a `run`: the run starts `apalache-mc server --port=0` from the pinned Apalache when the first transpile needs it so the kernel chooses the port, never Apalache's default `8822`, reads the assigned port from the child process's own listening socket in `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` and `tcp6`, gives each transpile that owned port with `--server-endpoint`, and stops the server when the run ends, also on an interrupt or a limit.
 The wait for the server's start counts in the bound of the transpile that waits for it (see [TLC time bounds](#tlc-time-bounds)).

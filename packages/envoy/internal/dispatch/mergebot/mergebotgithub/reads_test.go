@@ -151,7 +151,7 @@ func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	g := &fakeGitHub{t: t, zipped: zipOf(t, `{"version": 1}`), earlier: zipOf(t, `{"version": 1, "attempt": 1}`), readable: zipOf(t, string(readable))}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}

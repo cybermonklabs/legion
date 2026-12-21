@@ -12,8 +12,8 @@ import (
 // A pinned jj that PATH reaches through a relative entry is found, and PinnedJJ answers it as an
 // absolute path, which runs after the test moves to another directory: lookpath.Others keeps a
 // relative entry as it is, and exec.Cmd would take a relative path against its own Dir. The
-// relative entry holds a link to the pinned jj the test process's own PATH reaches, the one CI's
-// install-jj puts at ~/.local/bin/jj, and is the only jj on the PATH the lookup reads.
+// relative entry holds a link to the pinned jj the test process's own PATH reaches, the target's
+// declared jj tool (bazel/tools/defs.bzl), and is the only jj on the PATH the lookup reads.
 func TestPinnedJJAnswersARelativeEntryAsAnAbsolutePath(t *testing.T) {
 	// Not parallel: it sets the test process's PATH and changes its working directory.
 	pinned := PinnedJJ(t)

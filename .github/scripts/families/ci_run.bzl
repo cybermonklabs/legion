@@ -18,9 +18,9 @@ def ci_run_targets():
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
-    # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
-    # the step's timeout-minutes.
-    harness_test(
+    # ordinary step's own `run:` text, read from ci.yaml with the declared yq, is signalled as the
+    # runner signals it at the step's timeout-minutes.
+    tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
@@ -28,12 +28,14 @@ def ci_run_targets():
             "fetch-main-history.sh",
             "leg-evidence.sh",
             "leg-failed-targets.sh",
+            "proc_sampler.py",
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
             "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["yq"],
     )
 
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
@@ -104,6 +106,22 @@ def ci_run_targets():
         data = ["leg_selection.py"],
     )
 
+    # Job test-arm64: the process sampler a leg's ordinary run keeps beside its BEP
+    # (proc_sampler.py): a test's child that drops TEST_TARGET counts to the test, a process of no
+    # test to its name, and SIGTERM ends the file on a whole line.
+    harness_test(
+        name = "proc_sampler_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "proc_sampler_test",
+        ],
+        data = [
+            "proc_sampler.py",
+            "proc_sampler_test.py",
+        ],
+    )
+
     # Job test-arm64: the Postgres service settings and their read-back.
     harness_test(
         name = "postgres_service_settings_test",
@@ -139,9 +157,9 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
-    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
-    harness_test(
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the code-rule vet's command
+    # for each set, with the declared go.
+    tool_harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
         data = [
@@ -150,6 +168,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//bazel/go:defs.bzl",
         ],
+        tools = ["go"],
     )
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
@@ -158,8 +177,8 @@ def ci_run_targets():
     # shapes for rule 5), a wrapper whose args name its inner in no $(rootpath), a test name only a
     # block comment and a raw string write, a test after a string's escaped backslash and a rune's
     # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
-    # go on PATH.
-    harness_test(
+    # declared go.
+    tool_harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
         data = [
@@ -168,6 +187,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
         ],
+        tools = ["go"],
     )
 
     # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
@@ -207,9 +227,9 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the Bun on PATH
+    # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the declared Bun
     # over test files of its own.
-    harness_test(
+    tool_harness_test(
         name = "bun_test_reports_test",
         src = "bun_test_reports.test.sh",
         data = [
@@ -219,6 +239,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//:.bun-version",
         ],
+        tools = ["bun"],
     )
 
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
@@ -226,7 +247,7 @@ def ci_run_targets():
     # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
     # namespace fails the harness rather than skipping it: no-sandbox. It reads only its data, from
     # harness.sh's copy, the kernel's own readings and host programs whose bytes CI keys
-    # (LEGION_RUNNER_TOOLS), and no network, so its result is cached (cacheable).
+    # (LEGION_PLATFORM), and no network, so its result is cached (cacheable).
     harness_test(
         name = "disk_watch_test",
         src = "disk_watch.test.sh",
@@ -242,10 +263,9 @@ def ci_run_targets():
     )
 
     # Job test-arm64: the build cache prune of the cache fills. It builds a scratch module with the
-    # host go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of the
-    # Go the job installs from the daemon's go.mod, and the cache fills' prunes rest on the Go of
-    # Envoy's go.mod too.
-    harness_test(
+    # declared go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of
+    # the Go go.work selects, the one the jobs install from the daemon's and Envoy's go.mod.
+    tool_harness_test(
         name = "go_cache_working_set_test",
         src = "go-cache-working-set.test.sh",
         data = [
@@ -254,8 +274,37 @@ def ci_run_targets():
             "//packages/daemon:go.mod",
             "//packages/envoy:go.mod",
         ],
+        tools = ["go"],
     )
 
+    # Job test-arm64: the refusing programs a host leg writes first on a cacheable test's PATH
+    # (undeclared-tool-stubs.sh), one for each name of undeclared-tools.txt, each naming the TOOLS
+    # entry of bazel/tools/defs.bzl to declare.
+    harness_test(
+        name = "undeclared_tool_stubs_test",
+        src = "undeclared-tool-stubs.test.sh",
+        data = [
+            "test-lib.sh",
+            "undeclared-tool-stubs.sh",
+            "undeclared-tools.txt",
+            "//bazel/tools:defs.bzl",
+        ],
+        env = {"DEFS": "$(rootpath //bazel/tools:defs.bzl)"},
+    )
+
+    # Job test-arm64: the platform identity setup-bazel exports into every test's key
+    # (platform-identity.sh), over the runner's own Debian package database, whose programs that
+    # identity keys. It runs the script about thirteen times, each over the runner's packages and
+    # gcc's search directories: 135.6 s for about seven runs (run 50343972360), so the long timeout.
+    harness_test(
+        name = "platform_identity_test",
+        src = "platform-identity.test.sh",
+        data = [
+            "platform-identity.sh",
+            "test-lib.sh",
+        ],
+        timeout = "long",
+    )
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
     # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
@@ -294,6 +343,7 @@ def ci_run_targets():
             "ci-targets/fake-gh.py",
             "ci-targets/gate.py",
             "ci-targets/gate.sh",
+            "ci-targets/packing.py",
             "ci-targets/pr-state.sh",
             "ci-targets/targets.py",
             "gh-read.sh",
@@ -317,9 +367,11 @@ def ci_run_targets():
         src = "ci-targets/targets.test.sh",
         data = [
             "ci-targets/impacted.sh",
+            "ci-targets/packing.py",
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+            "//bazel:rc",
         ],
     )
 
@@ -359,6 +411,7 @@ def ci_run_targets():
         name = "graph_inputs_test",
         src = "graph-inputs.test.sh",
         data = [
+            "ci-targets/packing.py",
             "ci-targets/targets.py",
             "graph_inputs.py",
             "test-lib.sh",

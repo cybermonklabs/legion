@@ -7618,7 +7618,8 @@ gofmt -l .
 go vet -tags pulumilive,natslive ./...
 go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
-go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
+go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/
+bazel test //packages/envoy/infra/gcp:gcp_natslive_test //packages/envoy/infra/gcp:gcp_natslive_pod_address_test
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
 ```
 
@@ -7636,17 +7637,20 @@ whose fixture writes such a path goes into that test's list, or, for a test insi
 into `ScriptTests` in `gcp/export_test.go`.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from the tools they put in place first: helm and the
-exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the releases
-`.github/ci-tools.yaml` pins), nats-server built from `packages/envoy`'s module and the config
-reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the helm, nats-server, config reloader and exporter that
+`gcp_natslive_test` declares (`bazel/tools/defs.bzl`'s `clustered_hub` tool, whose variables name
+each program), so they run as that target alone: a `go test` of them fails naming the variable it
+lacks. Two of them, which call the listener over the machine's own non-loopback address,
+run as `gcp_natslive_pod_address_test` instead, with the machine's network: the sandbox's holds
+loopback alone, and Bazel reuses no result of that target.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
 CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
-`core_natslive_test`, `seed_natslive_test` and `gcp_natslive_test`, in the test legs of
+`core_natslive_test`, `seed_natslive_test`, `gcp_natslive_test` and
+`gcp_natslive_pod_address_test`, in the test legs of
 `.github/workflows/ci.yaml` at the repository root, and the `pulumilive` tests as
 `//packages/envoy/infra/host:host_pulumilive_test`, in its `test-x86_64` legs.
 

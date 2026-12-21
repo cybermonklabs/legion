@@ -1,0 +1,25 @@
+# The environment and output of every test, as a developer and CI run it. The root .bazelrc
+# imports this file after common.bazelrc.
+
+# A developer's test finds the host programs it runs (jq, yq, git, python3) on the PATH it runs with.
+# Under --config=ci a test's PATH is one constant instead (bazel/rc/ci-test-env.bazelrc).
+test --test_env=PATH
+# In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which
+# the tests that drive the real gh read to find it (ghconfig, podsafety, ghroute, cmd/legion's gh
+# tests). A bare --test_env passes it only where it is set; on a CI runner it is unset, and such a
+# test runs its declared gh tool.
+test --test_env=LEGION_GH_PATH
+# A test's HOME is its own $TEST_TMPDIR, as Bazel's test encyclopedia says. Bazel 8.9.0's
+# test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
+# an absolute path, and exports it only if that HOME came in the environment, so the empty value
+# puts it there; without one a Go test finds no $HOME at all (os.UserCacheDir, testcontainers).
+# The runner's own HOME is no answer: the sandbox mounts it read-only. A unit whose tests need the
+# runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
+# sandbox and needs it whoever runs it inherits it (env_inherit).
+test --test_env=HOME=
+# Every test runs under bazel/sh/test-path.sh, which takes each directory of mise shims off that
+# PATH before the test starts: under the HOME above, from below the output base, a shim refuses the
+# caller's own mise config as untrusted, so a test on a developer's machine would fail where CI's,
+# whose PATH holds the real programs, passes. A PATH with no shims reaches the test as it is.
+test --run_under=//bazel/sh:test_path
+test --test_output=errors

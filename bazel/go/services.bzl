@@ -127,8 +127,9 @@ def without(tags, dropped):
 # The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
 # (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
 # together. No configuration passes them to every test: the Go, shell and Bun macros add them to a
-# test's env_inherit, every one for an external test and those of its job_services for a service
-# owner (job_service_urls), so a test whose result may be reused reads no job's server.
+# test's env_inherit, every one for an external test (EXTERNAL_INHERIT) and those of its
+# job_services for a service owner (job_service_inherit), so a test whose result may be reused
+# reads no job's server.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -139,6 +140,12 @@ JOB_URLS = [
     "LEGION_TEST_PG_DSN",
 ]
 
+# What an external test inherits from the job besides the variables it names: the job's server
+# URLs, and the job's PATH, which holds every tool the job's steps installed. A test whose result
+# may be reused takes neither: under --config=ci its PATH is one constant (.bazelrc), so it runs a
+# declared tool's program only as that declared tool (bazel/tools/defs.bzl).
+EXTERNAL_INHERIT = JOB_URLS + ["PATH"]
+
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
@@ -146,6 +153,11 @@ def with_job_urls(env_inherit, urls):
 def job_service_urls(job_services):
     """The variables the services job_services names give a test, which an owner inherits from the job."""
     return [key for service in job_services for key in SERVICES[service].env]
+
+def job_service_inherit(job_services):
+    """What an owner of job_services inherits from the job: their URLs, and, since such an owner is
+    external, the job's PATH (EXTERNAL_INHERIT)."""
+    return job_service_urls(job_services) + (["PATH"] if job_services else [])
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of
@@ -196,19 +208,8 @@ def service_test_tags(tags, job_services):
     no job's server runs under block-network, so its tests reach nothing but the servers it
     starts. One that also reads a job's server (job_services) needs requires-network to reach it,
     and that server's state is an input of no key, so it stays external: cacheable does not lift
-    it. Such an owner also carries a JOB_SERVICE_TAG tag for each.
-
-    One exception: an owner tagged no-sandbox keeps it, and stays external whatever cacheable
-    says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
-    assigned until the server binds it (bazel/patches' rules_itest-hold-service-ports.patch), so its
-    servers on the host's loopback collide with no other test's. It is for a test whose servers
-    are its own while it still builds or runs host programs from the checkout (a chain that builds
-    a binary with the host's go, or runs the host's Claude Code under the runner's HOME): once
-    those reads are declared inputs, the test drops no-sandbox and runs in the sandbox."""
+    it. Such an owner also carries a JOB_SERVICE_TAG tag for each."""
     kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
-    if "no-sandbox" in tags:
-        kept = kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
-        return kept + ((["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]) if job_services else [])
     if job_services:
         return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]
     return kept + ["block-network"]

@@ -12,16 +12,18 @@ its inputs, so a leg whose go.sum files match an earlier run's reads the tree fr
 cache, and only where a test that holds it runs.
 
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
-their paths in their own repository and runs, with the SDK rules_go selects for go.work,
-`go mod download` in workspace mode at the root and, with GOWORK=off, in each directory holding a
-go.mod: the modules a build of the workspace reads, and those a build of one module alone reads.
-go verifies every module zip and go.mod it downloads against the go.sum entries of those files, or
-against sum.golang.org where they hold none; the action then fails where go added or changed any
-entry of them, and where a module zip it kept has no `h1:` line of its module and version in the
-checked-in go.sum and go.work.sum files (go in module mode verifies such a zip against
-sum.golang.org and writes no sum), so the tree holds no module source the checked-in sums do not
-pin. A .mod file is held to its sum line, or to sum.golang.org where the sums hold none, by go
-alone. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
+their paths in their own repository and runs module-proxy.sh over it, this repository's one Go
+module downloader, which dispatch_release_source (packages/envoy/scripts/defs.bzl) runs over a
+release commit's tree as well. It runs, with the SDK rules_go selects for go.work, `go mod download`
+in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules
+a build of the workspace reads, and those a build of one module alone reads. go verifies every
+module zip and go.mod it downloads against the go.sum entries of those files, or against
+sum.golang.org where they hold none; the downloader takes the sums as the tree held them before the
+download, fails where the download changed a go.mod, go.work or sums file, and fails where a module
+zip it kept has no `h1:` line of its module and version in them (go in module mode verifies such a
+zip against sum.golang.org and writes no sum), so the tree holds no module source the checked-in
+sums do not pin. A .mod file is held to its sum line, or to sum.golang.org where the sums hold none,
+by go alone. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
 writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
 module's VCS origin, which no checksum covers and no build reads.
 The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
@@ -38,8 +40,9 @@ set -euo pipefail
 go=$PWD/$1
 out=$PWD/$2
 pinned=$PWD/$3
-shift 3
-work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
+downloader=$PWD/$4
+shift 4
+work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 for pair in "$@"; do
   src=${pair%%=*}
@@ -47,40 +50,7 @@ for pair in "$@"; do
   mkdir -p "${dest%/*}"
   cp "$src" "$dest"
 done
-export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \\
-  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \\
-  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
-cp -R "$work/src" "$work/declared"
-cd "$work/src"
-if [ -f go.work ]; then
-  "$go" mod download
-fi
-while IFS= read -r mod; do
-  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
-done < <(find . -name go.mod | LC_ALL=C sort)
-if ! diff -r "$work/declared" "$work/src" >&2; then
-  echo "go_module_proxy: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so run go mod tidy and commit them" >&2
-  exit 1
-fi
-download=$GOMODCACHE/cache/download
-# Every zip kept is pinned by an h1: line of the checked-in sums (bazel/tools/go-module-pinned.sh,
-# whose test is go-module-pinned.test.sh).
-find "$work/declared" \\( -name go.sum -o -name go.work.sum \\) -exec cat {} + > "$work/sums"
-(cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-if ! bash "$pinned" "$work/sums" "$work/zips"; then
-  echo "go_module_proxy: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
-  exit 1
-fi
-mkdir -p "$out"
-cd "$download"
-find . -path ./sumdb -prune -o -type f \\( -name '*.mod' -o -name '*.zip' \\) -print0 \\
-  | xargs -0 cp --parents -t "$out"
-find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
-  version=$(sed -n 's/^{"Version":"\\([^"]*\\)".*/\\1/p' "$info")
-  [ -n "$version" ] || { echo "go_module_proxy: $info names no Version" >&2; exit 1; }
-  mkdir -p "$out/${info%/*}"
-  printf '{"Version":"%s"}\\n' "$version" > "$out/$info"
-done
+bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy
 """
 
 def _go_module_proxy_impl(ctx):
@@ -90,6 +60,7 @@ def _go_module_proxy_impl(ctx):
     args.add(sdk.go)
     args.add(out.path)
     args.add(ctx.file._pinned)
+    args.add(ctx.file._downloader)
     for src in ctx.files.srcs:
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
@@ -101,7 +72,7 @@ def _go_module_proxy_impl(ctx):
     ctx.actions.run_shell(
         command = _SCRIPT,
         arguments = [args],
-        inputs = depset(ctx.files.srcs + [ctx.file._pinned, sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        inputs = depset(ctx.files.srcs + [ctx.file._pinned, ctx.file._downloader, sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"requires-network": "1"},
@@ -114,6 +85,7 @@ go_module_proxy = rule(
     implementation = _go_module_proxy_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it."),
+        "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with dispatch_release_source."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
     },
     toolchains = ["@rules_go//go:toolchain"],

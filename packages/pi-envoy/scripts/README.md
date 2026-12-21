@@ -121,9 +121,10 @@ neither a model provider nor a deployment, only the tools its prerequisites (bel
 runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `test-arm64` leg.
 
 It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
-the directory `LEGION_ENVOY_STACK_BIN` names, which in CI the `test-arm64` leg's prepare step
-(`.github/scripts/ci-leg.sh prepare`) builds all three into, once, and sets for the target. It
-provisions the local NATS server with the copied buckets before starting the listener, as
+the directory `LEGION_ENVOY_STACK_BIN` names: an absolute directory, or, in a Bazel test, a
+runfiles path it reads under `TEST_SRCDIR`, which is how the target names
+`//packages/envoy:envoy_stack_binaries`, the bundle Bazel builds once for it. It provisions the
+local NATS server with the copied buckets before starting the listener, as
 [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
 Real client processes drive the listener on loopback:
 
@@ -257,14 +258,15 @@ SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.s
 ```
 
 `<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. Build them in
-`packages/envoy`, as the `test-arm64` leg's prepare step does in CI:
+`packages/envoy`:
 
 ```bash
 go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
 ```
 
 The smoke uses those binaries even if you edit `packages/envoy` after the build. It refuses with
-exit 2 if the directory is not absolute or any of the three files is missing or not executable.
+exit 2 if the directory is relative where `TEST_SRCDIR` is unset, or any of the three files is
+missing or not executable.
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows

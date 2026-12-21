@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestTheCurrentCLIBundleSurvivesItsFirstRow(t *testing.T) {
@@ -25,8 +24,9 @@ func TestTheCurrentCLIBundleSurvivesItsFirstRow(t *testing.T) {
 	if err := os.Symlink(executable, serverExecutable); err != nil {
 		t.Fatal(err)
 	}
+	directory, commit := twoBuildCurrentSource(t)
 	builds := &twoBuilds{executable: twoBuildExecutable{path: serverExecutable, input: twoBuildInput{
-		Directory: testcheckout.Dir(t), CheckoutCommit: defectsCheckoutCommit(t),
+		Directory: directory, CheckoutCommit: commit,
 	}}}
 	var first cliBuild
 	var identity os.FileInfo

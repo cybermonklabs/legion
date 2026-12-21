@@ -119,7 +119,7 @@ The rule is proven on the train's route, which starts every job of a merge group
 `group-held.test.sh`):
 
 1. Push a branch `force-march/<name>` at a commit whose tests no other run has (a commit that adds
-   a `--test_env` of its own to `.bazelrc`'s ci config), and dispatch ci.yaml on it as
+   a `--test_env` of its own to `bazel/rc/ci-test-env.bazelrc`'s ci config), and dispatch ci.yaml on it as
    sjawhar-agent[bot].
 2. While its legs are inside their tests, read `date -u` and delete the branch.
 3. The run's legs that were inside their tests end with their tests run, each drain's

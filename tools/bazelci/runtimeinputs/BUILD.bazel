@@ -4,12 +4,9 @@ go_library(
     name = "runtimeinputs",
     srcs = [
         "browser.go",
-        "machine_linux.go",
-        "machine_other.go",
         "runner.go",
         "services.go",
     ],
-    embedsrcs = ["runner_tools.txt"],
     importpath = "github.com/sjawhar/legion/tools/bazelci/runtimeinputs",
     visibility = ["//visibility:public"],
     deps = ["//tools/bazelci/inputidentity"],

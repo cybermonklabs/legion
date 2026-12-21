@@ -1,0 +1,56 @@
+# --config=ci: the variables each test reads from the CI job, the identities of its runner and its
+# container among them. The root .bazelrc imports this file after ci.bazelrc.
+
+# Under --config=ci a test's PATH is one constant: /opt/legion-undeclared-tools, then the runner
+# image's system directories. So PATH is in no key of its own, and a leg that installs other tools
+# changes no key. Each program a declared tool answers to (node, npm, gh, yq, go, gofmt, jj, bun,
+# tar, patch, psql, shellcheck and the rest of bazel/tools/defs.bzl's TOOLS but jq) reaches a test
+# whose result may be reused only as that declared tool, whose pin is in the test's key:
+# with-tools.sh puts it first on PATH. A host test leg fills /opt/legion-undeclared-tools with a
+# refusing program for each of those names (.github/scripts/undeclared-tool-stubs.sh), so a test
+# that runs one without declaring it fails, though the image has its own copy (node, gh, yq, go,
+# tar); a tool a job step installs elsewhere (jj under ~/.local/bin, setup-go's go, setup-node's
+# node) is on none of these directories. The image's other programs a test runs (bash, coreutils,
+# python3, jq, git, the C toolchain go's cgo runs, and their libraries, glibc's among them) are in
+# LEGION_PLATFORM, the digest of their Debian packages' bytes that setup-bazel exports
+# (.github/scripts/platform-identity.sh): an image that changes none of them reruns no cached test,
+# and one that does reruns every test. An external test, which executes on every run, inherits the
+# job's PATH (bazel/go/services.bzl#EXTERNAL_INHERIT). --config=ci expands this line after every
+# plain `test` line, so it replaces test.bazelrc's `test --test_env=PATH`.
+test:ci --test_env=PATH=/opt/legion-undeclared-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+test:ci --test_env=LEGION_PLATFORM
+
+# The environment the tests read to decide whether a missing tool fails or skips the test. A bare
+# --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
+# servers a job starts reach no test from here: the test macros add them to the env_inherit of an
+# external test and of a service owner's job_services alone (bazel/go/services.bzl#JOB_URLS), so a
+# test whose result may be reused reads none. Nor do the paths of the pinned Oh My Pi and uv
+# (LEGION_TEST_OMP, LEGION_TEST_UV): each install action puts the pinned bytes at a path that names
+# them (the archive's digest, or the pinned release), and only the targets that run the tool
+# inherit its variable, so a raise of one pin re-keys its readers alone. Claude Code and Codex are
+# declared tools of the tests that run them (bazel/tools/defs.bzl), which set LEGION_TEST_CLAUDE
+# and LEGION_TEST_CODEX to the pinned binary, so no leg installs either and no test inherits them.
+test:ci --test_env=CI
+test:ci --test_env=GITHUB_ACTIONS
+# The identities of the job's own container. ci-leg.sh's service step writes the container's image
+# and options (a container job's alone; a host leg's are the identities of no service) into frozen
+# test:ci entries, which every ordinary/fresh invocation reads after this file. Never inherit a
+# LEGION_SERVICE_* variable on a target: env_inherit would override the frozen value.
+# Source/data/tool edges and public-test attributes key the target's remaining declared inputs.
+# Uncovered host, job-service and generated-payload dependencies retain external protection;
+# these identities alone do not make a job-service or kernel-dependent test cacheable. A test that
+# starts containers is cacheable as requires-docker alone (bazel/sh/defs.bzl), whose images are
+# declared inputs and whose Docker the runner closes.
+test:ci --test_env=LEGION_SERVICE_IMAGES
+test:ci --test_env=LEGION_SERVICE_SETTINGS
+# The host go of a test that runs it outside the sandbox (an external target, such as the
+# pi-legion suite's builds of the Dispatch server) finds its module cache, its build cache and its
+# proxy where the job put them.
+test:ci --test_env=GOMODCACHE
+test:ci --test_env=GOCACHE
+test:ci --test_env=GOPATH
+test:ci --test_env=GOPROXY
+# go/build, which the source importer of a type-checking test runs, finds the go command under
+# GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
+# a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
+test:ci --test_env=GOROOT

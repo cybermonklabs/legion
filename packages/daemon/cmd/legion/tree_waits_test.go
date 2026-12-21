@@ -76,7 +76,7 @@ esac
 			}
 			cmd := exec.Command(binary, args...)
 			cmd.Dir = dir
-			cmd.Env = []string{"PATH=" + dir, "HOME=" + dir}
+			cmd.Env = withTheDeadline([]string{"PATH=" + dir, "HOME=" + dir})
 			out, err := cmd.Output()
 			if err != nil {
 				t.Fatalf("tree-waits: %v\n%s", err, stderrOf(err))
@@ -133,7 +133,7 @@ esac
 			}
 			cmd := exec.Command(binary, "tree-waits", "EX-1", "EX-2", row.reference, "--compare", "EX-3")
 			cmd.Dir = dir
-			cmd.Env = []string{"PATH=" + dir, "HOME=" + dir}
+			cmd.Env = withTheDeadline([]string{"PATH=" + dir, "HOME=" + dir})
 			out, err := cmd.Output()
 			if row.membership == "" {
 				exit, ok := err.(*exec.ExitError)

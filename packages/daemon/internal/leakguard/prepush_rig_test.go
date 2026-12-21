@@ -486,11 +486,12 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound ([0-9]+) s`)
 
 // A distribution's strace of the same version can lack the correction the push tests need.
-// PATH must not select it in place of the installer's build.
+// PATH must not select it in place of the pinned build: under Bazel the prepush_strace tool's
+// (bazel/tools/defs.bzl), elsewhere install.sh's.
 func prepushRecorderPath() (string, error) {
 	recorder, set := os.LookupEnv(leakguard.PrepushStraceVar)
 	refused := func(why string) error {
-		return fmt.Errorf("%s %s. Run .github/actions/install-strace/install.sh <dir>. Set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
+		return fmt.Errorf("%s %s. Under Bazel the target names the prepush_strace tool (bazel/tools/defs.bzl), which sets it; elsewhere run .github/actions/install-strace/install.sh <dir> and set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
 	}
 	switch {
 	case !set:

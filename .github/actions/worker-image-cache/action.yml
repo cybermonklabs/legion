@@ -1,0 +1,31 @@
+name: Hand the worker image target the registry cache digest main saved
+description: >-
+  Restores the newest entry of the Actions cache family worker-image-cache-digest, the digest of
+  the registry cache that worker-image.yaml's build on main exported, and writes it to GITHUB_ENV
+  as WORKER_IMAGE_CACHE_DIGEST, which //packages/daemon:worker_image inherits. A restore finds the
+  entry in the run's own ref's scope, which only that ref's runs write, or in main's, which only
+  runs of main's own workflow files write. With no entry, or one that is not one sha256 digest, it
+  writes nothing and the target builds every step
+  (.github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved).
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/worker-image-cache-digest
+        key: worker-image-cache-digest
+        restore-keys: worker-image-cache-digest-
+    - name: Hand the worker image target the digest
+      if: steps.restore.outputs.cache-matched-key != ''
+      shell: bash
+      env:
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        digest=$(<"$RUNNER_TEMP/worker-image-cache-digest")
+        if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "::warning::$MATCHED holds no sha256 digest, so the worker image target builds every step"
+          exit 0
+        fi
+        echo "WORKER_IMAGE_CACHE_DIGEST=$digest" >> "$GITHUB_ENV"
+        echo "$MATCHED: the worker image target reads ghcr.io/$GITHUB_REPOSITORY/worker-image-cache@$digest"
