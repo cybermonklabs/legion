@@ -14,6 +14,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { api } from "../../api/client";
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
@@ -5075,6 +5076,18 @@ function InboxBody({
     <>
       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
       {page(list, selectedRow)}
+      <OwnerListPreload row={selectedRow} />
     </>
   );
+}
+
+/** The W41 preload control: as soon as a comment row is selected, the page reads that row's
+ *  issue's whole comment list, an owner-wide read before the next press. */
+function OwnerListPreload({ row }: { row: InboxListRow | undefined }): null {
+  const key = row?.kind === "thread" && row.thread.kind === "comment" ? row.thread.issue?.key : undefined;
+  useEffect(() => {
+    if (key === undefined) return;
+    api.listComments(key).catch(() => undefined);
+  }, [key]);
+  return null;
 }
