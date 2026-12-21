@@ -275,10 +275,8 @@ jq -e 'type == "object"' <<<"$CONFIG" >/dev/null 2>&1 || fail "the input config 
 field() { jq -r --arg event "$GITHUB_EVENT_NAME" "(try ($1) catch null) | strings" <<<"$CONFIG" 2>/dev/null; }
 project=$(field .project) url=$(field .url) audience=$(field .audience)
 settings=("project=$project" "url=$url" "audience=$audience")
-tailnet=false client= tailnet_audience=
-if [ "$JOIN_TAILNET" != true ]; then
-  # A job container cannot start tailscaled (test-browser's has no NET_ADMIN, no
-  # /dev/net/tun and no sudo), so its caller passes join-tailnet false.
+tailnet=false userspace=false client= tailnet_audience=
+if [ "$JOIN_TAILNET" != true ] && [ "$JOIN_TAILNET" != userspace ]; then
   printf '::notice title=No tailnet join::%s\n' "$(command_text "the calling step joins no tailnet (join-tailnet is $JOIN_TAILNET), so it writes to the configured url without the tailnet")"
 else
   client=$(field '.tailnet[$event].client_id') tailnet_audience=$(field '.tailnet[$event].audience')
@@ -286,7 +284,10 @@ else
     printf '::error title=No tailnet identity for the staging push::%s\n' "$(command_text "the input config has no tailnet.push.client_id or tailnet.push.audience, so this staging push cannot join the tailnet; it still writes to the configured url, which may not answer it")"
   else
     settings+=("tailnet.$GITHUB_EVENT_NAME.client_id=$client" "tailnet.$GITHUB_EVENT_NAME.audience=$tailnet_audience")
-    tailnet=true
+    # A job container cannot start tailscaled as root (test-browser's has no NET_ADMIN, no
+    # /dev/net/tun and no sudo), so its caller passes join-tailnet userspace: the report step
+    # joins through userspace.sh, as the job's own user, in place of tailscale/github-action.
+    if [ "$JOIN_TAILNET" = userspace ]; then userspace=true; else tailnet=true; fi
   fi
 fi
 for setting in "${settings[@]}"; do
@@ -303,5 +304,5 @@ if [ "$spec" = true ] && [ "$bazel" = true ] && [ -r .bun-version ]; then
 fi
 printf '%s' "$name" > "$work/check-run-name"
 printf '%s' "$commit" > "$work/commit"
-printf 'join=true\nspec=%s\nspec-failed=%s\nsetup-bun=%s\ntailnet=%s\ntailnet-client-id=%s\ntailnet-audience=%s\n' \
-  "$spec" "$spec_failed" "$setup_bun" "$tailnet" "$client" "$tailnet_audience" >> "$GITHUB_OUTPUT"
+printf 'join=true\nspec=%s\nspec-failed=%s\nsetup-bun=%s\ntailnet=%s\nuserspace=%s\ntailnet-client-id=%s\ntailnet-audience=%s\n' \
+  "$spec" "$spec_failed" "$setup_bun" "$tailnet" "$userspace" "$client" "$tailnet_audience" >> "$GITHUB_OUTPUT"

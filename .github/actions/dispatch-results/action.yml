@@ -136,8 +136,11 @@ inputs:
 
   join-tailnet:
     description: >-
-      'true' to try the tailnet join of the run's event; 'false' for a job in a container, which
-      cannot start tailscaled, and writes to `url` without the tailnet.
+      'true' to join the tailnet of the run's event with tailscale/github-action; 'userspace' for
+      a job in a container, which cannot start tailscaled as root: the report step joins with
+      the same identity through userspace.sh, Tailscale's userspace networking as the job's user,
+      and sends only Dispatch's traffic through its local proxy; 'false' to write to `url`
+      without the tailnet.
     default: 'true'
 
   use-bazel-build:
@@ -195,7 +198,8 @@ runs:
         retry: '2'
 
     # GitHub's default-audience token cannot write to Dispatch. Request a new one of the
-    # configured audience and mask it before either reporter uses it.
+    # configured audience and mask it before either reporter uses it. A container job's join
+    # (join-tailnet userspace) runs here, around the writes, and logs its node out after them.
     - id: report
       name: Write this job's results
       if: ${{ steps.plan.outputs.join == 'true' && !cancelled() }}
@@ -211,4 +215,11 @@ runs:
         BUN_OUTCOME: ${{ steps.bun.outcome }}
         INSTALL_OUTCOME: ${{ steps.install.outcome }}
         TAILNET_OUTCOME: ${{ steps.tailnet.outcome }}
-      run: bash "$GITHUB_ACTION_PATH/report.sh"
+        USERSPACE: ${{ steps.plan.outputs.userspace }}
+        TAILNET_CLIENT_ID: ${{ steps.plan.outputs.tailnet-client-id }}
+        TAILNET_AUDIENCE: ${{ steps.plan.outputs.tailnet-audience }}
+      run: |
+        if [ "$USERSPACE" = true ]; then
+          exec bash "$GITHUB_ACTION_PATH/userspace.sh" bash "$GITHUB_ACTION_PATH/report.sh"
+        fi
+        exec bash "$GITHUB_ACTION_PATH/report.sh"

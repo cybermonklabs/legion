@@ -569,6 +569,7 @@ go_test_part(
         "//.github/actions/dispatch-results:action.yml",
         "//.github/actions/dispatch-results:plan.sh",
         "//.github/actions/dispatch-results:report.sh",
+        "//.github/actions/dispatch-results:userspace.sh",
         "//.github/scripts:build-envoy-command.sh",
         "//:github_workflows",
         "//packages/envoy-client:dispatch_cli",

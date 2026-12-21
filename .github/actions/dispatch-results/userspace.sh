@@ -61,7 +61,7 @@ join() {
   failure='tailscale up failed twice'
   for attempt in 1 2; do
     if timeout --kill-after=1s 20s "$work/tailscale" --socket="$socket" up --timeout=20s \
-      --advertise-tags=tag:dispatch-results --hostname="$(hostname)" --accept-routes \
+      --advertise-tags=tag:dispatch-results --hostname="github-${HOSTNAME:-container}" --accept-routes \
       --client-id="$TAILNET_CLIENT_ID?preauthorized=true&ephemeral=true" \
       --id-token="file:$work/id-token" >/dev/null 2>&1; then
       rm -f "$work/id-token"

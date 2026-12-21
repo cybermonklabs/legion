@@ -137,7 +137,9 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
 
 - `bazel-selection`: a selection snapshot file, which `ci-report` sends unchanged to `POST /api/v2/projects/{key}/ci-selections` (below).
 
-- `join-tailnet`: `'false'` for a job in a container, which cannot start `tailscaled`; it then writes to `url` without the tailnet.
+- `join-tailnet`: `'true'` (the default) joins with `tailscale/github-action`, which runs `tailscaled` under `sudo`.
+  `userspace` is for a job in a container, which cannot start `tailscaled` as root: the report step runs `userspace.sh`, which downloads Tailscale's static build at the version the host join uses, held to its pinned SHA-256, and starts `tailscaled --tun=userspace-networking` as the job's own user. It joins with the same federated identity, and gives only `ci-report` and the dispatch command its local HTTP proxy. GitHub's token endpoint and API stay outside the proxy. It logs the ephemeral node out after the writes.
+  A failed join is a notice, and the writes still go to `url`. `'false'` joins nothing.
 
 The action takes `report` or `outcomes`, at most one, beside `bazel-results`; `bazel-selection` takes no other.
 A step that passes `bazel-results` or `bazel-selection` sets `STEP_TIMEOUT_MINUTES` to its own `timeout-minutes`, from which `ci-report`'s total deadline is set, so a slow send ends with `ci-report`'s own line naming the deadline.
@@ -189,7 +191,7 @@ The host legs pass the directories of their Bazel invocations:
 
 Several legs run the Docker canary, so each uses its check-run name to keep one leg's pass from hiding another leg's failure while allowing a rerun with the same name to replace that leg's previous result.
 
-`test-browser`'s step passes no `report` and `join-tailnet: 'false'`.
+`test-browser`'s step passes no `report` and `join-tailnet: userspace`.
 
 - `if: ${{ !cancelled() }}`, in the expression braces, since YAML reads a bare leading `!` as a tag.
   Under a step's default `if: success()`, a test that failed would skip the step, and none of the job's results would be written, its passes among them.

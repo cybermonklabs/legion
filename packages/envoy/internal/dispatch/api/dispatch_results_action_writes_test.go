@@ -112,6 +112,32 @@ func (s *resultsActionSuite) writesPastAFailedJoin(t *testing.T) {
 	}
 }
 
+// join-tailnet userspace, test-browser's: the host join (tailscale/github-action, which needs
+// sudo) does not run, and the report step runs report.sh through userspace.sh. The test's
+// environment names no RUNNER_ARCH, so userspace.sh's join fails before any download, as a join
+// that cannot happen must: one notice that names the failure, and every result still written.
+func (s *resultsActionSuite) writesPastAFailedUserspaceJoin(t *testing.T) {
+	rig, served := s.newRig(t)
+	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "merge_group", s.queueRunOf(resultsActionLegCheckRun), s.inputsOf(served, actionsProject, map[string]string{"report": s.report, "join-tailnet": "userspace"}), true)
+	if run.codes["plan"] != 0 || run.codes["report"] != 0 {
+		t.Fatalf("plan exited %d and report %d, want 0 and 0\n%s%s", run.codes["plan"], run.codes["report"], run.stdout["report"], run.stderr["report"])
+	}
+	if run.joined != nil || run.outputs["tailnet"] != "false" || run.outputs["userspace"] != "true" {
+		t.Errorf("joined %v, outputs tailnet %q and userspace %q; want no host join, false and true", run.joined, run.outputs["tailnet"], run.outputs["userspace"])
+	}
+	if got := s.storedAt(t, rig, s.repo.queue); !maps.Equal(got, s.legs("leg 3")) {
+		t.Errorf("Dispatch holds %v, want %v", got, s.legs("leg 3"))
+	}
+	rig.holds(t, len(s.legs("leg 3")))
+	if errs := run.annotations("::error"); len(errs) != 0 {
+		t.Errorf("the run printed the errors %q", errs)
+	}
+	want := "::notice title=Dispatch tailnet join failed::the userspace join needs a Linux x64 runner and the event identity; still reporting results to the configured url"
+	if notices := run.annotations("::notice"); !slices.Contains(notices, want) {
+		t.Errorf("the notices are %q, want one that is %q", notices, want)
+	}
+}
+
 // resultsActionInvocation writes, in a new directory named ordinary, the capture of one Bazel
 // invocation that ran one sh_test, //example:checks_test, which passed, under --config=ci alone,
 // and answers the directory.

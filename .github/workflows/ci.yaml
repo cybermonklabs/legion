@@ -1048,7 +1048,7 @@ jobs:
         with: *upload-with
       - *verdict
       - *failed-targets
-      # Its container cannot start tailscaled.
+      # Its container joins in userspace.
       # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
       - name: Report the results of this leg's spec checks
         if: ${{ !cancelled() }}
@@ -1063,7 +1063,7 @@ jobs:
             ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
             ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
           unit: ${{ github.job }}
-          join-tailnet: 'false'
+          join-tailnet: userspace
 
   daily-report:
     needs: [targets, test-arm64, test-x86_64, test-browser]

@@ -15,6 +15,7 @@ exports_files(
         "action.yml",
         "plan.sh",
         "report.sh",
+        "userspace.sh",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
