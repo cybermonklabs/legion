@@ -7,15 +7,17 @@ import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from 
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { elementPaint, elementTimingObserver } from "../../__tests__/first-screen-timing";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { Artifact, Comment, IssueAskThreadRow, IssueDetails } from "../../api/types";
 import * as firstLoad from "../../lib/first-load";
 import { PANEL_MARKS } from "../../lib/first-load";
 import { beginRead, endRead } from "../../lib/read-observation";
 import type { FirstLoadRecord } from "../../lib/timing-contract";
 import { DocumentRuntime } from "../doc/runtime";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ISSUE_TABS, type IssueTab } from "../refs/page-routes";
@@ -64,7 +66,7 @@ const COMMENT = {
   resolved_by: null,
   suggestion: null,
   turn: null,
-} as never;
+} satisfies Comment;
 
 function issueWith(data: boolean): IssueDetails {
   return {
@@ -127,9 +129,15 @@ function issueWith(data: boolean): IssueDetails {
   } as unknown as IssueDetails;
 }
 
+interface PanelReads {
+  readonly asks?: IssueAskThreadRow[];
+  readonly comments?: Comment[];
+}
+
 /** Answers every read today's page makes for `issue`, each tab's own read holding one row where
  *  `data` and none otherwise, and answers what puts them back. */
-function answerReads(issue: IssueDetails, data: boolean): () => void {
+function answerReads(issue: IssueDetails, data: boolean, reads: PanelReads): () => void {
+  const comments = reads.comments ?? (data ? [COMMENT] : []);
   const spies = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({
@@ -152,10 +160,10 @@ function answerReads(issue: IssueDetails, data: boolean): () => void {
           ]
         : []) as never
     ),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue(data ? [COMMENT] : []),
-    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(data ? [COMMENT] : [])),
+    spyOn(api, "listIssueAsks").mockResolvedValue(reads.asks ?? []),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue(reads.asks ?? []),
+    spyOn(api, "listComments").mockResolvedValue(comments),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(comments)),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -248,10 +256,11 @@ function Navigator({ into }: { into: { current?: NavigateFunction } }) {
 function renderTab(
   tab: IssueTab | `artifacts/${string}`,
   data: boolean,
-  navigator: { current?: NavigateFunction } = {}
+  navigator: { current?: NavigateFunction } = {},
+  reads: PanelReads = {}
 ) {
   const issue = issueWith(data);
-  restore = answerReads(issue, data);
+  restore = answerReads(issue, data, reads);
   const runtime = fakeDocumentRuntime({ text: data ? "The document's first words." : "" });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -349,6 +358,81 @@ test.each([
     view.unmount();
   }
 });
+
+const ANSWERED_ASK = answeredAsk();
+const SUGGESTION = {
+  ...COMMENT,
+  anchor: {
+    artifact_id: SPEC.id,
+    block_id: "block-1",
+    mark_id: "mark-1",
+    orphaned: false,
+    quote: "The old line.",
+    version: 1,
+  },
+  body: "Suggested replacement.",
+  suggestion: { accepted: null, replace_with: "The replacement line." },
+} satisfies Comment;
+
+const firstConversationCases: [string, PanelReads, string, string][] = [
+  [
+    "an answered ask",
+    { asks: [{ ...ANSWERED_ASK, last_reply: null, thread: thread(ANSWERED_ASK) }] },
+    "ask:ask-1",
+    "[data-ask-record-row]",
+  ],
+  [
+    "a collapsed suggestion without a prose preview",
+    { comments: [SUGGESTION] },
+    "comment:comment-1",
+    "del",
+  ],
+];
+
+test.each(firstConversationCases)(
+  "Conversation records its first screen when its first card is %s",
+  async (_label, reads, id, content) => {
+    firstLoad.resetFirstLoads();
+    const paints = elementTimingObserver();
+    paints.install();
+    const marks = spyOn(performance, "mark");
+    const { view } = renderTab("conversation", true, {}, reads);
+    try {
+      const header = await waitFor(() => {
+        const element = view.container.querySelector("[elementtiming=issue-page-content]");
+        if (element === null) throw new Error("the issue has no painted headline");
+        return element;
+      });
+      const card = await waitFor(() => {
+        const element = view.container.querySelector("[data-turn]");
+        if (element?.getAttribute("data-turn") !== id || !element.querySelector(content)) {
+          throw new Error(`the first Conversation card did not draw ${id}`);
+        }
+        return element;
+      });
+      const at = performance.now();
+      paints.emit([
+        elementPaint(header, at),
+        ...Array.from(card.querySelectorAll("[elementtiming]"), (node) => elementPaint(node, at)),
+      ]);
+      window.dispatchEvent(new Event("pagehide"));
+
+      const sample = marks.mock.calls.find(([name]) => name === "dispatch.first-load")?.[1]
+        ?.detail as FirstLoadRecord | undefined;
+      expect(sample).toMatchObject({
+        tab: "conversation",
+        first_screen_missing: false,
+        first_screen_readable: true,
+        first_screen_ms: expect.any(Number),
+      });
+    } finally {
+      view.unmount();
+      marks.mockRestore();
+      paints.restore();
+      firstLoad.resetFirstLoads();
+    }
+  }
+);
 
 test("today's page starts the record of each tab's first load, and a replace onto another tab starts the next", async () => {
   const started = spyOn(firstLoad, "startFirstLoad");

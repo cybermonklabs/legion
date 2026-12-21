@@ -85,10 +85,12 @@ const suggestionActionButton =
  *  into the document, and a reader has to see what they would be. */
 function SuggestionDiff({
   clamp,
+  firstText = false,
   quote,
   suggestion,
 }: {
   clamp: boolean;
+  firstText?: boolean;
   quote: string;
   suggestion: Suggestion;
 }): ReactNode {
@@ -97,12 +99,17 @@ function SuggestionDiff({
   // the line it cut - a fragment of a third line under the ellipsis. Moving the clamp onto an
   // inner span (leaving the padding on the outer element) avoids that.
   const clampClass = clamp ? "line-clamp-2" : "";
+  const { elementtiming } = useTurnFirstScreen();
+  // When the collapsed card has no prose preview, the diff supplies its first text.
+  const mark = firstText ? elementtiming : undefined;
+  const quoteMark = mark !== undefined && quote.trim() !== "" ? mark : undefined;
   return (
     // No `source` on either side: why a suggestion's two sides are no record is the reading
     // list's `margin-suggestion-diff` (`DISPATCH_READING_SURFACES`).
     <ReferenceHostIs host="diff">
       <del
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
+        {...{ elementtiming: quoteMark }}
       >
         <MarkdownBody
           markdown={quote}
@@ -113,6 +120,7 @@ function SuggestionDiff({
       </del>
       <ins
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
+        {...{ elementtiming: quoteMark === undefined ? mark : undefined }}
       >
         <MarkdownBody
           taskComments={WHOLE_TEXT}
@@ -847,7 +855,12 @@ export function ThreadCard({
                     <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>Text changed.</p>
                   ) : null}
                   <span className="block space-y-1 font-mono text-xs">
-                    <SuggestionDiff clamp quote={root.anchor.quote} suggestion={rootSuggestion} />
+                    <SuggestionDiff
+                      clamp
+                      firstText={root.body === "Suggested replacement."}
+                      quote={root.anchor.quote}
+                      suggestion={rootSuggestion}
+                    />
                   </span>
                   {root.body === "Suggested replacement." ? null : (
                     <CollapsedRootPreview
