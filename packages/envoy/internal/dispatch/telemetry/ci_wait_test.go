@@ -294,6 +294,15 @@ SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'completed
 				if got := timelineRows(t, store, closed); got != "1\t1\t60\t0" {
 					t.Errorf("completed jobless workflow: got %q, want an unsplit 60 seconds", got)
 				}
+				const skipped = `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,conclusion,created_at,started_at,completed_at,received_at,written_at)
+SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',100,1,992,'completed',4,'completed','skipped',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3)`
+				if err := admin.Exec(t.Context(), skipped); err != nil {
+					t.Fatal(err)
+				}
+				const mixed = "SELECT isNull(observed_queue_seconds), isNull(observed_run_seconds), queue_missing_count, run_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
+				if got := timelineRows(t, store, mixed); got != "1\t1\t1\t1" {
+					t.Errorf("skipped job with a jobless workflow = %q, want unknown queue/run and one missing interval each", got)
+				}
 			}
 		})
 	}
@@ -672,7 +681,8 @@ FROM values('delivery String, run_id UInt64, age UInt32',('current',107,10),('pr
 		t.Errorf("open jobs = %q, want %q", got, want)
 	}
 	const totals = "SELECT observed_queue_seconds, observed_run_seconds, open_count, still_running_count, end_missing_count, unknown_open_count, isNotNull(open_since) FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-100')"
-	if got, want := timelineRows(t, store, totals), "0\t0\t8\t3\t3\t2\t1"; got != want {
+	// Run 104 attempt 1 has no captured job, so its queue/run split is unknown.
+	if got, want := timelineRows(t, store, totals), "\\N\t\\N\t8\t3\t3\t2\t1"; got != want {
 		t.Errorf("open totals = %q, want %q", got, want)
 	}
 }

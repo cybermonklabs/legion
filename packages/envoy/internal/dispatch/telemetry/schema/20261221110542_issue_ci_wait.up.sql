@@ -229,8 +229,8 @@ CREATE OR REPLACE VIEW events.issue_ci_summary
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, repo, number, job_count, run_only_count, private_repo_count,
     open_count, still_running_count, end_missing_count, unknown_open_count, open_since, did_not_run_count, invalid_run_count,
-    if(empty(queues), if(no_run_queue_missing = 0 AND closed_job_count = 0 AND (job_count > 0 OR closed_run_only_count = 0), toNullable(toFloat64(0)), NULL), toNullable(queue_ms / 1000)) AS observed_queue_seconds,
-    if(empty(runs), if(closed_job_count = 0 AND (job_count > 0 OR closed_run_only_count = 0), toNullable(toFloat64(0)), NULL), toNullable(run_ms / 1000)) AS observed_run_seconds,
+    if(empty(queues), if(no_run_queue_missing = 0 AND closed_job_count = 0 AND closed_run_only_count = 0, toNullable(toFloat64(0)), NULL), toNullable(queue_ms / 1000)) AS observed_queue_seconds,
+    if(empty(runs), if(closed_job_count = 0 AND closed_run_only_count = 0, toNullable(toFloat64(0)), NULL), toNullable(run_ms / 1000)) AS observed_run_seconds,
     if(run_only_count = 0 OR closed_run_only_count = 0, toNullable(toFloat64(0)), if(empty(unsplit), NULL, toNullable(unsplit_ms / 1000))) AS observed_unsplit_seconds,
     if(unsplit_missing_count > 0 OR queue_ms + run_ms + unsplit_ms = 0, NULL,
         toNullable(unsplit_ms / (queue_ms + run_ms + unsplit_ms))) AS unsplit_share,
