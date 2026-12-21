@@ -1379,6 +1379,7 @@ MODULES = {
         "Cores.Workflow.ProgressReportFrame",
         "Cores.Workflow.ProgressReportRound",
         "Cores.Workflow.ProgressReportTaken",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.ProgressReportFrame": [
         "Cores.Workflow.C5Reach",
