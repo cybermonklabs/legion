@@ -569,7 +569,7 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 			}
 		}
 	}
-	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, ask)
+	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, false, ask)
 	return wrote || asked && err == nil, err
 }
 

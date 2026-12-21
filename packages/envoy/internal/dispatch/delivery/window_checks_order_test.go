@@ -197,6 +197,46 @@ func TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp(t *testing.T) {
 	}
 }
 
+func TestTheWindowReconcileRegroupsTheSameMarkedRunAfterAnAppSettingChange(t *testing.T) {
+	t.Parallel()
+	r, ci := seedWindowChecksOrder(t, "")
+	const verification = "Dispatch verification"
+	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: "head-7", Generation: 2,
+		Checks: map[string]cistore.Check{
+			"ci-ok":      {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
+			"lint":       {Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "failure"},
+			verification: {Name: verification, CheckRunID: 2, Status: "completed", Conclusion: "failure", Verification: true},
+		}}
+	ci.set(state, true, nil)
+	apps := []string{"5341305"}
+	for _, row := range []struct {
+		apps   []string
+		failed []string
+	}{
+		{apps, []string{"lint"}},
+		{nil, []string{verification, "lint"}},
+		{apps, []string{"lint"}},
+	} {
+		r.WithVerificationApps(row.apps)
+		runWindowChecksRead(t, r)
+		got := windowStoredChecks(t, r)
+		if !got.found || got.unread || got.view.Generation != state.Generation || got.view.Snapshot != state.Hash() {
+			t.Fatalf("App list %v: expected the original settlement identity, got %+v", row.apps, got)
+		}
+		if !slices.Equal(got.view.Failed.Checks, row.failed) {
+			t.Fatalf("App list %v: failed group = %v, want %v at the same generation", row.apps, got.view.Failed.Checks, row.failed)
+		}
+		if row.apps == nil {
+			// A replay of the listener's earlier grouping must not undo Dispatch's direct read.
+			changed, err := recordWindowObservation(t.Context(), r.pool, state.Owner+"/"+state.Repo, 7,
+				state.SHA, cistore.SummaryOf(state, true), false, nil)
+			if err != nil || changed {
+				t.Fatalf("replaying the original settlement changed the window view: changed=%t, error=%v", changed, err)
+			}
+		}
+	}
+}
+
 // windowChecksConnection is a pool of one connection and its backend's pid. The read and this
 // build's settlement each run on one, its COMMIT and deferred triggers included, so a lock wait
 // read by that pid is theirs and no other session's.
@@ -281,7 +321,7 @@ func (s *windowChecksSettlement) observe() {
 	go func() {
 		defer close(s.done)
 		if !s.writer.preceding {
-			_, s.err = recordWindowObservation(s.ctx, s.pool, "acme/widgets", 7, "head-7", s.answer.view, s.hold)
+			_, s.err = recordWindowObservation(s.ctx, s.pool, "acme/widgets", 7, "head-7", s.answer.view, false, s.hold)
 			return
 		}
 		defer rollbackOnItsOwnContext(s.ctx, s.tx)

@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -2283,7 +2284,8 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	}
 	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
 	if err == nil && present {
-		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state, r.readVerificationMarks), func(tx pgx.Tx) error {
+		marked := state.Checks[contracts.DispatchVerificationCheck].Verification
+		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state, r.readVerificationMarks), marked, func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)
 		})
 		return err

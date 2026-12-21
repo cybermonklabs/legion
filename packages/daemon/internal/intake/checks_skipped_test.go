@@ -103,15 +103,33 @@ func TestTheDecoderReadsARunInNoGroupByItsOwnWord(t *testing.T) {
 		t.Errorf("ordinary run = %+v, want grouped success", run)
 	}
 
-	for _, entry := range payload["check_runs"].([]any) {
-		run := entry.(map[string]any)
-		if run["name"] == "Dispatch verification" {
-			delete(run, "conclusion")
+	for _, tc := range []struct {
+		word string
+		want record.RunConclusion
+	}{
+		{"success", record.RunSucceeded},
+		{"cancelled", record.RunCancelled},
+		{"skipped", record.RunSkipped},
+		{"neutral", record.RunSkipped},
+		{"", ""},
+	} {
+		for _, entry := range payload["check_runs"].([]any) {
+			run := entry.(map[string]any)
+			if run["name"] == "Dispatch verification" {
+				if tc.word == "" {
+					delete(run, "conclusion")
+				} else {
+					run["conclusion"] = tc.word
+				}
+			}
 		}
-	}
-	checks = settledChecks(t, decodeSettlement(t, payload))
-	if run := runNamed(t, checks.CheckRuns, "Dispatch verification"); !run.InNoGroup || run.Conclusion != "" || run.GitHubConclusion != "" {
-		t.Errorf("marked run with no word = %+v, want no conclusion", run)
+		checks = settledChecks(t, decodeSettlement(t, payload))
+		if run := runNamed(t, checks.CheckRuns, "Dispatch verification"); !run.InNoGroup || run.Conclusion != tc.want || run.GitHubConclusion != tc.word {
+			t.Errorf("marked run for word %q = %+v, want %q", tc.word, run, tc.want)
+		}
+		if len(checks.Failing) != 0 || len(checks.Cancelled) != 0 {
+			t.Errorf("marked run for word %q changed CI groups: failing %v, cancelled %v", tc.word, checks.Failing, checks.Cancelled)
+		}
 	}
 
 	// Missing group fields in an older payload are not evidence that the run was ungrouped.

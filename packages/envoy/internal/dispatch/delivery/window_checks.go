@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -102,6 +103,38 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 		return view
 	}
 	return *held
+}
+
+// refreshWindowVerificationGroup changes the presentation of the same marked run after
+// a direct CI record read. The App setting is not part of the snapshot or generation.
+func refreshWindowVerificationGroup(view *cistore.Summary, in cistore.Summary) {
+	const name = contracts.DispatchVerificationCheck
+	i := slices.IndexFunc(in.CheckRuns, func(run cistore.CheckRunRef) bool { return run.Name == name })
+	if i < 0 || !slices.Contains(view.CheckRuns, in.CheckRuns[i]) {
+		return
+	}
+	view.Failed = withWindowCheck(view.Failed, name, slices.Contains(in.Failed.Checks, name))
+	view.Cancelled = withWindowCheck(view.Cancelled, name, slices.Contains(in.Cancelled.Checks, name))
+}
+
+func withWindowCheck(group cistore.StatusGroup, name string, include bool) cistore.StatusGroup {
+	i, found := slices.BinarySearch(group.Checks, name)
+	if include == found {
+		return group
+	}
+	count := len(group.Checks) - 1
+	if include {
+		count = len(group.Checks) + 1
+	}
+	checks := make([]string, 0, count)
+	checks = append(checks, group.Checks[:i]...)
+	if include {
+		checks = append(checks, name)
+	} else {
+		i++
+	}
+	checks = append(checks, group.Checks[i:]...)
+	return cistore.StatusGroup{Count: count, Checks: checks}
 }
 
 // windowCheckResults is what the reduced view s says of each check name, as the merge window's
@@ -315,7 +348,8 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 // reduced into nothing; one with a row, an earlier observation's or one another writer has just
 // inserted, is locked, reduced into and written again. Where then is given, it runs in the same
 // transaction after the checks row is written, before the commit (commitWindowObservation).
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
+// A direct CI record read may also regroup its stored marked verification run.
+func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, regroupVerification bool, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
@@ -350,6 +384,9 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
 	}
 	view := reduceWindowChecks(&held, in)
+	if regroupVerification && held.Generation == in.Generation && held.Snapshot == in.Snapshot {
+		refreshWindowVerificationGroup(&view, in)
+	}
 	if !unread && windowViewsEqual(held, view) {
 		return false, commitWindowObservation(ctx, tx, then)
 	}

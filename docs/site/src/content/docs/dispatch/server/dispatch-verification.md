@@ -26,6 +26,7 @@ Both ignore runs of that name from other Apps.
 When the list is unset or blank, both include every finished run of that name in the ordinary continuous integration (CI) groups, including runs already marked in the record.
 Every write of the same `CheckRunID` preserves its stored mark, including an absent mark.
 At startup, the listener republishes a settled head with a stored mark when its last settlement used the other setting.
+On its next read of that CI record, the merge window updates the marked run's group even if the head's snapshot and generation did not change.
 The setting does not change the CI snapshot or invalidate its verification.
 An unfinished run with a stored mark stays outside the CI groups and does not hold settlement, even with the list unset.
 
