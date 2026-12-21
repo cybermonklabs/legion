@@ -314,10 +314,9 @@ func (b *publicationReadBudget) take() error {
 // budget and the repository's remaining worker/read deadline bound paging and decoding work.
 // Non-subject intents sleep at infinity; exact subject reentry makes them due before reading.
 // No receipt is forgotten merely because a draft, dismissed approval or closure hid its head.
-// A head is held, and stays unread for the pass, while an unresolved create with no receipt has a
-// success_held_until ahead: post sets it before a create of a success, or any create of a named
-// check, and moves it after a lost answer. The head's absence keeps the hold, so a head that
-// comes back has its next read when the hold ends.
+// A head stays unread while an unresolved write with no receipt has a hold ahead. Post sets
+// it before a success create or any named write, and moves it after a lost answer. The head's
+// absence keeps the hold, so a head that comes back has its next read when the hold ends.
 func (j publicationJournal) observePublications(e *Evaluator, ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
 	if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz

@@ -133,13 +133,6 @@ type PublishOutcome struct {
 	Complete                                    bool
 }
 
-func checkPostCurrent(ctx context.Context, q store.Queryer, current func(context.Context, store.Queryer) (bool, error)) (bool, error) {
-	if current == nil {
-		return false, errors.New("a successful publication needs a current decision check")
-	}
-	return current(ctx, q)
-}
-
 // Publish consumes one repository's decisions under the caller's publication lease. An owed
 // decision remains retryable until its write and journal agree, even if another head was posted.
 // Each head must occur at most once: planning reads each head's journal before any runs are sent.
@@ -156,6 +149,9 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	for i, post := range posts {
 		if post.Conclusion != "success" && post.Conclusion != "failure" {
 			return PublishOutcome{}, fmt.Errorf("invalid conclusion %q for %s", post.Conclusion, post.Head)
+		}
+		if post.Conclusion == "success" && post.Current == nil {
+			return PublishOutcome{}, fmt.Errorf("check publication of a success at %s needs a current decision check", post.Head)
 		}
 		if _, duplicate := seen[post.Head]; duplicate {
 			return PublishOutcome{}, fmt.Errorf("check publication batch repeats head %q", post.Head)
@@ -203,7 +199,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		default:
 			if row.revision != post.Revision {
 				if post.Conclusion == "success" {
-					current, err := checkPostCurrent(ctx, lease, post.Current)
+					current, err := post.Current(ctx, lease)
 					if err != nil {
 						return PublishOutcome{}, err
 					}

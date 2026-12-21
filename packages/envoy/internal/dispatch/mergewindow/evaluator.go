@@ -1415,13 +1415,12 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	p.left--
-	// A create of a success holds its head from before it is sent until createHeld after the
-	// reservation, the longest it can still become a run, so a pass cut off during the create
-	// leaves the hold behind; a lost answer moves the hold to createLands after the answer, below.
-	// A window failure holds nothing: a new failure posts at once, and a success after it races no
-	// run of its own verdict. A named check keeps one run at a head, so its create of either
-	// conclusion holds the head, and no second create goes while the first can still land.
-	holdsHead := c.create && (j.named() || c.verdict.Conclusion == "success")
+	// Hold from before the send in case the pass ends before it receives an answer. A lost
+	// answer moves the hold to createLands after the answer. Window failures need no hold:
+	// the window writes a new run even if the previous one can still land. A named check
+	// keeps one run at a head, so an earlier write holds back another create or a success.
+	// A failure update still goes at once, but the hold keeps observation owed.
+	holdsHead := j.named() || (c.create && c.verdict.Conclusion == "success")
 	var hold time.Time
 	if holdsHead {
 		hold = reservedAt.Add(createHeld)
@@ -1436,7 +1435,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	if j.named() && c.verdict.Conclusion == "success" {
-		current, err := checkPostCurrent(ctx, lease, c.current)
+		current, err := c.current(ctx, lease)
 		if err != nil || !current {
 			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
 			if restoreErr == nil {
@@ -1482,8 +1481,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			log.Error(j.logPrefix+" record a refused check write", "error", restoreErr)
 		}
 	} else if err != nil && holdsHead {
-		// The head gets no new success until createLands from now, and its next read waits for
-		// then too, since a read before it cannot show the run absent.
+		// A read before the hold ends cannot rule out a late create or update.
 		if _, holdErr := j.exec(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
 			where id=$1 and unresolved and received_run_id=0/*check*/`, reservation, at.Add(createLands)); holdErr != nil {
 			log.Error(j.logPrefix+" hold the head of a lost create", "error", holdErr)

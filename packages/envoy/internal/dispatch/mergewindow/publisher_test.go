@@ -574,3 +574,79 @@ func TestThePublisherHoldsAHeadAfterALostFailureCreate(t *testing.T) {
 		t.Fatalf("hold did not end: %+v, writes=%d", out, f.GitHub.Attempts())
 	}
 }
+
+func TestThePublisherRepairsFailureAfterALostSuccessUpdate(t *testing.T) {
+	f := newPublisher(t)
+	failure := f.post("failure")
+	f.publish(failure)
+	run := f.Posted()[0].ID
+	success := failure
+	success.Conclusion, success.Revision, success.Title = "success", 18, "Ready"
+	f.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 1)
+	f.publish(success)
+
+	f.Clock.Advance(5 * time.Second)
+	failure.Revision = 19
+	out := f.publish(failure)
+	if out.Updated != 1 || out.Complete || out.RetryAt.IsZero() {
+		t.Fatalf("failure must post now and stay owed until the lost success settles: %+v", out)
+	}
+	f.Clock.Advance(3 * time.Second)
+	f.LandLatePatch(mergewindowtest.PostedCheckRun{Method: http.MethodPatch, ID: run, Name: publisherCheck,
+		Head: failure.Head, Status: "completed", Conclusion: "success", Title: success.Title, Summary: success.Summary})
+
+	f.Clock.Advance(out.RetryAt.Sub(f.Clock.Now()) + time.Second)
+	out = f.publish(failure)
+	writes := f.Posted()
+	if !out.Complete || out.Updated != 1 || len(writes) != 4 || writes[3].ID != run || writes[3].Conclusion != "failure" {
+		t.Fatalf("retry did not restore failure on run %d: %+v, writes=%+v", run, out, writes)
+	}
+}
+
+func TestALostOutputPatchKeepsSuccessOwedUntilItSettles(t *testing.T) {
+	f := newPublisher(t)
+	blocked := f.post("failure")
+	f.publish(blocked)
+	run := f.Posted()[0].ID
+	blocked.Title = "Blocked"
+	f.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 1)
+	f.publish(blocked)
+
+	f.Clock.Advance(5 * time.Second)
+	ready := blocked
+	ready.Conclusion, ready.Title, ready.Revision = "success", "Ready", 18
+	out := f.publish(ready)
+	if out.Complete || out.RetryAt.IsZero() || out.Updated != 0 || f.Attempts() != 2 {
+		t.Fatalf("sent success while the lost output patch could still land: %+v, writes=%d", out, f.Attempts())
+	}
+	f.Clock.Advance(3 * time.Second)
+	f.LandLatePatch(mergewindowtest.PostedCheckRun{Method: http.MethodPatch, ID: run, Name: publisherCheck,
+		Head: blocked.Head, Title: blocked.Title, Summary: blocked.Summary})
+
+	f.Clock.Advance(out.RetryAt.Sub(f.Clock.Now()) + time.Second)
+	out = f.publish(ready)
+	writes := f.Posted()
+	if !out.Complete || out.Updated != 1 || len(writes) != 3 || writes[2].ID != run ||
+		writes[2].Title != "Ready" || writes[2].Conclusion != "success" {
+		t.Fatalf("retry did not write the new success on run %d: %+v, writes=%+v", run, out, writes)
+	}
+}
+
+func TestThePublisherRefusesABatchWithAnUncheckedSuccess(t *testing.T) {
+	f := newPublisher(t)
+	first := f.post("failure")
+	f.publish(first)
+	first.Title = "New failure detail"
+	success := f.post("success")
+	success.Head = "2222222222222222222222222222222222222222"
+	success.Current = nil
+	out, err := f.tryPublish(first, success)
+	if err == nil || out != (mergewindow.PublishOutcome{}) || f.Attempts() != 1 {
+		t.Fatalf("batch with an unchecked success must be refused before a write: %+v, writes=%d, err=%v", out, f.Attempts(), err)
+	}
+	var attempts, verdicts int
+	if err := f.Store.Pool.QueryRow(t.Context(), `select (select count(*) from check_run_post_attempts),
+		(select count(*) from check_run_verdicts)`).Scan(&attempts, &verdicts); err != nil || attempts != 1 || verdicts != 1 {
+		t.Fatalf("rejected batch changed the journal: attempts=%d verdicts=%d err=%v", attempts, verdicts, err)
+	}
+}

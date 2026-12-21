@@ -1066,6 +1066,13 @@ func (h *Harness) Posted() []PostedCheckRun {
 	return h.GitHub.Posted()
 }
 
+// LandLatePatch records a PATCH that GitHub applies after the caller lost its answer.
+func (g *GitHub) LandLatePatch(run PostedCheckRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.posted = append(g.posted, run)
+}
+
 func (g *GitHub) Posted() []PostedCheckRun {
 	g.mu.Lock()
 	defer g.mu.Unlock()
