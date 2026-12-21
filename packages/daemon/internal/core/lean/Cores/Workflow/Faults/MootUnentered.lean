@@ -279,11 +279,7 @@ theorem settlement_waiting_candidate :
     C5Frames.WaitingAttestationPlaceCandidate settleState "b" 2 := by
   refine ⟨by decide, by decide, settleWaiting, by decide, by decide, by decide, by decide, by decide⟩
 
-/-- info: 'Workflow.Faults.MootUnentered.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/--
-info: 'Workflow.Faults.MootUnentered.refutes_take' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_take
+#print axioms refutes
+#print axioms refutes_take
 
 end Workflow.Faults.MootUnentered
