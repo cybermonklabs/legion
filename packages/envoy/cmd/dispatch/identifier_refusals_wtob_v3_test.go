@@ -2,17 +2,21 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
 // ---- WB-9d: the agreements read answers where W had no route ----
@@ -1064,10 +1068,12 @@ func wtobFxExpectedStream(left, right any) (any, any, bool, error) {
 const wtobFxMetricsStream = "metrics"
 
 // wtobFxMetricFamily is a metric family an entry permits on B alone; a histogram's series are its
-// _bucket, _sum and _count.
+// _bucket, _sum and _count. labels are its label names, a bucket's le aside, each with the values
+// it may hold (wtobFxMetricShape).
 type wtobFxMetricFamily struct {
 	name      string
 	histogram bool
+	labels    map[string]func(string) bool
 }
 
 func (f wtobFxMetricFamily) holds(name string) bool {
@@ -1151,6 +1157,181 @@ func wtobFxMetricTakeOut(c *identifierWToBObservationCase, out *identifierWToBRu
 	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: entry, Source: source, Side: 1,
 		Stream: wtobFxMetricsStream, Lines: []int{0}, Attrs: slices.Sorted(maps.Keys(bSamples))})
 	return nil
+}
+
+// wtobFxOneOf permits a label value that is one of values.
+func wtobFxOneOf(values ...string) func(string) bool {
+	return func(v string) bool { return slices.Contains(values, v) }
+}
+
+// wtobFxLabelText is labels as one series names them, sorted by name.
+func wtobFxLabelText(labels map[string]string) string {
+	pairs := make([]string, 0, len(labels))
+	for _, name := range slices.Sorted(maps.Keys(labels)) {
+		pairs = append(pairs, name+"="+strconv.Quote(labels[name]))
+	}
+	return strings.Join(pairs, ",")
+}
+
+// wtobFxMetricShape holds each series of families to its family's label names, each value one its
+// family permits, and to the shape of its kind: a counter, a _count and a bucket hold a non-negative
+// integer, and a _sum a non-negative number. Each label set of a histogram holds its _sum, its
+// _count and a +Inf bucket, its buckets do not decrease as their bound grows, and its +Inf bucket
+// equals its _count.
+func wtobFxMetricShape(families []wtobFxMetricFamily) func(map[string]wtobFxMetricSample) error {
+	return func(samples map[string]wtobFxMetricSample) error {
+		type bucket struct {
+			bound float64
+			le    string
+			count float64
+		}
+		type histogram struct {
+			count, sum *float64
+			buckets    []bucket
+		}
+		histograms := map[string]*histogram{}
+		for _, series := range slices.Sorted(maps.Keys(samples)) {
+			s := samples[series]
+			f := families[slices.IndexFunc(families, func(f wtobFxMetricFamily) bool { return f.holds(s.name) })]
+			kind := strings.TrimPrefix(s.name, f.name)
+			labels := maps.Clone(s.labels)
+			le, bounded := labels["le"]
+			if kind == "_bucket" {
+				if !bounded {
+					return fmt.Errorf("B's %s is a bucket with no le", series)
+				}
+				delete(labels, "le")
+			}
+			if names, want := slices.Sorted(maps.Keys(labels)), slices.Sorted(maps.Keys(f.labels)); !slices.Equal(names, want) {
+				return fmt.Errorf("B's %s has the labels %v, where the entry permits only %v", series, names, want)
+			}
+			for _, name := range slices.Sorted(maps.Keys(labels)) {
+				if !f.labels[name](labels[name]) {
+					return fmt.Errorf("B's %s names %s %q, a value outside the ones the entry permits", series, name, labels[name])
+				}
+			}
+			value, err := strconv.ParseFloat(s.value, 64)
+			if err != nil || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) || kind != "_sum" && value != math.Trunc(value) {
+				want := "a non-negative integer"
+				if kind == "_sum" {
+					want = "a non-negative number"
+				}
+				return fmt.Errorf("B's %s is %s, where the entry permits only %s", series, s.value, want)
+			}
+			if !f.histogram {
+				continue
+			}
+			set := f.name + "{" + wtobFxLabelText(labels) + "}"
+			h := histograms[set]
+			if h == nil {
+				h = &histogram{}
+				histograms[set] = h
+			}
+			switch kind {
+			case "_count":
+				h.count = &value
+			case "_sum":
+				h.sum = &value
+			default:
+				bound, err := strconv.ParseFloat(le, 64)
+				if err != nil || math.IsNaN(bound) {
+					return fmt.Errorf("B's %s has the bound le=%q, which is no number", series, le)
+				}
+				h.buckets = append(h.buckets, bucket{bound: bound, le: le, count: value})
+			}
+		}
+		for _, set := range slices.Sorted(maps.Keys(histograms)) {
+			h := histograms[set]
+			slices.SortStableFunc(h.buckets, func(a, b bucket) int { return cmp.Compare(a.bound, b.bound) })
+			switch {
+			case h.count == nil:
+				return fmt.Errorf("B's %s has no _count", set)
+			case h.sum == nil:
+				return fmt.Errorf("B's %s has no _sum", set)
+			case len(h.buckets) == 0 || !math.IsInf(h.buckets[len(h.buckets)-1].bound, 1):
+				return fmt.Errorf("B's %s has no +Inf bucket", set)
+			}
+			for i := 1; i < len(h.buckets); i++ {
+				if h.buckets[i].count < h.buckets[i-1].count {
+					return fmt.Errorf("B's %s bucket le=%q holds %v, fewer than le=%q's %v", set, h.buckets[i].le, h.buckets[i].count, h.buckets[i-1].le, h.buckets[i-1].count)
+				}
+			}
+			if top := h.buckets[len(h.buckets)-1].count; top != *h.count {
+				return fmt.Errorf("B's %s +Inf bucket holds %v, where its _count is %v", set, top, *h.count)
+			}
+		}
+		return nil
+	}
+}
+
+// ---- WB-40: B counts and times its calls to GitHub ----
+
+// wtobWB40Callers are the caller kinds B tags its calls to GitHub with (githubrate.WithCaller), and
+// "other" for a call no kind tagged: api and proxy (api/server.go:1537,1542 at B), results
+// (api/results_ci.go:121), rate_reading (cmd/dispatch/ratereading.go:26), ci_verify
+// (cireconcile/verify.go:80), webhook_intake (delivery/intake.go:67), the four leased reads
+// (githubreads/githubreads.go:38-41), merge_bot (mergebot/bot.go:119), merge_window
+// (mergewindow/model.go:49) and merge_group_cancel (mergewindow/cancel/worker.go:75).
+var wtobWB40Callers = []string{"api", "proxy", "results", "rate_reading", "ci_verify", "webhook_intake",
+	"webhook_redelivery", "architecture_import", "delivery_reconcile", "ci_reconcile",
+	"merge_bot", "merge_window", "merge_group_cancel", "other"}
+
+// wtobWB40Families are the two series B counts and times its calls to GitHub in
+// (api/metrics_github.go:15-16,38-40 at B). A call's installation is the stand-in's installation,
+// whose token B registered, the stand-in App's JWT, app-<its client id> (idRefGitHubAppClientID),
+// or none; its resource is none, since the stand-in names no budget in X-RateLimit-Resource; and
+// its status class is one of githubrate's five.
+var wtobWB40Families = []wtobFxMetricFamily{
+	{name: "envoy_dispatch_github_requests_total", labels: map[string]func(string) bool{
+		"installation": wtobFxOneOf(strconv.FormatInt(idRefGitHubInstallationID, 10), "app-Iv1.idrefe2e", "none"),
+		"resource":     wtobFxOneOf("none"),
+		"caller":       wtobFxOneOf(wtobWB40Callers...),
+		"status_class": wtobFxOneOf("2xx", "3xx", "4xx", "5xx", "error"),
+	}},
+	{name: "envoy_dispatch_github_request_seconds", histogram: true, labels: map[string]func(string) bool{
+		"resource": wtobFxOneOf("none"),
+		"caller":   wtobFxOneOf(wtobWB40Callers...),
+	}},
+}
+
+func wtobWB40Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB40Observation takes B's series of its calls to GitHub out of a W-to-B comparison of a
+// metrics scrape, where W's holds none of them, once each holds its shape and label values.
+func wtobWB40Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return wtobFxMetricTakeOut(c, out, "WB-40", "the series of B's calls to GitHub", wtobWB40Families, wtobFxMetricShape(wtobWB40Families))
+}
+
+// ---- WB-41: B times each request by method, route and status class ----
+
+// wtobWB41Families is the histogram B times each answered request in (accesslog/metrics.go:17,62
+// at B): its method is one the router mounts or "other" (:21), its route a pattern the router
+// mounts or one of the two a line names beside them, and its code a status class.
+var wtobWB41Families = []wtobFxMetricFamily{
+	{name: "envoy_dispatch_http_request_duration_seconds", histogram: true, labels: map[string]func(string) bool{
+		"method": wtobFxOneOf("DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "other"),
+		"route":  func(route string) bool { return wtobFxMountedRoutes()[route] },
+		"code":   wtobFxOneOf("1xx", "2xx", "3xx", "4xx", "5xx"),
+	}},
+}
+
+// wtobFxMountedRoutes are the patterns the head's router mounts (api.DeclaredRoutes), B's among
+// them, with the router's "unmatched" (routes/router.go:917 at B) and a refused request's "refused"
+// (accesslog/accesslog.go:116 at B).
+var wtobFxMountedRoutes = sync.OnceValue(func() map[string]bool {
+	out := map[string]bool{"unmatched": true, "refused": true}
+	for _, route := range api.DeclaredRoutes() {
+		out[route.Pattern] = true
+	}
+	return out
+})
+
+func wtobWB41Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB41Observation takes B's request series out of a W-to-B comparison of a metrics scrape,
+// where W's holds none of them, once each holds its shape and label values.
+func wtobWB41Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return wtobFxMetricTakeOut(c, out, "WB-41", "the series of B's time for each request", wtobWB41Families, wtobFxMetricShape(wtobWB41Families))
 }
 
 // wtobFxMissingStreams takes B's missing_streams out of a /healthz answer whose W copy lacks it,
