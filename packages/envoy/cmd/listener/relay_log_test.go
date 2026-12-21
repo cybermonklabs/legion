@@ -928,7 +928,7 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	}
 	rig := newOutcomeRig(t)
 	rig.relays.setLog(log)
-	if rig.relays.registrations != nil || rig.deps.consumers.registrations != nil {
+	if rig.relays.registrations != nil || rig.deps.consumers.registrationsUnderWay != nil {
 		t.Fatal("disabled relay logging keeps start-cause registration tracking")
 	}
 	holder := rig.relays.bindings

@@ -23,8 +23,9 @@ type registrationRefusal string
 
 // The causes of a refused registration, one for each refusal site of the route, in the order the
 // route reaches them: the startup gate, the API auth middleware (apiAuth), subscribeHandler and
-// its body read, the edge's hold of its topics and release of its roles, the session consumer's
-// call (sessionDelivery.consumerFor), the registration's store work (registerSession,
+// its body read, the edge's hold of its topics and release of its roles, the unchanged path's
+// wait for the session's lock and its entry write (listenerDeps.registerUnchanged), the session
+// consumer's call (sessionDelivery.consumerFor), the registration's store work (registerSession,
 // registerPass) and the known-session record's write (answerRegistration).
 const (
 	refusedNotReady                  registrationRefusal = "not_ready"

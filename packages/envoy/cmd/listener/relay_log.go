@@ -78,7 +78,7 @@ func (m *sessionRelays) setLog(log *relayLog) {
 	if log != nil {
 		m.registrations = &relayRegistrations{}
 	}
-	m.delivery.registrations = m.registrations
+	m.delivery.registrationsUnderWay = m.registrations
 }
 
 // begin is a registration of sessionID under way.

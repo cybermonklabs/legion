@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -493,7 +495,7 @@ func TestARegistrationOfTwoPassesCountsOneGap(t *testing.T) {
 		if passes > 1 {
 			return
 		}
-		if _, err := rig.harness.registry.Remove(context.Background(), sessionID, []string{dropped}, store.RoleReleaseAuthority{}); err != nil {
+		if _, err := rig.harness.registry.Remove(context.Background(), sessionID, []string{dropped}, store.RoleReleaseAuthority{}, nil); err != nil {
 			t.Errorf("unsubscribe from %s: %v", dropped, err)
 		}
 	}
@@ -805,7 +807,7 @@ func pausedEdgeRelay(t *testing.T, sessionID string) *probeMarkRig {
 // it withheld (noteRepositoryGap), and waits for this relay's copy of the entry to carry it.
 func (r *probeMarkRig) noteMark(t *testing.T, mark string) {
 	t.Helper()
-	if err := r.harness.sessions.SetRepositoryGap(testwait.Context(t), r.sessionID, mark); err != nil {
+	if err := r.harness.sessions.SetRepositoryGap(testwait.Context(t), r.sessionID, mark, nil); err != nil {
 		t.Fatalf("mark %s's entry with %s: %v", r.sessionID, mark, err)
 	}
 	testwait.Until(t, "the relay's copy of the session's entry to carry "+mark, func() (string, bool) {
@@ -951,4 +953,52 @@ func TestAProbeResendLeavesAnAnswersGapPairingToTheNextFrame(t *testing.T) {
 		t.Fatalf("after the restart's frame the mark of %s is %d, want none", sessionID, mark)
 	}
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
+}
+
+// TestAGapAnUnchangedPassWithdrewCountsOnceWhateverTheFullPathAnswers settles a registration whose
+// unchanged path computed an answer gap and set the session's mark, and whose entry write another
+// write won or whose fence failed (registrationGap.withdrawn), so the full path answers in its
+// place. The mark stands for that answer: a frame with Envoy-Gap the run sent meanwhile and the
+// full path's own gap are one notice, and the registration's answer counts the frame's notice
+// where it carries no gap of its own or is refused. Each row counts on its own deliveryOutcomes.
+func TestAGapAnUnchangedPassWithdrewCountsOnceWhateverTheFullPathAnswers(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_withdrawn_gap"
+	for _, row := range []struct {
+		name       string
+		frame      bool
+		fullGap    bool
+		refused    bool
+		wantCounts float64
+	}{
+		{name: "the full path tells the gap", fullGap: true, wantCounts: 1},
+		{name: "a frame told the gap, then the full path tells it", frame: true, fullGap: true, wantCounts: 1},
+		{name: "the full path tells no gap", wantCounts: 0},
+		{name: "a frame told the gap, then the full path tells none", frame: true, wantCounts: 1},
+		{name: "a frame told the gap, then the registration is refused", frame: true, refused: true, wantCounts: 1},
+		{name: "the registration is refused", refused: true, wantCounts: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			met := metrics.New()
+			notices := &gapNotices{delivery: &sessionDelivery{outcomes: newDeliveryOutcomes(met)}}
+			g := &registrationGap{notices: notices, sessionID: sessionID}
+			g.found()
+			if row.frame {
+				notices.frameSent(sessionID, true)
+			}
+			g.withdrawn()
+			if row.fullGap {
+				g.found()
+			}
+			if row.refused {
+				g.refused(logging.NewWithWriter("test", io.Discard))
+			} else {
+				g.answeredOK()
+			}
+			if got := seriesValue(t, met, gapSeries); got != row.wantCounts {
+				t.Errorf("the registration counted %g gap notices, want %g", got, row.wantCounts)
+			}
+		})
+	}
 }

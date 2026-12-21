@@ -178,9 +178,11 @@ type SessionPull struct {
 	droppedHeld     int
 
 	// flushEnded is the SessionConsumers' flush observer when the pull started (SetFlushObserver),
-	// and drainBegun its drain observer (SetDrainObserver); both nil outside tests.
-	flushEnded func(SessionPullFlushEnd)
-	drainBegun func()
+	// drainBegun its drain observer (SetDrainObserver) and beforeNextPull its hold before each
+	// later pull request (SetBeforeNextPull); each nil outside tests.
+	flushEnded     func(SessionPullFlushEnd)
+	drainBegun     func()
+	beforeNextPull func(sessionID string)
 
 	// drain, when not nil, wraps the real sub.Drain so a test can hold its initiation.
 	drain func() error
@@ -347,12 +349,12 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	watch := s.client.watchConnection()
 	conn := watch.conn
 	s.pendingMu.Lock()
-	flushEnded, drainBegun, observer := s.flushEnded, s.drainBegun, s.pullObserver
+	flushEnded, drainBegun, observer, beforeNextPull := s.flushEnded, s.drainBegun, s.pullObserver, s.beforeNextPull
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
-		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun,
+		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 		observer: observer,
 	}
 	if observer != nil {
@@ -491,6 +493,10 @@ func (p *SessionPull) pull(ctx context.Context) error {
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
 		if p.remaining == 0 {
+			// Pull sent the first request, so each one sent here follows one that ended.
+			if p.beforeNextPull != nil {
+				p.beforeNextPull(p.sessionID)
+			}
 			if err := p.pull(ctx); err != nil {
 				return SessionMessage{}, err
 			}

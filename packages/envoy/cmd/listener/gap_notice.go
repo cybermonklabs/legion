@@ -39,7 +39,9 @@ const (
 //
 //	mark        event                                                 count  mark after
 //	none        a pass computes an answer gap                         0      pending
+//	answered    a pass of a later registration computes an answer gap 0      pending
 //	pending     another pass of the same registration                 0      pending
+//	frame told  another pass of the same registration                 0      frame told
 //	pending     the run sends a frame with Envoy-Gap                  0      frame told
 //	pending     the 200 answer is written                             +1     answered
 //	frame told  the 200 answer is written                             +1     none
@@ -48,6 +50,8 @@ const (
 //	answered    a pass rejects the answer's entry or a later one      0      none
 //	pending     the registration answers anything but 200             0      none
 //	frame told  the registration answers anything but 200             +1     none
+//	pending     a 200 with no gap after a pass withdrew its gap       0      none
+//	frame told  a 200 with no gap after a pass withdrew its gap       +1     none
 //	none        a frame with Envoy-Gap, or the edge's repository mark +1     none
 //
 // A frame with Envoy-Gap sent while the frame told mark stands is a further notice, which counts
@@ -199,15 +203,19 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 // pass of it computed an answer gap, which set the mark, the resume point its entry write
 // recorded as told (session.SessionEntry.ToldResumeGap), and the revision of the entry it wrote,
 // which an answered mark stands on. subscribeHandler makes one for each registration and settles
-// it once: answerRegistration where it writes the 200, and the handler's deferred settle on every
-// other answer.
+// it once: answerRegistration where it writes the full path's 200, subscribeHandler itself where
+// it writes the unchanged path's 200, and the handler's deferred settle on every other answer.
 type registrationGap struct {
 	notices   *gapNotices
 	sessionID string
 	marked    bool
-	told      *session.ToldResumePoint
-	revision  uint64
-	settled   bool
+	// carried is a mark an earlier pass of the registration set and withdrew (withdrawn), which
+	// stands for the registration's answer to settle: a later pass that computes a gap marks it
+	// again, and an answer with no gap clears it, counting a frame's notice it holds.
+	carried  bool
+	told     *session.ToldResumePoint
+	revision uint64
+	settled  bool
 }
 
 // registrationGap is the part of sessionID's registration in the session's gap mark, on the
@@ -242,14 +250,38 @@ func (g *registrationGap) recorded(told *session.ToldResumePoint, revision uint6
 	g.revision = revision
 }
 
+// withdrawn is a pass whose answer gap its registration will not answer: the unchanged path's,
+// whose entry write another write won or whose known-session fence failed after it, so the full
+// path answers in its place from a read of its own. The session's mark stands, pending or frame
+// told, for the registration's answer to settle (carried): a frame that told the gap meanwhile
+// and the full path's own gap count once between them, as the table above counts a frame told
+// and a 200.
+func (g *registrationGap) withdrawn() {
+	if g == nil || !g.marked {
+		return
+	}
+	g.marked, g.carried = false, true
+}
+
+// recordedHere reports whether told is the resume point this registration's own entry write
+// recorded as told (recorded): the unchanged path's, whose answer a full path then takes over
+// (registerUnchanged), so the full path tells that point's gap in its place rather than read it
+// as told already.
+func (g *registrationGap) recordedHere(told *session.ToldResumePoint) bool {
+	return g != nil && g.told != nil && told != nil && *g.told == *told
+}
+
 // answeredOK is the registration's 200, about to be written: its answer's gap counts here.
 func (g *registrationGap) answeredOK() {
 	if g == nil || g.settled {
 		return
 	}
 	g.settled = true
-	if g.marked {
+	switch {
+	case g.marked:
 		g.notices.answered(g.sessionID, true, g.revision)
+	case g.carried:
+		g.notices.answered(g.sessionID, false, 0)
 	}
 }
 
@@ -263,7 +295,7 @@ func (g *registrationGap) refused(logger *logging.Logger) {
 		return
 	}
 	g.settled = true
-	if g.marked {
+	if g.marked || g.carried {
 		g.notices.answered(g.sessionID, false, 0)
 	}
 	if g.told != nil {

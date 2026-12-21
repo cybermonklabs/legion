@@ -220,20 +220,23 @@ func answerByPrefix(frame relayedFrame) []string {
 }
 
 // relayView is what one relay's identity record holds, as read under framesMu; sends is the copies
-// of its unsettled messages the relay counted sent (framePublished).
+// of its unsettled messages the relay counted sent (framePublished), reading whether the relay's
+// read of its own consumer is in flight (readFloor), and generation when the server created the
+// consumer the relay's latest start left standing.
 type relayView struct {
 	id, owner                string
-	started                  bool
+	started, reading         bool
 	boundary, priorDelivered uint64
 	open, awaiting, sends    int
 	identities               []uint64
 	done                     []seqRange
 	pending                  relayConsumerFloor
+	generation               time.Time
 }
 
 func viewOf(record *relayRecord) relayView {
-	view := relayView{id: record.id, started: record.started,
-		open: record.open, awaiting: record.awaiting, pending: record.pending}
+	view := relayView{id: record.id, started: record.started, reading: record.endFloorRead != nil,
+		open: record.open, awaiting: record.awaiting, pending: record.pending, generation: record.generation}
 	for _, position := range record.positions {
 		view.boundary = max(view.boundary, position.boundary)
 		view.priorDelivered = max(view.priorDelivered, position.priorDelivered)
@@ -1824,15 +1827,15 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 // Two sessions' messages interleave on one stream, so the relay of ses_floor_odd sees its session
 // complete every other sequence, and its record holds a done range for each completion, none
 // adjacent to another. Within one pass of one run, with no restart and no recreation of its
-// consumer, a heartbeat of the same epoch reads the consumer's floor, and the next message stored
-// for the session, the first the consumer delivers after that read, lets the record drop every
-// done range at or below the floor: it then holds that message's completion alone, and still the
-// message the session received and did not complete, its receipt open. The heartbeat reads the
-// consumer no more than a registration did before: a watcher of the consumer's info subject counts
-// the registration's consumer call and its confirm's repair (sessionDelivery.consumerFor,
-// confirmRegistered), each one Ensure, and nothing else from the session-consumer connection over
-// the whole window, the relay's pass included.
-func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t *testing.T) {
+// consumer, a full registration of the same epoch reads the consumer's floor: the outcome rig opens
+// no known-session store, so every registration takes the full path. The next message stored for
+// the session, the first the consumer delivers after that read, lets the record drop every done
+// range at or below the floor: it then holds that message's completion alone, and still the
+// message the session received and did not complete, its receipt open. A watcher of the
+// consumer's info subject counts the registration's consumer call and its confirm's repair
+// (sessionDelivery.consumerFor, confirmRegistered), each one Ensure, and nothing else from the
+// session-consumer connection over the whole window, the relay's pass included.
+func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAFullRegistrationsFloor(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
 	const odd, even, completions = "ses_floor_odd", "ses_floor_even", 8
@@ -1858,11 +1861,11 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t 
 	lastDone := oddDone[completions-1].last
 	awaitAckState(t, rig.consumers, odd, 1, lastDone)
 	if view, _ := rig.relayOf(odd); !slices.Equal(view.done, oddDone) || !slices.Equal(view.identities, []uint64{openSeq}) {
-		t.Fatalf("before the heartbeat the relay of %s holds done ranges %v and unsettled messages %v, want %v and %d", odd, view.done, view.identities, oddDone, openSeq)
+		t.Fatalf("before the registration the relay of %s holds done ranges %v and unsettled messages %v, want %v and %d", odd, view.done, view.identities, oddDone, openSeq)
 	}
 	run := rig.ownerOf(t, odd)
 	restartedAt := run.restartedAt.Load()
-	// The consumer as the heartbeat's call will read it, nothing being stored or answered between:
+	// The consumer as the registration's call will read it, nothing being stored or answered between:
 	// an ack floor at or above the session's last completion, where the server may report the
 	// other session's message after it, and its open message, the last it delivered.
 	consumer, err := rig.consumers.Info(testwait.Context(t), odd)
@@ -1876,10 +1879,10 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t 
 	infoReads := consumerInfoReads(t, rig, odd)
 
 	rig.register(t, odd)
-	floor := rig.awaitRelay(t, odd, "take the heartbeat's floor of its consumer", func(view relayView) bool { return !view.pending.created.IsZero() }).pending
+	floor := rig.awaitRelay(t, odd, "take the registration's floor of its consumer", func(view relayView) bool { return !view.pending.created.IsZero() }).pending
 	if want := (relayConsumerFloor{streamID: rig.streamID(t), created: consumer.Created, ackFloor: consumer.AckFloor.Stream, delivered: openSeq}); floor.streamID != want.streamID ||
 		!floor.created.Equal(want.created) || floor.ackFloor != want.ackFloor || floor.delivered != want.delivered {
-		t.Fatalf("the heartbeat's floor of %s's consumer is %+v, want %+v", odd, floor, want)
+		t.Fatalf("the registration's floor of %s's consumer is %+v, want %+v", odd, floor, want)
 	}
 	between, _ := storeAs(t, rig.relayRig, even, "done-")
 	late, lateSeq := storeAs(t, rig.relayRig, odd, "done-")
@@ -1888,15 +1891,15 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t 
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2*completions + 2})
 	view, _ := rig.relayOf(odd)
 	if !slices.Equal(view.done, []seqRange{{lateSeq, lateSeq}}) {
-		t.Fatalf("after the frame past the heartbeat's floor the relay of %s holds done ranges %v, want %d alone: the completions at or below the floor %d are retained",
+		t.Fatalf("after the frame past the registration's floor the relay of %s holds done ranges %v, want %d alone: the completions at or below the floor %d are retained",
 			odd, view.done, lateSeq, floor.ackFloor)
 	}
 	if !slices.Equal(view.identities, []uint64{openSeq}) || view.open != 1 || !view.pending.created.IsZero() {
-		t.Fatalf("after the frame past the heartbeat's floor the relay of %s holds unsettled messages %v, %d open receipts and a floor %+v pending; want %d, 1 and none",
+		t.Fatalf("after the frame past the registration's floor the relay of %s holds unsettled messages %v, %d open receipts and a floor %+v pending; want %d, 1 and none",
 			odd, view.identities, view.open, view.pending, openSeq)
 	}
 	if reads := infoReads(); reads != 2 {
-		t.Fatalf("the heartbeat and the pass after it read %s's consumer %d times, want 2: the registration's consumer call and its confirm's repair", odd, reads)
+		t.Fatalf("the registration and the pass after it read %s's consumer %d times, want 2: the registration's consumer call and its confirm's repair", odd, reads)
 	}
 	if owner := rig.ownerOf(t, odd); owner != run || run.restartedAt.Load() != restartedAt {
 		t.Fatalf("the relay of %s is held by run %s, last started at mark %d; want run %s from mark %d: no new run and no restart", odd, owner.id, run.restartedAt.Load(), run.id, restartedAt)
@@ -1909,6 +1912,197 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t 
 		outcomeSeries(outcomeReceived): 2*completions + 3, outcomeSeries(outcomeDone): 2*completions + 2, handoverReceiptsMetric: 0,
 		openReceiptsMetric: 1, outcomeSeries(outcomeRedelivered): 0,
 	})
+}
+
+// A session whose messages fall between messages of a subject no session follows holds a done
+// range for each completion, and with no registration after its first, nothing offers its relay's
+// record a floor but the relay's own read of its consumer (floorReadDueLocked). The relay's bound
+// and interval are set low, and a watcher of the consumer's info subject counts its reads.
+//
+// First each round completes half a bound of messages at one reading of the relays' clock, waits
+// for a read the round started to finish, and steps the clock an interval. Over those rounds the
+// session completes six times the bound; after each round the record holds no more done ranges
+// than the bound and one round's completions, and the consumer was read at most once in the round.
+//
+// Then the rounds go on with the clock held, until the session has completed four times the bound
+// in that one interval: the record passes the bound, the floor the read offers is applied, and the
+// record passes the bound again. The consumer is read exactly once in the interval, and the record
+// ends it past the bound with no floor pending, so only the interval held back a second read. One
+// interval later the next round reads the consumer again, and the round after it holds no more
+// than the bound and one round's completions. The relay keeps its run and makes no restart.
+func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID     = "ses_floor_bound"
+		bound         = 8
+		perRound      = bound / 2
+		steppedRounds = 12
+		heldRounds    = 8
+		interval      = time.Minute
+	)
+	rig := newOutcomeRig(t)
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, interval
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	run := rig.ownerOf(t, sessionID)
+	restartedAt := run.restartedAt.Load()
+	infoReads := consumerInfoReads(t, rig, sessionID)
+	unfollowed := contracts.LegacyAgentSubject("ses_floor_bound_unfollowed")
+
+	completed, counted := 0, 0
+	// round completes perRound more of the session's messages, each stored before a message of the
+	// unfollowed subject, and returns the record once any read those completions started has ended,
+	// with how many times the consumer was read since the round before.
+	round := func() (relayView, int) {
+		t.Helper()
+		items := make([]contracts.Envelope, 0, perRound)
+		for range perRound {
+			item, _ := storeAs(t, rig.relayRig, sessionID, "done-")
+			items = append(items, item)
+			rig.storeEvent(t, unfollowed)
+		}
+		requireFrames(t, standIn.receive(t, perRound), items...)
+		completed += perRound
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(completed)})
+		view := rig.awaitRelay(t, sessionID, "end any read of its consumer", func(view relayView) bool { return !view.reading })
+		total := infoReads()
+		reads := total - counted
+		counted = total
+		return view, reads
+	}
+	withinOneRound := func(view relayView) {
+		t.Helper()
+		if len(view.done) > bound+perRound {
+			t.Fatalf("after %d completions the relay of %s holds %d done ranges, more than the bound %d and one round's %d completions: %v",
+				completed, sessionID, len(view.done), bound, perRound, view.done)
+		}
+	}
+
+	for range steppedRounds {
+		view, reads := round()
+		withinOneRound(view)
+		if reads > 1 {
+			t.Fatalf("after %d completions, at one reading of the relays' clock, %s's consumer was read %d times in the round, want at most 1", completed, sessionID, reads)
+		}
+		rig.fake.Advance(interval)
+	}
+	if counted == 0 {
+		t.Fatalf("over %d completions, %d times the bound, the relay of %s never read its consumer", completed, completed/bound, sessionID)
+	}
+
+	heldFrom, heldReads := completed, 0
+	var view relayView
+	for range heldRounds {
+		var reads int
+		view, reads = round()
+		heldReads += reads
+		if len(view.done) > bound+perRound+completed-heldFrom {
+			t.Fatalf("after %d completions, %d of them in one interval, the relay of %s holds %d done ranges, more than the bound %d, one round's %d completions before the interval and the interval's: %v",
+				completed, completed-heldFrom, sessionID, len(view.done), bound, perRound, view.done)
+		}
+	}
+	if heldReads != 1 || len(view.done) <= bound || !view.pending.created.IsZero() {
+		t.Fatalf("over %d completions in one interval the relay of %s read its consumer %d times and ends it holding %d done ranges and the floor %+v pending; want 1 read, its floor applied and the ranges past the bound %d again",
+			completed-heldFrom, sessionID, heldReads, len(view.done), view.pending, bound)
+	}
+	rig.fake.Advance(interval)
+	if _, reads := round(); reads != 1 {
+		t.Fatalf("one interval later, past the bound, the relay of %s read its consumer %d times in the round, want 1", sessionID, reads)
+	}
+	view, _ = round()
+	withinOneRound(view)
+	if owner := rig.ownerOf(t, sessionID); owner != run || run.restartedAt.Load() != restartedAt {
+		t.Fatalf("the relay of %s is held by run %s, last started at mark %d; want run %s from mark %d: no new run and no restart", sessionID, owner.id, run.restartedAt.Load(), run.id, restartedAt)
+	}
+}
+
+// A read the relay makes of its own consumer (readFloor) that the server answers only once the
+// consumer was made again, on a stream made again, offers nothing. The read began for the done
+// ranges of the old stream, and the consumer it finds is the one the relay's latest start left
+// standing, so floorOffered's own check would take its floor under the old stream's name in place
+// of the floor a full registration offered on the new stream (the outcome rig opens no
+// known-session store, so every registration takes the full path). A relay between the
+// session-consumer connection and the server holds the read's request while the stream is made
+// again, a registration at a new epoch makes the consumer again and restarts the relay on it, and
+// a second registration offers its floor. Once the held read is answered, the registration's floor
+// is still the one pending, and the next message of the new stream prunes the record to it.
+func TestAFloorReadAnsweredForAConsumerMadeSinceItBeganOffersNothing(t *testing.T) {
+	t.Parallel()
+	const sessionID, bound = "ses_floor_read_generation", 2
+	name, _ := bus.SessionConsumerName(sessionID)
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
+	rig := outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, relay.URL(), nil, nil), url, nil))
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	started := rig.awaitStarted(t, sessionID)
+	unfollowed := contracts.LegacyAgentSubject("ses_floor_read_generation_unfollowed")
+	completed := 0
+	// complete stores n of the session's messages, each before a message of the unfollowed
+	// subject, and returns their stream sequences once the session has completed them.
+	complete := func(n int) []uint64 {
+		t.Helper()
+		items, seqs := make([]contracts.Envelope, 0, n), make([]uint64, 0, n)
+		for range n {
+			item, seq := storeAs(t, rig.relayRig, sessionID, "done-")
+			items, seqs = append(items, item), append(seqs, seq)
+			rig.storeEvent(t, unfollowed)
+		}
+		requireFrames(t, standIn.receive(t, n), items...)
+		completed += n
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(completed)})
+		return seqs
+	}
+
+	release := make(chan struct{})
+	var releasing sync.Once
+	answer := func() { releasing.Do(func() { close(release) }) }
+	t.Cleanup(answer)
+	relay.HoldNext(release)
+	complete(bound + 1)
+	rig.awaitRelay(t, sessionID, "start a read of its consumer", func(view relayView) bool { return view.reading })
+	testwait.Until(t, "the read of "+sessionID+"'s consumer to be held at the relay", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+
+	recreateStream(t, rig.harness.client, false)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	restarted := rig.awaitRelay(t, sessionID, "start on the consumer made again", func(view relayView) bool {
+		return view.started && !view.generation.Equal(started.generation)
+	})
+	if !restarted.reading {
+		t.Fatalf("the relay of %s no longer holds its read of the consumer created at %s", sessionID, started.generation)
+	}
+	newStream, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the identity of the stream made again: %v", err)
+	}
+	seqs := complete(2)
+	awaitAckState(t, rig.consumers, sessionID, 0, seqs[1])
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	offered := rig.awaitRelay(t, sessionID, "take the registration's floor of the consumer made again", func(view relayView) bool {
+		return !view.pending.created.IsZero()
+	}).pending
+	if offered.streamID != newStream || !offered.created.Equal(restarted.generation) {
+		t.Fatalf("the registration's floor of %s's consumer is %+v, want one of stream %s and the consumer created at %s", sessionID, offered, newStream, restarted.generation)
+	}
+
+	answer()
+	view := rig.awaitRelay(t, sessionID, "end its read of its consumer", func(view relayView) bool { return !view.reading })
+	if view.pending.streamID != offered.streamID || !view.pending.created.Equal(offered.created) ||
+		view.pending.ackFloor != offered.ackFloor || view.pending.delivered != offered.delivered {
+		t.Fatalf("once the read begun on the consumer created at %s was answered, the relay of %s holds the floor %+v pending, want the registration's %+v on the stream made again",
+			started.generation, sessionID, view.pending, offered)
+	}
+	last := complete(1)[0]
+	if view, _ := rig.relayOf(sessionID); !slices.Equal(view.done, []seqRange{{last, last}}) {
+		t.Fatalf("after the message past the registration's floor the relay of %s holds done ranges %v, want %d alone", sessionID, view.done, last)
+	}
 }
 
 // floorRig is one relay's identity record a row drives by hand, as presenceRig does, with no NATS:
@@ -2164,9 +2358,9 @@ func TestAFloorOfAnotherConsumerOrStreamOrOneAStartDroppedPrunesNothing(t *testi
 // A floor of the same consumer and stream offered while one is pending, before a frame crossed it,
 // leaves the pending one: the first message the consumer delivered after the first read crosses
 // it, though that message lies at or below the position the later read names. Taken in its place,
-// each heartbeat's floor would move the crossing ahead of a pass that lags its consumer by a
-// heartbeat's deliveries at every heartbeat, and no floor would be applied. Once the pending floor
-// is applied, the next heartbeat's is taken, and the message past it prunes again.
+// each offered floor would move the crossing ahead of a pass that lags its consumer by the
+// deliveries between two offers at every offer, and no floor would be applied. Once the pending
+// floor is applied, the next offer's is taken, and the message past it prunes again.
 func TestAFloorOfferedWhileOneIsPendingLeavesThePendingOneToBeCrossed(t *testing.T) {
 	t.Parallel()
 	created := presenceStart.Add(-time.Hour)
@@ -2187,7 +2381,7 @@ func TestAFloorOfferedWhileOneIsPendingLeavesThePendingOneToBeCrossed(t *testing
 	next := relayConsumerFloor{streamID: floorStream, created: created, ackFloor: 9, delivered: 11}
 	rig.offer(next)
 	if pending := rig.view().pending; pending != next {
-		t.Fatalf("after the pending floor was applied the record holds %+v pending, want the next heartbeat's, %+v", pending, next)
+		t.Fatalf("after the pending floor was applied the record holds %+v pending, want the next offer's, %+v", pending, next)
 	}
 	rig.complete(floorStream, 11)
 	rig.requireDone(t, "after a message at the next floor's delivered position", floorStream, seqRange{7, 7}, seqRange{9, 9}, seqRange{11, 11})
