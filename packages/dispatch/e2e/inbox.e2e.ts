@@ -61,6 +61,7 @@ import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -1390,7 +1391,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · you");
+    await expect(assigneeFilter(alicePage).getByText("You", { exact: true })).toBeVisible();
     const shot = testInfo.outputPath(`inbox-own-work-${testInfo.project.name}.png`);
     await alicePage.screenshot({ path: shot, fullPage: true });
     await testInfo.attach(`the Inbox on the reader's own work (${testInfo.project.name})`, {
@@ -1415,7 +1416,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByTestId(`ask-${theirsAsk.id}`)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · bob");
+    await expect(assigneeFilter(alicePage).getByText("bob", { exact: true })).toBeVisible();
 
     // And nothing of that visit is remembered: the bare address is her own work again.
     await alicePage.goto("/");
@@ -1519,7 +1520,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob`);
     await pickAssignee(page, "carol");
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob&assignee=carol`);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 3");
+    await expect(assigneeFilter(page).getByTitle("You, bob, carol", { exact: true })).toBeVisible();
     await closeAssigneeFilter(page);
     for (const ask of [hersAsk, theirsAsk, carolsAsk, documentAsk]) {
       await expect(inboxRow(page, ask.id)).toBeVisible();
@@ -1530,7 +1531,9 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     // person, so no question the server answers is held by nobody.
     await openAssigneeFilter(page);
     await pickAssignee(page, "Unassigned");
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 4");
+    await expect(
+      assigneeFilter(page).getByTitle("You, bob, carol, Unassigned", { exact: true })
+    ).toBeVisible();
     await closeAssigneeFilter(page);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
 
@@ -1550,7 +1553,9 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · nobody@example.invalid");
+    await expect(
+      assigneeFilter(page).getByTitle("nobody@example.invalid", { exact: true })
+    ).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -1586,7 +1591,7 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     // Cleared, the list holds every open question, the document's included.
     // The trigger is read while the panel it stands in is still open, then both are shut.
     await clearAssigneeFilter(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · everyone");
+    await expect(assigneeFilter(page).getByText("Everyone", { exact: true })).toBeVisible();
     await closeAssigneeFilter(page);
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=everyone`);
     for (const ask of [hersAsk, carolsAsk, documentAsk]) {
@@ -2387,16 +2392,15 @@ test("on a phone a question is asked back, another snoozed and a third declined 
   }
 });
 
-// @webkit: The Playwright configuration's focused-control-removal clause covers Un-snooze going
-// below; the doc of `components/focus-place.ts` states the hand-off rule.
-// SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
-test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
+// SLOW(>=2s): seed an agent and a snoozed ask, open the live conversation, receive the unsnooze,
+// then show another tab's sidebar. The panel stays reachable without taking focus from the body.
+test("an agent filter stays reachable without taking focus when another tab opens the sidebar after a live update @webkit", async ({
   browser,
 }) => {
   const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Keep the chip's click in its place" });
+  const issue = await createIssue({ project: "CORE", title: "Keep focus after the sidebar opens" });
   const asker = {
     actor: {
       id: planner.session_id,
@@ -2414,44 +2418,34 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     const preference = userPreferenceStorageKey("alice", "shell.sidebar");
     await other.evaluate((key) => localStorage.setItem(key, "hidden"), preference);
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 2400 });
+    const viewport = { height: 900, width: 1440 };
+    await page.setViewportSize(viewport);
     await page.goto(`/?agent=${planner.session_id}`);
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     await selectRow(page, first.id);
     await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
     const bar = controlRow(page.getByTestId("main-content"));
-    const chip = bar.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
-    const live = bar.getByRole("link", {
+    const filter = bar.getByRole("button", { exact: true, name: "Filter · 1" });
+    await expect(filter).toBeVisible();
+    const panel = await openFilterFields(page);
+    const remove = panel.getByRole("button", { exact: true, name: "Remove agent filter" });
+    const live = panel.getByRole("link", {
       exact: true,
       name: `Open live conversation with ${planner.title}`,
     });
-    await expect(chip).toBeVisible();
+    await expect(remove.getByText(planner.title, { exact: true })).toBeVisible();
     await expect(live).toBeVisible();
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const geometry = await live.evaluate((link) => {
-      const box = link.parentElement;
-      const room = box?.parentElement?.parentElement;
-      if (box === null || room === undefined || room === null) {
-        throw new Error("The live link has no chip box or strip room");
-      }
-      return {
-        chip: box.getBoundingClientRect().width,
-        room: room.getBoundingClientRect().width,
-      };
-    });
-    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
-    expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
-      1280
+    const barWidth = await settledValue("the Inbox bar with the sidebar hidden", () =>
+      bar.evaluate((node) => node.getBoundingClientRect().width)
     );
-    await page.setViewportSize({ height: 900, width });
-    await expect(chip).toBeVisible();
-    await expect(live).toBeVisible();
-    const viewport = page.viewportSize();
-    const barWidth = await bar.evaluate((node) => node.getBoundingClientRect().width);
     const opened = alice.waitForEvent("page");
     await live.click({ modifiers: ["ControlOrMeta"] });
-    await (await opened).close();
-    await expect(chip).toBeVisible();
+    const conversation = await opened;
+    await expect(conversation).toHaveURL(
+      (url) => url.pathname === `/agents/${planner.session_id}/live`
+    );
+    await conversation.close();
+    await expect(remove).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
 
     const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
@@ -2461,7 +2455,7 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     await unsnoozeAsk(first.id);
     await expect(unsnooze).toHaveCount(0);
     await expect.poll(() => onBody(page)).toBe(true);
-    await expect(chip).toBeVisible();
+    await expect(remove).toBeVisible();
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
@@ -2470,11 +2464,11 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     await expect
       .poll(() => bar.evaluate((node) => node.getBoundingClientRect().width))
       .toBeLessThan(barWidth);
-    await expect(chip).toHaveCount(0);
-    await expect(live).toHaveCount(0);
-    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
+    await expect(filter).toBeVisible();
+    await expect(remove).toBeVisible();
+    await expect(live).toBeVisible();
     expect(page.viewportSize()).toEqual(viewport);
-    await expectStillOnBody(page, offsets, before, "another tab's sidebar took the chip away");
+    await expectStillOnBody(page, offsets, before, "another tab's sidebar narrowed the Inbox");
   } finally {
     await alice.close();
   }

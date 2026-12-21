@@ -13,7 +13,7 @@ import {
   listIssueMessages,
   markThreadRead,
 } from "./api";
-import { displayChoice, displayTrigger } from "./filters";
+import { displayTrigger, openViewSection } from "./filters";
 import { settledScrollTop } from "./frames";
 import { showPhoneOptions } from "./inbox-filter";
 import {
@@ -41,7 +41,7 @@ import { asUser } from "./users";
  * below it. The reading view hides the Inbox's header, View with it, so there a second tab of the
  * same browser picks the order while the first shows the thread. An open ask's box is its answer
  * box, which sits where a reply box would.
- * The pick leaves the View menu open. On the phone's list, View is inside Inbox options.
+ * The pick closes its field but leaves View open. On the phone's list, View is inside Inbox options.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -243,19 +243,31 @@ async function switchBothWays(
       `the page after ${order}`
     ).toBe(true);
   };
-  const orders = ["newest", "oldest"] as const;
+  const orders = [
+    ["newest", "Newest first"],
+    ["oldest", "Oldest first"],
+  ] as const;
   const trigger = await displayTrigger(writer);
   const menu = writer.getByRole("dialog", { name: "View" });
   await expect(trigger, "the View menu before it opens").toHaveAttribute("aria-expanded", "false");
   await scriptClick(trigger);
   await expect(menu).toHaveCount(1);
-  for (const order of orders) {
-    const choice = displayChoice(menu, "Thread order", order);
-    // A script click too, so Playwright does not scroll the menu to the choice.
-    await scriptClick(choice);
-    await expectAfterSwitch(order);
+  const section = menu.getByRole("button", { exact: true, name: "Thread order" });
+  const openOrder = async () => {
+    // Like the View trigger and the radios, open the field without scrolling it into view.
+    await expect(section).toHaveAttribute("aria-expanded", "false");
+    await scriptClick(section);
+    return openViewSection(menu, "Thread order");
+  };
+  let choices = await openOrder();
+  for (const [order, label] of orders) {
+    await scriptClick(choices.getByRole("radio", { exact: true, name: label }));
     await expect(menu, `the View menu after ${order}`).toBeVisible();
-    await expect(choice).toBeChecked();
+    await expect(section).toHaveAttribute("aria-expanded", "false");
+    await expect(choices).toHaveCount(0);
+    choices = await openOrder();
+    await expect(choices.getByRole("radio", { exact: true, name: label })).toBeChecked();
+    await expectAfterSwitch(order);
   }
   // Shut again, so the panel covers nothing the test drives next.
   await scriptClick(trigger);
@@ -373,9 +385,8 @@ test("the thread order switch reorders the open thread with no reload", async ({
       await expect(view).toHaveText("View");
       await view.click();
       // The shared display menu portals its panel to the body, outside Inbox options.
-      const order = page
-        .getByRole("dialog", { exact: true, name: "View" })
-        .getByRole("group", { exact: true, name: "Thread order" });
+      const menu = page.getByRole("dialog", { exact: true, name: "View" });
+      const order = await openViewSection(menu, "Thread order");
       await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
       await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
       // As on main, Thread order is read with Inbox options still open over the list.

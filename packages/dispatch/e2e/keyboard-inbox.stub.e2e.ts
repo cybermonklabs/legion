@@ -17,6 +17,7 @@ import {
   assigneeOptions,
   closeAssigneeFilter,
   openAssigneeFilter,
+  openFilterFields,
   pickAssignee,
 } from "./inbox-filter";
 import { inboxPane, paneScroller, selectedRow } from "./inbox-pane";
@@ -74,7 +75,7 @@ const assigneeTest = stubbed(async () => {
   return { hiddenAskId: hidden.id };
 });
 
-/** Two agents asking on one issue, so the `?agent=` chip narrows the list to one of them. */
+/** Two agents asking on one issue, so the agent filter narrows the list to one of them. */
 const agentFilterTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Two agents, one issue" });
@@ -338,8 +339,8 @@ test.describe("inbox selection", () => {
     }
   );
 
-  // The `?agent=` chip narrows the list the same way the assignee filter does, and the Inbox
-  // stays mounted across it: the chip's press and the browser's own Back are client-side moves.
+  // The agent field narrows the list like the assignee field. Removing it and pressing Back
+  // leave the Inbox mounted, so the mark can persist across both moves.
   agentFilterTest(
     "a mark made outside the agent filter does not count inside it",
     async ({ page, scene }) => {
@@ -349,7 +350,11 @@ test.describe("inbox selection", () => {
       await expect(rows).toHaveCount(1);
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", scene.fromOtherAskId);
 
-      await page.getByRole("button", { name: /^Remove Asks from .+ filter$/ }).click();
+      const panel = await openFilterFields(page);
+      await panel.getByRole("button", { exact: true, name: "Remove agent filter" }).click();
+      await expect(page).toHaveURL((url) => url.pathname === "/" && !url.searchParams.has("agent"));
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
       await expect(rows).toHaveCount(2);
       await page
         .locator(`[data-inbox-row="${scene.fromSessionAskId}"]`)
@@ -364,6 +369,7 @@ test.describe("inbox selection", () => {
 
       // Back into the filter: the marked ask is not one of its rows, so nothing counts here.
       await page.goBack();
+      await expect(page).toHaveURL((url) => url.searchParams.get("agent") === scene.agent);
       await expect(rows).toHaveCount(1);
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", scene.fromOtherAskId);
       await expect(bar).toHaveCount(0);
