@@ -190,9 +190,8 @@ var cutPublicationQuery = `
 		      where c.id::text = x.id and ` + readableOwner("$4") + `
 		    )
 		    when x.type in ('message.created', 'message.answered') then exists (
-		      select 1 from messages m
-		      left join issues i on i.key = m.issue_key
-		      where m.id::text = x.id and ` + readableIssueMessage("$4") + `
+		      select 1 from messages m` + messageOwnerJoin + `
+		      where m.id::text = x.id and ` + readableMessage("$4") + `
 		    )
 		    else false end)
 	)`
@@ -307,18 +306,26 @@ const directCommandThread = `exists (
 
 const askOwnerJoins = `
 	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = coalesce(a.artifact_id, a.block_artifact_id)`
+	left join artifacts ar on ar.id = a.artifact_id`
 
 const commentOwnerJoins = `
 	left join issues i on i.key = c.issue_key
 	left join artifacts ar on ar.id = c.artifact_id`
 
+// Keep the project and title lookup keyed by message; the conversation clause's separate
+// party lookup changes the join costs enough for a generic plan to hash the issues table.
+const messageOwnerJoin = `
+	left join lateral (
+		select key, title, project_key from issues where key = m.issue_key offset 0
+	) i on true`
+
 func readableOwner(viewer string) string {
 	return access.OwnedRowClause("coalesce(i.project_key, ar.project_key)", "ar.session_id", viewer)
 }
 
-func readableIssueMessage(viewer string) string {
-	return `(m.issue_key is null or ` + access.ProjectClause("i.project_key", viewer) + `)`
+func readableMessage(viewer string) string {
+	return `(case when m.issue_key is null then ` + access.MessageClause("m", viewer) +
+		` else ` + access.ProjectClause("i.project_key", viewer) + ` end)`
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
@@ -377,8 +384,7 @@ func itemRows(viewer string) string {
 	       m.target is not null
 	from message_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join messages m on m.id::text = coalesce(x.id, s.id)
-	left join issues i on i.key = m.issue_key
+	join messages m on m.id::text = coalesce(x.id, s.id)` + messageOwnerJoin + `
 	cross join lateral (
 		select case when m.issue_key is null and m.broadcast_id is null
 			and m.target = 'session:' || $1 and not (m.author ? 'act')
@@ -434,7 +440,7 @@ func itemRows(viewer string) string {
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
-	  and ` + readableIssueMessage(viewer) + `
+	  and ` + readableMessage(viewer) + `
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments

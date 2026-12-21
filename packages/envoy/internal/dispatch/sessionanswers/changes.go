@@ -319,9 +319,8 @@ func reachStatement(commandOutcomes bool) string {
 		select id from message_ids
 		union all
 		select id from failed_receipt_ids
-	) x join messages m on m.id::text = x.id
-	left join issues i on i.key = m.issue_key
-	where m.author->>'kind' = 'user' and ` + readableIssueMessage("$9")
+	) x join messages m on m.id::text = x.id` + messageOwnerJoin + `
+	where m.author->>'kind' = 'user' and ` + readableMessage("$9")
 }
 
 var (

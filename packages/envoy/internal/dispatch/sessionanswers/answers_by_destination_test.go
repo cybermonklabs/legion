@@ -382,6 +382,19 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 	since := f.now.Add(-72 * time.Hour)
 	topic := agentTopic(answersReader)
+	const memberVisibility = `{"person":"alice","open":true,"private":true,"sees":["AN"]}`
+	const fileSession = "session-plan-file"
+	const file = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
+	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Private work', 'bob', 'private')`)
+	f.exec(`insert into session_projects_filled default values`)
+	f.exec(`insert into session_projects (session_id, project_key) values ($1, 'AN')`, fileSession)
+	f.exec(`insert into session_owners (session_id, login) values ($1, 'alice')`, fileSession)
+	f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, $2, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
+		file, fileSession)
+	fileAsk := f.ask(eventOwner{artifactID: new(file), key: file}, alice, "Where did the notes go?", f.now.Add(-time.Hour))
+	f.answer(fileAsk, alice, "In the archive.", f.now.Add(-time.Minute), topic)
+	f.send()
 	delivered := f.delivered(answersReader, since)
 	t.Logf("the fixture delivered %d events of a person of the five types to %s in the window", delivered, answersReader)
 	connection, err := f.database.Pool.Acquire(ctx)
@@ -395,15 +408,17 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		name, statement    string
 		control            bool
 		failedReceiptScans int
+		viewer             string
 	}{
-		{"the legacy answers read", query, false, 0},
-		{"the command-capable answers read", commandQuery, false, 1},
-		{"main's answers read", mainQuery, true, 0},
+		{"the legacy answers read", query, false, 0, serverVisibility},
+		{"the command-capable answers read", commandQuery, false, 1, serverVisibility},
+		{"the member's answers read", query, false, 0, memberVisibility},
+		{"main's answers read", mainQuery, true, 0, ""},
 	}
 	for number, text := range texts {
 		args := arguments
 		if !text.control {
-			args = append(args, serverVisibility)
+			args = append(args, text.viewer)
 		}
 		parameters, literals := benchtime.PreparedArguments(t, "the answers read", args...)
 		genericPlan, planUnder := explaintest.AnalyzedGenericPlan, explaintest.AnalyzedPlanUnder
@@ -447,6 +462,15 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 				}
 			}
 			requireKeyedAnswersPlan(t, plan.plan, subject)
+			if text.viewer == memberVisibility {
+				var markerRead bool
+				for _, node := range explaintest.Nodes(t, plan.plan) {
+					markerRead = markerRead || (node.Relation == "session_projects_filled" && node.Loops == 1)
+				}
+				if !markerRead {
+					t.Errorf("%s did not run the session-project marker lookup for the conversation file", subject)
+				}
+			}
 		}
 	}
 }
