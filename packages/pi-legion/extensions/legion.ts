@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -70,9 +71,8 @@ import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
-  armPromptExposure,
   readLaunchTrialPrompt,
-  type RecordArmPrompt,
+  type LaunchTrialPrompt,
   systemPromptArmsVariable,
   trialLineageFor,
 } from "../src/arm-prompt-exposure";
@@ -830,7 +830,8 @@ export default function legionExtension(pi: PiApi): void {
   // The recreated-workspace notice this process owes its first run: set at session_start below,
   // with the id its copies carry, and owed until that run starts (agent_start), whatever starts it.
   let recreatedNotice: WorkspaceRecreatedNotice | undefined;
-  let recordArmPrompt: RecordArmPrompt | undefined;
+  let rootTrial: LaunchTrialPrompt | undefined;
+  let rootTrialRecorded = false;
   let trialRootID: string | undefined;
   let pendingChildTrial:
     | { sessionID: string; key: string; records: readonly unknown[] }
@@ -903,9 +904,7 @@ export default function legionExtension(pi: PiApi): void {
         try {
           const trial = readLaunchTrialPrompt(armManifest, bootTokenPath, launch);
           if (trial) {
-            recordArmPrompt = armPromptExposure(trial, launch.sessionID, (type, data) =>
-              pi.appendEntry(type, data)
-            );
+            rootTrial = trial;
             const roster = host.AgentRegistry?.global();
             if (roster) trialLineageFor(roster).register(launch.sessionID, trial);
             trialRootID = launch.sessionID;
@@ -988,19 +987,51 @@ export default function legionExtension(pi: PiApi): void {
 
   pi.on("before_agent_start", async (event, context) => {
     pendingChildTrial = undefined;
-    if (context.agent?.kind !== "sub") return undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    if (context.agent?.kind !== "sub") {
+      if (!rootTrial) return undefined;
+      if (trialRootID === sessionID && claimSession.capability(sessionID)) {
+        if (!rootTrialRecorded) {
+          for (const record of rootTrial.arms) pi.appendEntry("experiments", record);
+          rootTrialRecorded = true;
+        }
+        return undefined;
+      }
+      const { prompt, ordinaryPrompt, arms } = rootTrial;
+      if (
+        !event.systemPrompt ||
+        !prompt ||
+        ordinaryPrompt === undefined ||
+        ordinaryPrompt === prompt
+      )
+        return undefined;
+      const systemPrompt = event.systemPrompt.map((block) => {
+        if (block.includes(prompt)) return block.replaceAll(prompt, ordinaryPrompt);
+        let scrubbed = block;
+        for (const { live } of arms) {
+          if (live.intendedText) scrubbed = scrubbed.replaceAll(live.intendedText, "");
+        }
+        return scrubbed;
+      });
+      return { systemPrompt, replaceSystemPromptPrefix: true };
+    }
+    // The inherited flag only avoids a remote lookup on ordinary worker threads.
+    // The responder in the host, not the flag, authenticates the child's ancestry.
+    const remoteTrial = !isMainThread && Boolean(process.env[systemPromptArmsVariable]);
+    if (!isMainThread && !remoteTrial) return undefined;
     const roster = host.AgentRegistry?.global();
     if (!roster) return undefined;
     const lineage = trialLineageFor(roster);
-    const sessionID = context.sessionManager.getSessionId();
-    const answer = lineage.child(sessionID, roster.list());
+    const answer =
+      (await lineage.resolveChild(sessionID)) ??
+      (remoteTrial ? { kind: "unverified" as const } : undefined);
     if (!answer) {
       return priorPreparedChildSession === sessionID && event.systemPrompt
         ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
         : undefined;
     }
     if (answer.kind === "unverified" || !event.systemPrompt) {
-      const rootSessionId = lineage.soleRootSessionID();
+      const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
       pendingChildTrial = {
         sessionID,
         key: `${sessionID}:unverified:${rootSessionId ?? ""}`,
@@ -1019,7 +1050,7 @@ export default function legionExtension(pi: PiApi): void {
         ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
         : undefined;
     }
-    const records = answer.trial.arms;
+    const records = answer.arms;
     const additions = records
       .map(({ live }) => live.intendedText)
       .filter((text) => text !== "" && !event.systemPrompt?.some((block) => block.includes(text)));
@@ -1183,7 +1214,6 @@ export default function legionExtension(pi: PiApi): void {
       const roster = host.AgentRegistry?.global();
       if (roster) trialLineageFor(roster).forget(trialRootID);
       trialRootID = undefined;
-      recordArmPrompt = undefined;
     }
     // Whatever session the pane is left on, every reminder timer armed on the old one is stale,
     // and the new one is where the next is armed; the calls the old session had open are closed
@@ -1348,10 +1378,9 @@ export default function legionExtension(pi: PiApi): void {
   // A provider request of the session is about to go out: its run's end, with no reply of its own,
   // is then no run that Oh My Pi ended before its first request, which reports as refused
   // (`src/turn-outcome.ts`). The handler changes nothing of the request.
-  pi.on("before_provider_request", async (event, context) => {
+  pi.on("before_provider_request", async (_event, context) => {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
-    recordArmPrompt?.(sessionID, event);
     if (pendingChildTrial?.sessionID === sessionID && priorChildTrial !== pendingChildTrial.key) {
       priorChildTrial = pendingChildTrial.key;
       for (const record of pendingChildTrial.records) pi.appendEntry("experiments", record);

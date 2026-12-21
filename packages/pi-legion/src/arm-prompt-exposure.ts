@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { BroadcastChannel, isMainThread } from "node:worker_threads";
 import { prompt as ompPrompt } from "@oh-my-pi/pi-utils";
 
 const manifestSuffix = ".arms.json";
@@ -31,10 +32,9 @@ interface ArmExposure {
   };
 }
 
-export type RecordArmPrompt = (session: string, event: unknown) => void;
-
 export interface LaunchTrialPrompt {
   readonly prompt: string;
+  readonly ordinaryPrompt?: string;
   readonly arms: readonly ArmExposure[];
 }
 
@@ -45,19 +45,93 @@ interface TrialRosterEntry {
   readonly session: { readonly sessionManager: { getSessionId(): string } } | null;
 }
 
+interface TrialRoster {
+  list(): readonly TrialRosterEntry[];
+}
+
+type ChildTrial =
+  | {
+      readonly kind: "verified";
+      readonly rootSessionID: string;
+      readonly arms: readonly ArmExposure[];
+    }
+  | { readonly kind: "unverified"; readonly rootSessionID?: string };
+
+const lookupChannel = "legion:trial-prompt:lookup:v1";
+
 export class TrialPromptLineage {
   readonly #roots = new Map<string, LaunchTrialPrompt>();
+  #channel: BroadcastChannel | undefined;
+
+  constructor(private readonly roster?: TrialRoster) {}
 
   register(rootSessionID: string, trial: LaunchTrialPrompt): void {
     this.#roots.set(rootSessionID, trial);
+    if (!isMainThread || !this.roster || this.#channel) return;
+    this.#channel = new BroadcastChannel(lookupChannel);
+    this.#channel.unref();
+    this.#channel.onmessage = ({ data }: { data: unknown }) => {
+      const request = recordOf(data);
+      if (
+        typeof request?.sessionID !== "string" ||
+        typeof request?.reply !== "string" ||
+        !/^[0-9a-f-]{36}$/.test(request.reply)
+      )
+        return;
+      const resolved = this.#resolve(request.sessionID);
+      // A different registered roster must not win the reply race with an empty answer.
+      if (!resolved) return;
+      const reply = new BroadcastChannel(`${lookupChannel}:${request.reply}`);
+      try {
+        reply.postMessage(resolved);
+      } finally {
+        reply.close();
+      }
+    };
   }
 
   forget(rootSessionID: string): void {
     this.#roots.delete(rootSessionID);
+    if (this.#roots.size === 0) {
+      this.#channel?.close();
+      this.#channel = undefined;
+    }
   }
 
   soleRootSessionID(): string | undefined {
     return this.#roots.size === 1 ? this.#roots.keys().next().value : undefined;
+  }
+
+  async resolveChild(sessionID: string, timeoutMs = 1_000): Promise<ChildTrial | undefined> {
+    if (isMainThread) return this.#resolve(sessionID);
+    if (!sessionID) return undefined;
+    const reply = crypto.randomUUID();
+    const receive = new BroadcastChannel(`${lookupChannel}:${reply}`);
+    const send = new BroadcastChannel(lookupChannel);
+    const { promise, resolve } = Promise.withResolvers<ChildTrial | undefined>();
+    const clock = setTimeout(() => resolve(undefined), timeoutMs);
+    receive.onmessage = ({ data }) => resolve(data as ChildTrial | undefined);
+    try {
+      send.postMessage({ sessionID, reply });
+      return await promise;
+    } finally {
+      clearTimeout(clock);
+      send.close();
+      receive.close();
+    }
+  }
+
+  #resolve(sessionID: string): ChildTrial | undefined {
+    if (!this.roster || this.#roots.size === 0) return undefined;
+    const child = this.child(sessionID, this.roster.list());
+    if (child?.kind === "verified") {
+      return { kind: "verified", rootSessionID: child.rootSessionID, arms: child.trial.arms };
+    }
+    if (child?.kind === "unverified") {
+      const rootSessionID = this.soleRootSessionID();
+      return rootSessionID === undefined ? child : { ...child, rootSessionID };
+    }
+    return undefined;
   }
 
   child(
@@ -85,8 +159,9 @@ export class TrialPromptLineage {
     ) {
       const parents = roster.filter((entry) => entry.id === current.parentId);
       const parent = parents[0];
-      if (parents.length !== 1 || !parent?.session) break;
+      if (parents.length !== 1 || !parent) break;
       if (parent.kind === "main") {
+        if (!parent.session) break;
         const rootSessionID = parent.session.sessionManager.getSessionId();
         const trial = this.#roots.get(rootSessionID);
         return trial === undefined ? undefined : { kind: "verified", rootSessionID, trial };
@@ -104,12 +179,12 @@ const registries = globalThis as typeof globalThis & {
   [lineageKey]?: WeakMap<object, TrialPromptLineage>;
 };
 
-export function trialLineageFor(roster: object): TrialPromptLineage {
+export function trialLineageFor(roster: TrialRoster): TrialPromptLineage {
   registries[lineageKey] ??= new WeakMap();
   const lineages = registries[lineageKey];
   let lineage = lineages.get(roster);
   if (!lineage) {
-    lineage = new TrialPromptLineage();
+    lineage = new TrialPromptLineage(roster);
     lineages.set(roster, lineage);
   }
   return lineage;
@@ -119,40 +194,6 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-function containsPrompt(content: unknown, prompt: string): boolean {
-  if (typeof content === "string") return content.includes(prompt);
-  return (
-    Array.isArray(content) &&
-    content.some((block) => {
-      const text = recordOf(block)?.text;
-      return typeof text === "string" && text.includes(prompt);
-    })
-  );
-}
-
-function leadingSystemPrompt(messages: unknown, prompt: string): boolean {
-  if (!Array.isArray(messages)) return false;
-  for (const message of messages) {
-    const item = recordOf(message);
-    if (item?.role !== "system" && item?.role !== "developer") return false;
-    if (containsPrompt(item.content, prompt)) return true;
-  }
-  return false;
-}
-
-function carriesSystemPrompt(event: unknown, prompt: string): boolean {
-  const payload = recordOf(recordOf(event)?.payload);
-  if (!payload) return false;
-  if (containsPrompt(payload.instructions, prompt) || containsPrompt(payload.system, prompt))
-    return true;
-  if (containsPrompt(recordOf(payload.systemInstruction)?.parts, prompt)) return true;
-  // OpenAI can encode system blocks as leading developer items. Do not scan past this
-  // prefix: subsequent developer messages can come from a rules refresh.
-  return (
-    leadingSystemPrompt(payload.input, prompt) || leadingSystemPrompt(payload.messages, prompt)
-  );
 }
 
 export function readLaunchTrialPrompt(
@@ -185,6 +226,8 @@ export function readLaunchTrialPrompt(
   const prompt = ompPrompt.format(promptBytes.toString("utf8"), { renderPhase: "post-render" });
   const spans: readonly unknown[] = manifest.spans;
   const records: ArmExposure[] = [];
+  const ordinary: Buffer[] = [];
+  let cursor = 0;
   for (const span of spans) {
     const { experiment, arm, start, end } = (recordOf(span) ?? {}) as Partial<PromptArmSpan>;
     if (
@@ -202,34 +245,33 @@ export function readLaunchTrialPrompt(
     ) {
       throw new Error("invalid system prompt arm span");
     }
+    if (start < cursor) throw new Error("overlapping system prompt arm spans");
+    if (end > start) {
+      const beginsAfterSeparator =
+        start >= 2 && promptBytes.toString("utf8", start - 2, start) === "\n\n";
+      ordinary.push(
+        promptBytes.subarray(cursor, Math.max(cursor, start - (beginsAfterSeparator ? 2 : 0)))
+      );
+      cursor = end;
+    }
     const text = ompPrompt.format(promptBytes.toString("utf8", start, end), {
       renderPhase: "post-render",
     });
-    if (start === end || (text !== "" && prompt.includes(text))) {
-      records.push({
-        v: 1,
-        live: {
-          experiment,
-          arm,
-          issueKey: launch.issue,
-          intendedText: text,
-          surface: "system_prompt",
-        },
-      });
-    }
+    records.push({
+      v: 1,
+      live: {
+        experiment,
+        arm,
+        issueKey: launch.issue,
+        intendedText: text,
+        surface: "system_prompt",
+      },
+    });
   }
-  return records.length > 0 ? { prompt, arms: records } : undefined;
-}
-
-export function armPromptExposure(
-  trial: LaunchTrialPrompt,
-  launchSession: string,
-  append: (type: "experiments", data: ArmExposure) => void
-): RecordArmPrompt {
-  let pending = true;
-  return (session, event) => {
-    if (!pending || session !== launchSession || !carriesSystemPrompt(event, trial.prompt)) return;
-    for (const record of trial.arms) append("experiments", record);
-    pending = false;
-  };
+  if (records.length === 0) return undefined;
+  ordinary.push(promptBytes.subarray(cursor));
+  const ordinaryPrompt = ompPrompt.format(Buffer.concat(ordinary).toString("utf8"), {
+    renderPhase: "post-render",
+  });
+  return { prompt, ordinaryPrompt, arms: records };
 }

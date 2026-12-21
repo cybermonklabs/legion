@@ -69,6 +69,29 @@ test("each Task child resolves only its worker's live trial, including through a
   expect(lineage.child("new-root-session", roster)).toBeUndefined();
 });
 
+test("a revived Task resolves its trial through a parked parent's retained roster row", () => {
+  const lineage = new TrialPromptLineage();
+  lineage.register("new-root-session", newTrial);
+  const root = agent("new-root", "main", "new-root-session");
+  const parked = {
+    id: "new-child",
+    kind: "sub",
+    parentId: "new-root",
+    status: "parked",
+    session: null,
+  };
+  const revived = agent("new-grandchild", "sub", "new-grandchild-session", "new-child");
+
+  expect(lineage.child("new-grandchild-session", [root, revived])).toEqual({
+    kind: "unverified",
+  });
+  expect(lineage.child("new-grandchild-session", [root, parked, revived])).toEqual({
+    kind: "verified",
+    rootSessionID: "new-root-session",
+    trial: newTrial,
+  });
+});
+
 test("an unverified Task child gets no inherited text, even with a trial path and issue in its environment", () => {
   const lineage = new TrialPromptLineage();
   lineage.register("old-root-session", oldTrial);

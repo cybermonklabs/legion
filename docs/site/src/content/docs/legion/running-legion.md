@@ -912,8 +912,9 @@ What each part is for:
   In Oh My Pi, give the holdback the same finite `endsAt` and set its `current` arm to the shipped rewrite.
   To record trial intent, set `live_trial: true` on each randomized issue-level hash declaration.
   Leave it unset for shipment and unrelated experiments.
-  An authenticated launch records the text it prepared, not a claim that the provider received it.
-  A Task child takes the trial from its authenticated worker through the runtime's agent roster.
+  An authenticated launch records its intended text when it prepares the agent, not a claim that the provider received it.
+  If the pane switches to another session, it removes the trial passage from the next prepared system prompt.
+  A Task child on either thread takes the trial from its authenticated worker through the runtime's agent roster.
   A child without verified ancestry keeps its ordinary prompt and is reported separately, without an issue or arm.
   Use a verified request capture to assess delivery.
   A missing capture or a request that does not carry its full leading system policy leaves delivery unknown.

@@ -37,6 +37,7 @@ in_holdback reads the assignment engine's stable integer bucket in [0, 10000).
 """
 
 from functools import lru_cache
+import json
 from math import comb, sqrt
 from random import Random
 import unittest
@@ -115,20 +116,94 @@ def rate(count):
 
 
 class LiveReaderTest(unittest.TestCase):
-    def test_delivery_requires_captured_policy_not_a_message_or_delta(self):
-        compare = captured_delivery
-        self.assertEqual(compare("Use new rules.", '{"system":[{"type":"text","text":"Use new rules."}]}', api="anthropic-messages"), "MATCH")
-        self.assertEqual(compare("Use new rules.", '{"system":"Keep old rules.","messages":[{"role":"user","content":"Use new rules."}]}', api="anthropic-messages"), "MISMATCH")
-        self.assertEqual(compare("Use new rules.", '{"previous_response_id":"previous","input":[{"role":"developer","content":"Use new rules."}]}', api="openai-responses"), "UNKNOWN")
-        self.assertEqual(compare("Use new rules.", '{"input":[{"role":"user","content":"Proceed"},{"role":"developer","content":"Use new rules."}]}', api="openai-responses"), "MISMATCH")
-        self.assertEqual(compare("Use new rules.", '{"input":[{"role":"developer","content":"Use new rules."},{"role":"user","content":"Proceed"}]}', api="openai-responses"), "MATCH")
-        self.assertEqual(compare("Use new rules.", None, api="openai-responses"), "UNKNOWN")
+    def test_delivery_requires_captured_policy_not_a_user_message(self):
+        def compare(capture, *, api):
+            return captured_delivery(
+                "Use new rules.", capture, api=api, other_texts=("Keep old rules.",),
+            )
+
+        self.assertEqual(compare('{"system":[{"type":"text","text":"Use new rules."}]}', api="anthropic-messages"), "MATCH")
+        self.assertEqual(compare('{"system":"Keep old rules.","messages":[{"role":"user","content":"Use new rules."}]}', api="anthropic-messages"), "MISMATCH")
+        self.assertEqual(compare('{"input":[{"role":"user","content":"Proceed"},{"role":"developer","content":"Use new rules."}]}', api="openai-responses"), "MISMATCH")
+        self.assertEqual(compare('{"input":[{"role":"developer","content":"Use new rules."},{"role":"user","content":"Proceed"}]}', api="openai-responses"), "MATCH")
+        self.assertEqual(compare(None, api="openai-responses"), "UNKNOWN")
 
     def test_captured_policy_rejects_both_arm_texts_and_checks_removal(self):
         compare = captured_delivery
         capture = '{"system":"Context\\n\\nKeep old rules.\\n\\nUse new rules."}'
         self.assertEqual(compare("Use new rules.", capture, api="anthropic-messages", other_texts=("Keep old rules.",)), "MISMATCH")
         self.assertEqual(compare("", '{"system":"Context"}', api="anthropic-messages", other_texts=("Keep old rules.",)), "MATCH")
+
+    def test_captured_policy_requires_the_alternative_set(self):
+        capture = '{"system":"Use new rules. Keep prior rules."}'
+        for alternatives, expected in (
+            ({}, "UNKNOWN"),
+            ({"other_texts": ()}, "UNKNOWN"),
+            ({"other_texts": ("Keep old rules.", "Keep prior rules.")}, "MISMATCH"),
+        ):
+            with self.subTest(alternatives=alternatives):
+                self.assertEqual(
+                    captured_delivery(
+                        "Use new rules.", capture, api="anthropic-messages",
+                        **alternatives,
+                    ),
+                    expected,
+                )
+        self.assertEqual(
+            captured_delivery(
+                "Use new rules.", '{"system":"Use new rules."}',
+                api="anthropic-messages", other_texts=("",),
+            ),
+            "MATCH",
+        )
+
+    def test_captured_policy_rejects_crossing_arm_passages(self):
+        for assigned, alternate in (("A B", "B C"), ("B C", "A B")):
+            with self.subTest(assigned=assigned):
+                self.assertEqual(
+                    captured_delivery(
+                        assigned, '{"system":"A B C"}', api="anthropic-messages",
+                        other_texts=(alternate,),
+                    ),
+                    "MISMATCH",
+                )
+
+    def test_captured_policy_counts_a_nested_passage_only_when_separate(self):
+        for system, expected in (
+            ("A B C", "MATCH"),
+            ("B", "MISMATCH"),
+            ("A B C\n\nB", "MISMATCH"),
+            ("B\n\nA B C", "MISMATCH"),
+            ([{"type": "text", "text": "A B C"}, {"type": "text", "text": "B"}], "MISMATCH"),
+        ):
+            with self.subTest(system=system):
+                self.assertEqual(
+                    captured_delivery(
+                        "A B C", json.dumps({"system": system}), api="anthropic-messages",
+                        other_texts=("B",),
+                    ),
+                    expected,
+                )
+
+    def test_captured_policy_is_unknown_with_an_unobserved_previous_prefix(self):
+        visible = [
+            {"role": "developer", "content": "Use new rules."},
+            {"role": "user", "content": "Proceed"},
+        ]
+        for payload, expected in (
+            ({"input": visible}, "MATCH"),
+            ({"previous_response_id": "resp_previous", "input": visible}, "UNKNOWN"),
+            ({"conversation": "conv_previous", "input": visible}, "UNKNOWN"),
+            ({"input": [{"type": "item_reference", "id": "msg_previous"}, *visible]}, "UNKNOWN"),
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(
+                    captured_delivery(
+                        "Use new rules.", json.dumps(payload), api="openai-responses",
+                        other_texts=("Keep old rules.",),
+                    ),
+                    expected,
+                )
 
     def test_unverified_children_are_counted_once_and_do_not_change_stopping(self):
         outcomes = (DayCounts(28, 20, 10, 20, 0),)

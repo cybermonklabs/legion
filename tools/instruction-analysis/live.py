@@ -43,8 +43,9 @@ comparisons enters the primary stopping decision.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from bisect import bisect_right
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 import json
@@ -124,13 +125,26 @@ def captured_delivery(
         return "UNKNOWN"
     if blocks is None:
         return "UNKNOWN"
-    alternatives = set(other_texts) - {assigned_text, ""}
-    passages = alternatives | ({assigned_text} if assigned_text else set())
-    if not passages:
+    alternatives = set(other_texts)
+    if not alternatives or assigned_text in alternatives:
         return "UNKNOWN"
-    pattern = re.compile("|".join(map(re.escape, sorted(passages, key=lambda value: (-len(value), value)))))
-    found = {match.group() for block in blocks for match in pattern.finditer(block)}
-    return "MATCH" if not (found & alternatives) and (not assigned_text or assigned_text in found) else "MISMATCH"
+    assigned = re.compile(f"(?={re.escape(assigned_text)})") if assigned_text else None
+    competitors = [
+        (re.compile(f"(?={re.escape(text)})"), len(text)) for text in alternatives if text
+    ]
+    found = assigned is None
+    for block in blocks:
+        starts = [hit.start() for hit in assigned.finditer(block)] if assigned else []
+        found = found or bool(starts)
+        for competitor, length in competitors:
+            for hit in competitor.finditer(block):
+                at = hit.start()
+                prior = bisect_right(starts, at) - 1
+                # A smaller phrase within the chosen passage isn't a second arm.
+                # A separate or crossing occurrence is a mismatch.
+                if prior < 0 or starts[prior] + len(assigned_text) < at + length:
+                    return "MISMATCH"
+    return "MATCH" if found else "MISMATCH"
 
 
 @dataclass(frozen=True, slots=True)

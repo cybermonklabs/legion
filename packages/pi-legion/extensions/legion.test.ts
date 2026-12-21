@@ -1232,6 +1232,12 @@ describe("live arm launch", () => {
     path.join(pane.stateDir, "secrets", `${owner}-system-prompt.md`);
   const experimentEntries = (pane: Pick<ClaimPane, "entries">) =>
     pane.entries.filter((entry) => entry.customType === "experiments");
+  const preparation = (systemPrompt = [prompt]) => ({
+    type: "before_agent_start",
+    reason: "prompt",
+    prompt: "Read the repository.",
+    systemPrompt,
+  });
 
   async function writeArmManifest(
     pane: ClaimPane,
@@ -1251,7 +1257,7 @@ describe("live arm launch", () => {
     );
   }
 
-  test("waits for daemon registration and records the authenticated issue for that session only", async () => {
+  test("journals root intent at preparation for the exact authenticated session and issue", async () => {
     const pane = await claimPane({
       role: "implementer",
       issue: "REPO-43",
@@ -1266,13 +1272,15 @@ describe("live arm launch", () => {
     await pane.start();
     expect(experimentEntries(pane)).toEqual([]);
 
-    const providerRequest = hook(pane.handlers, "before_provider_request");
-    const other = sessionContext("ses_trial_other");
-    await providerRequest(request, other);
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    await beforeAgentStart(preparation(), sessionContext("ses_trial_other"));
     expect(experimentEntries(pane)).toEqual([]);
 
-    await providerRequest(request, pane.context);
-    expect(experimentEntries(pane)).toEqual([
+    await beforeAgentStart(preparation(), pane.context);
+    const withoutWireHook = experimentEntries(pane);
+    const providerRequest = hook(pane.handlers, "before_provider_request");
+    await providerRequest({ payload: { instructions: "Role instructions only." } }, pane.context);
+    expect(withoutWireHook).toEqual([
       {
         type: "custom",
         customType: "experiments",
@@ -1288,6 +1296,56 @@ describe("live arm launch", () => {
         },
       },
     ]);
+
+    expect(experimentEntries(pane)).toEqual(withoutWireHook);
+    await providerRequest(request, pane.context);
+    await beforeAgentStart(preparation(), pane.context);
+    expect(experimentEntries(pane)).toEqual(withoutWireHook);
+  });
+
+  test("clears inherited trial text from a claimed worker's /new prompt", async () => {
+    const launchId = "ses_trial_before_new";
+    const replacementId = "ses_trial_after_new";
+    const pane = await claimPane({ role: "implementer", sessionId: launchId });
+    const file = promptPath(pane);
+    await writeArmManifest(pane, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+
+    let currentId = launchId;
+    const context: SessionContext = {
+      ...pane.context,
+      sessionManager: {
+        ...pane.context.sessionManager,
+        getSessionId: () => currentId,
+        getSessionFile: () => path.join(pane.stateDir, `${currentId}.jsonl`),
+      },
+    };
+    await hook(pane.handlers, "session_start")({ type: "session_start" }, context);
+    const previousSessionFile = context.sessionManager.getSessionFile();
+    const beforeSwitch = (await pane.handlers.get("session_before_switch")?.(
+      { type: "session_before_switch", reason: "new" },
+      context
+    )) as { cancel?: boolean } | undefined;
+    expect(beforeSwitch?.cancel ?? false).toBe(false);
+    currentId = replacementId;
+    await hook(pane.handlers, "session_switch")(
+      { type: "session_switch", reason: "new", previousSessionFile },
+      context
+    );
+
+    // The host rebuilds the base prompt with the process's launch append, not the new session's.
+    const inherited = ["Host policy.", `Repository policy.\n\n${prompt}`, "Runtime policy."];
+    const prepared = (await hook(pane.handlers, "before_agent_start")(
+      preparation(inherited),
+      context
+    )) as { systemPrompt?: readonly string[]; replaceSystemPromptPrefix?: boolean } | undefined;
+    expect(experimentEntries(pane)).toEqual([]);
+    expect(prepared?.systemPrompt ?? inherited).toEqual([
+      "Host policy.",
+      "Repository policy.\n\nRole instructions.",
+      "Runtime policy.",
+    ]);
+    expect(prepared?.replaceSystemPromptPrefix).toBe(true);
   });
 
   test("does not open the arm manifest if the daemon refuses the boot token", async () => {
@@ -1341,6 +1399,7 @@ describe("live arm launch", () => {
     process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${other}.arms.json`;
     await pane.start();
 
+    await hook(pane.handlers, "before_agent_start")(preparation(), pane.context);
     await hook(pane.handlers, "before_provider_request")(request, pane.context);
     expect(experimentEntries(pane)).toEqual([]);
   });
@@ -1362,6 +1421,7 @@ describe("live arm launch", () => {
       process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
       await pane.start();
 
+      await hook(pane.handlers, "before_agent_start")(preparation(), pane.context);
       await hook(pane.handlers, "before_provider_request")(request, pane.context);
       expect(experimentEntries(pane)).toEqual([]);
     }

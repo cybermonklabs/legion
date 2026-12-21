@@ -2,132 +2,121 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  armPromptExposure,
-  readLaunchTrialPrompt,
-  type RecordArmPrompt,
-} from "./arm-prompt-exposure";
+import { type LaunchTrialPrompt, readLaunchTrialPrompt } from "./arm-prompt-exposure";
 
-function withRecorder(
-  run: (record: RecordArmPrompt, records: unknown[]) => void,
-  fixture = { prompt: "Rôle.\n\nOld text.  ", arm: "old", start: 8, end: 19 }
-) {
+const launch = {
+  claimToken: "legion-omp-demo-42-implementer",
+  generation: 1,
+  sessionID: "launch",
+  issue: "DEMO-42",
+};
+const span = { experiment: "trial", arm: "old", start: 8, end: 17 };
+const binding = { claim: launch.claimToken, generation: launch.generation, issue: launch.issue };
+
+function withManifest(
+  check: (read: () => LaunchTrialPrompt | undefined) => void,
+  {
+    prompt = "Rôle.\n\nOld text.",
+    spans = [span],
+    manifestBinding = binding,
+    alternatePath = false,
+  } = {}
+): void {
   const directory = mkdtempSync(join(tmpdir(), "legion-arm-prompt-"));
   try {
-    const claimToken = "legion-omp-demo-42-implementer";
-    const promptPath = join(directory, `${claimToken}-system-prompt.md`);
-    const launch = { claimToken, generation: 1, sessionID: "launch", issue: "DEMO-42" };
-    const manifestPath = `${promptPath}.arms.json`;
-    writeFileSync(promptPath, fixture.prompt);
-    writeFileSync(
-      manifestPath,
-      JSON.stringify({
-        claim: claimToken,
-        generation: 1,
-        issue: launch.issue,
-        spans: [{ experiment: "trial", arm: fixture.arm, start: fixture.start, end: fixture.end }],
-      })
-    );
-    const records: unknown[] = [];
-    const trial = readLaunchTrialPrompt(manifestPath, join(directory, claimToken), launch);
-    if (!trial) throw new Error("the authenticated fixture must bind its recorder");
-    const record = armPromptExposure(trial, launch.sessionID, (type, data) => {
-      records.push({ type, data });
-    });
-    run(record, records);
+    const promptPath = join(directory, `${launch.claimToken}-system-prompt.md`);
+    const manifestPath = alternatePath
+      ? join(directory, "other-system-prompt.md.arms.json")
+      : `${promptPath}.arms.json`;
+    writeFileSync(promptPath, prompt);
+    writeFileSync(manifestPath, JSON.stringify({ ...manifestBinding, spans }));
+    check(() => readLaunchTrialPrompt(manifestPath, join(directory, launch.claimToken), launch));
   } finally {
     rmSync(directory, { recursive: true });
   }
 }
 
-const prompt = "Rôle.\n\nOld text.";
-const matchingRequest = {
-  payload: {
-    input: [
-      { role: "developer", content: "Agent system prefix" },
-      {
-        role: "developer",
-        content: `<project-context>\nWorkspace context\n</project-context>\n\n${prompt}`,
-      },
-      { role: "user", content: "Ask" },
-    ],
-  },
-};
-const intendedRecord = {
-  type: "experiments",
-  data: {
-    v: 1,
-    live: {
-      experiment: "trial",
-      issueKey: "DEMO-42",
-      arm: "old",
-      intendedText: "Old text.",
-      surface: "system_prompt",
-    },
-  },
-};
-
-test("records the intended arm text once without claiming delivery", () => {
-  withRecorder((record, records) => {
-    expect(records).toEqual([]);
-    record("launch", matchingRequest);
-    record("launch", matchingRequest);
-    expect(records).toEqual([intendedRecord]);
-  });
-});
-
-test("a switched session cannot record or consume the launch session's arm", () => {
-  withRecorder((record, records) => {
-    record("switched", matchingRequest);
-    expect(records).toEqual([]);
-    record("launch", matchingRequest);
-    expect(records).toEqual([intendedRecord]);
-  });
-});
-
-test("a mismatched request leaves the recorder ready for a matching retry", () => {
-  withRecorder((record, records) => {
-    record("launch", {
-      payload: {
-        instructions: "Rôle.\n\nNew text.",
-        input: [
-          { role: "user", content: prompt },
-          { role: "developer", content: prompt },
-        ],
-      },
-    });
-    expect(records).toEqual([]);
-    record("launch", matchingRequest);
-    expect(records).toEqual([intendedRecord]);
-  });
-});
-
-test("records an empty intended arm only when its authenticated launch prompt matches", () => {
-  withRecorder(
-    (record, records) => {
-      const withoutPassage = { payload: { instructions: "Rôle." } };
-      record("switched", withoutPassage);
-      record("launch", { payload: { instructions: "Different system prompt." } });
-      expect(records).toEqual([]);
-
-      record("launch", withoutPassage);
-      record("launch", withoutPassage);
-      expect(records).toEqual([
-        {
-          type: "experiments",
-          data: {
+test("reads trial passages at byte offsets and keeps ordinary text between them", () => {
+  withManifest(
+    (read) => {
+      expect(read()).toEqual({
+        prompt: "Rôle.\n\nOld text.\n\nKeep.\n\nSecond.",
+        ordinaryPrompt: "Rôle.\n\nKeep.",
+        arms: [
+          {
             v: 1,
             live: {
               experiment: "trial",
+              arm: "old",
               issueKey: "DEMO-42",
+              intendedText: "Old text.",
+              surface: "system_prompt",
+            },
+          },
+          {
+            v: 1,
+            live: {
+              experiment: "other",
+              arm: "new",
+              issueKey: "DEMO-42",
+              intendedText: "Second.",
+              surface: "system_prompt",
+            },
+          },
+        ],
+      });
+    },
+    {
+      prompt: "Rôle.\n\nOld text.\n\nKeep.\n\nSecond.",
+      spans: [span, { experiment: "other", arm: "new", start: 26, end: 33 }],
+    }
+  );
+});
+
+test.each([
+  ["claim", { claim: "legion-omp-demo-42-reviewer" }],
+  ["generation", { generation: 2 }],
+  ["issue", { issue: "DEMO-43" }],
+] as const)("rejects the wrong manifest %s at the authenticated path", (_field, override) => {
+  withManifest((read) => expect(read()).toBeUndefined(), {
+    manifestBinding: { ...binding, ...override },
+  });
+});
+
+test("rejects a correctly bound manifest at a different path", () => {
+  withManifest((read) => expect(read()).toBeUndefined(), { alternatePath: true });
+});
+
+test.each([
+  ["negative", -1, 17],
+  ["fractional", 8.5, 17],
+  ["reversed", 9, 8],
+  ["past the prompt", 8, 18],
+] as const)("rejects %s span offsets", (_case, start, end) => {
+  withManifest((read) => expect(read).toThrow("invalid system prompt arm span"), {
+    spans: [{ ...span, start, end }],
+  });
+});
+
+test("preserves an authenticated arm with an explicit empty passage", () => {
+  withManifest(
+    (read) => {
+      expect(read()).toMatchObject({
+        prompt: "Rôle.",
+        arms: [
+          {
+            v: 1,
+            live: {
+              experiment: "trial",
               arm: "remove",
+              issueKey: "DEMO-42",
               intendedText: "",
               surface: "system_prompt",
             },
           },
-        },
-      ]);
+        ],
+      });
     },
-    { prompt: "Rôle.", arm: "remove", start: 6, end: 6 }
+    { prompt: "Rôle.", spans: [{ ...span, arm: "remove", start: 6, end: 6 }] }
   );
 });
