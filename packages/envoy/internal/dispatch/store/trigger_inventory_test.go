@@ -192,6 +192,10 @@ func dispatchTriggers() []triggerListing {
 		add(table, table+"_search_items_queue", table+"_search_items_queue", "keyword")
 	}
 	add("document_search", "document_search_items_queue", "document_search_items_queue", "keyword")
+	// The search table's words (20261221014431_search_items_slash_words): each row inserted into
+	// search_items takes the words of its slash-joined tokens and its URLs without trailing
+	// punctuation. It writes no upkeep input.
+	add("search_items", "search_items_words", "search_items_add_words", "keyword")
 	for _, table := range []string{"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "delivery_session_groups", "delivery_settings"} {
 		add(table, table+"_changed", table+"_changed", "delivery")
 	}

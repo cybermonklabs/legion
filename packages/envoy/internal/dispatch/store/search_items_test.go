@@ -452,7 +452,7 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 }
 
 // searchItemsWalkBatch is the limit the tests that walk seedSearchItemsToWalk's items in several
-// batches hand fillSearchItemsBatch: two, a few items a batch.
+// batches hand walkSearchItemsBatch: two, a few items a batch.
 const searchItemsWalkBatch = 2
 
 // seedSearchItemsToWalk is the fixture with two more issues, so that a batch of
@@ -485,7 +485,7 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	store := openMigratedTestStore(t, latestVersion)
 	seedSearchItemsToWalk(t, store)
 
-	if first, err := store.fillSearchItemsBatch(ctx, searchItemsWalkBatch); err != nil || first.finished {
+	if first, err := store.walkSearchItemsBatch(ctx, searchItemsFill, searchItemsWalkBatch); err != nil || first.finished {
 		t.Fatalf("the first batch = finished %v, %v; want a batch that leaves the pass running", first.finished, err)
 	}
 	kind, id, done, completed := searchItemsFillRecord(t, store)
@@ -505,7 +505,7 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 		if batch == 50 {
 			t.Fatal("50 batches of two never reached the comment kind: the fill is not moving past its cursor")
 		}
-		if next, err := store.fillSearchItemsBatch(ctx, searchItemsWalkBatch); err != nil || next.finished {
+		if next, err := store.walkSearchItemsBatch(ctx, searchItemsFill, searchItemsWalkBatch); err != nil || next.finished {
 			t.Fatalf("batch %d = finished %v, %v; want a pass still running", batch+2, next.finished, err)
 		}
 		kind, id, done, completed = searchItemsFillRecord(t, store)
@@ -520,7 +520,7 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	if _, err := store.FillSearchItems(ctx); err != nil {
 		t.Fatalf("fill to the end: %v", err)
 	}
-	if batch := loggedAttr(t, oneLine(t, records, searchItemsFillBeganLine), "batch").Int64(); batch != 1 {
+	if batch := loggedAttr(t, oneLine(t, records, searchItemsFill.beganLine), "batch").Int64(); batch != 1 {
 		t.Errorf("the resumed pass began with a batch of %d items, want 1", batch)
 	}
 	want := expectedSearchItems(t, store)
@@ -545,7 +545,7 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 	store := openMigratedTestStore(t, latestVersion)
 	f := seedSearchItemsToWalk(t, store)
 
-	if _, err := store.fillSearchItemsBatch(ctx, searchItemsWalkBatch); err != nil {
+	if _, err := store.walkSearchItemsBatch(ctx, searchItemsFill, searchItemsWalkBatch); err != nil {
 		t.Fatalf("the first batch: %v", err)
 	}
 	if kind, id, _, _ := searchItemsFillRecord(t, store); kind != "issue" || id != "SRCH-2" {
@@ -709,7 +709,7 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			}
 			ran := make(chan batch, 1)
 			go func() {
-				result, err := store.fillSearchItemsBatch(ctx, SearchItemsFillBatch)
+				result, err := store.walkSearchItemsBatch(ctx, searchItemsFill, SearchItemsFillBatch)
 				ran <- batch{result.held, err}
 			}()
 			testwait.Until(t, "the fill batch to wait on the cursor's row", func() (bool, bool) {
@@ -960,15 +960,15 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 }
 
-// The name field's one normalization, and the two names made with it. Each `-`, `_` and `.` is
-// a space, case is folded, white space runs to one space and the ends are trimmed. A document's
+// The name field's one normalization, and the two names made with it. Each `-`, `_`, `.` and `/`
+// is a space, case is folded, white space runs to one space and the ends are trimmed. A document's
 // extension is left out of its name and of its slug's end: `.md`, the last of `.tar.gz`, an
 // extension in capitals; not `2` of `v1.2`, which holds no letter, not `env` of `.env`, which
 // has no stem, and not a word longer than ten. And a file-named document and a word-named one
 // give the one name.
 //
 // Negative control: a SearchNameOfDocument that keeps the extension fails the required equality;
-// seen failing so.
+// seen failing so. A SearchNameWords that keeps `/` fails the two slash-joined rows.
 func TestSearchTableNormalizesNames(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]string{
@@ -977,6 +977,8 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 		"  Many \t spaces\nand\u00a0lines ": "many spaces and lines",
 		"__--..":                            "",
 		"ÉTÉ-Plan":                          "été plan",
+		"Spec for Dispatch/Legion/Envoy":    "spec for dispatch legion envoy",
+		"/usr//bin/":                        "usr bin",
 	} {
 		if got := SearchNameWords(text); got != want {
 			t.Errorf("SearchNameWords(%q) = %q, want %q", text, got, want)
