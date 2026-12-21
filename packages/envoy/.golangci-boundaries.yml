@@ -184,7 +184,8 @@ linters:
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       # The carry of the webhook redelivery hold between the GitHub rate limits and the listener's
-      # bucket, which goes once no Dispatch build that runs the sweep itself may serve
+      # bucket, and the gate that keeps the earlier Dispatch's sweep and the listener's from running
+      # at once, which go once no Dispatch build that runs the sweep itself may serve
       # (dispatch://INFRA-3663).
       - path: ^cmd/dispatch/redelivery_hold\.go$ # bus and redeliver: dispatch://INFRA-3663
         linters: [depguard]
@@ -192,6 +193,9 @@ linters:
       - path: ^cmd/dispatch/redelivery_hold\.go$ # bus.Client's JS(): dispatch://INFRA-3663
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JS)`
+      - path: ^cmd/dispatch/redelivery_gate\.go$ # bus and redeliver: dispatch://INFRA-3663
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|redeliver)'
       # dispatch://INFRA-7401 moves the check states settler's one read of CI onto the copy of
       # the record the intake keeps, and with it the intake's watch of the record's writes.
       - path: ^internal/dispatch/api/check_states_ci\.go$ # cistore: dispatch://INFRA-7401
