@@ -106,6 +106,7 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 type windowTestGitHub struct {
 	mu                 sync.Mutex
 	requests           atomic.Int64
+	recordRequest      func(*http.Request)
 	rulesETag          string
 	readinessRepos     map[string]bool
 	readinessPages     map[string]map[string]any
@@ -562,7 +563,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	})
 	client := newAppClient(t, githubtest.Spec{
 		Handle: fake.mux.ServeHTTP,
-		Record: func(*http.Request) { state.requests.Add(1) },
+		Record: func(req *http.Request) {
+			state.requests.Add(1)
+			if state.recordRequest != nil {
+				state.recordRequest(req)
+			}
+		},
 	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)

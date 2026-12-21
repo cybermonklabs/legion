@@ -59,7 +59,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 				failed, unread = false, true
 			case "unreadable_checks":
 				failed = false
-				pr.Unread = []string{mergewindow.UnreadChecks}
+				pr.GitHubReadiness.HeadChecks = nil
 			case "missing_member":
 				failed = false
 				r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[1:]
