@@ -439,6 +439,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		}
 	}
 	// The shared-file daemon registered first.session and published nothing, so Dispatch still
-	// holds the cleared binding of the controller_p0 boot.
-	requireSession("")
+	// holds the stop-only binding the controller_p0-off boot published.
+	requireSession(rollback.session)
 }
