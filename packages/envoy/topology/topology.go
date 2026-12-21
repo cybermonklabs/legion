@@ -424,6 +424,11 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
 		},
+		{
+			Bucket: &nats.KeyValueConfig{Bucket: "envoy_storeaudit_later", History: 1, Storage: nats.FileStorage, Replicas: 3},
+			Owner:  "dispatch://INFRA-9444",
+			Source: "a store a later release adds, for the store audit's control",
+		},
 	}
 }
 
