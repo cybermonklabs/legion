@@ -1360,7 +1360,8 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // table (store.TextVersionsAt), the key lookup and the numnode check read neither.
 //
 // A meaning search naming the issue's project also reads the embeddings project_key fill's
-// progress first, inside a savepoint of the statement's own transaction and under the same bound
+// progress first, inside a savepoint of the statement's own transaction and under the whole bound
+// at a cut (cutBound), which this test's 1 ms bound makes the statement's bound too
 // (embeddingProjectKeysFilled). The bound can end that read's SAVEPOINT, its ROLLBACK TO or its
 // RELEASE as well as the statement, which leaves the transaction aborted; the search still answers
 // the 503 that names the bound, not the aborted transaction's error.
