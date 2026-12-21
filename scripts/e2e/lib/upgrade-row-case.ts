@@ -1,7 +1,51 @@
 // How `upgrade-row.ts read` judges a case of scripts/e2e/upgrade-row.sh that stopped short, from what
-// lib/upgrade-row-case.sh wrote in the case's evidence directory.
+// lib/upgrade-row-case.sh wrote in the case's evidence directory, and which process the rig's
+// monitor holds unrecorded.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+
+/** A process as /proc shows it: its binary and its argv. */
+export type ProcessImage = { exe: string; argv: readonly string[] };
+
+/** A process the monitor reads: its binary, its argv and its environment, `undefined` where the
+ *  environment cannot be read. */
+export type ProcessReading = ProcessImage & { env: ReadonlyMap<string, string> | undefined };
+
+/** Whether `upgrade-row.ts monitor` holds a process unrecorded, as it does not yet read as what it
+ *  runs: mid-exec its environment and its argv read empty, each until the exec sets it up, and
+ *  between its fork and its exec it reads as its parent, binary and argv. An environment that
+ *  cannot be read at all (`undefined`) is not one an exec is setting up. */
+export function notYetExeced(own: ProcessReading, parent: ProcessImage): boolean {
+  return (
+    own.env?.size === 0 ||
+    own.argv.length === 0 ||
+    (own.exe === parent.exe && own.argv.join("\0") === parent.argv.join("\0"))
+  );
+}
+
+/** `firstSight`'s verdict; a process it reads carries the environment that names the run. */
+export type Sight =
+  | { verdict: "hold" }
+  | { verdict: "ignore" }
+  | { verdict: "read"; env: ReadonlyMap<string, string> };
+
+/** What `upgrade-row.ts monitor` does with a process it has not recorded: "hold" it for the next
+ *  pass while it does not yet read as what it runs (`notYetExeced`) and its hold has not run its
+ *  bound; else "read" it where its environment names the run (`LEGION_E2E_RUN` is `mark`), and
+ *  "ignore" it for good where not. The hold comes first because mid-exec the environment reads
+ *  empty, and so names no run, until the exec sets it up. `boundPassed` is asked only of a process
+ *  it would hold, so a clock behind it starts at the hold, not at first sight: a process can run
+ *  unrecorded past the bound before it execs, as the plugin's wrapper does. */
+export function firstSight(
+  own: ProcessReading,
+  parent: ProcessImage,
+  mark: string,
+  boundPassed: () => boolean
+): Sight {
+  if (notYetExeced(own, parent) && !boundPassed()) return { verdict: "hold" };
+  const env = own.env;
+  return env?.get("LEGION_E2E_RUN") === mark ? { verdict: "read", env } : { verdict: "ignore" };
+}
 
 /** Where and why a case stopped short (`aborted.json`, `mark_abort`). */
 export type CaseAbort = { check: string; reason: string; at: number };

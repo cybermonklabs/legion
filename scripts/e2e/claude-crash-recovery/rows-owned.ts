@@ -12,12 +12,11 @@ import {
   openSync,
   readFileSync,
   readSync,
-  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   type Case,
@@ -40,7 +39,6 @@ import {
   refuted,
   repr,
   require,
-  run,
   SetupError,
   setup,
   sha,
@@ -1648,17 +1646,18 @@ const UNSAVED_TURN_TEXT =
   "Taken by the session; its transcript record was not saved. It may have started these tools: Bash. The restarted " +
   "session's history does not hold this message.";
 
-/** The words Dispatch shows of a take's report: takenText of packages/dispatch/web, run under
- * bun on the report the bridge gave. Dispatch's card, row and thread are not served here. */
-async function takenText(c: Case, report: Rec): Promise<string> {
-  const root = resolve(dirname(realpathSync(import.meta.path)), "..", "..", "..");
-  const script = `import {takenText} from ${dumps(join(root, "packages/dispatch/web/src/features/conversation/attempt-outcome.ts"))}; console.log(takenText(JSON.parse(process.env.CF_REPORT)))`;
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
-  env.CF_REPORT = dumps(report);
-  const done = await run([c.args.bun, "-e", script], { env, cwd: root, timeout: 60 });
-  setup(done.returncode === 0, `takenText did not run: ${cut(done.stderr.toString(), -500)}`);
-  return done.stdout.toString().trim();
+/** The words Dispatch shows of a take's report: takenText of packages/dispatch/web, on the report
+ * the bridge gave. Dispatch's card, row and thread are not served here. The module loads at run
+ * time, so a web module that cannot load outside its build fails only the rows that read it. */
+async function takenText(report: Rec): Promise<string> {
+  try {
+    const rules = await import(
+      "../../../packages/dispatch/web/src/features/conversation/attempt-outcome.ts"
+    );
+    return rules.takenText(report as Parameters<typeof rules.takenText>[0]);
+  } catch (error) {
+    throw new SetupError(`takenText did not run: ${String(error)}`);
+  }
 }
 
 /** The claim of a restart that takes the Send with its turn incomplete: the restart says so, no
@@ -1668,7 +1667,7 @@ async function takenClaim(c: Case, expected: string, tools: string[]): Promise<v
   const line = await firstRestartLine(c, "the restart decision");
   const offer = await c.answer(await c.send());
   const report: Rec = truthy(offer.taken) ? offer.taken : {};
-  const text = truthy(report) ? await takenText(c, report) : null;
+  const text = truthy(report) ? await takenText(report) : null;
   c.fact({
     taken_claim: {
       restart: line,
