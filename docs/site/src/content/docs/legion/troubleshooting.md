@@ -2147,9 +2147,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   and found that task confirmed with no result of its prompt recorded, or confirmed it at a
   restart on the agent's word that it is in a turn, or (`unanswered prompt`) the task's prompt was
   written and no answer came within the send's wait: a slow agent takes such a prompt late and runs
-  its turn. With `unanswered prompt` the line comes either when a turn whose start named no prompt
-  is taken for the task's, or, at the send's outcome, when a turn that started while the send was
-  still out had already taken the task. That turn may have been another input's, so the task is not
+  its turn. With `unanswered prompt` the line comes when a turn whose start named no prompt is
+  taken for the task's, or, at a send's outcome, when a turn that started while that send was
+  still out had already taken the task: the send whose prompt went unanswered, or a later send of
+  the task that failed before its own prompt was written, which says nothing of the prompt that
+  did go out. So a line naming a send that was never sent, "the prompt was never sent" or "the
+  prompt is not sent", can stand beside this one: they are two sends of the one task.
+  That turn may have been another input's, so the task is not
   retired at the turn's end: it waits for its own result. The result comes live after `agent_end`
   for a turn still running at the restart, for any turn after a refused write, whose connection
   stays, and for the turn of an unanswered prompt; for a turn that ended while the daemon was down,
