@@ -327,7 +327,38 @@ For a next change after a retained merge, with no own pull request and only an e
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
-The start's read of each open pull request the record holds logs what it recovered. A record owes
+The start's read of each open pull request the record holds logs what it recovered. When the
+record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
+requests in the repository it left stay in the record, and so do those of a record that came to
+carry another repository after they were written. Unless the issue links one of them, no GitHub
+event about it applies to the issue: only its close or its merge is written, to its row alone,
+with no notice and no phase change, and a reopen undoes such a close the same way. The workflow
+engine's readings of a task's pull request, the workflow core, and the API's completion, owed read
+and review do not count such a pull request as the issue's. While such an
+issue is in the workflow, its launches name each of these pull requests as open, and the start
+reads each one once for its close or merge alone; it follows no head and reads no merge state,
+and a close or merge it finds ends its reads. For an issue out of the workflow the start reads
+none of them, and each start writes one INFO line,
+`the start reads no open pull request its issue left on another repository, since the issue is out of the workflow`,
+with their count in `pullRequests`. Nor does it read a pull request whose issue's record names no
+GitHub repository yet, since nothing applies to it until the record names one; it counts those in
+the INFO line
+`the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them`.
+A record the boot names is read at that start; one the refresher's backfill names later is read
+at the next start.
+When a correction brings the issue back to a repository it worked on before, under either name of
+a configured rename, or the issue links one of these pull requests, each whose close or merge was
+written to the row alone stands open again, and the daemon reads it at once, so the close or
+merge applies through the full path; a return or a link reads each one that stayed open too, so a
+head pushed while the issue was away is followed. That holds however many repositories the issue
+worked on between, and whatever generations a re-admission or a next change cleared meanwhile: a
+clear keeps a row whose close or merge was written alone. The full path judges the end as it
+judges any end from an earlier run: one GitHub made before the issue's current run began records
+nothing, and the row goes, with its clock kept. A close or merge applied in full before the issue
+moved is not applied again. GitHub's reopen of a close applied in full is not written while the
+issue is away;
+a return reads only open pull requests, so the start's read of the issue's task branches finds
+the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing. A record owes
 the start a read where it holds no merge answer the merge-state readers stop at (`unknown`,
 `mergeable` null, an incomplete `blocked`, none read, or one read before its base moved), or where
 a check result of its head would owe a read of GitHub's merge state: its review round waits on
