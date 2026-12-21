@@ -1395,9 +1395,7 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : 
         | exact KeepsMain.openRound h
         | kmn_step
 
-/-- info: 'Workflow.KeepsMain.moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsMain.moveOn
-/-- info: 'Workflow.KeepsMain.settleRound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsMain.settleRound
+#print axioms KeepsMain.moveOn
+#print axioms KeepsMain.settleRound
 
 end Workflow
