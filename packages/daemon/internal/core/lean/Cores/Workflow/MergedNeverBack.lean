@@ -164,4 +164,57 @@ def FlagAtLoadedHead (s s' : State) : Prop :=
     (s.tasks.getD j default).passedHeadOnMain = true ∧
       (s'.tasks.getD j default).passedHead = (s.tasks.getD j default).passedHead
 
+namespace JoinedGroupOnMain
+
+private def joinedMainTask : Task :=
+  let line : List LineStep :=
+    [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
+     { (default : LineStep) with phase := Testing, role := Tester, claim := "test" },
+     { (default : LineStep) with phase := Reviewing, role := Reviewer, together := true, claim := "review" },
+     { (default : LineStep) with phase := Merging, role := Merger }]
+  { (default : Task) with
+    id := "a", «at» := 2, state := TaskRunning, pullState := PullRequestMerged
+    pullHead := "h", groupTaken := [2, 3], groupReturnTo := 1, line := line }
+
+private def mergedPull : PullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h" }
+
+private def joinedMainInput (verdict : String) : State :=
+  { (default : State) with
+    issue := "EXAMPLE-1", tasks := [joinedMainTask], pullRequest := mergedPull
+    rows :=
+      [{ (default : Row) with task := "a", place := 2, role := Tester, completed := 1, commit := "h", verdict := verdict },
+       { (default : Row) with
+         task := "a", place := 3, role := Reviewer, completed := 1, commit := "h", verdict := VerdictPass }] }
+
+private def joinedMainFact : Event :=
+  NewPullRequest 200 { (default : PullRequestEvent) with task := "a", pullRequest := mergedPull, own := true }
+
+theorem contract : Rows.Contract (joinedMainInput VerdictFail) := by
+  unfold Rows.Contract Rows.ImplementsAtSteps
+  decide +kernel
+
+/-- A joined rejection read after the task merged tells the tester and sends no work back. -/
+theorem failed_keeps :
+    let s := joinedMainInput VerdictFail
+    let out := step s joinedMainFact
+    NoneSentBack s out ∧ out.1.tasks = s.tasks ∧
+      out.2.any (fun f => f.kind == EffectRoleMessage && f.message.«to» == "test") = true := by
+  decide +kernel
+
+/-- Changing the rejection to a pass lets the group move forward. -/
+theorem passing_moves :
+    let s := joinedMainInput VerdictPass
+    let out := step s joinedMainFact
+    NoneSentBack s out ∧ 2 < (out.1.tasks.getD 0 default).«at» := by
+  decide +kernel
+
+end JoinedGroupOnMain
+
+/-- info: 'Workflow.MergedNeverBack.JoinedGroupOnMain.contract' does not depend on any axioms -/
+#guard_msgs in #print axioms JoinedGroupOnMain.contract
+/-- info: 'Workflow.MergedNeverBack.JoinedGroupOnMain.failed_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JoinedGroupOnMain.failed_keeps
+/-- info: 'Workflow.MergedNeverBack.JoinedGroupOnMain.passing_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JoinedGroupOnMain.passing_moves
+
 end Workflow.MergedNeverBack

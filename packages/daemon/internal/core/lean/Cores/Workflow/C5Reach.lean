@@ -595,11 +595,11 @@ theorem waits_enterMember {x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c :
     Waits s src (enterMember x t p mb c reason told fa fd).s.tasks := by
   unfold enterMember
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals (try simp only [tellEnded_tasks, waitMember_tasks, mootOwed_tasks])
-  all_goals first
-    | exact h
-    | exact waits_enterReady h
+  split
+  · split <;> simpa only [emit_tasks, tellEnded_tasks] using h
+  · split
+    · split <;> simpa only [tellEnded_tasks, waitMember_tasks, mootOwed_tasks] using h
+    · exact waits_enterReady h
 
 theorem waits_enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
     ∀ (ps : List Int64) (x : Stepping) (told : Notice), Waits s src x.s.tasks →
