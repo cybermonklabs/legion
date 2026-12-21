@@ -29,11 +29,12 @@ import (
 )
 
 // Each row of the state table "Acquisition": a partition's acquisition in its ordered steps (the
-// owner key at a higher term, acquiring; the copy fence and the mailbox fence; the owner key
-// active with both fence sequences), crashed after each step, raced by a contender at each step,
-// and an active owner's state batch, fence write and repair. Every row runs on its own partition
-// of one rig, three servers in this process, each replica as fan-out's storage user on a
-// connection of its own; every assertion reads the stream's leader.
+// owner key at a higher term, acquiring; the copy fence and the mailbox fence, and for partition 0
+// its control fence in ENVOY_CONTROL; the owner key active with every fence sequence), crashed
+// after each step, raced by a contender at each step, and an active owner's state batch, fence
+// write and repair. Every row runs on its own partition of one rig, three servers in this process,
+// each replica as fan-out's storage user on a connection of its own; every assertion reads the
+// stream's leader.
 func TestAcquisitionDecidesEachCase(t *testing.T) {
 	w := startWorld(t, durable(5), durable(9))
 	copyStream, mailboxStream := bus.Stream, native.MailboxStream
@@ -369,6 +370,48 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		if mailboxAfter := w.versions(t, mailboxStream, mailboxSubject(p)); len(mailboxAfter) != len(mailboxBefore) || mailboxAfter[0].seq != mailboxBefore[0].seq {
 			t.Fatalf("B's refused repair changed the mailbox fence from %+v to %+v", mailboxBefore, mailboxAfter)
 		}
+	})
+
+	t.Run("partition 0: A crashes before its control fence and B after it; neither activates; C's control fence refuses their writes", func(t *testing.T) {
+		const p = 0
+		controlStream, controlSubject := topology.ControlStream, store.ControlFenceSubject
+		a, aJS, _ := w.contender(t, 0, config(p, holderA))
+		takeKey(t, a)
+		if err := a.InstallCopyFence(testnats.Context(t)); err != nil {
+			t.Fatalf("A's copy fence: %v", err)
+		}
+		if err := a.InstallMailboxFence(testnats.Context(t)); err != nil {
+			t.Fatalf("A's mailbox fence: %v", err)
+		}
+		// Partition 0 activates only once its control fence is installed too, and ENVOY_CONTROL
+		// holds nothing before it.
+		_, err := a.Activate(testnats.Context(t))
+		requireStop(t, "A's activation with no control fence", err, store.ErrActivationRefused)
+		w.requireOwner(t, p, 1, holderA, listenerwire.FanoutPhaseAcquiring, nil)
+		if last := lastSeqOf(t, w, controlStream); last != 0 {
+			t.Fatalf("%s holds messages through %d before any control fence, want none", controlStream, last)
+		}
+
+		b, bJS, _ := w.contender(t, 1, config(p, holderB))
+		takeKey(t, b)
+		installBoth(t, b)
+		bVersion := w.requireVersions(t, controlStream, controlSubject, 2)
+		if err := a.InstallControlFence(testnats.Context(t)); !errors.Is(err, store.ErrSuperseded) {
+			t.Fatalf("A's late control-fence install: %v, want it refused as superseded", err)
+		}
+		_, err = passCopyUnder(t, aJS, store.Fence{Stream: controlStream, Subject: controlSubject})
+		requireRefusedByFence(t, "A's pass copy under the control fence it never installed", err)
+
+		c, _, _ := w.acquire(t, 2, config(p, holderC))
+		_, err = b.Activate(testnats.Context(t))
+		requireStop(t, "B's activation after C acquired", err, store.ErrActivationRefused)
+		w.requireOwner(t, p, 3, holderC, listenerwire.FanoutPhaseActive, c)
+		versions := w.requireVersions(t, controlStream, controlSubject, 2, 3)
+		if owner, _ := w.ownerKey(t, p); owner.ControlFenceSeq == nil || *owner.ControlFenceSeq != versions[1].seq || c.ControlFence().Seq != versions[1].seq {
+			t.Fatalf("partition 0's active owner key names the control fence at %v and C writes under %d, want C's version at %d", owner.ControlFenceSeq, c.ControlFence().Seq, versions[1].seq)
+		}
+		_, err = passCopyUnder(t, bJS, store.Fence{Stream: controlStream, Subject: controlSubject, Seq: bVersion[0].seq})
+		requireRefusedByFence(t, "B's pass copy under its control fence after C's install", err)
 	})
 }
 

@@ -912,15 +912,16 @@ func (o *Owner) storeValidation(ctx context.Context, stream, subject string, exp
 }
 
 // write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's under its
-// copy fence (fencedControl), and answers the sequence it is stored at, which becomes the subject's
-// tip. A write the stream refuses is its error, and a refusal by the copy fence stops the owner,
-// but for one fencedControl answers ErrWriteUnavailable, which is its error too, and so is a send
-// nats.go refused while it reconnects, which stored nothing. A write of a pass, its key records,
-// its index and the pass record itself, whose answer does not come stops the owner
-// (ErrUnanswered): it may have stored, and the replica that takes the partition over proves each
-// chain from its tips before it writes, so no pass write is read back.
+// copy fence (fencedWrite, as a write of a pass), and answers the sequence it is stored at, which
+// becomes the subject's tip. A write the stream refuses is its error, and a refusal by the copy
+// fence stops the owner, but for one fencedWrite answers ErrWriteUnavailable, which is its error
+// too, and so is a send nats.go refused while it reconnects, which stored nothing. A write of a
+// pass, its key records, its index and the pass record itself, whose answer does not come stops the
+// owner (ErrUnanswered), and so does one answered as a wrong last sequence while the copy fence
+// holds the owner's version: it may have stored, and the replica that takes the partition over
+// proves each chain from its tips before it writes, so no pass write is read back or sent again.
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
-	fence, sent, seq, err := a.owner.fencedControl(ctx, subject, body)
+	fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.copyFenceLocked, subject, body, true)
 	if !sent {
 		return 0, err
 	}
@@ -939,12 +940,11 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 	return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))
 }
 
-// fencedControl makes one attempt at a control record of the owner's on subject in
-// ENVOY_NOTIFICATIONS, a key's authority record, the authority index, a pass record or a
-// retirement request, conditional on the owner's copy fence as the owner key records it
-// (fencedWrite).
+// fencedControl makes one attempt at a retirement request, a control record of the owner's in
+// ENVOY_NOTIFICATIONS that is no write of a pass, conditional on the owner's copy fence as the
+// owner key records it (fencedWrite).
 func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, bool, uint64, error) {
-	return o.fencedWrite(ctx, o.copyFenceLocked, subject, body)
+	return o.fencedWrite(ctx, o.copyFenceLocked, subject, body, false)
 }
 
 // copyFenceLocked is the owner's copy fence, which its caller holds o.mu to read.
@@ -976,10 +976,13 @@ func (o *Owner) controlFenceLocked() Fence {
 // another writer moved the fence, so the owner reads the fence's subject at its stream's leader
 // (bus.ReadSubjectMessage) before it acts. Another version there, or none, stops the owner
 // (ErrFenceRefused): a later term's version or a restore replaced the owner's, so no write the
-// fence guards may follow. The owner's own version sends the write again, maxAttempts sends in all,
-// and past them, or where the read cannot decide, the attempt answers ErrWriteUnavailable with the
-// owner running.
-func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subject string, body []byte) (Fence, bool, uint64, error) {
+// fence guards may follow. The owner's own version leaves the write's outcome unknown, the answer
+// of an earlier attempt that the stream stored being lost: a write of a pass (ofPass), its key
+// records, its index, its copy and the pass record, stops the owner (ErrUnanswered), since the next
+// owner proves each chain and no write of a pass is sent again; any other write is sent again,
+// maxAttempts sends in all, and past them, or where the read cannot decide, the attempt answers
+// ErrWriteUnavailable with the owner running.
+func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subject string, body []byte, ofPass bool) (Fence, bool, uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
@@ -1002,6 +1005,8 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the fence's read failed: %w", ErrWriteUnavailable, err, readErr)
 		case !o.holdsCopyFenceLocked(read, fence):
 			return fence, true, 0, o.stopLocked(ErrFenceRefused, err)
+		case ofPass:
+			return fence, true, 0, o.stopLocked(ErrUnanswered, fmt.Errorf("the write of a pass on %s was answered %v while %s held the owner's version at %d, so it may be stored", subject, err, fence.Subject, fence.Seq))
 		case attempt == maxAttempts:
 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %d sends as a wrong last sequence while %s held the owner's version at %d: %w", ErrWriteUnavailable, maxAttempts, fence.Subject, fence.Seq, err)
 		}

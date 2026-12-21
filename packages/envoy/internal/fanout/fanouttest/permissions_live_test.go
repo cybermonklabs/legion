@@ -16,14 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Fan-out's storage user holds only its grant. On a rig whose stores Stores made, the server
 // refuses the user's publish into the agent-input family, into a role's mailbox, on the
 // sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, on the shared wake lane,
-// bus.LegionWakeTopic, and on catch-up's witness in ENVOY_CONTROL,
-// notifications.envoy.control.catchup.witness, beside fan-out's own subjects there, and its reads
-// of envoy_transfers, a subscription to the bucket's keys and a direct get of one; JetStream stores
+// bus.LegionWakeTopic, on catch-up's witness in ENVOY_CONTROL,
+// notifications.envoy.control.catchup.witness, and on a subject under fan-out's own part of
+// ENVOY_CONTROL other than its control fence and its pass subject, which its grant names each
+// literally, while its account's import of that part is lane-wide, and its reads of
+// envoy_transfers, a subscription to the bucket's keys and a direct get of one; JetStream stores
 // a project's wake on the project's public lane and on its private one, each crossing from
 // fan-out's serving account into the Notifications account through the import of its lane. The
 // proxy between the user and the cluster recorded every one of those publishes, in the order the
@@ -53,6 +56,7 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 		bus.KeptTopicPrefix + "session.INFRA." + sid,
 		bus.LegionWakeTopic,
 		"notifications.envoy.control.catchup.witness",
+		topology.ControlFanoutPrefix + "other",
 		"$JS.API.DIRECT.GET.KV_" + native.TransfersBucket + "." + transferKey,
 	} {
 		requirePublishRefused(t, conn, subject)

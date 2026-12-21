@@ -170,7 +170,9 @@ type Crossing struct {
 	// Addition marks a crossing CopiedLayout does not declare, which the next version of that
 	// declaration commits to.
 	Addition bool
-	// Ungranted marks an import no user of Into may publish: jetStreamInfo.
+	// Ungranted marks an import no user of Into may publish as its subject stands: jetStreamInfo,
+	// and the lane-wide import of fan-out's part of ENVOY_CONTROL, whose subjects FanoutGrant names
+	// one by one.
 	Ungranted bool
 	// Case marks a crossing between two store accounts that a case's Placement adds: the source of
 	// envoy_context_records into ENVOY_NOTIFICATIONS across accounts (contextSource).
@@ -268,10 +270,11 @@ func contextSource(placement Placement) []Crossing {
 //   - and, each an Addition: deletes of single messages of ENVOY_MAILBOXES, by sequence, for the
 //     mailbox-fence versions it replaces, and none of ENVOY_NOTIFICATIONS, whose copy-fence versions
 //     leave by age; a project's wake on its public lane, PublicWakeLane, and on its private one,
-//     PrivateWakeLane; and partition 0's control fence and pass copies in ENVOY_CONTROL,
-//     topology.ControlFanoutPrefix, with the stream's information and the stored-message reads its
-//     leader answers, and none of catch-up's subjects there. No crossing carries its publish to the
-//     shared wake lane, bus.LegionWakeTopic.
+//     PrivateWakeLane; and fan-out's part of ENVOY_CONTROL, topology.ControlFanoutPrefix, lane-wide
+//     as the lane's row declares and granted to no user as it stands (FanoutGrant names partition
+//     0's control fence and pass subject there), with the stream's information and the
+//     stored-message reads its leader answers, and none of catch-up's subjects there. No crossing
+//     carries its publish to the shared wake lane, bus.LegionWakeTopic.
 func fanoutCrossings(into string, durables []string, partitions uint32, placement Placement) []Crossing {
 	notifications, mailboxes, control := bus.Stream, native.MailboxStream, topology.ControlStream
 	contextRecords := "KV_" + native.ContextRecordsBucket
@@ -312,8 +315,8 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 			PublicWakeLane,
 			PrivateWakeLane,
 		)),
+		added([]Crossing{{Into: into, From: placement.Of(control), Subject: topology.ControlFanoutPrefix + ">", Answers: OneAnswer, Ungranted: true}}),
 		added(from(control, OneAnswer,
-			topology.ControlFanoutPrefix+">",
 			jetStreamAPI+"STREAM.INFO."+control,
 			jetStreamAPI+"STREAM.MSG.GET."+control,
 		)),
@@ -396,11 +399,13 @@ func subjects(crossings []Crossing, account string) []string {
 
 // FanoutGrant is the grant of each of fan-out's users, reading through durables of
 // ENVOY_NOTIFICATIONS and the reader durables of partitions partitions: it publishes each subject of
-// its crossings (fanoutCrossings) and the router arm's route requests and their answers, under
-// FanoutInboxPrefix, which stay inside its account, and subscribes to its own inbox prefix and to
-// the route requests.
+// its crossings (fanoutCrossings), partition 0's control fence and pass subject in ENVOY_CONTROL,
+// each by its literal subject under the lane-wide import of fan-out's part of that stream, and the
+// router arm's route requests and their answers, under FanoutInboxPrefix, which stay inside its
+// account, and subscribes to its own inbox prefix and to the route requests.
 func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
-	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount), fanoutRoutes, FanoutInboxPrefix+".>")
+	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount),
+		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>")
 	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes}
 }
 

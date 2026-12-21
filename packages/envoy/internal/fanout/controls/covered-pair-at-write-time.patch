@@ -5,13 +5,13 @@ It must fail the slow-pass row, TestASlowPassCoversOnlyWhatItsReadsSaw:
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -380,13 +380,15 @@
+@@ -392,13 +392,15 @@
  			return fmt.Errorf("store: partition 0's authority pass is discarded: the proof of its standing: %w", err)
  		}
  	}
 +	started := a.owner.clock.Now()
 +	rewrite := a.rewrittenAt.IsZero() || !started.Before(a.rewrittenAt.Add(a.rewriteEvery/2))
-+	answers, errs := a.readEach(ctx)
++	answers, errs, visibilities := a.readEach(ctx)
 +	// Control covered-pair-at-write-time: the pass's names, its covered pair among them, are read
 +	// once Cipher's answers are in, not before its reads.
  	names, err := a.readNames(ctx)
@@ -20,7 +20,7 @@ It must fail the slow-pass row, TestASlowPassCoversOnlyWhatItsReadsSaw:
  	}
 -	started := a.owner.clock.Now()
 -	rewrite := a.rewrittenAt.IsZero() || !started.Before(a.rewrittenAt.Add(a.rewriteEvery/2))
--	answers, errs := a.readEach(ctx)
+-	answers, errs, visibilities := a.readEach(ctx)
  	read := make(map[string]bool, len(a.projects))
  	taken := make(map[string][]string, len(a.projects))
  	for i, project := range a.projects {

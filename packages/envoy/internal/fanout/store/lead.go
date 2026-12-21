@@ -159,7 +159,7 @@ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.Catchu
 		return err
 	}
 	for waited := false; ; waited = true {
-		fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.controlFenceLocked, ControlPassSubject, body)
+		fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.controlFenceLocked, ControlPassSubject, body, true)
 		if !sent {
 			return err
 		}

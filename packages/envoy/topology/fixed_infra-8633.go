@@ -239,7 +239,8 @@ type FanoutPersistedKind struct {
 // router slot's owner key and checkpoint; in FanoutLivenessBucket each partition's key and the
 // router slot's; both fences of each partition and the router slot's copy fence; mailbox markers
 // in ENVOY_MAILBOXES; authority records and pass records, each beside the validation records of
-// its subject, the authority index and owners' retirement requests in ENVOY_NOTIFICATIONS; and
+// its subject and the pass subject beside a takeover's repair copy, the authority index and owners'
+// retirement requests in ENVOY_NOTIFICATIONS; and
 // partition 0's control fence and its pass copies, beside the validation records of their subject,
 // in ENVOY_CONTROL. Each call returns fresh values, which a caller may change.
 func FanoutPersistedKinds() []FanoutPersistedKind {
@@ -319,9 +320,9 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		},
 		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityPassSubject, Count: FanoutPerWrite,
-			Counts:     map[string]FanoutCount{"record": FanoutPerWrite, "validation record": FanoutPerPartitionZeroTermSubject},
+			Counts:     map[string]FanoutCount{"record": FanoutPerWrite, "repair copy": FanoutPerWrite, "validation record": FanoutPerPartitionZeroTermSubject},
 			Unresolved: "the pass subject's validation records over 72 hours, one in each owner term of partition 0 and each writer hold that gives ENVOY_NOTIFICATIONS a new identity: the deciding run's takeovers of partition 0 and the in-place restores are unmeasured",
-			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 53,350 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
+			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 53,350 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a repair copy is a stopped owner's pass, which ENVOY_CONTROL's leading copy carried, stored once by the next owner's takeover in place of the pass that owner never stored, so it is one of those records and adds none; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
 		},
 		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityIndexSubject, Count: FanoutPerWrite,

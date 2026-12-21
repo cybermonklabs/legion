@@ -5,12 +5,12 @@ It must fail the failure row's fence schedule, TestAFailedControlStoreWriteStops
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -132,32 +132,15 @@
+@@ -158,32 +158,15 @@
  	if err != nil {
  		return err
  	}
 -	for waited := false; ; waited = true {
--		fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.controlFenceLocked, ControlPassSubject, body)
+-		fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.controlFenceLocked, ControlPassSubject, body, true)
 -		if !sent {
 -			return err
 -		}

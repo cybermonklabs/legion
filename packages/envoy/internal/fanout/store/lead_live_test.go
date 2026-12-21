@@ -553,30 +553,32 @@ func TestTwoOwnersRacingTheRepairWriteLandItOnce(t *testing.T) {
 // stop, ENVOY_CONTROL leads by copy k. Contender B takes partition 0, reads both pass subjects'
 // tips and is held at its proxy on its ENVOY_CONTROL validation record. C takes partition 0 over,
 // repairs pass k, stores its term's validation records and copy k+1, and the rig holds C's
-// ENVOY_NOTIFICATIONS write of pass k+1 at C's proxy, matched by that pass's body alone: the
-// Cipher stand-in fails C's read of P02 after the stop, so of the passes only k+1 carries a failed
-// outcome. Released on that hold, B's validation record is refused by the tip; B reads both pass
-// subjects again, proves copy k+1, reads R, C's validation record, finds a lead of one, repairs it
-// with copy k+1's decided fields and stores its validation record, none of which carries a fence.
-// Once B's validation record is stored the rig releases C's pass k+1, which lands on its copy fence
-// alone, naming C's validation record, and B stops at its first fenced write. Every pass in
-// ENVOY_NOTIFICATIONS carries the decided fields of a copy ENVOY_CONTROL held when the pass was
-// written; the walk back from C's pass k+1 by predecessor_seq passes over B's repair and B's
-// validation record; and B's repair landed once, for the one read of R it took after its release.
-// The Cipher stand-in fails B's read of P01, so a repair of fields B computed itself would differ
-// from copy k+1.
+// ENVOY_NOTIFICATIONS write of pass k+1 at C's proxy, matched by that pass's body alone, armed
+// while the Cipher stand-in holds C's pass-k+1 reads: the one stand-in of Dispatch's project
+// records makes P01 public after the stop, so copy k and C's repair of it name P01 private and C's
+// pass k+1 alone names it public. Released on that hold, B's validation record is refused by the
+// tip; B reads both pass subjects again, proves copy k+1, reads R, C's validation record, finds a
+// lead of one, repairs it with copy k+1's decided fields and stores its validation record, none of
+// which carries a fence. Once B's validation record is stored the rig releases C's pass k+1, which
+// lands on its copy fence alone, naming C's validation record, and B stops at its first fenced
+// write. Every pass in ENVOY_NOTIFICATIONS carries the decided fields of a copy ENVOY_CONTROL held
+// when the pass was written; the walk back from C's pass k+1 by predecessor_seq passes over B's
+// repair and B's validation record; and B's repair landed once, for the one read of R it took
+// after its release. The Cipher stand-in fails B's read of P01, so a repair of fields B computed
+// itself would differ from copy k+1, since Dispatch's answer is B's as it is C's.
 func TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver(t *testing.T) {
 	w := startWorld(t)
 	projects := []string{"P01", "P02"}
 	cipherA, cipherB, cipherC := startCipher(t, projects...), startCipher(t, projects...), startCipher(t, projects...)
+	cipherB.records, cipherC.records = cipherA.records, cipherA.records
 	for _, c := range []*cipherRig{cipherA, cipherB, cipherC} {
 		c.dispatch.answer("P01", "acme/pub")
 		c.dispatch.answer("P02", "acme/other")
 	}
 	cipherB.dispatch.fail("P01")
-	cipherC.dispatch.fail("P02")
 	bConn, _, bProxy := w.fanout(t, 1)
 	cut := w.cutAfterCopy(t, cipherA, cutSchedule{passes: 1, projects: projects})
+	cipherA.records.Set("P01", string(native.ProjectVisibilityPublic), 2)
 	bOwner := acquireOn(t, bConn, holderB)
 	b := authorityWriter(t, bOwner, cipherB, store.AuthorityConfig{}, projects...)
 	bProof := bProxy.Withhold(store.ControlPassSubject, listenerwire.CatchupAuthorityValidationHeader)
@@ -587,9 +589,12 @@ func TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver(t *testing.T
 	after := w.lastSeq(t)
 	cOwner, _, cProxy := w.acquire(t, 2, config(0, holderC))
 	c := authorityWriter(t, cOwner, cipherC, store.AuthorityConfig{}, projects...)
-	cPass := cProxy.Withhold(native.AuthorityPassSubject, `"outcome":"failed"`)
+	reads, release := cipherC.dispatch.hold("P01")
 	cRan := make(chan error, 1)
 	go func() { cRan <- passUndeadlined(c) }()
+	requireHeldBefore(t, "C's pass-k+1 read of Cipher", reads, cRan)
+	cPass := cProxy.Withhold(native.AuthorityPassSubject, `"visibility":"public"`)
+	release()
 	requireHeldBefore(t, "C's ENVOY_NOTIFICATIONS write of pass k+1 to leave it", cPass.Held(), cRan)
 
 	readsOfR := bProxy.RecordAnswers(fanouttest.MessageGet(bus.Stream), fanouttest.LastRead(native.AuthorityPassSubject))
@@ -618,8 +623,11 @@ func TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver(t *testing.T
 			copied = link
 		}
 	}
-	if !slices.Contains(copied.Record.Projects, read("P01")) {
-		t.Fatalf("copy k+1 carries %+v, want P01 read, which no pass B computed carries", copied.Record.Projects)
+	if line := projectLine(copied.Record, "P01"); line.Outcome != listenerwire.CatchupPassSucceeded || line.Visibility != native.ProjectVisibilityPublic {
+		t.Fatalf("copy k+1 names P01 %+v, want it read and public, as neither copy k nor any pass B computed names it", line)
+	}
+	if line := projectLine(cut.copied.Record, "P01"); line.Visibility != native.ProjectVisibilityPrivate {
+		t.Fatalf("copy k names P01 %+v, want it private, Dispatch's answer before the stop", line)
 	}
 	var records []authorityRecord
 	for _, rec := range w.authorityRecords(t, after) {
@@ -645,6 +653,15 @@ func TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver(t *testing.T
 			t.Errorf("the pass at %d carries %+v, the decided fields of no copy ENVOY_CONTROL held when it was written", p.Seq, p.Record)
 		}
 	}
+}
+
+// projectLine is project's line of rec, the zero line where rec names no such project.
+func projectLine(rec listenerwire.CatchupPassRecord, project string) listenerwire.CatchupPassProject {
+	i := slices.IndexFunc(rec.Projects, func(line listenerwire.CatchupPassProject) bool { return line.Project == project })
+	if i < 0 {
+		return listenerwire.CatchupPassProject{}
+	}
+	return rec.Projects[i]
 }
 
 // passLinks is every message stream holds on subject, read at its leader as the operator and each
@@ -924,13 +941,15 @@ func TestAFailedControlStoreWriteStopsTheOwner(t *testing.T) {
 	})
 }
 
-// Partition 0's owner runs its passes every 50 ms. Once pass k is stored, the rig holds pass k+1's
-// ENVOY_NOTIFICATIONS write, its copy already in ENVOY_CONTROL, fills ENVOY_NOTIFICATIONS to its
-// byte limit and lets the write go: it is refused for room and waits, and while next passes fall
-// due ENVOY_CONTROL leads by pass k+1's copy alone. The old owner stops. The contender's
-// acquisition waits at its copy fence, which the full stream refuses, and writes no pass copy; once
-// the rig makes room, it acquires, its takeover repairs pass k+1 first, and its first pass's copy
-// comes after the repair.
+// Partition 0's owner runs its passes every 50 ms. Once a pass is stored, the rig holds the next
+// pass's ENVOY_NOTIFICATIONS write, pass k+1's, its copy already in ENVOY_CONTROL, which may be the
+// second pass or a later one, since a next pass can be stored before the hold is armed: pass k is
+// the newest ENVOY_NOTIFICATIONS stores once the write is held. The rig fills ENVOY_NOTIFICATIONS
+// to its byte limit and lets the write go: it is refused for room and waits, and while next passes
+// fall due ENVOY_CONTROL leads by pass k+1's copy alone over pass k. The old owner stops. The
+// contender's acquisition waits at its copy fence, which the full stream refuses, and writes no
+// pass copy; once the rig makes room, it acquires, its takeover repairs pass k+1 first, and its
+// first pass's copy comes after the repair.
 func TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass(t *testing.T) {
 	w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
 	cipher := startCipher(t, "P01")
@@ -944,12 +963,13 @@ func TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass(t *t
 	awaitPasses(t, w, 1)
 	hold := proxy.Withhold(native.AuthorityPassSubject, `"projects"`)
 	requireHeldBefore(t, "pass k+1's ENVOY_NOTIFICATIONS write to leave the writer", hold.Held(), ran)
+	k := len(fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Notifications.Passes())
 	w.fillNotifications(t)
 	hold.Release()
 	time.Sleep(300 * time.Millisecond)
 	lead := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
-	if lead.Ahead != 1 || len(lead.Notifications.Passes()) != 1 {
-		t.Fatalf("with pass k+1 waiting at the full stream through next passes' due times, ENVOY_CONTROL leads by %d over %d passes, want by pass k+1's copy alone over pass k", lead.Ahead, len(lead.Notifications.Passes()))
+	if lead.Ahead != 1 || len(lead.Notifications.Passes()) != k {
+		t.Fatalf("with pass k+1 waiting at the full stream through next passes' due times, ENVOY_CONTROL leads by %d over %d passes, want by pass k+1's copy alone over pass k, the %d stored when its write was held", lead.Ahead, len(lead.Notifications.Passes()), k)
 	}
 	copies := lead.Control.Passes()
 	tip, err := w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, native.AuthorityPassSubject)
@@ -1054,9 +1074,11 @@ func TestAFullControlStoreHoldsThePassUntilRoomReturns(t *testing.T) {
 // restored stream's last sequence, runs under the writer hold: the owner meets the restore in the
 // recovery records after the hold, takes the new identity in place, forgets its ENVOY_CONTROL tip
 // and stores a validation record there before its next copy, which names it, and that pass names
-// the new identity. Third, the owner stops after copy k+1 and before its ENVOY_NOTIFICATIONS
-// write, and ENVOY_CONTROL is restored from a snapshot before copy k+1: the new owner writes no
-// repair copy, and its first pass names the new identity. Fourth, the second schedule's restore runs
+// the new identity. Third, the owner stops after copy k+1, which made P01 private where pass k
+// named it public, and before its ENVOY_NOTIFICATIONS write, and ENVOY_CONTROL is restored from a
+// snapshot before copy k+1: the new owner writes no repair copy, its first pass names the new
+// identity, and the stand-in of catch-up's rule never reads P01 public from pass k and reads it
+// private from that first new pass. Fourth, the second schedule's restore runs
 // under the writer hold while the Cipher stand-in holds the pass's read, after the pass's identity
 // read and before its copy, for less than the read's bound: the read after the hold catches it
 // before the copy, which the writer discards with the pass, storing nothing in ENVOY_CONTROL.
@@ -1109,9 +1131,16 @@ func TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy(t *testing.T) {
 		r := &restoreRig{world: w}
 		cipher := startCipher(t, "P01")
 		cipher.dispatch.answer("P01", "acme/pub")
+		cipher.records.Set("P01", string(native.ProjectVisibilityPublic), 2)
 		conn, _, _ := w.fanout(t, 1)
 		var snap testnats.StreamSnapshot
-		cut := w.cutAfterCopy(t, cipher, cutSchedule{passes: 1, before: func() { snap = r.snapshot(t, topology.ControlStream) }})
+		cut := w.cutAfterCopy(t, cipher, cutSchedule{passes: 1, before: func() {
+			snap = r.snapshot(t, topology.ControlStream)
+			cipher.records.Set("P01", string(native.ProjectVisibilityPrivate), 3)
+		}})
+		if line := projectLine(cut.copied.Record, "P01"); line.Visibility != native.ProjectVisibilityPrivate {
+			t.Fatalf("copy k+1 names P01 %+v, want it made private", line)
+		}
 		original := w.streamID(t, topology.ControlStream)
 		boundary := w.lastSeq(t)
 		r.restore(t, topology.ControlStream, snap, restored, "restore-control")
@@ -1122,7 +1151,21 @@ func TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy(t *testing.T) {
 				t.Fatalf("the new owner stored %+v, the copy the restore took away, want no repair", rec)
 			}
 		}
-		requireRestoreRowEnd(t, w, boundary, original, restored)
+		first := requireRestoreRowEnd(t, w, boundary, original, restored)
+		passes := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Notifications.Passes()
+		at := slices.IndexFunc(passes, func(p fanouttest.PassLink) bool { return p.Seq == first.Seq })
+		if at < 1 || projectLine(passes[at-1].Record, "P01").Visibility != native.ProjectVisibilityPublic {
+			t.Fatalf("ENVOY_NOTIFICATIONS holds the passes %+v, want pass k naming P01 public just before the first new pass at %d", passes, first.Seq)
+		}
+		decides := catchUpRule(t, w)
+		for i := range at {
+			if got := catchUpVisibility(passes[:i+1], decides, "P01"); got == native.ProjectVisibilityPublic {
+				t.Errorf("with ENVOY_NOTIFICATIONS through the pass at %d, catch-up's rule reads P01 public from before the restore", passes[i].Seq)
+			}
+		}
+		if got := catchUpVisibility(passes[:at+1], decides, "P01"); got != native.ProjectVisibilityPrivate {
+			t.Fatalf("with ENVOY_NOTIFICATIONS through the first new pass, catch-up's rule reads P01 %q, want private", got)
+		}
 	})
 	t.Run("a restore under the writer hold during the pass", func(t *testing.T) {
 		w := startWorld(t)
@@ -1180,8 +1223,8 @@ func requireValidatedAfter(t *testing.T, w *world, through uint64) {
 // the pass was stored, original for a pass at or below boundary, ENVOY_NOTIFICATIONS' last
 // sequence before ENVOY_CONTROL was restored, and restored after it, and a stand-in of catch-up's
 // rule finds the first pass after boundary deciding and none before it
-// (requireFirstNewPassDecides).
-func requireRestoreRowEnd(t *testing.T, w *world, boundary uint64, original, restored string) {
+// (requireFirstNewPassDecides). It answers that first new pass.
+func requireRestoreRowEnd(t *testing.T, w *world, boundary uint64, original, restored string) fanouttest.PassLink {
 	t.Helper()
 	lead := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
 	copies, passes := lead.Control.Passes(), lead.Notifications.Passes()
@@ -1198,19 +1241,37 @@ func requireRestoreRowEnd(t *testing.T, w *world, boundary uint64, original, res
 			t.Errorf("the pass at %d names %s and %s, want %s and %s, the identities it was computed under", p.Seq, p.Record.ControlStreamID, p.Record.NotificationsStreamID, want, notifications)
 		}
 	}
-	requireFirstNewPassDecides(t, w, lead, boundary)
+	return requireFirstNewPassDecides(t, w, lead, boundary)
 }
 
-// requireFirstNewPassDecides is a stand-in of catch-up's rule, which takes a project's visibility
-// only from a pass that names both stores' current identities and is fresh by its covered time:
-// it fails the test unless the first pass ENVOY_NOTIFICATIONS stored after boundary decides and no
-// pass before it does, and answers that pass.
-func requireFirstNewPassDecides(t *testing.T, w *world, lead fanouttest.Lead, boundary uint64) fanouttest.PassLink {
+// catchUpRule is a stand-in of catch-up's rule, which takes a project's visibility only from a
+// pass that names both stores' current identities and is fresh by its covered time: it reports
+// whether a pass decides now.
+func catchUpRule(t *testing.T, w *world) func(fanouttest.PassLink) bool {
 	t.Helper()
 	control, notifications := w.streamID(t, topology.ControlStream), w.streamID(t, bus.Stream)
-	decides := func(p fanouttest.PassLink) bool {
+	return func(p fanouttest.PassLink) bool {
 		return p.Record.ControlStreamID == control && p.Record.NotificationsStreamID == notifications && time.Since(p.Record.CoveredAt) <= protocol.FreshnessWindow
 	}
+}
+
+// catchUpVisibility is project's visibility as catch-up's rule takes it from passes, by decides
+// (catchUpRule): the newest pass of them that decides gives it, and none gives none.
+func catchUpVisibility(passes []fanouttest.PassLink, decides func(fanouttest.PassLink) bool, project string) native.ProjectVisibility {
+	for i := len(passes) - 1; i >= 0; i-- {
+		if decides(passes[i]) {
+			return projectLine(passes[i].Record, project).Visibility
+		}
+	}
+	return native.ProjectVisibilityUnknown
+}
+
+// requireFirstNewPassDecides fails the test unless, by the stand-in of catch-up's rule
+// (catchUpRule), the first pass ENVOY_NOTIFICATIONS stored after boundary decides and no pass
+// before it does, and answers that pass.
+func requireFirstNewPassDecides(t *testing.T, w *world, lead fanouttest.Lead, boundary uint64) fanouttest.PassLink {
+	t.Helper()
+	decides := catchUpRule(t, w)
 	passes := lead.Notifications.Passes()
 	first := slices.IndexFunc(passes, func(p fanouttest.PassLink) bool { return p.Seq > boundary })
 	if first < 0 {
@@ -1218,11 +1279,11 @@ func requireFirstNewPassDecides(t *testing.T, w *world, lead fanouttest.Lead, bo
 	}
 	for _, p := range passes[:first] {
 		if decides(p) {
-			t.Errorf("the pass at %d, from before the restore, decides under %s and %s", p.Seq, control, notifications)
+			t.Errorf("the pass at %d, from before the restore, decides under the stores' current identities", p.Seq)
 		}
 	}
 	if !decides(passes[first]) {
-		t.Fatalf("the first pass after the restore, %+v, decides nothing under %s and %s", passes[first], control, notifications)
+		t.Fatalf("the first pass after the restore, %+v, decides nothing under the stores' current identities", passes[first])
 	}
 	return passes[first]
 }
@@ -1800,10 +1861,28 @@ func TestALatePassIsNotFresh(t *testing.T) {
 			}
 			time.Sleep(row.after)
 			src := f.event(t)
-			pending := requireHeld(t, "the event after the late pass", f.decide(t, src))
+			result := f.decide(t, src)
+			requireNoWithheldMarker(t, "the event after the late pass", result)
+			pending := requireHeld(t, "the event after the late pass", result)
 			pass(t, a)
-			f.requireCopied(t, "the event once the next pass is read", f.resume(t, pending), src)
+			result = f.resume(t, pending)
+			requireNoWithheldMarker(t, "the event once the next pass is read", result)
+			f.requireCopied(t, "the event once the next pass is read", result, src)
 		})
+	}
+}
+
+// requireNoWithheldMarker fails the test unless result withholds its source from no context and
+// owes no repository_withheld marker.
+func requireNoWithheldMarker(t *testing.T, what string, result protocol.Result) {
+	t.Helper()
+	for _, write := range result.Writes {
+		if write.Kind == protocol.WriteMarker && write.Marker == native.GapKindRepositoryWithheld {
+			t.Fatalf("%s owes a %s marker in %s: %+v; want none", what, write.Marker, write.Mailbox, result)
+		}
+	}
+	if len(result.Withheld) != 0 {
+		t.Fatalf("%s is withheld: %+v; want it withheld from no context", what, result.Withheld)
 	}
 }
 
@@ -1834,4 +1913,116 @@ func TestASlowPassCoversOnlyWhatItsReadsSaw(t *testing.T) {
 	again := requireHeld(t, "the event once pass 2 is read", f.resume(t, pending))
 	pass(t, a)
 	f.requireCopied(t, "the event once pass 3 is read", f.resume(t, again), src)
+}
+
+// A source stored before a waiting pass lands is held for a fresh pass. The core's window is
+// shortened to 2 s. Pass 1 decides; then ENVOY_NOTIFICATIONS is full for longer than the window
+// while pass 2 waits, its read of P01 having failed, so a pass that decided the source would
+// withhold it. With no copy-fence refresh due, the rig holds pass 2's next retry at the owner's
+// proxy, raises the stream's byte limit by the room of one message alone, which a GitHub event of
+// acme/pub then takes, releases the retry, which is refused for room again, and makes room: pass 2
+// lands after the event with its old covered position and decides nothing for it. On the live
+// path the event is held, still held once pass 2 is read, and copied once pass 3, the first pass
+// whose covered position is after it, is read. Then a second context registers with a transfer
+// whose start is just before the event, and the backfill planner, over the same stored records,
+// keeps the registration held once its read reaches the waiting pass and copies the event once its
+// next read reaches pass 3, with no repository_withheld marker.
+func TestASourceBeforeAWaitingPassIsHeldForAFreshOne(t *testing.T) {
+	const window = 2 * time.Second
+	w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+	f := newFreshness(t, w, owner, window)
+	pass(t, a)
+
+	cipher.dispatch.fail("P01")
+	answers := proxy.RecordAnswers(native.AuthorityPassSubject, `"projects"`)
+	w.fillNotifications(t)
+	ran := make(chan error, 1)
+	go func() { ran <- passUndeadlined(a) }()
+	testwait.Until(t, "pass 2 to be refused for room", func() (int, bool) {
+		n := refusedForRoom(answers.Answers())
+		return n, n > 0
+	})
+	cipher.dispatch.answer("P01", "acme/pub")
+	time.Sleep(window + time.Second)
+	retry := proxy.Withhold(native.AuthorityPassSubject, `"projects"`)
+	requireHeldBefore(t, "pass 2's retry to leave the writer", retry.Held(), ran)
+	subject := contracts.GithubSubject("acme", "pub", "pr")
+	data := fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/pub"))
+	w.roomForOne(t, subject, data)
+	ack, err := w.ops.JetStream(bus.Stream).Publish(testnats.Context(t), subject, data)
+	if err != nil {
+		t.Fatalf("store the GitHub event in the one message's room: %v", err)
+	}
+	src := w.storedSource(t, ack.Sequence)
+	refused := refusedForRoom(answers.Answers())
+	retry.Release()
+	testwait.Until(t, "pass 2's retry to be refused for room again", func() (int, bool) {
+		n := refusedForRoom(answers.Answers())
+		return n, n > refused
+	})
+	w.makeRoom(t)
+	if err := testwait.Receive(t, "pass 2 to land", ran); err != nil {
+		t.Fatalf("pass 2, which waited at a full %s: %v", bus.Stream, err)
+	}
+
+	pending := requireHeld(t, "the event before the waiting pass", f.decide(t, src))
+	result := f.resume(t, pending)
+	requireNoWithheldMarker(t, "the event once the waiting pass is read", result)
+	again := requireHeld(t, "the event once the waiting pass is read", result)
+	var waited *listenerwire.CatchupPassRecord
+	for _, rec := range w.authorityRecords(t, src.Seq) {
+		if rec.pass != nil {
+			waited = rec.pass
+		}
+	}
+	if waited == nil || waited.CoveredSeq >= src.Seq || src.StoredAt.Sub(waited.CoveredAt) <= window {
+		t.Fatalf("the pass stored after the event is %+v, want the waiting pass with its covered position before the event at %d and more than %s older than it", waited, src.Seq, window)
+	}
+	pass(t, a)
+	f.requireCopied(t, "the event once pass 3 is read", f.resume(t, again), src)
+
+	reg := registrationWith(&listenerwire.CatchupHeadTransfer{ID: strings.Repeat("0", 31) + "2", Start: src.Seq - 1}, contracts.GithubRepositoryPrefix("acme", "pub")+".>")
+	reg.Scope = &protocol.Scope{Scope: native.ProjectScopePublic}
+	registration := w.contextRecord(t, sid(1), ctxN(2), reg)
+	f.catchUp(t, registration.Seq)
+	b := heldBackfill(t, owner, f.core, registration)
+	result, err = b.Resume(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("the backfill's resumption through the waiting pass: %v", err)
+	}
+	requireNoWithheldMarker(t, "the event in the backfill through the waiting pass", result)
+	if result.Pending == nil || result.Pending.Kind != protocol.PendingBackfillAuthority || len(result.Writes) != 0 {
+		t.Fatalf("the backfill's resumption through the waiting pass = %+v; want the registration held for a next pass, with no write", result)
+	}
+	result, err = b.Resume(testnats.Context(t))
+	if err != nil || result.Pending != nil {
+		t.Fatalf("the backfill's resumption through pass 3 = %+v, %v; want the writes it owes", result, err)
+	}
+	requireNoWithheldMarker(t, "the event in the backfill through pass 3", result)
+	if _, err := b.Store(testnats.Context(t), f.cw); err != nil {
+		t.Fatalf("the backfill's stores: %v", err)
+	}
+	w.requireBackfillLog(t, mailboxOf(t, sid(1), ctxN(2)), copyAt(w.streamID(t, bus.Stream), src.Seq), native.MarkerRegistration)
+}
+
+// roomForOne raises ENVOY_NOTIFICATIONS' byte limit, as the operator, to the bytes it holds and the
+// stored size of one message of data on subject with no header, as the operator publishes it into
+// its own account (fanouttest.SmallestFiller and its body), so that message takes all the room.
+func (w *world) roomForOne(t *testing.T, subject string, data []byte) {
+	t.Helper()
+	js := w.ops.JetStream(bus.Stream)
+	s, err := js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	info := s.CachedInfo()
+	cfg := info.Config
+	cfg.MaxBytes = int64(info.State.Bytes) + fanouttest.SmallestFiller(subject) + int64(len(data))
+	if _, err := js.UpdateStream(testnats.Context(t), cfg); err != nil {
+		t.Fatalf("raise %s's byte limit to %d: %v", bus.Stream, cfg.MaxBytes, err)
+	}
 }

@@ -1,5 +1,5 @@
 Control decide-by-old-identity-pass of fanout-v-engine: a pass of an earlier ENVOY_NOTIFICATIONS identity
-decides.
+decides, and stays the partition's current pass for a source read under the new identity.
 It must fail the held-source row, TestASourceAfterANotificationsRestoreWaitsForTheFirstNewPass, and the
 earlier-identity rows of the table "Authority freshness", TestAuthorityFreshnessDecidesEachCase:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAuthorityFreshnessDecidesEachCase$' ./internal/fanout/protocol/
@@ -7,7 +7,7 @@ earlier-identity rows of the table "Authority freshness", TestAuthorityFreshness
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -199,7 +199,8 @@
+@@ -199,14 +199,16 @@
  // ENVOY_NOTIFICATIONS and ENVOY_CONTROL a source was read under: a pass of an earlier identity of
  // either store decides nothing.
  func decides(rec listenerwire.CatchupPassRecord, notifications, control string) bool {
@@ -17,3 +17,12 @@ earlier-identity rows of the table "Authority freshness", TestAuthorityFreshness
  }
  
  // current reports whether pass, the partition's newest deciding pass, names notifications and
+ // control. A pass recovered from a checkpoint that holds no identity of ENVOY_CONTROL, one written
+ // before FanoutCheckpoint declared it, names none and is current under no identity.
+ func current(pass Pass, notifications, control string) bool {
+-	return pass.Notifications == notifications && pass.Control == control
++	// Control decide-by-old-identity-pass: and stays the partition's current pass.
++	return pass.Control == control
+ }
+ 
+ // decidesAt reports whether pass decides src: it names src's ENVOY_NOTIFICATIONS identity and
