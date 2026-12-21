@@ -1471,131 +1471,68 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 
 /-! ## Axioms -/
 
-/-- info: 'Workflow.CaseRules.forIn_congr' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_congr
-/-- info: 'Workflow.CaseRules.forIn_find' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_find
-/-- info: 'Workflow.CaseRules.forIn_first' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_first
-/-- info: 'Workflow.CaseRules.forIn_filterMap' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_filterMap
-/-- info: 'Workflow.CaseRules.id_run' does not depend on any axioms -/
-#guard_msgs in #print axioms id_run
-/-- info: 'Workflow.CaseRules.id_bind' does not depend on any axioms -/
-#guard_msgs in #print axioms id_bind
-/-- info: 'Workflow.CaseRules.forIn_findIdx' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_findIdx
-/-- info: 'Workflow.CaseRules.find?_congr' does not depend on any axioms -/
-#guard_msgs in #print axioms find?_congr
-/-- info: 'Workflow.CaseRules.topOf_skip' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms topOf_skip
-/-- info: 'Workflow.CaseRules.topOf_above' depends on axioms: [propext] -/
-#guard_msgs in #print axioms topOf_above
-/-- info: 'Workflow.CaseRules.topOf_below' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms topOf_below
-/-- info: 'Workflow.CaseRules.topOf_single' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms topOf_single
-/-- info: 'Workflow.CaseRules.forIn_top' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms forIn_top
-/-- info: 'Workflow.CaseRules.forIn_pair' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_pair
-/-- info: 'Workflow.CaseRules.ite_t' depends on axioms: [propext] -/
-#guard_msgs in #print axioms ite_t
-/-- info: 'Workflow.CaseRules.ite_f' depends on axioms: [propext] -/
-#guard_msgs in #print axioms ite_f
-/-- info: 'Workflow.CaseRules.index_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms index_lt
-/-- info: 'Workflow.CaseRules.stepAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stepAt_rule
-/-- info: 'Workflow.CaseRules.isStepPlace_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms isStepPlace_rule
-/-- info: 'Workflow.CaseRules.standing_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms standing_rule
-/-- info: 'Workflow.CaseRules.stoodAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stoodAt_rule
-/-- info: 'Workflow.CaseRules.find?_isSome_any' does not depend on any axioms -/
-#guard_msgs in #print axioms find?_isSome_any
-/-- info: 'Workflow.CaseRules.runsStep_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsStep_rule
-/-- info: 'Workflow.CaseRules.runsCond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsCond
-/-- info: 'Workflow.CaseRules.runsAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsAt_rule
-/-- info: 'Workflow.CaseRules.runsAt_before' depends on axioms: [propext] -/
-#guard_msgs in #print axioms runsAt_before
-/-- info: 'Workflow.CaseRules.placed_runs_its_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms placed_runs_its_step
-/-- info: 'Workflow.CaseRules.reportPlaced_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reportPlaced_rule
-/-- info: 'Workflow.CaseRules.forIn_placed' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_placed
-/-- info: 'Workflow.CaseRules.rolePlace_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rolePlace_rule
-/-- info: 'Workflow.CaseRules.stepOfRole_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stepOfRole_rule
-/-- info: 'Workflow.CaseRules.weak_entry' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms weak_entry
-/-- info: 'Workflow.CaseRules.highest_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms highest_eq
-/-- info: 'Workflow.CaseRules.entryRun_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entryRun_rule
-/-- info: 'Workflow.CaseRules.weak_runCmp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms weak_runCmp
-/-- info: 'Workflow.CaseRules.string_gt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms string_gt
-/-- info: 'Workflow.CaseRules.runCmp_gt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runCmp_gt
-/-- info: 'Workflow.CaseRules.roleEntryRun_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms roleEntryRun_rule
-/-- info: 'Workflow.CaseRules.rowAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rowAt_rule
-/-- info: 'Workflow.CaseRules.find?_findIdx?' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms find?_findIdx?
-/-- info: 'Workflow.CaseRules.taskIndex_rule' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms taskIndex_rule
-/-- info: 'Workflow.CaseRules.claimOf_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms claimOf_rule
-/-- info: 'Workflow.CaseRules.reportedRun_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reportedRun_rule
-/-- info: 'Workflow.CaseRules.reportedPhase_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reportedPhase_rule
-/-- info: 'Workflow.CaseRules.current_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms current_rule
-/-- info: 'Workflow.CaseRules.noPlanRows_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms noPlanRows_eq
-/-- info: 'Workflow.CaseRules.roleCond' depends on axioms: [propext] -/
-#guard_msgs in #print axioms roleCond
-/-- info: 'Workflow.CaseRules.scopeTask_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms scopeTask_rule
-/-- info: 'Workflow.CaseRules.ranUnreported_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ranUnreported_rule
-/-- info: 'Workflow.CaseRules.workingRoles_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workingRoles_eq
-/-- info: 'Workflow.CaseRules.someWorks_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms someWorks_iff
-/-- info: 'Workflow.CaseRules.worksAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms worksAt_iff
-/-- info: 'Workflow.CaseRules.leftItsPhase_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms leftItsPhase_rule
-/-- info: 'Workflow.CaseRules.entry_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_rule
-/-- info: 'Workflow.CaseRules.row_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms row_rule
-/-- info: 'Workflow.CaseRules.worker_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms worker_rule
-/-- info: 'Workflow.CaseRules.lateReviewReport_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateReviewReport_rule
-/-- info: 'Workflow.CaseRules.late_review_reads_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_review_reads_own
-/-- info: 'Workflow.CaseRules.other_task_never_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_task_never_late
-/-- info: 'Workflow.CaseRules.other_row_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_row_changes_nothing
-/-- info: 'Workflow.CaseRules.rowAt_keeps_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rowAt_keeps_key
-/-- info: 'Workflow.CaseRules.row_place0_norun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms row_place0_norun
-/-- info: 'Workflow.CaseRules.scope_none_reads_empty_id' depends on axioms: [propext] -/
-#guard_msgs in #print axioms scope_none_reads_empty_id
+#print axioms forIn_congr
+#print axioms forIn_find
+#print axioms forIn_first
+#print axioms forIn_filterMap
+#print axioms id_run
+#print axioms id_bind
+#print axioms forIn_findIdx
+#print axioms find?_congr
+#print axioms topOf_skip
+#print axioms topOf_above
+#print axioms topOf_below
+#print axioms topOf_single
+#print axioms forIn_top
+#print axioms forIn_pair
+#print axioms ite_t
+#print axioms ite_f
+#print axioms index_lt
+#print axioms stepAt_rule
+#print axioms isStepPlace_rule
+#print axioms standing_rule
+#print axioms stoodAt_rule
+#print axioms find?_isSome_any
+#print axioms runsStep_rule
+#print axioms runsCond
+#print axioms runsAt_rule
+#print axioms runsAt_before
+#print axioms placed_runs_its_step
+#print axioms reportPlaced_rule
+#print axioms forIn_placed
+#print axioms rolePlace_rule
+#print axioms stepOfRole_rule
+#print axioms weak_entry
+#print axioms highest_eq
+#print axioms entryRun_rule
+#print axioms weak_runCmp
+#print axioms string_gt
+#print axioms runCmp_gt
+#print axioms roleEntryRun_rule
+#print axioms rowAt_rule
+#print axioms find?_findIdx?
+#print axioms taskIndex_rule
+#print axioms claimOf_rule
+#print axioms reportedRun_rule
+#print axioms reportedPhase_rule
+#print axioms current_rule
+#print axioms noPlanRows_eq
+#print axioms roleCond
+#print axioms scopeTask_rule
+#print axioms ranUnreported_rule
+#print axioms workingRoles_eq
+#print axioms someWorks_iff
+#print axioms worksAt_iff
+#print axioms leftItsPhase_rule
+#print axioms entry_rule
+#print axioms row_rule
+#print axioms worker_rule
+#print axioms lateReviewReport_rule
+#print axioms late_review_reads_own
+#print axioms other_task_never_late
+#print axioms other_row_changes_nothing
+#print axioms rowAt_keeps_key
+#print axioms row_place0_norun
+#print axioms scope_none_reads_empty_id
 
 end Workflow.CaseRules

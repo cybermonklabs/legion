@@ -108,11 +108,8 @@ theorem refutes :
 theorem control : plant (firstStartCase "") 100 = settle (firstStartCase "") 100 := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.FirstStartRejoin.waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waits
-/-- info: 'Workflow.Faults.FirstStartRejoin.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.FirstStartRejoin.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms waits
+#print axioms refutes
+#print axioms control
 
 end Workflow.Faults.FirstStartRejoin

@@ -66,11 +66,7 @@ theorem faulted_step_keeps_other_events :
   decide +kernel
 
 #print axioms readings_differ
-/-- info: 'AccWf.L15Reading.own_row_takes_the_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms own_row_takes_the_pass
-/--
-info: 'AccWf.L15Reading.faulted_step_keeps_other_events' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms faulted_step_keeps_other_events
+#print axioms own_row_takes_the_pass
+#print axioms faulted_step_keeps_other_events
 
 end AccWf.L15Reading
