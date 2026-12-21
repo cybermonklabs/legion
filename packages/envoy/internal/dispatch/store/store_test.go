@@ -322,6 +322,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issue_spec_search",
 		"issue_spec_search_state",
 		"issue_search_owed",
+		"server_process_batched_flush",
 		"events",
 		"event_horizon",
 		"user_issue_state",

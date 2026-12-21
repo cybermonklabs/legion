@@ -466,6 +466,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_issue_spec_search:
     "each live server process's registration that it reads an issue's keyword vector through issue_search_effective (migration 20261221032447), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the issue spec pass would never set its cutover (internal/dispatch/processes)",
+  server_process_batched_flush:
+    "each live server process's registration that it answers a document room flush naming several rooms (migration 20261221060000), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each hold of several documents would ask one flush for each (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:

@@ -375,6 +375,13 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   A rebuild asks whether any member holds the room.
   It answers `409 DOCUMENT_LIVE` when this process holds one, or when a member that answered holds one.
 
+  A write that holds several documents before its transaction begins, such as an issue's close or reopen, asks question 1 once for all of them and waits 500 ms at most for every answer.
+  The question names every document, and a member answers once, when each room it holds of them has stored its updates.
+  Names that pass a notification's 8,000 bytes go in the fewest questions that fit, all sent before the one wait.
+  A process of a build before this one drops a question that names several documents and does not answer it.
+  A process of this build registers that it answers one, in `server_process_batched_flush` beside its row in the registry of live server processes (migration `20261221060000`).
+  So while a live process has no such row, the write asks one question for each document, one after another, and waits up to 500 ms for each.
+
 - **Reads.**
   A read compares the room with the stored head.
   When the room is behind, the read takes the stored document and does not wait for the catch-up, so no read returns text older than the store.

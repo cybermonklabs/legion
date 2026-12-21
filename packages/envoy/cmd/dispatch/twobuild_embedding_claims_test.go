@@ -89,6 +89,14 @@ func TestARollsTwoBuildsClaimNoPendingRowTogetherAndLoseNone(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
+	// The lane's database holds the embeddings of the rows the earlier build's seed wrote
+	// (laneDatabase), and how many of them are still pending in the template varies with the boots
+	// that made it. The claims below take the oldest pending rows, so every pending row of the lane
+	// is settled first; the row staged here, older than any the roll stages, stands for one the
+	// template left pending, so the settle is tested whatever the template holds.
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, next_attempt_at)
+		values ('comment', 'lane-left', 'A text the template left unembedded', 'lane-left', '2019-01-01')`)
+	exec(`update embeddings set embedded_hash = content_hash where embedded_hash is distinct from content_hash and not dead`)
 	var pending int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where embedded_hash is distinct from content_hash and not dead`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("the lane's database holds %d pending rows (%v) before the test stages its own, want none", pending, err)

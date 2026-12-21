@@ -232,6 +232,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"issues":            {"ShareRowExclusiveLock"},
 			"search_term_queue": {"AccessExclusiveLock"},
 		},
+		"20261221060000_server_process_batched_flush": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

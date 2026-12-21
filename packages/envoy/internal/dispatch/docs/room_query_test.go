@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -308,6 +310,187 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	}
 	if warned := linesHolding(logs.String()[mark:], "did not answer a document room query"); strings.Count(warned, silent) != 3 {
 		t.Fatalf("task A logged %q; want a WARN naming the silent member for each of its three queries", warned)
+	}
+}
+
+// witnessRoomSync is a connection of the test's own, named name, that LISTENs on the room queries
+// and their answers (documentQueryChannel, documentAnswerChannel) and hands the test every
+// notification, in the order Postgres delivered them. Named ListenerApplicationPrefix and a process
+// id, it is a member every query waits for: one that never answers where answer is nil, or one
+// that answers as answer does, on the witness's goroutine and connection, before the notification
+// reaches the test. The test's cleanup stops it and closes its connection.
+func witnessRoomSync(t *testing.T, database *store.Store, name string, answer func(ctx context.Context, conn *pgx.Conn, notification *pgconn.Notification) error) <-chan *pgconn.Notification {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	conn, err := database.Pool.Dedicated(ctx, name)
+	if err != nil {
+		cancel()
+		t.Fatalf("connect the room-sync witness %q: %v", name, err)
+	}
+	for _, channel := range []string{documentQueryChannel, documentAnswerChannel} {
+		if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
+			cancel()
+			_ = conn.Close(context.Background())
+			t.Fatalf("listen on %s: %v", channel, err)
+		}
+	}
+	heard := make(chan *pgconn.Notification, 4096)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			notification, err := conn.WaitForNotification(ctx)
+			if err != nil {
+				return
+			}
+			if answer != nil {
+				if err := answer(ctx, conn, notification); err != nil {
+					if ctx.Err() == nil {
+						t.Errorf("the room-sync witness %q could not answer %s: %v", name, notification.Payload, err)
+					}
+					return
+				}
+			}
+			select {
+			case heard <- notification:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the room-sync witness to stop", stopped)
+		_ = conn.Close(context.Background())
+	})
+	return heard
+}
+
+// heardBefore notifies a probe on channel through database's pool and answers every notification
+// heard, a witness's (witnessRoomSync), delivered before it. Postgres delivers a listener's
+// notifications in the order their transactions committed, so that is every notification
+// committed before the probe was sent. The probe names no room, so room sync drops it.
+func heardBefore(t *testing.T, database *store.Store, heard <-chan *pgconn.Notification, channel string) []*pgconn.Notification {
+	t.Helper()
+	probe, err := json.Marshal(roomQuery{ID: "probe-" + uuid.NewString()})
+	if err != nil {
+		t.Fatalf("encode the probe: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `select pg_notify($1, $2)`, channel, string(probe)); err != nil {
+		t.Fatalf("send the probe on %s: %v", channel, err)
+	}
+	var before []*pgconn.Notification
+	for {
+		notification := testwait.Receive(t, "the probe on "+channel, heard)
+		if notification.Channel == channel && notification.Payload == string(probe) {
+			return before
+		}
+		before = append(before, notification)
+	}
+}
+
+// flushQueriesOf is the flush queries from sender among notifications, in their order.
+func flushQueriesOf(t *testing.T, notifications []*pgconn.Notification, sender string) []roomQuery {
+	t.Helper()
+	var flushes []roomQuery
+	for _, notification := range notifications {
+		if notification.Channel != documentQueryChannel {
+			continue
+		}
+		var query roomQuery
+		if err := json.Unmarshal([]byte(notification.Payload), &query); err != nil {
+			t.Fatalf("decode the room query %s: %v", notification.Payload, err)
+		}
+		if query.Sender == sender && query.Kind == roomQueryFlush {
+			flushes = append(flushes, query)
+		}
+	}
+	return flushes
+}
+
+// A flush of more rooms than one notification can name goes in the fewest queries that fit, each
+// within the payload limit and with an id of its own, naming the rooms between them in their order.
+func TestAFlushOfMoreRoomsThanOneNotificationNamesGoesInTheFewestQueriesThatFit(t *testing.T) {
+	t.Parallel()
+	rooms := make([]string, 500)
+	for index := range rooms {
+		rooms[index] = uuid.NewString()
+	}
+	queries, err := roomFlushQueries(uuid.NewString(), rooms)
+	if err != nil {
+		t.Fatalf("split the flush: %v", err)
+	}
+	if len(queries) < 2 {
+		t.Fatalf("the flush of %d rooms went in %d queries, want several", len(rooms), len(queries))
+	}
+	ids := make(map[string]bool, len(queries))
+	var named []string
+	for index, query := range queries {
+		payload, err := json.Marshal(query)
+		if err != nil {
+			t.Fatalf("encode query %d: %v", index, err)
+		}
+		if len(payload) > roomSyncPayloadLimit {
+			t.Fatalf("query %d is %d bytes, past the %d-byte limit", index, len(payload), roomSyncPayloadLimit)
+		}
+		if index+1 < len(queries) {
+			fuller := query
+			fuller.Rooms = append(slices.Clone(query.Rooms), queries[index+1].Rooms[0])
+			if payload, err = json.Marshal(fuller); err != nil {
+				t.Fatalf("encode query %d with one room more: %v", index, err)
+			}
+			if len(payload) <= roomSyncPayloadLimit {
+				t.Fatalf("query %d leaves room for the next query's first room (%d bytes with it): the flush went in more queries than fit", index, len(payload))
+			}
+		}
+		if query.Kind != roomQueryFlush || query.Room != "" || ids[query.ID] {
+			t.Fatalf("query %d is %+v, want a flush naming rooms alone, under an id of its own", index, query)
+		}
+		ids[query.ID] = true
+		named = append(named, query.Rooms...)
+	}
+	if !slices.Equal(named, rooms) {
+		t.Fatalf("the queries name %d rooms, want the %d flushed, in their order", len(named), len(rooms))
+	}
+}
+
+// The queries of a flush of more rooms than one notification names are all sent before the asker
+// waits, and waited for together: beside a member that never answers, a flush of 500 rooms waits
+// one roomQueryWait in all, not one for each of its queries.
+func TestAFlushOfRoomsInSeveralQueriesWaitsOnceForThemAll(t *testing.T) {
+	// Not parallel: it holds the flush to fewer roomQueryWait, 500 ms each, than the queries it sends.
+	database := storetest.Open(t)
+	service := newTestServiceOn(t, database)
+	service.roomQueries.wait = roomQueryWait
+	runRoomSync(t, newRoomSync(service))
+	heard := witnessRoomSync(t, database, ListenerApplicationPrefix+uuid.NewString(), nil)
+	rooms := make([]string, 500)
+	for index := range rooms {
+		rooms[index] = uuid.NewString()
+	}
+	ctx := context.Background()
+	reads, err := readRoomQueryMembersOf(ctx, database.Pool, rooms)
+	if err != nil {
+		t.Fatalf("read the members: %v", err)
+	}
+
+	started := time.Now()
+	err = service.roomQueries.flushRooms(ctx, database.Pool, rooms, reads)
+	waited := time.Since(started)
+	if err != nil {
+		t.Fatalf("flush the rooms: %v", err)
+	}
+	queries := flushQueriesOf(t, heardBefore(t, database, heard, documentQueryChannel), service.ProcessID())
+	var named []string
+	for _, query := range queries {
+		named = append(named, query.Rooms...)
+	}
+	t.Logf("the flush of %d rooms went in %d queries and waited %v for the member that never answers", len(rooms), len(queries), waited)
+	if len(queries) < 2 || !slices.Equal(named, rooms) {
+		t.Fatalf("the silent member heard %d flush queries naming %d rooms, want several naming the %d flushed", len(queries), len(named), len(rooms))
+	}
+	if waited < roomQueryWait || waited >= time.Duration(len(queries))*roomQueryWait {
+		t.Fatalf("the flush of %d queries waited %v, want one wait of %v: at least that and less than one for each query", len(queries), waited, roomQueryWait)
 	}
 }
 

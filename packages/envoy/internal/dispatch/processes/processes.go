@@ -36,7 +36,9 @@
 // before it takes any lock (EarlierRankLockOrder); server_process_issue_spec_search records whether
 // it reads an issue's keyword vector through issue_search_effective (IssueSpecSearch, migration
 // 20261221032447), which the issue spec pass reads before it sets the cutover
-// (EarlierIssueSpecSearch).
+// (EarlierIssueSpecSearch); server_process_batched_flush records whether it answers a document room
+// flush that names several rooms (migration 20261221060000), which a hold of several documents
+// reads before it asks for that flush (EarlierBatchedFlush).
 package processes
 
 import (
@@ -341,6 +343,28 @@ func IssueSpecSearchInFleet(ctx context.Context, db store.Queryer) (bool, error)
 		"read whether a Dispatch process of a build that reads the issue spec table is in the fleet")
 }
 
+// selectEarlierBatchedFlush finds a server_processes row whose heartbeat is within $1 seconds of
+// the database's now() and that has no row in server_process_batched_flush.
+const selectEarlierBatchedFlush = `
+	select exists (
+		select from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)
+			and not exists (select from server_process_batched_flush f where f.instance = server_processes.instance))`
+
+// EarlierBatchedFlush reports whether a live process of a build before migration 20261221060000
+// serves: a server_processes row with no row in server_process_batched_flush whose heartbeat is
+// within LiveWindow of the database's now(), as Live counts a process. Such a build answers a
+// document room flush of one room alone and drops one that names several unanswered, so while it
+// lives a hold of several documents asks one flush for each (docs' roomQueries.flushRooms). A row
+// whose heartbeat has lapsed does not count, so the per-room flushes end with the roll.
+func EarlierBatchedFlush(ctx context.Context, db store.Queryer) (bool, error) {
+	var earlier bool
+	if err := db.QueryRow(ctx, selectEarlierBatchedFlush, LiveWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process answers no flush of several document rooms: %w", err)
+	}
+	return earlier, nil
+}
+
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
 func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
@@ -611,11 +635,12 @@ func tryRegister(ctx context.Context, pool *store.Pool, id string, instance Inst
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
 // feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
-// server_process_excerpts_owed_by_document, server_process_issue_spec_search and, for a
-// print-enabled Instance, server_process_mergeable_barriers. A process with no rank row records no
-// rank lock order; one with no keyword or issue spec row reads as 0; one with no excerpt row reads
-// refs alone; one with no barrier row requires no mergeability cutoff. Feature tables avoid locking
-// the registry that every page reads.
+// server_process_excerpts_owed_by_document, server_process_issue_spec_search,
+// server_process_batched_flush and, for a print-enabled Instance,
+// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
+// with no keyword or issue spec row reads as 0; one with no excerpt row reads refs alone; one with
+// no batched flush row is asked one flush per document room; one with no barrier row requires no
+// mergeability cutoff. Feature tables avoid locking the registry that every page reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -657,6 +682,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		), specs as (
 			insert into server_process_issue_spec_search (instance, issue_spec_search)
 			select instance, $14::integer from registered
+			on conflict (instance) do nothing
+		), flushes as (
+			insert into server_process_batched_flush (instance)
+			select instance from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_mergeable_barriers (instance, read_since)
@@ -887,6 +916,8 @@ const deregisterStatement = `
 		delete from server_process_issue_spec_search s using removed where s.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
+	), flushes as (
+		delete from server_process_batched_flush f using removed where f.instance = removed.instance
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
@@ -930,6 +961,8 @@ const pruneStatement = `
 		delete from server_process_issue_spec_search s using pruned where s.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+	), flushes as (
+		delete from server_process_batched_flush f using pruned where f.instance = pruned.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b
 		where b.instance in (select instance from pruned)
