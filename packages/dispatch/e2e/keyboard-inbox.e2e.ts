@@ -125,11 +125,9 @@ test.describe("inbox selection", () => {
     }
   });
   // SLOW(>=2s): three asks seeded, a bulk snooze written with one ask refused, and the bar cleared.
-  // Off the pull-request lane, for its budget (`e2e/__tests__/pull-request-lane.test.ts`): there
-  // the stubbed `keyboard-inbox.stub.e2e.ts` row "a bulk snooze refused two different ways names
-  // the first reason and says so" reads the refusal, and `agents.e2e.ts` and `approval.e2e.ts`
-  // keep "A write the server refuses" on the real stack. This row runs on the full lane, at the
-  // merge queue and nightly.
+  // The stubbed `keyboard-inbox.stub.e2e.ts` row "a bulk snooze refused two different ways names
+  // the first reason and says so" checks the refusal text. This row checks which rows stay marked
+  // after a bulk write on the real stack.
   test("a refused bulk snooze names the count and keeps the refused rows marked", async ({
     browser,
   }) => {
