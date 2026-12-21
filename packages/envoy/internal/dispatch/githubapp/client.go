@@ -1263,7 +1263,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		return body, status, header, times, nil
 	}
 	limited, secondary := graphQLRateLimitAt(status, header, body, c.limitNow())
-	if limited == nil {
+	if limited == nil || status == http.StatusOK && secondary {
 		return body, status, header, times, nil
 	}
 	c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
