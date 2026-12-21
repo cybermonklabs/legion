@@ -29,8 +29,9 @@ func gaveUpQuery(path string) (string, error) {
 }
 
 // queryIn is the SQL of the first Query call in the function named fn of the Go file at path: its
-// second argument, a string literal. It is an error where the file holds no such function or call,
-// or where the SQL does not name want.
+// second argument, a string literal or a constant of that file whose value is one (record.go names
+// readGaveUp's query by the constant headGaveUp). It is an error where the file holds no such
+// function or call, where the constant is not in it, or where the SQL does not name want.
 func queryIn(path, fn, want string) (string, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
@@ -48,21 +49,50 @@ func queryIn(path, fn, want string) (string, error) {
 				return query == ""
 			}
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Query" && len(call.Args) >= 2 {
-				if lit, ok := call.Args[1].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					query, _ = strconv.Unquote(lit.Value)
-				}
+				query = stringValue(file, call.Args[1])
 			}
 			return true
 		})
 		return false
 	})
 	if query == "" {
-		return "", fmt.Errorf("%s: no Query call with a string literal in %s", path, fn)
+		return "", fmt.Errorf("%s: no Query call in %s naming a string literal or a constant of the file", path, fn)
 	}
 	if !strings.Contains(query, want) {
 		return "", fmt.Errorf("%s: %s's query does not read %s", path, fn, want)
 	}
 	return query, nil
+}
+
+// stringValue is the string e holds: a string literal, or the value of a constant or variable of
+// file declared as one; "" where e is neither.
+func stringValue(file *ast.File, e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			text, _ := strconv.Unquote(e.Value)
+			return text
+		}
+	case *ast.Ident:
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST && gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, name := range value.Names {
+					if name.Name == e.Name && i < len(value.Values) {
+						return stringValue(file, value.Values[i])
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // The step's waits as production runs them (cievents.DefaultWaits and longestWait), the
