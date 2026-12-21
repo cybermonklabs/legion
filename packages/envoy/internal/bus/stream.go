@@ -305,7 +305,7 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
-// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of runner and workflow events.
+// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
 const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda

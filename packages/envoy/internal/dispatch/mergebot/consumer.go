@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,18 +72,12 @@ const (
 	pullRetryMax   = 5 * time.Second
 )
 
-// RunnerWorkflowEvent is the listener's normalized runner-results.yaml workflow payload.
-type RunnerWorkflowEvent struct {
-	RunID  string
-	Action string
-	Fields map[string]string
-}
-
-// RunnerConsumerEvent is one runner event or one GitHub workflow envelope.
+// RunnerConsumerEvent is one of the runner's run events: started, finished or unavailable. Test
+// output reaches its readers through Bazel's Build Event Protocol upload, so the durable reads no
+// runner-results.yaml workflow envelope and no published event (INFRA-6469 root plan v301).
 type RunnerConsumerEvent struct {
 	Envelope listenerwire.Envelope
 	Runner   *runner.Event
-	Workflow *RunnerWorkflowEvent
 }
 
 // RunnerEventHandler writes its effects through tx. It must not commit or roll back tx.
@@ -109,7 +101,7 @@ type RunnerConsumer struct {
 	streamID string
 }
 
-// NewRunnerConsumer builds the filters without contacting NATS.
+// NewRunnerConsumer builds the filter without contacting NATS.
 func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, settings RunnerConsumerSettings) (*RunnerConsumer, error) {
 	if js == nil || store == nil || !runner.ValidProjectToken(settings.ProjectToken) {
 		return nil, errors.New("runner consumer needs a JetStream client, store and project token")
@@ -127,10 +119,8 @@ func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, setti
 		}
 		repositories[strings.ToLower(repo)] = struct{}{}
 	}
-	filters := []string{
-		contracts.MergeBotRunSubject(settings.ProjectToken, ">"),
-		contracts.GithubTopicPrefix + "*.*.workflow." + contracts.SanitizeSubjectSegment("runner-results.yaml") + ".>",
-	}
+	// The durable's one filter is the deployment's run subject, kept as FilterSubjects (Bind).
+	filters := []string{contracts.MergeBotRunSubject(settings.ProjectToken, ">")}
 	return &RunnerConsumer{
 		js: js, store: store, projectToken: settings.ProjectToken, ackWait: settings.AckWait,
 		filters: filters, repositories: repositories, parked: settings.Parked,
@@ -138,11 +128,11 @@ func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, setti
 	}, nil
 }
 
-// Register adds a handler for started, finished, unavailable, published, or workflow. All handlers
-// for one message run in registration order in the same transaction.
+// Register adds a handler for started, finished or unavailable. All handlers for one message run
+// in registration order in the same transaction.
 func (c *RunnerConsumer) Register(kind string, handler RunnerEventHandler) error {
-	switch kind {
-	case string(runner.EventStarted), string(runner.EventFinished), string(runner.EventUnavailable), string(runner.EventPublished), "workflow":
+	switch runner.EventKind(kind) {
+	case runner.EventStarted, runner.EventFinished, runner.EventUnavailable:
 	default:
 		return fmt.Errorf("unknown runner consumer event %q", kind)
 	}
@@ -491,49 +481,29 @@ func (c *RunnerConsumer) decode(msg *natsgo.Msg) (RunnerConsumerEvent, string, s
 		return event, "", "", "", errors.New("runner envelope topic differs from its subject")
 	}
 	prefix := contracts.MergeBotRunSubject(c.projectToken, "")
-	if kind, ok := strings.CutPrefix(msg.Subject, prefix); ok {
-		switch runner.EventKind(kind) {
-		case runner.EventStarted, runner.EventFinished, runner.EventUnavailable, runner.EventPublished:
-		default:
-			return event, "", "", "", fmt.Errorf("unknown runner event %q", kind)
-		}
-		run, err := runner.UnmarshalPayload(runner.EventKind(kind), []byte(event.Envelope.Payload))
-		if err != nil {
-			return event, "", "", "", fmt.Errorf("decode runner event: %w", err)
-		}
-		id := run.SourceEventID()
-		if event.Envelope.Source != "envoy" || run.RunID == "" || event.Envelope.SourceEventID != id || msg.Header.Get(natsgo.MsgIdHdr) != id {
-			return event, "", "", "", errors.New("runner event identity does not match its envelope and Nats-Msg-Id")
-		}
-		if run.Repository == "" {
-			return event, "", "", "", errors.New("runner event has no repository")
-		}
-		if !c.enabledRepository(run.Repository) {
-			return event, "", "", "", errRunnerRepositoryDisabled
-		}
-		event.Runner = &run
-		return event, kind, run.RunID, strings.TrimPrefix(id, run.RunID+":"), nil
+	kind, ok := strings.CutPrefix(msg.Subject, prefix)
+	if !ok {
+		return event, "", "", "", fmt.Errorf("subject %q is not the deployment's run subject", msg.Subject)
 	}
-	var fields map[string]string
-	if err := json.Unmarshal([]byte(event.Envelope.Payload), &fields); err != nil {
-		return event, "", "", "", fmt.Errorf("decode workflow envelope: %w", err)
+	switch runner.EventKind(kind) {
+	case runner.EventStarted, runner.EventFinished, runner.EventUnavailable:
+	default:
+		return event, "", "", "", fmt.Errorf("unknown runner event %q", kind)
 	}
-	owner, repo, _ := strings.Cut(fields["repo"], "/")
-	if !runner.ValidRepository(fields["repo"]) {
-		return event, "", "", "", errors.New("workflow envelope has no repository")
+	run, err := runner.UnmarshalPayload(runner.EventKind(kind), []byte(event.Envelope.Payload))
+	if err != nil {
+		return event, "", "", "", fmt.Errorf("decode runner event: %w", err)
 	}
-	if !c.enabledRepository(fields["repo"]) {
+	id := run.SourceEventID()
+	if event.Envelope.Source != "envoy" || run.RunID == "" || event.Envelope.SourceEventID != id || msg.Header.Get(natsgo.MsgIdHdr) != id {
+		return event, "", "", "", errors.New("runner event identity does not match its envelope and Nats-Msg-Id")
+	}
+	if run.Repository == "" {
+		return event, "", "", "", errors.New("runner event has no repository")
+	}
+	if !c.enabledRepository(run.Repository) {
 		return event, "", "", "", errRunnerRepositoryDisabled
 	}
-	id, idErr := strconv.ParseUint(fields["run_id"], 10, 64)
-	attempt, attemptErr := strconv.ParseUint(fields["run_attempt"], 10, 64)
-	if event.Envelope.Source != "github" || fields["kind"] != "workflow" || idErr != nil || id == 0 || attemptErr != nil || attempt == 0 ||
-		fields["action"] == "" || path.Base(fields["path"]) != "runner-results.yaml" ||
-		msg.Subject != contracts.GithubWorkflowSubject(owner, repo, "runner-results.yaml", fields["action"]) {
-		return event, "", "", "", errors.New("invalid runner-results workflow envelope")
-	}
-	event.Workflow = &RunnerWorkflowEvent{RunID: fields["run_id"], Action: fields["action"], Fields: fields}
-	// A re-run keeps GitHub's run ID and sends each action again under the next run_attempt, so
-	// the attempt is part of the event's identity.
-	return event, "workflow", fields["run_id"], fields["action"] + ":" + strconv.FormatUint(attempt, 10), nil
+	event.Runner = &run
+	return event, kind, run.RunID, strings.TrimPrefix(id, run.RunID+":"), nil
 }

@@ -70,16 +70,9 @@ type Event struct {
 	WorkflowRunID  string
 }
 
-// SourceEventID is the event's identity: its source_event_id and its Nats-Msg-Id, so a repeat of
-// one event stores one message. It is "<run id>:<kind>", and "<run id>:published:<workflow run
-// id>" for published, so that a later upload's published is a new event. The runner still records
-// one published per run (emitLocked keeps one event per kind) until t-re-outputs sends the second.
-func (e Event) SourceEventID() string {
-	if e.Kind == EventPublished {
-		return e.RunID + ":" + string(e.Kind) + ":" + e.WorkflowRunID
-	}
-	return e.RunID + ":" + string(e.Kind)
-}
+// SourceEventID is the event's identity, "<run id>:<kind>": its source_event_id and its
+// Nats-Msg-Id, so a repeat of one event stores one message.
+func (e Event) SourceEventID() string { return e.RunID + ":" + string(e.Kind) }
 
 // Publisher publishes a run's events. Publish returns nil only once the stream has stored the
 // event, or holds it already under its SourceEventID; the caller retries an error with the same
