@@ -43,13 +43,14 @@ Use a different private directory for each issue; `create` refuses to reuse an e
   It writes `cleanup.json`.
 
 The capture index lists saved files and errors by name.
-`issue.json`, `events.json`, `steps.json`, `role-holders.json`, `board.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
+`issue.json`, `events.json`, `steps.json`, `role-holders.json`, `board.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
 `steps.json` keeps each role's actual start and end times; for a child run, pod identity must also come from the staging receipt reader.
 The selected version's native blocks are in `plan-version.json` when the daemon recorded a selected plan; `plan-blocks.txt` is only the current document view.
 `prs.json`, `pr-N-reviews.json`, `pr-N-checks.json`, and `pushes.json` capture the tracked GitHub records.
 
 When supplied, `STAGING_RUN_TRANSCRIPT_READER` names an absolute executable that reads one authenticated session as JSON given `--session ID`.
 This is the evidence reader supplied by staging, including subagent records when that reader holds them.
+For a guidance case, return `{entries: [...], composed_prompt: "..."}` with the raw Oh My Pi entries and the composed prompt of that session.
 The runner writes its checked-scope output to `sessions/ID.json`; `sessions/ID-messages.json` separately holds Dispatch-targeted messages and is not a substitute for the transcript.
 When configured, `STAGING_RUN_CONTROLLER_READER` names an absolute executable the runner calls with `--issue KEY --label LABEL`.
 Its JSON goes to `controller-receipts.json` without normalization; this allows staging to supply pod identity, raw daemon tick, outbox, and Envoy holder receipts together.

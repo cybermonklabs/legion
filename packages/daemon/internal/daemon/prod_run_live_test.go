@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,17 +37,62 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	writeProofFile(t, r.cfg.DispatchTokenFile, r.scratch.token+"\n")
 	scratchProject(t, r.scratch.base, project, liveRepo)
 	board := &personHandoverRig{t: t, baseURL: r.scratch.base, cfg: r.cfg}
-	issue := board.create(asPerson, "Independent fixtures and one combined proof", map[string]any{
-		"spec":   "# Fixture work\n\nWrite the left and right fixture independently. Test and review the combined result before accepting it.\n",
-		"labels": []string{"legion"},
+	github := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), merged: map[int]string{}}
+	r.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || !strings.HasPrefix(request.URL.Path, "/repos/"+liveRepo+"/git/matching-refs/") {
+			github.serveGitHub(w, request)
+			return
+		}
+		prefix := strings.TrimPrefix(request.URL.Path, "/repos/"+liveRepo+"/git/matching-refs/")
+		if prefix != "heads/legion/"+key {
+			http.Error(w, "not the fixture's branch prefix", http.StatusBadRequest)
+			return
+		}
+		git := exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "for-each-ref", "--format=%(refname)", "refs/"+prefix)
+		output, err := git.Output()
+		if err != nil {
+			http.Error(w, "could not enumerate fixture branches", http.StatusInternalServerError)
+			return
+		}
+		refs := make([]map[string]string, 0)
+		for _, ref := range strings.Fields(string(output)) {
+			refs = append(refs, map[string]string{"ref": ref})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(refs)
+	}})
+	cli := cliShell{t: t, dir: t.TempDir(), session: "run-observer", base: r.scratch.base, token: r.scratch.token}
+	root := liveCLICheckout(t)
+	runDir := filepath.Join(r.evidence, "lifecycle")
+	runner := func(subcommand string, args ...string) (cliOutput, int) {
+		return cli.bun([]string{
+			"STAGING_RUN_TARGET=scratch", "STAGING_RUN_PROJECT=" + project, "STAGING_RUN_REPOSITORY=" + liveRepo,
+			"STAGING_RUN_DISPATCH_URL=" + r.scratch.base, "STAGING_RUN_SCRATCH_TOKEN=" + r.scratch.token,
+			"STAGING_RUN_GITHUB_URL=" + r.githubAPI,
+		}, filepath.Join(root, "scripts/e2e/staging-run.ts"), append([]string{subcommand, "--run-dir", runDir}, args...)...)
+	}
+	specFile := filepath.Join(cli.dir, "spec.md")
+	planFile := filepath.Join(cli.dir, "plan.md")
+	writeProofFile(t, specFile, "# Fixture work\n\nWrite the left and right fixture independently. Test and review the combined result before accepting it.\n")
+	writeProofFile(t, planFile, prodRunRehearsalPlan(key))
+	cleaned := false
+	t.Cleanup(func() {
+		if !cleaned {
+			out, status := runner("cleanup", "--abort")
+			if status != 0 {
+				t.Logf("scratch runner abort cleanup exited %d: %s%s", status, out.stdout, out.stderr)
+			}
+		}
 	})
+	if out, status := runner("create", "--case", "run-1-rehearsal", "--spec-file", specFile, "--plan-file", planFile); status != 0 {
+		t.Fatalf("scratch runner create exited %d: %s%s", status, out.stdout, out.stderr)
+	}
+	issue := board.issue(key)
 	if issue.Key != key {
 		t.Fatalf("scratch project unexpectedly assigned issue %s, want %s", issue.Key, key)
 	}
 	board.approve(issue.PrimaryArtifactID)
 
-	github := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), merged: map[int]string{}}
-	r.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: github.serveGitHub})
 	// This fixture's GitHub credentials do not leave loopback. The test never sends a real App's
 	// token through the fixture. A real bare repository supplies each branch read and write.
 	git := fixturegit.Isolated(t, filepath.Join(t.TempDir(), "git-home"))
@@ -57,11 +104,7 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	git.Run(workspace, "git", "config", "user.name", "Scratch run")
 	git.Run(workspace, "git", "config", "user.email", "scratch@example.invalid")
 
-	cli := cliShell{t: t, dir: t.TempDir(), session: "run-observer", base: r.scratch.base, token: r.scratch.token}
-	command := dispatchCLI(liveCLICheckout(t))
-	if out, status := cli.bun(nil, command, "artifact", "--issue", key, "--name", "plan.md", "--content", prodRunRehearsalPlan(key)); status != 0 {
-		t.Fatalf("scratch plan creation via Dispatch CLI exited %d: %s%s", status, out.stdout, out.stderr)
-	}
+	command := dispatchCLI(root)
 	for filename, args := range map[string][]string{
 		"dispatch-identity.txt": {"whoami"},
 		"plan-v1.md":            {"doc-read", "--issue", key, "--artifact", "plan-md", "--version", "1"},
@@ -80,8 +123,13 @@ Read it, then use your real legion tool's register_plan with issue %s, artifactI
 If the plan registers, register the already approved specification in the normal way. Do not set the issue done yourself. Do not communicate outside this test issue.
 `, key, key))
 	r.boot()
-	setDispatchStatus(t, r.scratch.base, key, "todo")
+	if out, status := runner("start"); status != 0 {
+		t.Fatalf("scratch runner start exited %d: %s%s", status, out.stdout, out.stderr)
+	}
 	token := r.token(key, claim.RoleArchitect)
+	if out, status := runner("watch", "--until-role", "architect", "--timeout", "180"); status != 0 {
+		t.Fatalf("scratch runner watch exited %d: %s%s", status, out.stdout, out.stderr)
+	}
 
 	deadline := time.NewTimer(5 * time.Minute)
 	defer deadline.Stop()
@@ -117,6 +165,16 @@ If the plan registers, register the already approved specification in the normal
 		if launched.Issue == key && launched.Role != claim.RoleArchitect {
 			t.Fatalf("the refused plan launched an unexpected role: %s", launched.Role)
 		}
+	}
+	if out, status := runner("capture", "--label", "joined-refused"); status != 0 {
+		t.Fatalf("scratch runner capture exited %d: %s%s", status, out.stdout, out.stderr)
+	}
+	if out, status := runner("cleanup"); status != 0 {
+		t.Fatalf("scratch runner cleanup exited %d: %s%s", status, out.stdout, out.stderr)
+	}
+	cleaned = true
+	if status := board.issue(key).Status; status != "backlog" {
+		t.Fatalf("the cleaned scratch issue is %s, want backlog", status)
 	}
 	t.Logf("REHEARSAL: %s approved; real architect received the joined-plan refusal; no work or merge step launched", key)
 }

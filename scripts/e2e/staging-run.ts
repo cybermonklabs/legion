@@ -390,6 +390,10 @@ async function capture(
       return undefined;
     }
   };
+  await get("inventory.json", async () => {
+    await discover(target, dir, run);
+    return { branches: run.branches, pulls: run.pulls };
+  });
   await get("issue.json", () => api(path));
   await get("events.json", () => readEvents((p) => dispatch<Wire[]>(target, dir, p), path));
   const steps = await get("steps.json", () => api(`${path}/${routeNames.steps}`));
@@ -400,6 +404,7 @@ async function capture(
   await get("results.json", () => api(`${path}/${routeNames.results}`));
   await get("results.txt", () => cli(target, dir, ["results", "--issue", run.issue]));
   await get("board.json", () => api(`/api/v1/projects/${target.project}/legion/board`));
+  await get("daemon.json", () => api(`/api/v1/projects/${target.project}/legion/daemon`));
   const doc = steps?.tasks?.find((task) => task.document?.artifact_id)?.document;
   const draftArgs = ["doc-read", "--issue", run.issue, "--artifact", "plan-md"];
   await get("plan.md", () =>
@@ -609,6 +614,13 @@ async function main() {
       same(target, run) && issuePattern.test(run.issue) && run.title.startsWith(titlePrefix),
       "run manifest is not bound to the selected target"
     );
+    requireInput(
+      Array.isArray(run.branches) &&
+        run.branches.every((branch) => ownsBranch(run, branch)) &&
+        Array.isArray(run.pulls) &&
+        run.pulls.every((number) => Number.isSafeInteger(number) && number > 0),
+      "manifest contains a foreign branch or invalid pull request number"
+    );
     const path = `/api/v1/issues/${run.issue}`;
     const issue = await api(path);
     validateIssue(target, issue, run);
@@ -748,19 +760,11 @@ async function main() {
           v.label && (v.session ?? []).every((id) => idPattern.test(id)),
           "capture needs --label and valid session IDs"
         );
-        await discover(target, dir, run);
-        await save(dir, "manifest.json", run);
         result = await capture(target, dir, run, v.label, v.session ?? []);
         break;
       }
       case "cleanup": {
         requireInput(run.captured || v.abort, "cleanup needs a captured run or --abort");
-        await discover(target, dir, run);
-        await save(dir, "manifest.json", run);
-        requireInput(
-          run.branches.every((branch) => ownsBranch(run, branch)),
-          "manifest contains a foreign branch"
-        );
         if (!["done", "backlog"].includes(issue.status)) {
           const stopped = await api(path, "PATCH", {
             status: "backlog",
@@ -768,6 +772,8 @@ async function main() {
           });
           requireInput(stopped.status === "backlog", "Dispatch did not stop the issue");
         }
+        await discover(target, dir, run);
+        await save(dir, "manifest.json", run);
         for (const number of run.pulls) {
           const pull = await github(target, `${repo}/pulls/${number}`);
           requireInput(

@@ -6,7 +6,7 @@ import { join } from "node:path";
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-});
+}, 30_000);
 const runner = join(import.meta.dir, "staging-run.ts");
 const status = Bun.env.STAGING_RUN_TEST_URL;
 
@@ -144,6 +144,11 @@ test.skipIf(!status)(
       const run = join(dir, "run");
       const spec = join(dir, "spec.md");
       const plan = join(dir, "plan.md");
+      const verification = join(dir, "verification.md");
+      await Bun.write(
+        verification,
+        "# Verification\n\nKeep the two input files in the joined change.\n"
+      );
       await Bun.write(
         spec,
         "# Isolated lifecycle\n\nVerify setup and teardown without scoring a workflow.\n"
@@ -170,9 +175,42 @@ test.skipIf(!status)(
         "--spec-file",
         spec,
         "--plan-file",
-        plan
+        plan,
+        "--verification-file",
+        verification
       );
       expect(issue).toMatch(/^STAGERUN-\d+$/);
+      const childDir = join(dir, "child");
+      const child = await launch(
+        [
+          "create",
+          "--run-dir",
+          childDir,
+          "--case",
+          "child",
+          "--spec-file",
+          spec,
+          "--parent",
+          issue,
+        ],
+        {
+          ...settings,
+          STAGING_RUN_DISPATCH_URL: status ?? "",
+          STAGING_RUN_GITHUB_URL: external.url.origin,
+        }
+      );
+      expect(child.code).toBe(0);
+      const { issue: childKey } = JSON.parse(child.stdout);
+      const actualChild = await fetch(`${status}/api/v1/issues/${childKey}`, {
+        headers: { "X-Dispatch-User": "staging-run-probe" },
+      });
+      expect((await actualChild.json()).parent).toBe(issue);
+      const cleanedChild = await launch(["cleanup", "--run-dir", childDir, "--abort"], {
+        ...settings,
+        STAGING_RUN_DISPATCH_URL: status ?? "",
+        STAGING_RUN_GITHUB_URL: external.url.origin,
+      });
+      expect(cleanedChild.code).toBe(0);
       branch = `legion/${issue}`;
       expect(git("branch", branch).exitCode).toBe(0);
       expect((await invoke("track-branch", "--name", "legion/OTHER-1")).code).toBe(2);
@@ -180,11 +218,21 @@ test.skipIf(!status)(
       await ok("track-pr", "--number", "7");
       await ok("start");
       expect((await ok("watch", "--until", "todo", "--timeout", "2")).status).toBe("todo");
+      expect((await ok("watch", "--until-event", "issue.updated", "--timeout", "2")).type).toBe(
+        "issue.updated"
+      );
+      expect((await invoke("watch", "--until-plan", "--timeout", "1")).stderr).toContain(
+        "selected plan"
+      );
       expect((await invoke("cleanup")).code).toBe(2);
       const index = await ok("capture", "--label", "before");
       expect(index.files).toContain("steps.json");
       expect(index.files).toContain("results.txt");
       expect(index.files).toContain("results.json");
+      expect(
+        JSON.parse(await Bun.file(join(run, "snapshots", "before", "issue.json")).text())
+          .verification_artifact_id
+      ).toBeTruthy();
       expect(await Bun.file(join(run, "snapshots", "before", "plan.md")).text()).toContain(
         `dispatch://${issue}/artifact/plan-md#b-left`
       );
