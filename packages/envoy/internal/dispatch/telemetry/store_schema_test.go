@@ -255,7 +255,7 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // public projects and private repositories those views read; and the timeline's tables and views,
 // each view of which it reads through its public view. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
-var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
+var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_events_all", "dispatch_events_for_issue", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings",
@@ -320,7 +320,7 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
-	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
+	made := slices.Concat([]string{"dispatch_events_public", "dispatch_events_for_issue_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
 		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
 	for _, lane := range laneViews {
 		made = append(made, lane.view)
@@ -1207,3 +1207,331 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 // which keep a row by its repository (cmd/dispatch's
 // TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository).
 var repositoryViews = []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}
+
+// A history row must never replace a live row of the same event ID, even when its sorting fields,
+// subject, payload or write time differ. A private live row also suppresses a public history copy.
+func TestDispatchHistoryViewPrefersLiveByEventID(t *testing.T) {
+	store := migratedStore(t)
+	schema := store.Client(telemetrytest.Schema)
+	for _, statement := range []string{
+		`INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, written_at)
+		 VALUES ('PUB', 'public', 1, 1, toDateTime64('2026-01-01 00:00:00', 3, 'UTC')),
+		        ('PRIV', 'private', 1, 1, toDateTime64('2026-01-01 00:00:00', 3, 'UTC'))`,
+		`INSERT INTO events.dispatch_events_history VALUES
+		 (7001, 'issue.updated', 'OTHER', 'OTHER-1', '', 'user', 'alice', toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), '{"marker":"history"}', 'history-topic', 'OTHER', '', [], toDateTime64('2030-01-01 00:00:00', 3, 'UTC')),
+		 (7002, 'issue.updated', 'PUB', 'PUB-2', '', 'user', 'alice', toDateTime64('2026-01-02 00:00:00', 3, 'UTC'), '{"marker":"history-only"}', 'history-only-topic', 'PUB', '', [], toDateTime64('2030-01-01 00:00:00', 3, 'UTC')),
+		 (7003, 'issue.updated', 'PUB', 'PUB-3', '', 'user', 'alice', toDateTime64('2026-01-03 00:00:00', 3, 'UTC'), '{"marker":"public-history"}', 'history-public-topic', 'PUB', '', [], toDateTime64('2030-01-01 00:00:00', 3, 'UTC')),
+		 (7004, 'issue.updated', 'PUB', 'PUB-4', '', 'user', 'alice', toDateTime64('2026-01-04 00:00:00', 3, 'UTC'), '{"marker":"history-before-no-issue"}', 'history-no-issue-topic', 'PUB', '', [], toDateTime64('2030-01-01 00:00:00', 3, 'UTC')),
+		 (7005, 'issue.updated', 'PUB', 'PUB-5', '', 'user', 'alice', toDateTime64('2026-01-05 00:00:00', 3, 'UTC'), '{"marker":"history-old-time"}', 'history-old-time-topic', 'PUB', '', [], toDateTime64('2030-01-01 00:00:00', 3, 'UTC')),
+		 (7006, 'issue.updated', 'PUB', 'PUB-6', '', 'user', 'alice', toDateTime64('2026-01-06 00:00:00', 3, 'UTC'), '{"marker":"history-old-issue"}', 'history-old-issue-topic', 'PUB', '', [], toDateTime64('2030-01-01 00:00:00', 3, 'UTC'))`,
+		`INSERT INTO events.dispatch_events_history SELECT * FROM events.dispatch_events_history WHERE event_id = 7002`,
+		`INSERT INTO events.dispatch_events VALUES
+		 (7001, 'issue.updated', 'PUB', 'PUB-1', '', 'user', 'alice', toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), '{"marker":"live"}', 'live-topic', 'PUB', '', [], toDateTime64('2026-01-01 00:00:00', 3, 'UTC')),
+		 (7003, 'issue.updated', 'PRIV', 'PRIV-3', '', 'user', 'alice', toDateTime64('2026-02-03 00:00:00', 3, 'UTC'), '{"marker":"private-live"}', 'live-private-topic', 'PRIV', '', [], toDateTime64('2026-01-01 00:00:00', 3, 'UTC')),
+		 (7004, 'issue.updated', 'PRIV', '', '', 'user', 'alice', toDateTime64('2026-02-04 00:00:00', 3, 'UTC'), '{"marker":"live-no-issue"}', 'live-no-issue-topic', 'PRIV', '', [], toDateTime64('2026-01-01 00:00:00', 3, 'UTC')),
+		 (7005, 'issue.updated', 'PUB', 'PUB-5', '', 'user', 'alice', toDateTime64('2026-02-05 00:00:00', 3, 'UTC'), '{"marker":"live-new-time"}', 'live-new-time-topic', 'PUB', '', [], toDateTime64('2026-01-01 00:00:00', 3, 'UTC')),
+		 (7006, 'issue.updated', 'PUB', 'PUB-66', '', 'user', 'alice', toDateTime64('2026-02-06 00:00:00', 3, 'UTC'), '{"marker":"live-new-issue"}', 'live-new-issue-topic', 'PUB', '', [], toDateTime64('2026-01-01 00:00:00', 3, 'UTC')),
+		 (7007, 'issue.updated', 'PRIV', 'PRIV-7', '', 'user', 'alice', toDateTime64('2026-02-07 00:00:00', 3, 'UTC'), '{"marker":"private-tie"}', 'private-tie-topic', 'PRIV', '', [], toDateTime64('2026-01-01 00:00:00', 3, 'UTC')),
+		 (7007, 'issue.updated', 'PUB', 'PUB-7', '', 'user', 'alice', toDateTime64('2026-02-07 00:00:00', 3, 'UTC'), '{"marker":"public-tie"}', 'public-tie-topic', 'PUB', '', [], toDateTime64('2030-01-01 00:00:00', 3, 'UTC'))`,
+	} {
+		if err := schema.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("seed live and history rows: %v", err)
+		}
+	}
+	got := store.Query(t, telemetrytest.DispatchReader, `SELECT event_id, project, subject, JSONExtractString(payload, 'marker'), toYear(written_at)
+		FROM events.dispatch_events_all WHERE event_id IN (7001, 7002, 7003) ORDER BY event_id`)
+	want := "7001\tPUB\tlive-topic\tlive\t2026\n7002\tPUB\thistory-only-topic\thistory-only\t2030\n7003\tPRIV\tlive-private-topic\tprivate-live\t2026"
+	if got != want {
+		t.Fatalf("live-first union = %q, want %q", got, want)
+	}
+	public := store.Query(t, telemetrytest.Reader, `SELECT event_id FROM events.dispatch_events_public WHERE event_id IN (7001, 7002, 7003) ORDER BY event_id`)
+	if public != "7001\n7002" {
+		t.Fatalf("public live-first union = %q, want only 7001 and 7002", public)
+	}
+	genericTie := store.Query(t, telemetrytest.DispatchReader, `SELECT project, issue_key, subject FROM events.dispatch_events_all WHERE event_id = 7007`)
+	issueTie := store.Query(t, telemetrytest.DispatchReader, `SELECT project, issue_key, subject FROM events.dispatch_events_for_issue(project = 'PRIV', issue_key = 'PRIV-7', since = '2026-01-01 00:00:00', until = '2026-03-01 00:00:00') WHERE event_id = 7007`)
+	if genericTie != "PRIV\tPRIV-7\tprivate-tie-topic" || issueTie != genericTie {
+		t.Errorf("two-live-key winner differs: generic=%q issue=%q", genericTie, issueTie)
+	}
+	if got := store.Query(t, telemetrytest.Reader, `SELECT count() FROM events.dispatch_events_public WHERE event_id = 7007`); got != "0" {
+		t.Errorf("public generic view exposed a losing live row: %s", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, `SELECT count() FROM events.dispatch_events_for_issue_public(project = 'PUB', issue_key = 'PUB-7', since = '2026-01-01 00:00:00', until = '2026-03-01 00:00:00') WHERE event_id = 7007`); got != "0" {
+		t.Errorf("public issue view exposed a losing live row: %s", got)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, `SELECT count() FROM events.dispatch_events_all WHERE subject = 'history-topic'`); got != "0" {
+		t.Errorf("subject filter exposed a losing history row: %s", got)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, `SELECT count() FROM events.dispatch_events_all WHERE project = 'OTHER' AND issue_key = 'OTHER-1'`); got != "0" {
+		t.Errorf("issue filter exposed a losing history row: %s", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, `SELECT count() FROM events.dispatch_events_public WHERE project_key = 'PUB' AND issue_key = 'PUB-3'`); got != "0" {
+		t.Errorf("public issue filter exposed history behind a private live row: %s", got)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, `SELECT count() FROM events.dispatch_events_all WHERE event_id = 7003 AND issued_at < toDateTime64('2026-02-01 00:00:00', 3, 'UTC')`); got != "0" {
+		t.Errorf("time filter exposed a losing history row: %s", got)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, `SELECT count() FROM events.dispatch_events_all WHERE event_id = 7003 AND issued_at >= toDateTime64('2026-02-01 00:00:00', 3, 'UTC')`); got != "1" {
+		t.Errorf("live-time positive control = %s, want 1", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, `SELECT count() FROM events.dispatch_events_public WHERE event_id = 7003 AND issued_at < toDateTime64('2026-02-01 00:00:00', 3, 'UTC')`); got != "0" {
+		t.Errorf("time filter exposed public history behind a private live row: %s", got)
+	}
+	issueReads := []struct {
+		name, view, project, issue, since, until string
+		login                                    telemetry.Login
+		want                                     string
+	}{
+		{"changed project loses history", "dispatch_events_for_issue", "OTHER", "OTHER-1", "2026-01-01", "2026-03-01", telemetrytest.DispatchReader, "0"},
+		{"live winner", "dispatch_events_for_issue", "PUB", "PUB-1", "2026-01-01", "2026-03-01", telemetrytest.DispatchReader, "1"},
+		{"history only", "dispatch_events_for_issue", "PUB", "PUB-2", "2026-01-01", "2026-03-01", telemetrytest.DispatchReader, "1"},
+		{"no-issue live suppresses history", "dispatch_events_for_issue", "PUB", "PUB-4", "2026-01-01", "2026-03-01", telemetrytest.DispatchReader, "0"},
+		{"no-issue live positive", "dispatch_events_for_issue", "PRIV", "", "2026-01-01", "2026-03-01", telemetrytest.DispatchReader, "1"},
+		{"old time loses history", "dispatch_events_for_issue", "PUB", "PUB-5", "2026-01-01", "2026-02-01", telemetrytest.DispatchReader, "0"},
+		{"new time live positive", "dispatch_events_for_issue", "PUB", "PUB-5", "2026-02-01", "2026-03-01", telemetrytest.DispatchReader, "1"},
+		{"changed issue loses history", "dispatch_events_for_issue", "PUB", "PUB-6", "2026-01-01", "2026-03-01", telemetrytest.DispatchReader, "0"},
+		{"changed issue live positive", "dispatch_events_for_issue", "PUB", "PUB-66", "2026-01-01", "2026-03-01", telemetrytest.DispatchReader, "1"},
+		{"private winner", "dispatch_events_for_issue_public", "PUB", "PUB-3", "2026-01-01", "2026-03-01", telemetrytest.Reader, "0"},
+		{"public live", "dispatch_events_for_issue_public", "PUB", "PUB-1", "2026-01-01", "2026-03-01", telemetrytest.Reader, "1"},
+		{"public history", "dispatch_events_for_issue_public", "PUB", "PUB-2", "2026-01-01", "2026-03-01", telemetrytest.Reader, "1"},
+		{"private no-issue live", "dispatch_events_for_issue_public", "PRIV", "", "2026-01-01", "2026-03-01", telemetrytest.Reader, "0"},
+	}
+	for _, read := range issueReads {
+		query := fmt.Sprintf("SELECT count() FROM events.%s(project = '%s', issue_key = '%s', since = '%s 00:00:00', until = '%s 00:00:00')", read.view, read.project, read.issue, read.since, read.until)
+		if got := store.Query(t, read.login, query); got != read.want {
+			t.Errorf("%s = %s, want %s", read.name, got, read.want)
+		}
+	}
+	deniedIssueView := "SELECT count() FROM events.dispatch_events_for_issue(project = 'PUB', issue_key = 'PUB-1', since = '2026-01-01 00:00:00', until = '2026-03-01 00:00:00')"
+	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), deniedIssueView); !telemetry.IsCode(err, accessDenied) {
+		t.Errorf("legion_reader reading unrestricted parameterized issue view = %v, want ACCESS_DENIED", err)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, `SELECT count() FROM events.dispatch_events_for_issue(project = 'PUB', issue_key = 'PUB-1', since = '2026-01-01 00:00:00', until = '2026-03-01 00:00:00') WHERE subject = 'history-topic'`); got != "0" {
+		t.Errorf("subject filter exposed a losing history row in the issue view: %s", got)
+	}
+	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.dispatch_events_all"); !telemetry.IsCode(err, accessDenied) {
+		t.Errorf("legion_reader reading unrestricted live-first union = %v, want ACCESS_DENIED", err)
+	}
+	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.dispatch_events_history"); !telemetry.IsCode(err, accessDenied) {
+		t.Errorf("legion_reader reading raw history = %v, want ACCESS_DENIED", err)
+	}
+	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.dispatch_events"); !telemetry.IsCode(err, accessDenied) {
+		t.Errorf("legion_reader reading raw live events = %v, want ACCESS_DENIED", err)
+	}
+}
+
+// History remains visible in the public event view without being counted as new bus traffic.
+func TestDispatchHistoryDoesNotAdvanceLiveFreshness(t *testing.T) {
+	store := migratedStore(t)
+	schema := store.Client(telemetrytest.Schema)
+	for _, statement := range []string{
+		`INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, written_at)
+		 VALUES ('PUB', 'public', 1, 1, toDateTime64('2026-01-01 00:00:00', 3, 'UTC'))`,
+		`INSERT INTO events.dispatch_events_history VALUES
+		 (7100, 'issue.updated', 'PUB', 'PUB-1', '', 'user', 'alice', toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), '{}', 'history-topic', 'PUB', '', [], toDateTime64('2030-01-01 00:00:00', 3, 'UTC'))`,
+	} {
+		if err := schema.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.dispatch_events_public WHERE event_id = 7100"); got != "1" {
+		t.Fatalf("history-only public event count = %s, want 1", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.bus_freshness WHERE lane = 'dispatch'"); got != "0" {
+		t.Fatalf("history advanced live freshness: %s rows", got)
+	}
+	if err := schema.Exec(t.Context(), `INSERT INTO events.dispatch_events VALUES
+		(7101, 'issue.updated', 'PUB', 'PUB-1', '', 'user', 'alice', toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), '{}', 'live-topic', 'PUB', '', [], toDateTime64('2026-01-01 00:00:00', 3, 'UTC'))`); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count) FROM events.bus_freshness WHERE lane = 'dispatch'"); got != "1" {
+		t.Fatalf("live freshness control = %s, want 1", got)
+	}
+}
+
+// Compare the issue read with the live table and an intentionally unfiltered control, using the
+// real Dispatch reader role and its server-side limits. Query-log rows are the measurement.
+func TestDispatchHistoryIssueReadUnderReaderLimits(t *testing.T) {
+	store := migratedStore(t)
+	ctx := t.Context()
+	schema := store.Client(telemetrytest.Schema)
+	for _, table := range []string{"dispatch_events", "dispatch_events_history"} {
+		base, rows := 1000000, 200000
+		if table == "dispatch_events_history" {
+			base, rows = 2000000, 4000000
+		}
+		statement := fmt.Sprintf(`INSERT INTO events.%s
+			SELECT toUInt64(number + %d), 'issue.updated', concat('P', toString(number %% 100)),
+			       concat('P', toString(number %% 100), '-', toString(intDiv(number, 100) %% 1000)),
+			       '', 'user', 'alice', toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), concat('{"body":"', repeat('x', 256), '"}'),
+			       'fixture', concat('P', toString(number %% 100)), '', emptyArrayString(), toDateTime64('2026-01-01 00:00:00', 3, 'UTC')
+			FROM numbers(%d)`, table, base, rows)
+		if err := schema.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed %s: %v", table, err)
+		}
+	}
+	t.Log("synthetic fixture: 200000 live and 4000000 history rows, 100 projects, 1000 issues per project, 256-byte bodies, issues round-robin by ID; production payload distribution, locality, concurrency and hardware are not modeled")
+	const projection = `event_id, project, issue_key, type, actor_kind, actor_id, issued_at, payload, subject, owner, parties, written_at`
+	const filter = `project = 'P1' AND issue_key = 'P1-1' AND issued_at >= toDateTime64('2026-01-01 00:00:00', 3, 'UTC') AND issued_at < toDateTime64('2026-02-01 00:00:00', 3, 'UTC')`
+	reads := []struct {
+		label, statement string
+		want             int
+	}{
+		{"unfiltered-control", `SELECT event_id FROM (SELECT event_id, project, issue_key, issued_at, row_number() OVER (ORDER BY event_id) AS scan_guard FROM events.dispatch_events_all) WHERE ` + filter + ` AND scan_guard > 0 ORDER BY event_id`, 42},
+		{"plain", `SELECT ` + projection + ` FROM events.dispatch_events FINAL WHERE ` + filter + ` ORDER BY event_id`, 2},
+		{"global-negative", `SELECT ` + projection + ` FROM events.dispatch_events_all WHERE ` + filter + ` ORDER BY event_id`, 0},
+		{"issue", `SELECT ` + projection + ` FROM events.dispatch_events_for_issue(project = 'P1', issue_key = 'P1-1', since = '2026-01-01 00:00:00', until = '2026-02-01 00:00:00') ORDER BY event_id`, 42},
+	}
+	var controlCode int
+	for _, read := range reads {
+		statement := read.statement + ` SETTINGS log_comment = 'dispatch-history-perf-` + read.label + `'`
+		got, err := store.Client(telemetrytest.DispatchReader).Query(ctx, statement)
+		if err != nil && read.label == "unfiltered-control" {
+			// Error codes from ClickHouse 26.8.34.13's src/Common/ErrorCodes.cpp:
+			// TIMEOUT_EXCEEDED, MEMORY_LIMIT_EXCEEDED, and TOO_MANY_BYTES.
+			for _, code := range []int{159, 241, 307} {
+				if telemetry.IsCode(err, code) {
+					controlCode = code
+				}
+			}
+			if controlCode == 0 {
+				t.Fatalf("unfiltered control failed for a reason other than a reader limit: %v", err)
+			}
+		} else if read.label == "global-negative" {
+			if !telemetry.IsCode(err, tooManyBytes) {
+				t.Fatalf("global issue read = %v, want TOO_MANY_BYTES (%d) as the measured control", err, tooManyBytes)
+			}
+		} else if err != nil {
+			t.Errorf("%s reader query failed under its real limits: %v", read.label, err)
+		} else {
+			rows := strings.Split(strings.TrimSpace(got), "\n")
+			if strings.TrimSpace(got) == "" {
+				rows = nil
+			}
+			if len(rows) != read.want {
+				t.Errorf("%s returned %d rows, want %d", read.label, len(rows), read.want)
+			}
+			for _, row := range rows {
+				fields := strings.Split(row, "\t")
+				if read.label == "unfiltered-control" {
+					if len(fields) != 1 {
+						t.Fatalf("unfiltered control returned an incomplete event ID")
+					}
+				} else if len(fields) != 12 || len(fields[7]) != 267 {
+					t.Fatalf("%s returned an incomplete timeline projection", read.label)
+				}
+			}
+		}
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	measurements := map[string]uint64{}
+	for _, read := range reads {
+		log := store.Query(t, telemetrytest.Admin, `SELECT read_rows, read_bytes, query_duration_ms, exception_code FROM system.query_log
+			WHERE log_comment = 'dispatch-history-perf-`+read.label+`' AND type != 'QueryStart' ORDER BY event_time_microseconds DESC LIMIT 1`)
+		fields := strings.Split(log, "\t")
+		if len(fields) != 4 {
+			t.Fatalf("UNKNOWN: no query-log result for %s: %q", read.label, log)
+		}
+		rows, errRows := strconv.ParseUint(fields[0], 10, 64)
+		bytesRead, errBytes := strconv.ParseUint(fields[1], 10, 64)
+		millis, errMillis := strconv.ParseUint(fields[2], 10, 64)
+		if errRows != nil || errBytes != nil || errMillis != nil {
+			t.Fatalf("%s query-log measurement is invalid: %q", read.label, log)
+		}
+		if read.label == "unfiltered-control" {
+			if controlCode != 0 && fields[3] != strconv.Itoa(controlCode) {
+				t.Fatalf("unfiltered control error %d disagrees with query log %s", controlCode, fields[3])
+			}
+			if controlCode == 0 && fields[3] == "0" && rows < 4_000_000 {
+				t.Fatalf("unfiltered control read only %d rows, want the full history fixture", rows)
+			}
+			if controlCode == 0 && fields[3] != "0" {
+				t.Fatalf("unfiltered control reported success but query log has exception %s", fields[3])
+			}
+		}
+		if read.label == "global-negative" && fields[3] != strconv.Itoa(tooManyBytes) {
+			t.Errorf("global issue negative control query log = %q, want exception %d", log, tooManyBytes)
+		}
+		if read.label != "unfiltered-control" && read.label != "global-negative" && (fields[3] != "0" || bytesRead >= 200_000_000 || millis >= 5000) {
+			t.Errorf("%s read %d bytes in %d ms, outside the real Dispatch reader limits", read.label, bytesRead, millis)
+		}
+		measurements[read.label] = rows
+		t.Logf("%s (legion_dispatch_reader): %d rows, %d bytes, %d ms, exception %s", read.label, rows, bytesRead, millis, fields[3])
+	}
+	if measurements["unfiltered-control"] == 0 || measurements["plain"] >= measurements["unfiltered-control"] {
+		t.Fatalf("UNKNOWN: the non-pushdown control did not read more rows than the selective live query: %+v", measurements)
+	}
+	if measurements["issue"] >= measurements["unfiltered-control"] {
+		t.Errorf("parameterized issue read did not reduce rows against the non-pushdown control: %+v", measurements)
+	}
+}
+
+// Reapply the migration's actual projection statements over an existing part; old history must
+// not be silently left without the issue projection.
+func TestDispatchHistoryIssueProjectionMaterializesExistingParts(t *testing.T) {
+	store := migratedStore(t)
+	ctx := t.Context()
+	schema := store.Client(telemetrytest.Schema)
+	if err := schema.Exec(ctx, "ALTER TABLE events.dispatch_events_history DROP PROJECTION by_issue"); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Exec(ctx, `INSERT INTO events.dispatch_events_history VALUES
+		(8100, 'issue.updated', 'PRJ', 'PRJ-1', '', 'user', 'alice', toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), '{}', 'history-topic', 'PRJ', '', [], toDateTime64('2026-01-01 00:00:00', 3, 'UTC'))`); err != nil {
+		t.Fatal(err)
+	}
+	files, err := telemetry.SchemaFiles.ReadDir("schema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var migration string
+	for _, file := range files {
+		if strings.HasSuffix(file.Name(), "_dispatch_event_history.up.sql") {
+			if migration != "" {
+				t.Fatal("more than one Dispatch history view migration")
+			}
+			migration = "schema/" + file.Name()
+		}
+	}
+	if migration == "" {
+		t.Fatal("Dispatch history view migration is absent")
+	}
+	text, err := telemetry.SchemaFiles.ReadFile(migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements, err := telemetry.Statements(string(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var add, materialize string
+	for _, statement := range statements {
+		if strings.Contains(statement, "ADD PROJECTION IF NOT EXISTS by_issue") {
+			add = statement
+		}
+		if strings.Contains(statement, "MATERIALIZE PROJECTION by_issue") {
+			materialize = statement
+		}
+	}
+	if add == "" || materialize == "" {
+		t.Fatal("migration does not contain both projection statements")
+	}
+	if err := schema.Exec(ctx, add); err != nil {
+		t.Fatal(err)
+	}
+	const count = `SELECT coalesce(sum(rows), 0) FROM system.projection_parts WHERE database = 'events' AND table = 'dispatch_events_history' AND name = 'by_issue' AND active`
+	if got := store.Query(t, telemetrytest.Admin, count); got != "0" {
+		t.Fatalf("control: an unmaterialized old part has %s projection rows, want 0", got)
+	}
+	if err := schema.Exec(ctx, materialize); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Query(t, telemetrytest.Admin, count); got != "1" {
+		t.Fatalf("materialized old part has %s projection rows, want 1", got)
+	}
+	query := `SELECT event_id FROM events.dispatch_events_for_issue(project = 'PRJ', issue_key = 'PRJ-1', since = '2026-01-01 00:00:00', until = '2026-02-01 00:00:00')`
+	if got := store.Query(t, telemetrytest.DispatchReader, query); got != "8100" {
+		t.Fatalf("old history after materialization = %q, want 8100", got)
+	}
+}

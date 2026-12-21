@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch event views include historical rows when no live copy exists and choose the live row
+  before applying project visibility. Parameterized issue views select candidate event IDs by issue
+  before resolving each winner. The bus freshness view continues to count only live events.
+time: 2026-12-21T06:53:00Z
+custom:
+  Issue: LINUX-2194
