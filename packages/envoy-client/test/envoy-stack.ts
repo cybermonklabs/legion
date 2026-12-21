@@ -455,7 +455,7 @@ export function notReadyWords(reason: NotReadyReason): string {
  * A part of a stack that did not come up ({@link untilServing}). The part, the reason and the last
  * lines of the part's log are fields of their own, so a caller that prints no child text, such as
  * actions-result-proof's driver, names the part and the reason without the log; the message holds
- * all three.
+ * all three, but a stopped wait reads no log.
  */
 export class PartNotReady extends Error {
   override readonly name = "PartNotReady";
@@ -466,7 +466,8 @@ export class PartNotReady extends Error {
     readonly logTail: string,
     options?: ErrorOptions
   ) {
-    super(`${part} ${notReadyWords(reason)}${logTail === "" ? "" : `: ${logTail}`}`, options);
+    const words = `${part} ${notReadyWords(reason)}`;
+    super(reason.kind === "stopped" ? words : `${words}: ${logTail}`, options);
   }
 }
 

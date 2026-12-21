@@ -578,6 +578,9 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         DISPATCH_APP_CLIENT_ID: "Iv1.cilocalfake",
         DISPATCH_APP_PEM_B64: String(appKey),
       },
+      ...(options.reportStartFailure === undefined
+        ? {}
+        : { reportStartFailure: options.reportStartFailure }),
     });
     const dispatchLog = path.join(dispatchWork, "dispatch.log");
     const dispatchAddress = new URL(dispatch.url).host;
