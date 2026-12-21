@@ -208,7 +208,12 @@ theorem returnTo_lt_active {s : State} {r : Report} (h : Taken s r) (hC : Curren
     r.returnTo < (Case.task s r).«at» := by
   have hat : 1 ≤ (Case.task s r).«at» := by
     by_cases hlt : (Case.task s r).«at» < 1
-    · simp only [stepAt, hlt, decide_true, Bool.true_or, ↓reduceIte, Bool.false_eq_true] at hok
+    · have hof : (decide ((Case.task s r).«at» < 1) ||
+          decide ((Case.task s r).«at» > Int64.ofNat (Case.task s r).line.length)) = true := by
+        simp only [hlt, decide_true, Bool.true_or]
+      unfold stepAt at hok
+      rw [if_pos hof] at hok
+      cases hok
     · exact Int64.not_lt.mp hlt
   have hplaced : Case.placed s r = true := by
     by_cases he : Case.placed s r = true

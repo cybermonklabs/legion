@@ -2472,7 +2472,8 @@ theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} (h : st.s.at
   unfold returnAttested
   simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
 
-theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t := rfl
+theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t :=
+  returnTarget_congr rfl rfl
 
 theorem stepAt_wait (t : Task) (w : String) (p : Int64) : stepAt { t with wait := w } p = stepAt t p := rfl
 
@@ -9824,8 +9825,10 @@ theorem late_eq : decide (Late s r) = Case.late s r := by
   rw [Bool.decide_and, current_eq, task_eq, row_eq, entry_eq, ← lateReviewReport_rule]
 
 theorem placed_eq : decide (Placed s r) = Case.placed s r := by
-  unfold Placed
-  rw [task_eq, place_eq, ← reportPlacedAt_rule]
+  rw [Bool.eq_iff_iff, decide_eq_true_iff]
+  change PlacedAt s (task s r) r (place s r) ↔
+    reportPlaced s (Case.task s r) (Case.place s r) r = true
+  rw [task_eq, place_eq, reportPlacedAt_rule, decide_eq_true_iff]
 
 theorem runsAt_iff (s : State) (p : Phase) (role : String) :
     RunsAt s p role ↔ runsAt s p role = true := by
