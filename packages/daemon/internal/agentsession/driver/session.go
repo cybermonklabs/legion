@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -315,16 +316,28 @@ func (s *session) setup() {
 // the driver's definitions hold under name.
 func (s *session) definition(name, digest string) (agentdef.Definition, error) {
 	var body []byte
+	var path string
 	var err error
 	if digest != "" {
 		_, body, err = s.log().AgentDefinition(s.ctx(), digest)
 	} else {
-		body, err = s.d.cfg.Agents(name)
+		body, path, err = s.d.cfg.Agents(name)
 	}
 	if err != nil {
 		return agentdef.Definition{}, err
 	}
-	return agentdef.Parse(body)
+	def, err := agentdef.Parse(body)
+	if err != nil || path == "" {
+		return def, err
+	}
+	digest = fmt.Sprintf("sha256:%x", sha256.Sum256(body))
+	if path != s.head.DefinitionOrigin || digest != s.head.DefinitionDigest {
+		if err := s.log().RecordAgentDefinition(s.ctx(), s.id, s.lease.epoch, path, digest); err != nil {
+			return agentdef.Definition{}, err
+		}
+		s.head.DefinitionOrigin, s.head.DefinitionDigest = path, digest
+	}
+	return def, nil
 }
 
 // refreshAllowed sets the tools the session may call now, after its window or workspace changed.

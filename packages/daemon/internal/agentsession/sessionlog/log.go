@@ -70,6 +70,8 @@ type Log interface {
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	// RecordAgentDefinition publishes the driver-resolved definition under its live lease.
+	RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error
 	// RegisterExecutor replaces the registration of e.ID and returns a new incarnation,
 	// regardless of e.Incarnation.
 	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
@@ -103,6 +105,7 @@ type SessionSpec struct {
 	Detached    bool
 	Agent       string
 	AgentDigest string
+	AgentOrigin string
 	Workspace   *event.WorkspaceRef
 	Depth       int
 	Tools       []string
@@ -128,12 +131,14 @@ const (
 )
 
 // Head is a session's row: its spec, its lease and what its log holds. ExpiresAt is zero when no
-// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the planned
-// calls with no result, CompactPending a compaction request that no checkpoint or
+// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the calls
+// that can still start or are waiting for a result, CompactPending a request that no checkpoint or
 // compaction_failed has answered, and ClosePending a close request.
 type Head struct {
 	ID                uuid.UUID
 	Spec              SessionSpec
+	DefinitionOrigin  string
+	DefinitionDigest  string
 	Owner             event.Actor
 	Ancestors         []uuid.UUID
 	LeaseOwner        string
@@ -163,6 +168,8 @@ type Snapshot struct {
 	Inputs     []event.Event
 	Calls      []event.Event
 	BytesRead  int64
+	Rows       int64
+	MinSeq     int64
 }
 
 var (

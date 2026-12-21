@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/gateway/gateway.go
++++ b/packages/daemon/internal/agentsession/gateway/gateway.go
+@@ -178,9 +178,6 @@
+ // own to out, as an agent a client starts as a child process does. The client started this
+ // process, so it needs no token. It returns when the client disconnects or ctx ends.
+ func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
+-	if !directActor(g.opts.StdioActor) {
+-		return fmt.Errorf("gateway: invalid stdio actor %q; name a person or service with harness.stdio_actor or --stdio-actor", g.opts.StdioActor)
+-	}
+ 	return g.serve(ctx, in, out, nil, g.opts.StdioActor)
+ }
+ 

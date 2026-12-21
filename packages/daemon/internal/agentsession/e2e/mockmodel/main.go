@@ -93,6 +93,9 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt, step := req.promptAndStep()
+	if sid, ok := strings.CutPrefix(prompt, "e2e-resume: history-memory "); ok {
+		w.Header().Set("X-Legion-Mock-History-Session", sid)
+	}
 	a := m.scenario.answer(req.Model, prompt, step)
 	if a.Do.DelayMS > 0 {
 		select {

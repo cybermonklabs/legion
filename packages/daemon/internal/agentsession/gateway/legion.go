@@ -263,6 +263,9 @@ func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.Session
 		LeaseEpoch:    h.Epoch,
 		CreatedAt:     h.CreatedAt,
 	}
+	if h.DefinitionOrigin != "" {
+		r.AgentDefinition = &legionacp.DefinitionSource{Origin: h.DefinitionOrigin, Digest: h.DefinitionDigest}
+	}
 	if h.Spec.Parent != nil {
 		r.Parent = h.Spec.Parent.String()
 	}

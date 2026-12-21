@@ -73,6 +73,10 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	if f.agentsDir == "" {
 		return driver.Config{}, errors.New("--agents-dir names no directory")
 	}
+	agentsDir, err := filepath.Abs(f.agentsDir)
+	if err != nil {
+		return driver.Config{}, fmt.Errorf("--agents-dir: %w", err)
+	}
 	deployment, err := f.deployment()
 	if err != nil {
 		return driver.Config{}, err
@@ -91,7 +95,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		owner = fmt.Sprintf("%s-%d", host, os.Getpid())
 	}
 	return driver.Config{
-		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(f.agentsDir),
+		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
 	}, nil
@@ -101,12 +105,14 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 var agentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // definitionsIn reads the definition named name as <dir>/<name>.md.
-func definitionsIn(dir string) func(string) ([]byte, error) {
-	return func(name string) ([]byte, error) {
+func definitionsIn(dir string) func(string) ([]byte, string, error) {
+	return func(name string) ([]byte, string, error) {
 		if !agentName.MatchString(name) {
-			return nil, fmt.Errorf("%q names no agent definition file", name)
+			return nil, "", fmt.Errorf("%q names no agent definition file", name)
 		}
-		return os.ReadFile(filepath.Join(dir, name+".md"))
+		path := filepath.Join(dir, name+".md")
+		body, err := os.ReadFile(path)
+		return body, path, err
 	}
 }
 

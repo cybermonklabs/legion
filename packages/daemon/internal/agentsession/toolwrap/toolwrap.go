@@ -140,10 +140,11 @@ func readSpec(lines *bufio.Reader) (*Spec, error) {
 
 // wrapped is one tool process under toolwrap.
 type wrapped struct {
-	spec *Spec
-	cmd  *exec.Cmd
-	gate *os.File
-	rec  Record
+	spec       *Spec
+	cmd        *exec.Cmd
+	gate       *os.File
+	rec        Record
+	releasedAt time.Time
 }
 
 // startHeld starts the held child and writes the starting record that names its process group.
@@ -228,6 +229,7 @@ func (w *wrapped) release() error {
 	if err := WriteRecord(w.spec.Record, &w.rec); err != nil {
 		return err
 	}
+	w.releasedAt = time.Now()
 	_, err := w.gate.WriteString("\n")
 	_ = w.gate.Close()
 	return err
@@ -236,8 +238,15 @@ func (w *wrapped) release() error {
 // supervise waits for the tool's leader to end, stopping its group on SIGTERM (a cancel) or at
 // the deadline, and records the exit once a stop it began has ended.
 func (w *wrapped) supervise(terms <-chan os.Signal) {
-	exited := make(chan error, 1)
-	go func() { exited <- w.cmd.Wait() }()
+	type exit struct {
+		err error
+		run time.Duration
+	}
+	exited := make(chan exit, 1)
+	go func() {
+		err := w.cmd.Wait()
+		exited <- exit{err: err, run: time.Since(w.releasedAt)}
+	}()
 	var deadline <-chan time.Time
 	if !w.rec.DeadlineAt.IsZero() {
 		timer := time.NewTimer(time.Until(w.rec.DeadlineAt))
@@ -259,7 +268,8 @@ func (w *wrapped) supervise(terms <-chan os.Signal) {
 	var waitErr error
 	for done := false; !done; {
 		select {
-		case waitErr = <-exited:
+		case end := <-exited:
+			waitErr, w.rec.RunNS = end.err, end.run.Nanoseconds()
 			done = true
 		case <-terms:
 			stop(EndedCancelled)

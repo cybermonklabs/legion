@@ -260,7 +260,43 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	if result.IsError {
 		status = event.StatusError
 	}
-	return s.write(event.KindToolResult, event.ToolResult{CallID: plan.CallID, Status: status, Result: result})
+	body := event.ToolResult{CallID: plan.CallID, Status: status, Result: result, Refused: result.IsError}
+	if refusalAfter(s.facts.turn.Refusal, plan, body.Refused).Count < refusalLimit {
+		return s.write(event.KindToolResult, body)
+	}
+	return s.stopRefusedLoop(body)
+}
+
+func (s *session) stopRefusedLoop(result event.ToolResult) error {
+	killed := make([]string, 0)
+	for _, c := range s.state.Calls {
+		if c.Placement == core.PlaceExecutor && (c.Status == core.Planned || c.Status == core.Started) {
+			killed = append(killed, string(c.ID))
+		}
+	}
+	stop, err := event.New(event.KindCancelApplied, event.AuthorDriver,
+		event.CancelApplied{Turn: int(s.state.Turn), Killed: killed, Code: event.CodeRefusedLoop})
+	if err != nil {
+		return err
+	}
+	refused, err := event.New(event.KindToolResult, event.AuthorDriver, result)
+	if err != nil {
+		return err
+	}
+	// Commit the stop with the refusal, and replay it first so a refused turn-ending
+	// call cannot end the turn as done before the stop takes effect.
+	if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, stop, refused); err != nil {
+		return err
+	}
+	if err := s.catchUp(); err != nil {
+		return err
+	}
+	for _, call := range killed {
+		if err := s.killTool(core.CallID(call)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // killTool kills a workspace call's process group, through the executor that started it, else

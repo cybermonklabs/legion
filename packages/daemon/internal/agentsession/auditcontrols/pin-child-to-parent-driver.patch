@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/daemon/internal/agentsession/sessionlog/pg.go
+--- a/packages/daemon/internal/agentsession/sessionlog/pg.go
++++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
+@@ -339,6 +339,9 @@
+ 			update sessions set lease_owner = $2, lease_epoch = lease_epoch + 1,
+ 				lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'
+ 			where id = $1 and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
++			and (lease_epoch = 0 or parent_id is null or exists (
++				select 1 from sessions parent where parent.id = sessions.parent_id
++				and parent.lease_owner = $2 and parent.lease_expires_at > clock_timestamp()))
+ 			returning lease_epoch`, sid, owner, l.lease.Microseconds())).Scan(&epoch)
+ 		if errors.Is(err, pgx.ErrNoRows) {
+ 			return missingOr(ctx, tx, sid, ErrHeld)

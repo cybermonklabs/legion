@@ -3,7 +3,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 # The long tests, each a part of its own with a deadline of its own.
 # keep
-STEP_TESTS = ["TestStepOverhead"]
+STEP_TESTS = [
+    "TestStepOverhead",
+    "TestStepClocksChargeTheRightIntervals",
+    "TestStepReportComparesHarnessTime",
+]
 
 # keep
 MEMORY_TESTS = ["TestDriverMemory"]
@@ -54,8 +58,12 @@ go_test(
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
-    visibility = ["//bazel/controltest:__pkg__"],  # keep
+    visibility = [
+        "//bazel/controltest:__pkg__",
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+    ],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/e2e/internal/stepreport",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
@@ -96,6 +104,7 @@ go_test_part(
         anchored(STEP_TESTS),
     ],
     deadline = 2700,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
 # 1,000 sessions, settled idle readings, 8 turns held on a tool and 8 in a model call, and three
@@ -109,6 +118,7 @@ go_test_part(
         anchored(MEMORY_TESTS),
     ],
     deadline = 2400,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
 # keep
@@ -133,6 +143,22 @@ go_control_test(
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/driver-keeps-history.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_loads_whole_history",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/sessionlog",
+    patch = "controls/driver-loads-whole-history.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_loader_reads_and_discards_older",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/sessionlog",
+    patch = "controls/loader-reads-and-discards-older.patch",
 )
 
 # keep

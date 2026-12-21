@@ -22,18 +22,22 @@ declare -A runs=(
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
 	[driver-keeps-history]='^TestDriverMemory$'
+	[driver-loads-whole-history]='^TestDriverMemory$'
 	[driver-reads-whole-log]='^(TestDriverMemory|TestStepOverhead)$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
 	[log-permits-every-actor]='^TestActorsAcceptance$'
+	[loader-reads-and-discards-older]='^TestDriverMemory$'
 )
 declare -A messages=(
 	[authenticate-first-caller]="the peer must not read the owner's session"
 	[driver-ignores-gone-executors]='the call never ended'
 	[driver-ignores-record]="want the tool's own result"
 	[driver-keeps-history]='an idle session must cost it nothing'
+	[driver-loads-whole-history]="a held turn's memory must not grow with the history behind its checkpoint|200MiB: resume must read only from the newest checkpoint|resume read an event from before the newest checkpoint"
 	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
 	[executor-ignores-lost-records]='the executor kept running without its records'
 	[log-permits-every-actor]="the peer must not read the owner's session"
+	[loader-reads-and-discards-older]='resume read an event from before the newest checkpoint'
 )
 
 controls=("$@")
@@ -71,7 +75,12 @@ for control in "${controls[@]}"; do
 		failed=1
 		continue
 	fi
-	if (cd "$here" && LEGION_HARNESS_E2E_LEGION=$work/legion LEGION_HARNESS_E2E_TOOLWRAP=$work/legion-toolwrap go test -count=1 -timeout 120m -run "$run" .) >"$work/test.log" 2>&1; then
+	# The footprint test also calls the loader directly to see its store-boundary counters.
+	test_flags=()
+	case "$control" in
+		driver-loads-whole-history|loader-reads-and-discards-older) test_flags+=(-overlay "$work/overlay.json") ;;
+	esac
+	if (cd "$here" && LEGION_HARNESS_E2E_LEGION=$work/legion LEGION_HARNESS_E2E_TOOLWRAP=$work/legion-toolwrap go test "${test_flags[@]}" -count=1 -timeout 120m -run "$run" .) >"$work/test.log" 2>&1; then
 		echo "control $control: FAILED: $run passed against the mutant ($work/test.log)"
 		failed=1
 		continue
