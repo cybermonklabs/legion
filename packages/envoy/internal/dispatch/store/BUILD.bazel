@@ -213,6 +213,7 @@ go_test(
         "meaning_vectors_test.go",
         "meaning_vectors_trigger_filter_test.go",
         "meaning_vectors_writer_deadlock_test.go",
+        "merge_bot_refusals_migration_test.go",
         "merge_window_passes_watched_at_migration_test.go",
         "migrate_approval_documents_test.go",
         "migrate_artifact_reviews_event_seq_test.go",
