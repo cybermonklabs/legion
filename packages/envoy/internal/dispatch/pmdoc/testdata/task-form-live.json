@@ -3,7 +3,7 @@
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "soft_breaks": "inline",
   "schema_defaults": {
-    "rule": "plan_task size/skills/docs/issue/pull_request and check branches absent -> null; preserve every other attribute, text, mark and node",
+    "rule": "plan_task size/skills/docs/issue/attests/pull_request and check branches absent -> null; preserve every other attribute, text, mark and node",
     "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
     "sources": [
       {
@@ -38,6 +38,7 @@
       {
         "node": "plan_task",
         "attributes": [
+          "attests",
           "pull_request"
         ],
         "block_schema_version": 20
@@ -4789,6 +4790,7 @@
                       "serves": [
                         "dispatch://CORE-1/artifact/plan-md#b-r1"
                       ],
+                      "attests": null,
                       "parent": null,
                       "owner": null,
                       "merges": null,

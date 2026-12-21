@@ -183,6 +183,11 @@ func requireStoredPlanTaskPullRequest(t *testing.T, ctx context.Context, pool *s
 		if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 22 {
 			t.Fatalf("stored plan_task.pull_request = %+v (declared %t), want a string read from 20 and created from 22", pr, declared)
 		}
+		attests, declared := typ.Attributes.Lookup("attests")
+		if !declared || attests.Kind != pmdoc.BlockAttributeBlockList || attests.Scope != pmdoc.BlockAttributeScopeDocument ||
+			!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 22 {
+			t.Fatalf("stored plan_task.attests = %+v (declared %t), want same-document task pointers read from 20 and created from 22", attests, declared)
+		}
 		return
 	}
 	t.Fatal("the stored schema has no plan_task")

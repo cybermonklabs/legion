@@ -18965,6 +18965,7 @@
         {
           "type": "plan_task",
           "attrs": {
+            "attests": null,
             "parent": null,
             "owner": null,
             "merges": null,
@@ -81140,6 +81141,7 @@
         {
           "type": "plan_task",
           "attrs": {
+            "attests": null,
             "parent": null,
             "owner": null,
             "merges": null,
@@ -93685,6 +93687,7 @@
             "serves": [
               "dispatch://CORE-1/artifact/plan-md#b-r1"
             ],
+            "attests": null,
             "parent": null,
             "owner": null,
             "merges": null,
@@ -93720,6 +93723,7 @@
             "needs": [
               "dispatch://CORE-1/artifact/plan-md#b-t1"
             ],
+            "attests": null,
             "parent": null,
             "owner": null,
             "merges": null,
@@ -110445,6 +110449,7 @@
                     "serves": [
                       "dispatch://CORE-1/artifact/plan-md#b-r1"
                     ],
+                    "attests": null,
                     "parent": null,
                     "owner": null,
                     "merges": null,

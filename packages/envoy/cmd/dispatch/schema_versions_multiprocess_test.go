@@ -713,6 +713,11 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 	if text := pair.a.documentText(t, document); !strings.Contains(text, "Review it and run tests.") {
 		t.Fatalf("reader process did not see the preceding process's edit: %s", text)
 	}
+	pair.a.call(t, http.MethodPost, edits,
+		`{"ops":[{"op":"replace","find":"Review it and run tests.","with":"Run the tests before review."}]}`, http.StatusOK)
+	if text := pair.b.documentText(t, document); !strings.Contains(text, "Run the tests before review.") {
+		t.Fatalf("earlier process did not see the reader process's edit: %s", text)
+	}
 
 	const addPullRequest = `{"ops":[{"op":"insert","after":"end","markdown":":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nReview it.\n:::\n"}]}`
 	for _, tc := range []struct {
@@ -723,7 +728,7 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 		{pair.b, "pull_request"},
 	} {
 		body := tc.process.call(t, http.MethodPost, edits, addPullRequest, http.StatusBadRequest)
-		if !bytes.Contains(body, []byte("INVALID_MARKDOWN")) || !bytes.Contains(body, []byte(tc.reason)) {
+		if !bytes.Contains(body, []byte("INVALID_OP")) || !bytes.Contains(body, []byte(tc.reason)) {
 			t.Errorf("process %s refused introduction for the wrong reason: %s", pair.name(tc.process), body)
 		}
 	}

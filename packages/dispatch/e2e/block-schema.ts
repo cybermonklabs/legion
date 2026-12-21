@@ -240,3 +240,10 @@ export async function restoreStagedType(): Promise<void> {
 export async function servedStagedCreatableSince(): Promise<number | undefined> {
   return stagedCreatableSince(await installedSchema());
 }
+
+export async function setTaskPullRequestCreatableSince(version: 20 | 22): Promise<void> {
+  await sql(
+    `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb(${version}::int))
+     where kind = 'attribute' and id = 'plan_task/pull_request'`
+  );
+}

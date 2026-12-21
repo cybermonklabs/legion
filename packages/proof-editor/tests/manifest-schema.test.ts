@@ -253,7 +253,6 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
   );
 });
 
-/** The first version that creates size, plan_role, issue, ci_repo and branches. */
 const sizeCreatableSince = 19;
 
 /** This manifest as the version before it declares it: its editor reads each element created
@@ -447,6 +446,25 @@ test("the editor preserves a stored task pull request on a prose edit but cannot
       expect(handle.getMarkdown()).toContain(`pull_request="${pullRequest}"`);
       expect(() => handle.setBlockAttributes("other", { pull_request: pullRequest })).toThrow(
         'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+      );
+    },
+    { blockSchema: manifest }
+  );
+});
+
+test("a stored task keeps its attestation target but the reader cannot introduce it", async () => {
+  const target = "dispatch://ACME-1/artifact/plan-md#b-build";
+  const markdown =
+    ":::plan_task{#build}\nBuild it.\n:::\n\n" +
+    `:::plan_task{#review attests="${target}"}\nReview it.\n:::\n`;
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      const review = view.state.doc.child(1);
+      expect(review.attrs.attests).toEqual([target]);
+      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
+      expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
+        /cannot write .* into typed block "plan_task" attribute "attests" yet/
       );
     },
     { blockSchema: manifest }

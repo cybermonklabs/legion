@@ -2,8 +2,7 @@
  * A body the live editor loads with `setMarkdown` reads as the headless engine reads it. The pmdoc
  * fixture table (`packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json`) stores, for each
  * file of its corpus, the reading of the engine's parse (`readDocument`, as `gen/gen.ts` takes it),
- * which Go's reader is held to as well. The live editor reads the whole table. It loads staged
- * content from a stored document and refuses to introduce it through `setMarkdown`.
+ * which Go's reader is held to as well.
  *
  * A load is not an edit: prosemirror-tables' `fixTables`, which gives a table with a header row
  * alone a cell for each column of its empty body row, waits for the table's first edit after
@@ -143,6 +142,9 @@ test("the live editor matches every pmdoc fixture table reading", async () => {
     await withMarksEditor(
       stored,
       ({ view }) => {
+        const task = view.state.doc.child(1);
+        expect(task.type.name).toBe("plan_task");
+        expect(task.attrs.pull_request).toBe("acme/widgets#41");
         const live = readDocument(view.state.doc, window.document);
         if (!Bun.deepEquals(live, staged.reading)) {
           mismatches.push({ name: staged.name, difference: firstDifference(live, staged.reading) });

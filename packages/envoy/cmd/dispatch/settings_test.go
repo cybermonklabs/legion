@@ -770,8 +770,6 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
-// Both processes can write the same existing kinds of document. Only the process
-// with DISPATCH_TEST_CREATE_STAGED can introduce the staged plan_task attribute.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -813,15 +811,26 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 			t.Fatal(err)
 		}
 		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
-		var refused struct {
-			Error string `json:"error"`
+		var written struct {
+			Error    string `json:"error"`
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
 		}
 		refusal := ""
 		if run.refuses {
 			refusal = "this Dispatch build reads " + staged.element + " but cannot write it yet"
 		}
-		if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
-			t.Errorf("%v: the post of a document holding %s, which the store stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
+		if err := json.Unmarshal(answer.body, &written); err != nil || answer.status != run.status || !strings.Contains(written.Error, refusal) {
+			t.Fatalf("%v: the post of a document holding %s, which the store stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
+		}
+		if !run.refuses {
+			if written.Artifact.ID == "" {
+				t.Fatalf("staged write answered without an artifact ID: %s", answer)
+			}
+			if text := process.documentText(t, written.Artifact.ID); !strings.Contains(text, `pull_request="acme/widgets#41"`) {
+				t.Fatalf("staged write lost the pull request: %s", text)
+			}
 		}
 	}
 }
