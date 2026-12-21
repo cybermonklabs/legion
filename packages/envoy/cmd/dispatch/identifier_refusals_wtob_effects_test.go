@@ -519,7 +519,7 @@ func wtobFxAgentStates(pattern string) bool {
 // wtobWB9cAnswer takes out what B's new read routes add to a request W's router answered: the
 // broker's DPoP proof row and token introspection on the three asks routes (store/dpop_proofs.go:44
 // at B), and zero or one listener session read on agents/states, made where rosterSessions finds
-// no usable stored roster (api/agents.go:186-213,251 at B). A HEAD is its GET's route state.
+// no usable stored roster (api/agents.go:186-213,252 at B). A HEAD is its GET's route state.
 func wtobWB9cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobFxRead(c.Request) || !slices.Contains(wtobFxNewReadRoutes, c.Request.Pattern) || !wtobFxRouterNotFound(c.W) {
 		return nil
@@ -1202,11 +1202,11 @@ func (r *wtobFxRefusedWrite) item() error {
 // resolveActor is the actor B records for the write, every member of it: for a removal the
 // removing session (subscriptionRemover, api/subscribers.go:435-452 at B); for the other writes
 // correctionActor's, the person behind a personal token that holds the person scope, proves no
-// session and whose body names no writer (actingPerson, api/server.go:2608-2653), acting for the
+// session and whose body names no writer (actingPerson, api/server.go:2619-2664), acting for the
 // session its session parameter names with the white space at either end trimmed, and for none
-// where nothing is left (:2628-2641), else the session the body names, its id as sent: no
+// where nothing is left (:2639-2652), else the session the body names, its id as sent: no
 // credential the entry holds for proves a session, so bearerSessionActor trims the id only to
-// refuse one that is empty (:2085-2092). A session actor carries the body actor's origin, the
+// refuse one that is empty (:2096-2103). A session actor carries the body actor's origin, the
 // credential's owner and no service, since no credential the entry holds for names one.
 func (r *wtobFxRefusedWrite) resolveActor() error {
 	req := r.c.Request
@@ -1274,7 +1274,7 @@ func (r *wtobFxRefusedWrite) setActor(want map[string]any) {
 
 // wtobFxBodyOrigin is the origin of the body's actor as B stores it, nil where the body's actor
 // names none. List v2 marks an origin a member of which holds a carriage return, which B rewrites
-// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2107-2122 at B), as a gap.
+// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2118-2133 at B), as a gap.
 func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
 	var in struct {
 		Actor *struct {
@@ -2775,7 +2775,7 @@ func wtobFxWithoutActSession(actor map[string]any) map[string]any {
 // (subscriptionRemover, api/subscribers.go:434-466 at B), in the actor and in the payload's by, each
 // the session of the request whose actor it records (wtobFxRemovalSessions), in the events row and
 // in the outbox envelope's payload copy. The session a removal's body names is its actor's id with
-// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2675-2679 at
+// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2686-2690 at
 // B).
 func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, wtobFxSubscriberRemovals...) || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
