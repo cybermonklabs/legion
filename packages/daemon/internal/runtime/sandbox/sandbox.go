@@ -1416,7 +1416,9 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 // connection and locator in the recorded running pod.
 //
 // A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and that read
-// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. The built-in
+// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. An older
+// shim that answers clean without affirming side-head coverage is supplemented by the launcher's
+// all-head read; where that cannot be made, the read fails and the pod is kept. The built-in
 // reviewer's shim works in the ordinary issue workspace as every other role's does, so a
 // known-current reviewer (PluginContract equal to this daemon's contract) answers by its own read.
 // An already-running built-in reviewer generation from an earlier own-clone deployment can still
@@ -1436,6 +1438,12 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 	pod := held.Locator.Sandbox.PodUID
 	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 	switch {
+	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
+			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
+		}
+		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
 	case err != nil:
