@@ -170,8 +170,26 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
+// gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks
+// answered them at the pull request's head: the block id of each before_merge check that applies
+// to the pull request (applicable, checkapply.ChecksForPR) and whose pass does not stand there.
+// known says whether the head is the pull request's stored open head; at any other head every
+// applicable check fails.
+//
+// While no check of the issue names branches, NoBranchNoResult names each failing check whose
+// answer at head is no result (no, no_result) and that has no CI side there (no `ci`) or whose
+// `ci` case is absent, which the gate's read gives only for a ci-ok run that proves no check
+// (ciOKProvesNothing), since the snapshot answers a name it holds no run of as snapshot_undecided:
+// the owner's interim keeps no pull request out for such a check while the repository's switch is
+// off, as Ready reads it (dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
+// Failing still names it, as the results route still answers it. A fail, a pass and a fail at one
+// commit, a read that failed, a run the window's snapshot cannot decide, a run that has not
+// finished (not_completed) and a head the gate read no run at (not_derived_at, no_head) are no
+// part of it. A head that is not the pull request's stored open head fails every applicable check
+// and marks none: a stale head is no missing result.
 func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
+	interim := !slices.ContainsFunc(atHead, namesBranches)
 	for _, check := range atHead {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
@@ -180,12 +198,22 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			results.Failing = append(results.Failing, check.BlockID)
 			continue
 		}
-		if check.PassStands.Answer == model.PassStandsUnknown && check.PassStands.Reason == model.PassStandsReasonReadFailed {
+		answer, reason := check.PassStands.Answer, check.PassStands.Reason
+		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
 		}
-		if check.PassStands.Answer != model.PassStandsYes {
+		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
+			if interim && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
+				(check.CI == nil || check.CI.Case == ciCaseAbsent) {
+				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
+			}
 		}
 	}
 	return results
+}
+
+// namesBranches is whether check names branches (INFRA-6538's R3, `branches`).
+func namesBranches(check displaymodel.CheckBlock) bool {
+	return len(check.Branches) > 0
 }
