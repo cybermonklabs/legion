@@ -842,7 +842,12 @@ func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
 		waitingRead bool
 		// earlierRound has the reviewer's completion stand from before this run was raised.
 		earlierRound bool
-		wantPhase    phase.Phase
+		// deferredRead has the reviewer's completion defer the round's notice to a read of GitHub
+		// at the pull request's head; mergeForward has the head conflict, with its merge forward
+		// asked of the implementer. Either is a wait of the undecided round on another than its
+		// reviewer (the engine's undecidedRoundWaits), which keeps the debt and sends nothing.
+		deferredRead, mergeForward bool
+		wantPhase                  phase.Phase
 		// wantReason is the part of the round's stuck reason the resent entry names, "" where the
 		// sweep sends the reviewer nothing.
 		wantReason string
@@ -858,6 +863,8 @@ func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
 			wantReason: "so it has not read the approved code", wantOpen: true},
 		{name: "approved-awaits-mergeability", decision: "approved", person: true, waitingRead: true, wantPhase: phase.Reviewing},
 		{name: "earlier-round-handoff", earlierRound: true, wantPhase: phase.Reviewing, wantOpen: true},
+		{name: "undecided-awaits-deferred-read", deferredRead: true, wantPhase: phase.Reviewing, wantOpen: true},
+		{name: "undecided-awaits-merge-forward", mergeForward: true, wantPhase: phase.Reviewing, wantOpen: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -878,6 +885,11 @@ func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
 			if tc.waitingRead {
 				pr.Mergeability, pr.MergeState = record.MergeabilityUnknown, ""
 			}
+			if tc.mergeForward {
+				pr.ConflictingHead = head
+				pr.MergeForward = &record.MergeForward{Head: head, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
+					Why: record.ConflictMergeNext, AskedAt: fixedNow}
+			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 					t.Fatal(err)
@@ -896,6 +908,10 @@ func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
 				decided := cmp.Or(tc.decided, head)
 				row.Decision = &record.ReviewDecision{State: tc.decision, Head: decided, Person: tc.person}
 				row.ReviewedHead = decided
+			}
+			if tc.deferredRead {
+				row.Decision = &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number,
+					Head: head, HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion}}
 			}
 			seedStandingEntry(t, pool, row, entry, work, raised)
 			run := entryRun(t, pool, key, role)
