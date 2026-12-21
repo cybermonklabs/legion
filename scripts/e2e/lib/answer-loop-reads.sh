@@ -919,7 +919,8 @@ a18_accepted_comment() {
 
 a18_same_comment() {
   local id
-  id=$(a18_accepted_comment "$1") && [ "$id" = "$2" ]
+  id=$(a18_accepted_comment "$1") || return 1
+  [ "$id" = "$2" ]
 }
 
 # Oh My Pi resumes its own compaction entries. Count actual summaries, not format markers.

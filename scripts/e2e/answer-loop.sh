@@ -5832,7 +5832,7 @@ a19_read() {
 a21_picker_comment_id() {
   jq -er --arg target "role:$2" '
     select([.mentions[]?.target] == [$target]) | .id | strings | select(length > 0)
-  ' <<<"${1:-null}"
+  ' <<<"${1:-null}" || return 1
 }
 
 check_a21() {
