@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
@@ -3194,6 +3195,38 @@ describe("A long body parsed in the worker", () => {
       expect(worker.requests).toHaveLength(1);
     } finally {
       later.unmount();
+    }
+  });
+
+  test("a body on the reader's screen is parsed before older bodies off it, and they are once none on it waits", async () => {
+    const worker = installFakeParseWorker();
+    const screen = installIntersectionObserver();
+    const bodies = ["first", "second", "third", "fourth"].map((lead) =>
+      longBody(`The ${lead} list the worker is parsing`)
+    );
+    const view = render(
+      <>
+        {bodies.map((markdown) => (
+          <MarkdownBody key={markdown} markdown={markdown} taskComments={WHOLE_TEXT} />
+        ))}
+      </>
+    );
+
+    try {
+      await act(() => worker.waitForRequests(1));
+      expect(worker.requests[0].markdown).toBe(bodies[0]);
+      // The fourth body comes onto the reader's screen while the worker holds the first.
+      const elements = view.container.querySelectorAll(".dispatch-markdown");
+      act(() => screen.show(elements[3]));
+      await act(() => worker.answer(0));
+      await act(() => worker.waitForRequests(2));
+      expect(worker.requests[1].markdown).toBe(bodies[3]);
+      await act(() => worker.answer(1));
+      await act(() => worker.waitForRequests(3));
+      expect(worker.requests[2].markdown).toBe(bodies[1]);
+    } finally {
+      view.unmount();
+      screen.restore();
     }
   });
 });

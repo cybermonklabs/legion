@@ -106,7 +106,7 @@ import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./Refer
 import { NearTurns, ReadersLine, ReasoningBody } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { useLiveFollow } from "./use-live-follow";
+import { LIVE_SCROLL_FLOOR_ATTRIBUTE, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -1304,9 +1304,12 @@ export function AgentThread({
               `[overflow-anchor:none]` (the sidebar's precedent in `app.tsx`) leaves the hook's
               own compensation the only one there is: the browser's anchoring would adjust a
               rebuild a frame after the hook already had, hiding that compensation and arriving
-              as a scroll event nothing can tell from the reader's own. While following, the
-              invisible `::after` keeps a minimum scroll range until the hook reconciles the
-              real end, without becoming part of the transcript layout or taking any input.
+              as a scroll event nothing can tell from the reader's own. While following, an
+              invisible spacer keeps a minimum scroll range until the hook reconciles the real
+              end, without becoming part of the transcript layout or taking any input. The range
+              is the spacer's own custom property (`LIVE_SCROLL_FLOOR`), not the viewport's: every
+              element under the viewport would inherit that one and be restyled each time it
+              changes, as it does with each turn a following view takes.
 
               A region named for what it holds, since a box that scrolls is a Tab stop of its own -
               Firefox's for any such box, and every engine's where the turns hold no control - and
@@ -1315,7 +1318,7 @@ export function AgentThread({
           <ThreadPrimitive.Viewport
             aria-label="Transcript"
             autoScroll={false}
-            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
+            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
             // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
             data-live-thread=""
             data-testid="agent-thread"
@@ -1372,6 +1375,11 @@ export function AgentThread({
                 </SendAgainContext.Provider>
               </SendControls.Provider>
             </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
+              {...{ [LIVE_SCROLL_FLOOR_ATTRIBUTE]: "" }}
+            />
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (
             <button

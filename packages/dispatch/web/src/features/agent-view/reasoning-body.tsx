@@ -62,8 +62,8 @@ function HeldReasoning({
  * shrink as they format, so the reader's place across that has one keeper: the part takes a hold
  * on the reader's line as its turn comes near, before the body replaces the text, and lets go at
  * the body's first formatted paint or as it leaves the page, a fold included (`ReadersLine`). The
- * follow hook keeps the turn under the middle of the viewport where it stood meanwhile, and the
- * body keeps no place of its own (`keepsPlace`).
+ * follow hook keeps what is under the middle of the viewport where it stood meanwhile, and a body
+ * that formats under the hold keeps no place of its own (`keepsPlace`).
  */
 export function ReasoningBody({ text }: { text: string }): ReactNode {
   const running = useAuiState((state) => state.message.status?.type === "running");

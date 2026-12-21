@@ -9,6 +9,7 @@ import type { LivePlace } from "./live-views";
 import {
   atLiveEnd,
   LIVE_SCROLL_FLOOR,
+  LIVE_SCROLL_FLOOR_ATTRIBUTE,
   type LiveFollowControl,
   restoreKeyboardLiveEnd,
   useLiveFollow,
@@ -75,16 +76,29 @@ function box(top: number, height: number): DOMRect {
   };
 }
 
+/** A turn's parts, where a row gives it some: each child carrying the height it is drawn at in
+ *  `data-height`, as a reasoning part and the answer under it are. */
+function partsOf(turn: Element): Element[] {
+  return [...turn.children].filter((child) => child.hasAttribute("data-height"));
+}
+
+function heightOf(part: Element): number {
+  return Number(part.getAttribute("data-height"));
+}
+
 /** Each turn the viewport draws, with its top under the transcript's `aboveHeight` and its
- *  height. */
+ *  height: its parts' heights where it has parts, else `TURN_HEIGHT` and what it has `grown`. */
 function turnBoxes(
   viewport: HTMLElement,
   geometry: Geometry
 ): { height: number; top: number; turn: Element }[] {
   let top = 0;
   return [...viewport.querySelectorAll(TURN_SELECTOR)].map((turn) => {
+    const parts = partsOf(turn);
     const height =
-      TURN_HEIGHT + (geometry.grown?.[turn.getAttribute("data-message-id") ?? ""] ?? 0);
+      parts.length > 0
+        ? parts.reduce((sum, part) => sum + heightOf(part), 0)
+        : TURN_HEIGHT + (geometry.grown?.[turn.getAttribute("data-message-id") ?? ""] ?? 0);
     const box = { height, top, turn };
     top += height;
     return box;
@@ -100,7 +114,10 @@ function installGeometry(node: HTMLElement, geometry: Geometry): void {
   // Every element starts at the top of its content, so a node that replaces another carries
   // none of its position - which is the whole difficulty a replaced viewport makes.
   geometry.scrollTop = 0;
-  const floor = () => Number.parseFloat(node.style.getPropertyValue(LIVE_SCROLL_FLOOR)) || 0;
+  const floor = () => {
+    const spacer = node.querySelector<HTMLElement>(`[${LIVE_SCROLL_FLOOR_ATTRIBUTE}]`);
+    return Number.parseFloat(spacer?.style.getPropertyValue(LIVE_SCROLL_FLOOR) ?? "") || 0;
+  };
   const clamp = (top: number) => {
     let end = transcriptHeight(node, geometry) - geometry.viewportHeight;
     const scale = geometry.deviceScale;
@@ -142,10 +159,21 @@ function installRects(geometry: Geometry): () => void {
     if (viewport.firstElementChild === this) {
       return box(VIEWPORT_TOP - viewport.scrollTop, transcriptHeight(viewport, geometry));
     }
-    const turn = turnBoxes(viewport, geometry).find((drawn) => drawn.turn === this);
-    return turn === undefined
-      ? box(0, 0)
-      : box(VIEWPORT_TOP + geometry.aboveHeight + turn.top - viewport.scrollTop, turn.height);
+    const turns = turnBoxes(viewport, geometry);
+    const turn = turns.find((drawn) => drawn.turn === this);
+    if (turn !== undefined) {
+      return box(VIEWPORT_TOP + geometry.aboveHeight + turn.top - viewport.scrollTop, turn.height);
+    }
+    const holder = turns.find((drawn) => drawn.turn === this.parentElement);
+    if (holder === undefined || !this.hasAttribute("data-height")) return box(0, 0);
+    const parts = partsOf(holder.turn);
+    const above = parts
+      .slice(0, parts.indexOf(this))
+      .reduce((sum, part) => sum + heightOf(part), 0);
+    return box(
+      VIEWPORT_TOP + geometry.aboveHeight + holder.top + above - viewport.scrollTop,
+      heightOf(this)
+    );
   });
   return () => spy.mockRestore();
 }
@@ -160,11 +188,16 @@ function installHitTest(geometry: Geometry): () => void {
       return null;
     }
     const offset = y - VIEWPORT_TOP - geometry.aboveHeight + viewport.scrollTop;
-    return (
-      turnBoxes(viewport, geometry).find(
-        (drawn) => offset >= drawn.top && offset < drawn.top + drawn.height
-      )?.turn ?? null
+    const hit = turnBoxes(viewport, geometry).find(
+      (drawn) => offset >= drawn.top && offset < drawn.top + drawn.height
     );
+    if (hit === undefined) return null;
+    let partTop = hit.top;
+    for (const part of partsOf(hit.turn)) {
+      if (offset < partTop + heightOf(part)) return part;
+      partTop += heightOf(part);
+    }
+    return hit.turn;
   });
   return () => spy.mockRestore();
 }
@@ -222,6 +255,7 @@ function Harness({
           <div data-message-id={id} key={id} />
         ))}
       </div>
+      <div {...{ [LIVE_SCROLL_FLOOR_ATTRIBUTE]: "" }} />
     </div>
   );
 }
@@ -586,57 +620,152 @@ test("a reader inside a long pending Send keeps their line when a row above it c
   }
 });
 
-test("a jump among parts that format after it lands keeps the turn under the middle of the viewport where it landed", async () => {
+/** The turn the harness draws under `id`. */
+function drawnTurn(live: LiveFollowHarness, id: string): Element {
+  const turn = live.viewport().querySelector(`[data-message-id="${id}"]`);
+  if (turn === null) throw new Error(`the harness draws no turn ${id}`);
+  return turn;
+}
+
+/** A part of `id`'s turn formats to its body, so the turn is now `grown` taller than
+ *  `TURN_HEIGHT`: a mutation in the turn, and the layout it makes. */
+async function formatIn(live: LiveFollowHarness, grown: Record<string, number>, id: string) {
+  drawnTurn(live, id).append(document.createElement("div"));
+  live.layout({ grown });
+  await settle();
+}
+
+// At `scrollTop` 120 the topmost turn on screen is `b`, its top 20 px above the viewport's top
+// edge, and the middle of the 300 px viewport is in `c`, 80 px under it.
+
+test("a jump among parts that format after it lands keeps what is under the middle of the viewport where it landed", async () => {
   const live = startHarness([...SIX]);
 
   try {
-    // The jump lands at `scrollTop` 120: the topmost turn on screen is `b`, its top 20 px above
-    // the viewport's top edge, and the middle of the 300 px viewport is in `c`, 80 px under it.
     live.scroll({ scrollTop: 120 });
     expect(live.reported().at(-1)).toEqual({ id: "b", top: -20 });
-    expect(offsetOf(live, "c")).toBe(80);
 
-    // Each part near the landing takes a hold before it draws its body; `b`'s body formats 60 px
+    // Each part near the landing takes a hold before it draws its body; `b`'s formats 60 px
     // taller than the text it held.
     const release = live.holdLine();
-    const turn = live.viewport().querySelector('[data-message-id="b"]');
-    if (turn === null) throw new Error("the harness draws no turn b");
-    turn.append(document.createElement("div"));
-    live.layout({ grown: { b: 60 } });
-    await settle();
+    await formatIn(live, { b: 60 }, "b");
     expect(live.position()).toBe(180);
     expect(thePageLeftItThere(live.viewport())).toBe(true);
     expect(offsetOf(live, "c")).toBe(80);
     // `b` moved with the box, and the place reported for the view's next waking is where it is.
     expect(live.reported().at(-1)).toEqual({ id: "b", top: -80 });
 
-    // With every part formatted, growth above holds the reader from that place.
+    // Once every part has formatted, the reader's turn is held again, from where it stands now.
     release();
-    live.layout({ aboveHeight: 100 });
-    live.resize();
-    expect(live.position()).toBe(280);
-    expect(offsetOf(live, "c")).toBe(80);
+    await formatIn(live, { b: 90 }, "b");
+    expect(live.position()).toBe(180);
+    expect(offsetOf(live, "b")).toBe(-80);
+    expect(offsetOf(live, "c")).toBe(110);
   } finally {
     live.stop();
   }
 });
 
-test("a press while parts format holds the reader's turn, not their line, so what they pressed stays put", async () => {
+test("the line is held while any hold is out, and taken where the reader leaves the live end", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    // A part near the live end takes its hold while the reader follows, and the reader scrolls
+    // back before it lets go.
+    const first = live.holdLine();
+    live.scroll({ scrollTop: 120 });
+    const second = live.holdLine();
+    first();
+    first();
+    await formatIn(live, { b: 60 }, "b");
+    expect(live.position()).toBe(180);
+    expect(offsetOf(live, "c")).toBe(80);
+
+    second();
+    await formatIn(live, { b: 90 }, "b");
+    expect(live.position()).toBe(180);
+    expect(offsetOf(live, "c")).toBe(110);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a part the reader is inside grows below the line", async () => {
   const live = startHarness([...SIX]);
 
   try {
     live.scroll({ scrollTop: 120 });
     live.holdLine();
-    // The reader presses the fold of `b`'s part before every part near them has formatted: `b`
-    // comes out 60 px shorter, and its top, where they pressed, stays where it was.
-    live.viewport().dispatchEvent(new Event("pointerdown"));
-    const turn = live.viewport().querySelector('[data-message-id="b"]');
-    if (turn === null) throw new Error("the harness draws no turn b");
-    turn.append(document.createElement("div"));
-    live.layout({ grown: { b: -60 } });
-    await settle();
+    await formatIn(live, { c: 60 }, "c");
     expect(live.position()).toBe(120);
-    expect(offsetOf(live, "b")).toBe(-20);
+    expect(offsetOf(live, "c")).toBe(80);
+    expect(offsetOf(live, "d")).toBe(240);
+  } finally {
+    live.stop();
+  }
+});
+
+test("an answer under the middle stays put while its own turn's reasoning above it formats", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    // `c` draws its reasoning, 60 px of held text, over a 40 px answer. At `scrollTop` 130 the
+    // middle of the viewport is in the answer, 130 px under the top edge, and `c`'s top is 70 px
+    // under it.
+    const turn = drawnTurn(live, "c");
+    const held = document.createElement("div");
+    held.setAttribute("data-height", "60");
+    const answer = document.createElement("div");
+    answer.setAttribute("data-height", "40");
+    turn.append(held, answer);
+    await settle();
+    live.scroll({ scrollTop: 130 });
+
+    // The reasoning above the line swaps its text for a body 50 px taller. Holding `c`'s top
+    // would leave the answer 50 px lower.
+    live.holdLine();
+    const formatted = document.createElement("div");
+    formatted.setAttribute("data-height", "110");
+    held.replaceWith(formatted);
+    await settle();
+    expect(live.position()).toBe(180);
+    expect(answer.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top).toBe(
+      130
+    );
+    expect(offsetOf(live, "c")).toBe(20);
+  } finally {
+    live.stop();
+  }
+});
+
+test("the reader's own scroll while parts format takes the line where they scrolled to", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    live.holdLine();
+    // At `scrollTop` 220 the middle of the viewport is in `d`, 80 px under the top edge.
+    live.scroll({ scrollTop: 220 });
+    await formatIn(live, { c: 50 }, "c");
+    expect(live.position()).toBe(270);
+    expect(offsetOf(live, "d")).toBe(80);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a press while parts format takes the line at what the reader pressed, so it stays put", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    live.holdLine();
+    // The reader presses in `d`, 180 px under the top edge and below the middle, and then `c`,
+    // above what they pressed, formats 40 px taller.
+    drawnTurn(live, "d").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await formatIn(live, { c: 40 }, "c");
+    expect(live.position()).toBe(160);
+    expect(offsetOf(live, "d")).toBe(180);
   } finally {
     live.stop();
   }

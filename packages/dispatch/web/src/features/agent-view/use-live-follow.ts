@@ -26,8 +26,10 @@ import { moveTheBox, putTheBoxAt, thePageLeftIt } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
 
 const END_TOLERANCE_PX = 1;
-/** AgentThread's inert viewport pseudo-element adds this range without sizing the transcript. */
+/** The custom property AgentThread's inert spacer adds this range with, without sizing the
+ *  transcript; the spacer carries `LIVE_SCROLL_FLOOR_ATTRIBUTE` and is a child of the viewport. */
 export const LIVE_SCROLL_FLOOR = "--live-scroll-floor";
+export const LIVE_SCROLL_FLOOR_ATTRIBUTE = "data-live-scroll-floor";
 const TURN_ID_ATTRIBUTE = "data-message-id";
 const DISPATCH_TURN_ATTRIBUTE = "data-dispatch-turn";
 const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
@@ -76,8 +78,8 @@ function replaceScrollLanding(landing: Landing, current: ScrollLanding): Landing
 export interface LiveFollowControl {
   /** Whether the viewport is following the session's newest output. */
   atEnd: boolean;
-  /** Holds the turn under the middle of the viewport where it stands while rows around the
-   *  reader change height, until the release it returns (`holdLine`). */
+  /** Holds what the viewport shows under its middle where it stands while rows around the reader
+   *  change height, until the release it returns (`holdLine`). */
   holdLine: () => () => void;
   jumpToEnd: () => void;
   keepPlaceForPrepend: () => void;
@@ -154,17 +156,36 @@ function rememberTurn(element: HTMLElement): LivePlace | null {
   return dispatchTurn === null ? { id, top } : { dispatchTurn, id, top };
 }
 
-/** A turn on screen and its offset from the viewport's top edge. */
-interface HeldLine {
-  readonly top: number;
-  readonly turn: HTMLElement;
+/**
+ * The reader's line as `holdLine` holds it: the element under it and each of that element's
+ * ancestors up to its turn, nearest first, each with its offset from the viewport's top edge. A
+ * swap replaces the element it happens in, so the hold keeps the nearest that is still on the page.
+ */
+type HeldLine = readonly { readonly element: Element; readonly top: number }[];
+
+function lineThrough(element: HTMLElement, under: Element): HeldLine | null {
+  const turn = under.closest(TURN_SELECTOR);
+  if (turn === null || !element.contains(turn)) return null;
+  const edge = element.getBoundingClientRect().top;
+  const line: { element: Element; top: number }[] = [];
+  for (let at: Element | null = under; at !== null; at = at.parentElement) {
+    line.push({ element: at, top: at.getBoundingClientRect().top - edge });
+    if (at === turn) break;
+  }
+  return line;
 }
 
-/** The reader's line: the turn under the middle of the viewport, where `holdLine` holds them. */
+/** The reader's line: what the viewport shows under its middle. A point between two turns walks
+ *  down to the turn below, as far as a quarter of the viewport. */
 function lineAt(element: HTMLElement): HeldLine | null {
   const rect = element.getBoundingClientRect();
-  const turn = turnAt(element, rect, rect.height / 2);
-  return turn === null ? null : { top: turn.getBoundingClientRect().top - rect.top, turn };
+  const x = rect.left + rect.width / 2;
+  for (let offset = rect.height / 2; offset <= rect.height * 0.75; offset += PROBE_STEP_PX) {
+    const at = document.elementFromPoint(x, rect.top + offset);
+    const line = at === null ? null : lineThrough(element, at);
+    if (line !== null) return line;
+  }
+  return null;
 }
 
 function renderedIds(element: HTMLElement): readonly string[] {
@@ -323,10 +344,11 @@ export function useLiveFollow({
   const setScrollFloor = useCallback((element: HTMLElement, extent: number) => {
     if (scrollFloor.current === extent) return;
     scrollFloor.current = extent;
+    const spacer = element.querySelector<HTMLElement>(`:scope > [${LIVE_SCROLL_FLOOR_ATTRIBUTE}]`);
     if (extent === 0) {
-      element.style.removeProperty(LIVE_SCROLL_FLOOR);
+      spacer?.style.removeProperty(LIVE_SCROLL_FLOOR);
     } else {
-      element.style.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
+      spacer?.style.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
     }
   }, []);
 
@@ -559,7 +581,7 @@ export function useLiveFollow({
    * else stops their text moving by that row's height. Only while the box stands where the place
    * was taken, since a box anywhere else is the reader's own scroll, which this must not undo. A
    * turn that is gone is left alone: only a rebuild may send the reader to the live end. While
-   * `holdLine` has holds out, the turn held is the one under the reader's line.
+   * `holdLine` has holds out, what is held is the reader's line instead.
    */
   const holdPlace = useCallback(
     (element: HTMLElement) => {
@@ -575,17 +597,17 @@ export function useLiveFollow({
       ) {
         return;
       }
-      const held = line.current;
-      if (held !== null && element.contains(held.turn)) {
+      const kept = line.current?.find(({ element: on }) => on.isConnected && element.contains(on));
+      if (kept !== undefined) {
         moveTheBox(
           element,
-          held.turn.getBoundingClientRect().top - element.getBoundingClientRect().top - held.top
+          kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top
         );
-        if (element.scrollTop === heldAt.current) return;
         heldAt.current = element.scrollTop;
-        // The reader's turn moved with the box: the place kept for a rebuild and for the view's
-        // next waking is where it stands now.
-        remember(rememberTurn(element));
+        // The reader's turn can move with the box, or with a row above the line: the place kept
+        // for a rebuild and for the view's next waking is where it stands now.
+        const now = rememberTurn(element);
+        if (now?.id !== place.id || now.top !== place.top) remember(now);
         return;
       }
       const turn = placedTurn(element, place);
@@ -598,12 +620,14 @@ export function useLiveFollow({
   );
 
   /**
-   * Hold the reader's line - the turn under the middle of the viewport - in place of their turn,
+   * Hold the reader's line - what the viewport shows under its middle - in place of their turn,
    * until the release this returns. A landing puts many rows on screen that change height as
-   * they format after it (a held reasoning part, `AgentThread.tsx`), and holding the topmost
-   * turn's top moves every turn under it, among them the one the reader is reading: the line
-   * keeps that one's top, and a row the reader is inside grows below it. The line is taken with
-   * the first hold, and afresh wherever the reader's place is (`takeLine`).
+   * they format after it (a held reasoning part, `ReasoningBody`), and holding the topmost
+   * turn's top moves everything under it, the line the reader is reading among it; so does
+   * holding the top of the turn the line is in, when a part of that turn above the line grows.
+   * The line keeps its place, and a part the reader is inside grows below it. The line is taken
+   * with the first hold, afresh wherever the reader's place is (`takeLine`), and at what they
+   * press.
    */
   const holdLine = useCallback((): (() => void) => {
     lineHolds.current += 1;
@@ -766,10 +790,12 @@ export function useLiveFollow({
     const rows = new MutationObserver(() => holdPlace(element));
     rows.observe(element, { characterData: true, childList: true, subtree: true });
     // A press is the reader acting on the rows, as a fold they press, which must move the rows
-    // under the control they pressed and never the control: their turn is held again from then,
-    // until their next scroll takes the line afresh (`takeLine`).
-    const pressed = () => {
-      line.current = null;
+    // under the control they pressed and never the control: the line is taken there, until their
+    // next scroll takes it afresh (`takeLine`).
+    const pressed = (event: Event) => {
+      if (lineHolds.current > 0 && event.target instanceof Element) {
+        line.current = lineThrough(element, event.target);
+      }
     };
     element.addEventListener("pointerdown", pressed, { capture: true, passive: true });
     element.addEventListener("keydown", pressed, { capture: true, passive: true });
