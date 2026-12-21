@@ -341,3 +341,49 @@ func TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove(t *testing.T) {
 		t.Errorf("the settle after it answered %s and left\n%s\nwant nothing changed", encoded(effects), encoded(again))
 	}
 }
+
+func TestAWorkerReportCannotCompleteItsAcceptance(t *testing.T) {
+	t.Parallel()
+	s, report := workerAcceptanceReport()
+	site, found := ReportSiteOf(s, report)
+	if !found || site.Place != 3 || site.Row.Task != "a" || site.Row.Place != 3 {
+		t.Fatalf("report site = %+v, found %t; want task a's active acceptance at place 3", site, found)
+	}
+	checkAcceptanceReportRefused(t, s, report)
+}
+
+func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
+	t.Parallel()
+	s, report := workerAcceptanceReport()
+	// The reporting task has no place for this role. Its report resolves through the role's
+	// highest-entry run, on the other task's acceptance, not the task named in the report.
+	s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: implementing(cImplB)})
+	report.Task = "b"
+	site, found := ReportSiteOf(s, report)
+	if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Row.Task != "a" || site.Row.Place != 3 {
+		t.Fatalf("report site = %+v, found %t; want task b with no role place, resolving to task a's acceptance", site, found)
+	}
+	checkAcceptanceReportRefused(t, s, report)
+}
+
+func workerAcceptanceReport() (State, Report) {
+	const role, worker = "acceptance", "acceptance-worker"
+	s := accepting()
+	// Public plan admission refuses an acceptance without the owner key. A stored line can
+	// still present this shape; a completed worker row must not become a sign-off.
+	s.Tasks[0].Line[2] = LineStep{Phase: Accepting, Role: role, Claim: worker}
+	s.Runs[1] = Run{Task: "a", Place: 3, Phase: Accepting, Role: role, Claim: worker, Entry: 1, Given: true}
+	return s, Report{Key: "worker-acceptance", Task: "a", Role: role, Claim: worker, Generation: 3, Serving: 3,
+		Entry: 1, Verdict: VerdictPass}
+}
+
+func checkAcceptanceReportRefused(t *testing.T, s State, report Report) {
+	t.Helper()
+	got, effects := Step(s, NewReport(300, report))
+	want, wantEffects := signOffRefused(s, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
+	want.Applied = []Applied{{Key: report.Key}}
+	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(effects, wantEffects) {
+		t.Fatalf("worker report left tasks %s, rows %s and effects %s; want the acceptance and all starts unchanged and only %s",
+			encoded(got.Tasks), encoded(got.Rows), encoded(effects), encoded(wantEffects))
+	}
+}
