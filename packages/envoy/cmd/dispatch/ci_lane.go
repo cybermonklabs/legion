@@ -350,10 +350,6 @@ func checkLaneControl(ctx context.Context, q store.Queryer, c contracts.CILaneCo
 	switch {
 	case c.Generation != latest.generation+1:
 		return false, fmt.Sprintf("%s, so the next is generation %d, not %d", described, latest.generation+1, c.Generation), nil
-	case c.Op == contracts.LaneActivate && latest.op == contracts.LaneActivate:
-		return false, fmt.Sprintf("the lane is active since %s: suspend it first", latest), nil
-	case c.Op == contracts.LaneSuspend && latest.op != contracts.LaneActivate:
-		return false, "the lane is not active: " + described, nil
 	case holder != nil:
 		return false, fmt.Sprintf("the id %q is held by %s", c.ID, holder), nil
 	}
