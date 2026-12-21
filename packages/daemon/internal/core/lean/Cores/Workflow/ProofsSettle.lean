@@ -710,7 +710,8 @@ theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
     exact frame_set _ _ _ hid
 
 theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
-    (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (awaitChildren st ti t mb c n) := by
+    {kids : List OpenChild} (hid : (st.s.tasks.getD ti default).id = t.id) :
+    Frame ti st (awaitChildren st ti t mb c n kids) := by
   unfold awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -735,6 +736,8 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
   all_goals first
     | exact frame_holdRetro _ _ _ _ _ hid
     | exact frame_awaitChildren _ _ _ _ _ _ hid
+    | exact ((same_tellEnded st n).whole.frame ti).trans (frame_awaitChildren _ _ _ _ _ _
+        (by rw [tellEnded_spec]; exact hid))
     | exact frame_set _ _ _ hid
     | exact Frame.refl _ _
 

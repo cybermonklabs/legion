@@ -296,11 +296,16 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
       · show (if _ then _ else _ : Task).wait = _
         split <;> rfl
   · obtain ⟨hs, -⟩ := h1 hr
-    subst hs
-    refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
-    rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
-    · exact Or.inl he
-    · exact Or.inr ⟨v, hv.trans hid, he⟩
+    by_cases hrest : ((retroHoldOf B.s { T with wait := "" }).1.code == signOffRestingRoot) = true
+    · simp only [hrest, ↓reduceIte] at hs
+      subst hs
+      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
+      rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
+      · exact Or.inl he
+      · exact Or.inr ⟨v, hv.trans hid, he⟩
+    · simp only [hrest, ↓reduceIte, childWaitState] at hs
+      subst hs
+      exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
 
 theorem getD_erase_lt {l : List AgentWaiter} {i k : Nat} (hk : k < i) (hi : i < l.length) :
     (l.take i ++ l.drop (i + 1)).getD k default = l.getD k default := by

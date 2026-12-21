@@ -395,7 +395,8 @@ theorem entry_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} 
         exact by_bool j6 j7 (fun ho => hout _ ho rfl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl)))
           (fun ho => hout _ ho rfl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl)))
     · exact hout _ (h2 hh hc) rfl rfl
-  · exact hout _ (h1 hh) rfl rfl
+  · have he := h1 hh
+    split at he <;> exact hout _ he rfl rfl
 
 /-- **The sign-off's move of a task with no wait leaves it waiting for its attestation only where the merge's gate
 held it**, and then at the place it stood at, with its line kept (`WaitsFrame.moveOn_wait`). -/
