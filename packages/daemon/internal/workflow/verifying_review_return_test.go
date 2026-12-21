@@ -241,6 +241,69 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 	}
 }
 
+// Review 11141's deep probe P4, on the attestation fixture (TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing's,
+// its own pull request open): a passed, c a reviewer of a running at its step with its reviewer's row completed with a
+// pass, and m, which needs c and merges, done at its merge while the issue's own state is verifying, so m verifies. A
+// maintainer's request for changes on c's own pull request at c's head drives the engine's return (returnAttested,
+// past the skip of an input that is not passed): while m verifies, a is not returned, its pass is not counted, and the
+// issue's own state stays verifying. The control is the same rejection with the own state not verifying: a returns.
+// Before the hold (Job daemon-go-87hp2) the rejection returned a and cleared the own state.
+func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *testing.T) {
+	t.Parallel()
+	for _, verifying := range []bool{true, false} {
+		name := "m verifies"
+		if !verifying {
+			name = "control: nothing verifies"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "m", steps: []string{"implementer"}, agents: []claim.Agent{"impl-m"}, needs: []string{"c"}, state: record.TaskDone,
+					place: record.TaskPlace{Kind: record.PlaceMerge}})
+			pr := f.pulls["c"]
+			seeded := reviewerRowOf(t, f.pool, f.issue.Key, "c")
+			seeded.CompletedAt, seeded.Verdict = stepClock, "pass"
+			seedPhase(t, f.pool, seeded)
+			if verifying {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), `update issues set issue_state = 'verifying' where key = $1`, f.issue.Key)
+					return err
+				})
+			}
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			if a, c, m := before["a"], before["c"], before["m"]; a.State != record.TaskPassed || c.State != record.TaskRunning || c.StepWait != record.StepWaitNone ||
+				m.State != record.TaskDone {
+				t.Fatalf("premise: a = %s, c = %s waiting %q, m = %s; want a passed, c running with no wait, m done", a.State, c.State, c.StepWait, m.State)
+			}
+			if verifying && issueRecord(t, f.pool, f.issue.Key).OwnState != record.IssueVerifying {
+				t.Fatalf("premise: the issue's own state = %q, want verifying", issueRecord(t, f.pool, f.issue.Key).OwnState)
+			}
+			mustTake(t, "the rejection of A", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+				State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
+			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			a, c := tasks["a"], tasks["c"]
+			issue := issueRecord(t, f.pool, f.issue.Key)
+			returned := a.State == record.TaskRunning || a.Counts.Pass != before["a"].Counts.Pass
+			if !verifying {
+				if !returned {
+					t.Fatalf("control: with nothing verifying, the rejection did not return a: a = %s at %+v, pass %d", a.State, a.Place, a.Counts.Pass)
+				}
+				return
+			}
+			if returned || a.StepWait != record.StepWaitVerifying {
+				t.Fatalf("while m verifies, after the rejection a = %s at %+v, pass %d (was %d), waiting for %q; want it held passed, waiting for the verifying",
+					a.State, a.Place, a.Counts.Pass, before["a"].Counts.Pass, a.StepWait)
+			}
+			if c.StepWait != record.StepWaitVerifying || issue.OwnState != record.IssueVerifying {
+				t.Fatalf("while m verifies, after the rejection c waits for %q and the issue's own state is %q; want c waiting for the verifying and the own state verifying",
+					c.StepWait, issue.OwnState)
+			}
+		})
+	}
+}
+
 // walkedReviewerBesideA walks m into its merge beside a, passed at head-a with its pull request #44
 // open, and r, a reviewer of a with its own pull request #45 open at head-r, passed with its join
 // holding a at head-a and its pass of a at head-a (walkedMergeBesideTasks). Where merged, m's own
