@@ -1736,10 +1736,10 @@ func (r *stepModelsLive) driveTurns() {
 // stepModelsAnswerDelay (settled), before token's step may complete. That completion starts the
 // issue's next step on that other claim, and the daemon makes the step's start read then. So the
 // read is more than the comparator's two seconds from that claim's last response, the report turn
-// either harness starts some seconds after the claim's previous step among them. In run
-// 50246595479 a tester's notice turn ended 1.767 s before its next step's start read, and c-real
-// took no step of Claude Code. If the pane never settles, the failure names what it still owes
-// (where), its subagents not reported among it.
+// either harness starts some seconds after the claim's previous step among them: a report turn
+// that ends within those two seconds of the start read makes the comparator take no step of that
+// claim's harness. If the pane never settles, the failure names what it still owes (where), its
+// subagents not reported among it.
 func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) {
 	r.t.Helper()
 	other := issue.implementer
