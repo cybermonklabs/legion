@@ -13,7 +13,8 @@ import (
 
 // A single issue's head and CI reads must stay within the dispatch reader's
 // limits at volume. The control removes the production view's indexed IN
-// filter; a direct indexed IN read provides a second comparison.
+// filter; a direct indexed IN read provides a second comparison. One noise job and run in 50
+// lies in the target repository on other heads, so only the head SHA can select the target job.
 func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = volumeClickHouseMemory
@@ -37,10 +38,10 @@ FROM numbers(20000)`,
 SELECT concat('zz/noise-repository-',toString(number % 50)),10000+number % 20000,concat('noise-',toString(number)),leftPad(toString(number),40,'0'),toDateTime64('2026-12-10 09:00:00',3,'UTC')
 FROM numbers(1000000)`,
 		`INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,created_at,started_at,completed_at,received_at)
-SELECT concat('zz/noise-repository-',toString(number % 50)),leftPad(toString(number % 1000000),40,'0'),number+1,number+1,1,4,'completed','success','noise',toDateTime64('2026-12-10 09:00:00',3,'UTC'),toDateTime64('2026-12-10 09:01:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC')
+SELECT if(number % 50 = 0, 'a/target', concat('zz/noise-repository-',toString(number % 50))),leftPad(toString(number % 1000000),40,'0'),number+1,number+1,1,4,'completed','success','noise',toDateTime64('2026-12-10 09:00:00',3,'UTC'),toDateTime64('2026-12-10 09:01:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC')
 FROM numbers(2000000)`,
 		`INSERT INTO events.ci_runs_by_head (repository,head_sha,run_id,run_attempt,action_rank,status,conclusion,name,created_at,run_started_at,updated_at,received_at)
-SELECT concat('zz/noise-repository-',toString(number % 50)),leftPad(toString(number),40,'0'),number+1,1,3,'completed','success','noise',toDateTime64('2026-12-10 09:00:00',3,'UTC'),toDateTime64('2026-12-10 09:01:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC')
+SELECT if(number % 50 = 0, 'a/target', concat('zz/noise-repository-',toString(number % 50))),leftPad(toString(number),40,'0'),number+1,1,3,'completed','success','noise',toDateTime64('2026-12-10 09:00:00',3,'UTC'),toDateTime64('2026-12-10 09:01:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC')
 FROM numbers(500000)`,
 		`INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,created_at,started_at,completed_at,received_at) VALUES
 ('a/target','ffffffffffffffffffffffffffffffffffffffff',9000001,9000001,1,4,'completed','success','target','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:02:00','2026-12-10 09:02:00')`,
