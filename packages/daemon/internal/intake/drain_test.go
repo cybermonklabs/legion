@@ -344,7 +344,7 @@ func drainBacklog() []drainEvent {
 	return events
 }
 
-func drainHead(i, push int) string { return fmt.Sprintf("%s-head-%d", drainChild(i), push) }
+func drainHead(i, push int) string { return fmt.Sprintf("%020x%020x", i, push) }
 func drainReviewID(i int) int64    { return int64(7000 + i) }
 
 const drainSubjectPrefix = "notifications.github.acme.widgets"

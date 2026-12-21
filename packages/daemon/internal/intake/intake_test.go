@@ -531,7 +531,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "pull request opened",
 			subject: "notifications.github.sjawhar.legion.pr.42",
 			file:    "github/pr-opened.json",
-			want: PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "head-captured", Body: "Dispatch: LEGION-208",
+			want: PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "0123456789abcdef0123456789abcdef01234567", Body: "Dispatch: LEGION-208",
 				URL: "https://github.com/sjawhar/legion/pull/42", UpdatedAt: updatedAt},
 		},
 		{
@@ -539,7 +539,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			subject: "notifications.github.sjawhar.legion.pr.42",
 			file:    "github/pr-synchronized.json",
 			want: PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Before: "head-before", Sender: "legion-implementer[bot]",
-				HeadSHA: "head-captured", Base: "main", Body: "Dispatch: LEGION-208", UpdatedAt: updatedAt},
+				HeadSHA: "0123456789abcdef0123456789abcdef01234567", Base: "main", Body: "Dispatch: LEGION-208", UpdatedAt: updatedAt},
 		},
 		{
 			name:    "pull request closed",
@@ -661,7 +661,7 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 		t.Fatal("captured synchronize fixture carries no before or no sender to take out")
 	}
 	updated := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-	want := PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-captured", Base: "main", Body: "Dispatch: LEGION-208",
+	want := PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "0123456789abcdef0123456789abcdef01234567", Base: "main", Body: "Dispatch: LEGION-208",
 		UpdatedAt: updated}
 	for _, tc := range []struct {
 		name, data string
@@ -2286,7 +2286,7 @@ func TestDecodeReopenedPullRequestAsOpened(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode reopened: %v", err)
 	}
-	if opened, ok := got.Fact.(PullRequestOpened); !ok || opened.Number != 42 || opened.Branch != "legion/LEGION-208" || opened.HeadSHA != "head-captured" || !opened.Reopened {
+	if opened, ok := got.Fact.(PullRequestOpened); !ok || opened.Number != 42 || opened.Branch != "legion/LEGION-208" || opened.HeadSHA != "0123456789abcdef0123456789abcdef01234567" || !opened.Reopened {
 		t.Fatalf("reopened fact = %#v, want the pull request opened again", got.Fact)
 	}
 }

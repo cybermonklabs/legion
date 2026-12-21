@@ -62,7 +62,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	const repo = "notifications.github.sjawhar.legion."
 	pr := func(action string, extra map[string]any) map[string]any {
 		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion",
-			"head_sha": "head-2", "base_ref": "main"}
+			"head_sha": "0123456789abcdef0123456789abcdef01234567", "base_ref": "main"}
 		for key, value := range extra {
 			fields[key] = value
 		}

@@ -1442,15 +1442,14 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 	}
 	switch action {
 	case "opened", "reopened":
-		// A reopened pull request is open again, recorded as when it opened.
-		if sha == "" {
+		if !record.IsCommitID(sha) {
 			return nil, nil
 		}
 		url, _ := rawString(raw, "url")
 		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
 			Reopened: action == "reopened", Draft: draft}, nil
 	case "synchronize":
-		if sha == "" {
+		if !record.IsCommitID(sha) {
 			return nil, nil
 		}
 		before, _ := rawString(raw, "before")

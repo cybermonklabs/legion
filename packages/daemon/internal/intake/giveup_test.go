@@ -407,10 +407,13 @@ func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			pool := migratedPool(t)
+			recordPullRequest(t, pool, "LEGION-208", 42)
 			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 			payload := "pr-synchronized.json"
+			head := "0123456789abcdef0123456789abcdef01234567"
 			if tc.merged {
 				payload = "pr-merged.json"
+				head = "head-captured"
 			}
 			data := envelopeWithID(t, capturedGitHubEnvelope(t, payload), id)
 			delivery := newDelivery(t, consumer, subject, data, seq, now)
@@ -425,8 +428,8 @@ func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
 			reads := 0
 			run.spec.ReadHeadCommits = func(_ context.Context, repo string, number int, to string) (*HeadCommits, error) {
 				reads++
-				if repo != "sjawhar/legion" || number != 42 || to != "head-captured" {
-					t.Fatalf("compare requested for %s#%d at %s, want sjawhar/legion#42 at head-captured", repo, number, to)
+				if repo != "sjawhar/legion" || number != 42 || to != head {
+					t.Fatalf("compare requested for %s#%d at %s, want sjawhar/legion#42 at %s", repo, number, to, head)
 				}
 				if tc.ordinary {
 					return nil, errors.New("read the prior head from the database")
@@ -457,7 +460,7 @@ func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
 					return Result{}, nil
 				}
 				sync, ok := fact.(PullRequestSynchronized)
-				if !ok || sync.Before != "head-before" || sync.HeadSHA != "head-captured" || sync.Base != "main" || sync.Commits != nil {
+				if !ok || sync.Before != "head-before" || sync.HeadSHA != head || sync.Base != "main" || sync.Commits != nil {
 					t.Fatalf("fact at exhaustion = %+v, want the original synchronize with unread commits", fact)
 				}
 				if tc.applyFails {

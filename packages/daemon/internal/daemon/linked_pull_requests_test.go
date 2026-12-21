@@ -653,10 +653,11 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	t.Parallel()
 	ctx := context.Background()
 	const legacy = "acme/deploy-legacy"
+	const renamedHead = "0123456789abcdef0123456789abcdef01234567"
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Merging, "needs_review")
 	seedLinks(t, pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: legacy, Number: 7001}})
-	github := &linkedGitHub{t: t, pulls: []linkedPull{{repo: linkedDeploy, number: 7001, branch: "fix/renamed", base: "main", head: "renamed-head", state: "open"},
+	github := &linkedGitHub{t: t, pulls: []linkedPull{{repo: linkedDeploy, number: 7001, branch: "fix/renamed", base: "main", head: renamedHead, state: "open"},
 		{repo: linkedDeploy, number: 7002, branch: "legion/CAPTURE-2", base: "main", head: "own-head", state: "open"}}}
 	github.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if pull, renamed := strings.CutPrefix(r.URL.Path, "/repos/"+legacy+"/pulls/"); renamed {
@@ -713,7 +714,7 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		t.Fatalf("the read of the link to %s#7001 whose fact cannot apply answered no error", legacy)
 	}
 	publish("notifications.github.acme.deploy.pr.7001", "renamed-7001-heard", map[string]any{"kind": "pr", "repo": linkedDeploy, "number": "7001",
-		"action": "synchronize", "head_sha": "renamed-head", "base_ref": "main", "head_ref": "fix/renamed", "head_repo": linkedDeploy})
+		"action": "synchronize", "head_sha": renamedHead, "base_ref": "main", "head_ref": "fix/renamed", "head_repo": linkedDeploy})
 	requireDaemonGrantAcknowledged(t, stream, "legion-go-CAPTURE-github")
 	var decoded bool
 	if err := pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = 'github' and event_id = 'renamed-7001-heard')`).Scan(&decoded); err != nil {
@@ -754,13 +755,13 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		"number": "7002", "action": "submitted", "state": "approved", "commit_id": "own-head", "head_sha": "own-head", "author": "a-person",
 		"body": "approved", "body_truncated": "false", "review_id": "52", "submitted_at": time.Now().UTC().Format(time.RFC3339)})
 	publish("notifications.github.acme.deploy.pr.7001.review", "renamed-7001-review", map[string]any{"kind": "review", "repo": linkedDeploy,
-		"number": "7001", "action": "submitted", "state": "approved", "commit_id": "renamed-head", "head_sha": "renamed-head", "author": "a-person",
+		"number": "7001", "action": "submitted", "state": "approved", "commit_id": renamedHead, "head_sha": renamedHead, "author": "a-person",
 		"body": "approved", "body_truncated": "false", "review_id": "51", "submitted_at": time.Now().UTC().Format(time.RFC3339)})
 	publish("notifications.github.acme.deploy.pr.7001.checks", "renamed-7001-checks", map[string]any{"kind": "checks", "repo": linkedDeploy,
-		"number": "7001", "sha": "renamed-head", "check_runs": []map[string]any{{"name": "deploy-ci", "id": 7}}, "generation": 1,
+		"number": "7001", "sha": renamedHead, "check_runs": []map[string]any{{"name": "deploy-ci", "id": 7}}, "generation": 1,
 		"snapshot": "renamed-settled", "failed": none(), "cancelled": none(), "skipped": none()})
 	publish("notifications.github.acme.deploy.push.branch.fix/renamed", "renamed-push", map[string]any{"kind": "push", "repo": linkedDeploy,
-		"ref": "refs/heads/fix/renamed", "before": "renamed-head", "after": "pushed-head", "pusher": "a-person"})
+		"ref": "refs/heads/fix/renamed", "before": renamedHead, "after": "pushed-head", "pusher": "a-person"})
 	// The merge names no head, so it keeps the pushes the row holds (workflow's merged).
 	publish("notifications.github.acme.deploy.pr.7001", "renamed-7001-merged", map[string]any{"kind": "pr", "repo": linkedDeploy, "number": "7001",
 		"action": "closed", "merged": "true", "merge_commit_sha": "merge-renamed-head", "base_ref": "main", "head_ref": "fix/renamed",
