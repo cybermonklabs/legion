@@ -456,10 +456,8 @@ type Options struct {
 	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
-	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// the start of a next change's working copy at its branch, and the read of whether the
-	// workspace holds work that origin does not hold. Each snapshots the same working copy.
+	// SlowCommandTimeout bounds requests that snapshot the working copy: adoption, start at a
+	// branch, and a workspace read. An update round can give its read a longer budget.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
