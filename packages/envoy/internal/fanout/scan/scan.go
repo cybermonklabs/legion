@@ -84,6 +84,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -195,6 +196,9 @@ type Config struct {
 	// (store.ClockSkew), which every owner the replica runs shares; nil for one of the arm's own,
 	// or of the owner's own where Activate runs one alone.
 	ClockSkew *store.ClockSkew
+	// Unreadable is each owner's store.Config.Unreadable, the replica's
+	// envoy_unreadable_subject_total, which the guard's reads count on; nil counts nothing.
+	Unreadable *metrics.Counter
 	// BeforePull, which only a test sets, runs before each pull of an owner's durable, which goes
 	// out once it answers nil: a test holds the owner's pulls back with it.
 	BeforePull func(ctx context.Context) error

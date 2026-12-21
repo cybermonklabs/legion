@@ -237,7 +237,7 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 	if err != nil {
 		return nil, err
 	}
-	read, err := readCheckpoint(ctx, w.client, w.owner.log, w.owner.cfg.Partition)
+	read, err := readCheckpoint(ctx, w.owner.h, w.owner.log, w.owner.cfg.Partition)
 	if err != nil {
 		return nil, err
 	}

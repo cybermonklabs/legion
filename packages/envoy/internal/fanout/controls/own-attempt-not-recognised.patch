@@ -12,7 +12,7 @@ TestAValidationRecordRefusedAsAWrongLastSequenceTakesItsOwnStoredRecord:
  	var refused *jetstream.APIError
  	switch {
  	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
--		again, found, readErr := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox)
+-		again, found, readErr := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox, mw.mailbox)
 -		switch {
 -		case readErr != nil:
 -			return mailboxTip{}, fmt.Errorf("store: read %s again after its term marker's refusal (%w): %w", mw.mailbox, err, readErr)

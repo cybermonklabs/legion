@@ -13,7 +13,7 @@ marker is published on the mailbox:
  // for a duplicate answer, the store is errTermMarkerRefused.
  func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mailboxTip, error) {
  	var expected mailboxTip
--	last, found, err := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox)
+-	last, found, err := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox, mw.mailbox)
 +	// Control term-marker-old-tip-read: a "no message" answer is an empty mailbox, with no read of
 +	// the mailbox in its stream leader's index.
 +	last, err := w.client.LastBySubject(ctx, native.MailboxStream, mw.mailbox)

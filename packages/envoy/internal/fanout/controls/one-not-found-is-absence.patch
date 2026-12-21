@@ -1,24 +1,43 @@
-Control one-not-found-is-absence of fanout-v-engine, case (dl15): one "no message" answer to a read
-of a key is the key's absence, with no read of the stream's per-subject index, and the takeover's
-state scan takes a key it did not return as absent: a replica contends against a live owner whose
-liveness key answered not found once, and a takeover starts without the state of a context whose
-record the scan passed over.
-It must fail TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain in both arms:
+Control one-not-found-is-absence of fanout-v-engine, case (dl15): one "no message" answer to a leader
+read of a key or subject is its absence, with no read through the guard (bus.ReadSubjectMessage):
+readLast, which the checkpoint read, the settle's head-key read, the nonce reads, the owner-key
+check and the copy fence's read after a refresh's wait go through, answers it absent; a liveness
+key the bucket answered not found twice is absent; and the takeover's state scan takes a key it
+did not return as absent. So a replica contends against a live owner whose liveness key answered
+not found, a takeover starts without the state of a context whose record the scan passed over,
+and a settle ends a registration whose head key a deposed leader answered no message for.
+It must fail TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain in both arms (each row),
+TestASettleThatReadsNoMessageConfirmsAbsenceThroughTheGuard and the copy-fence row of
+TestARefreshOverAnUnreadableFenceWaitsAndStoresOnceItReads (its read after the wait finds the
+fence empty and stops the owner):
   go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain$' ./internal/fanout/scan/ ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestASettleThatReadsNoMessageConfirmsAbsenceThroughTheGuard|TestARefreshOverAnUnreadableFenceWaitsAndStoresOnceItReads)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -39,6 +39,9 @@
- // listed reports whether the index of the bucket's stream counts a message of key, from the
- // stream's STREAM.INFO at its leader with the key's subject as its filter.
- func listed(ctx context.Context, client *bus.Client, bucket, key string) (bool, error) {
-+	// Control one-not-found-is-absence: one "no message" answer is the key's absence, with no
+@@ -44,6 +44,11 @@
+ // names it as name. A caller acts on the subject holding no message only on its false.
+ func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject, name string) (bus.SubjectMessage, bool, error) {
+ 	msg, err := h.client.LastBySubject(ctx, stream, subject)
++	// Control one-not-found-is-absence: one "no message" answer is the subject's absence, with no
 +	// read of the stream's index.
-+	return false, nil
- 	subject := "$KV." + bucket + "." + key
- 	status, err := client.StreamStatus(ctx, "KV_"+bucket, subject)
- 	if err != nil {
-@@ -315,6 +318,11 @@
++	if errors.Is(err, bus.ErrNoMessage) {
++		return bus.SubjectMessage{}, false, nil
++	}
+ 	if !errors.Is(err, bus.ErrNoMessage) {
+ 		return msg, err == nil, err
+ 	}
+@@ -79,6 +84,9 @@
+ 	case !errors.Is(err, jetstream.ErrKeyNotFound):
+ 		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
+ 	}
++	// Control one-not-found-is-absence: a key the bucket answered not found twice is absent, with
++	// no read of the stream's index.
++	return nil
+ 	stream := "KV_" + topology.FanoutLivenessBucket
+ 	read, err := bus.ReadSubjectMessage(ctx, c.h.api, stream, "$KV."+topology.FanoutLivenessBucket+"."+key, guardWriter)
+ 	switch {
+@@ -299,6 +307,11 @@
  	for i, chunk := range chunks {
  		wg.Go(func() {
  			values, err := client.DirectMultiLast(ctx, stateStream, chunk, checkpoint.Sequence, 64<<20)

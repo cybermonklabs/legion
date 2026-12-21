@@ -5,6 +5,7 @@ package store_test
 import (
 	"bytes"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,5 +199,67 @@ func TestARefreshRefusedForRoomForADayAlerts(t *testing.T) {
 	}
 	if err := owner.Err(); err != nil {
 		t.Fatalf("the owner stopped: %v", err)
+	}
+}
+
+// A refresh that finds no version of a fence while the fence's subject is a record its stream's
+// leader lists and cannot read, which the rig's proxy stands in for by answering "no message" to
+// every get of the subject's last message while it stays listed, stores nothing over it and stops
+// nothing, as a refresh refused for room: it reports it, reads and stores again each retry
+// interval, and the owner goes on copying under the versions it holds. Once the record reads
+// again, the refresh stores its version and ends. For the copy fence, the read after each wait
+// that finds its subject still listed keeps the refresh waiting; only a subject that read finds
+// empty, its version aged out, stops the owner.
+func TestARefreshOverAnUnreadableFenceWaitsAndStoresOnceItReads(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	for i, row := range []struct {
+		name, stream string
+		fence        func(store.Fence, store.Fence) store.Fence
+	}{
+		{"the copy fence", bus.Stream, func(c, _ store.Fence) store.Fence { return c }},
+		{"the mailbox fence", native.MailboxStream, func(_, m store.Fence) store.Fence { return m }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := uint32(i)
+			logs := &logtest.Recorder{}
+			cfg := config(p, holderA)
+			cfg.Logger = slog.New(logs)
+			conn, _, proxy := w.fanout(t, 0)
+			owner, err := store.Acquire(ctx, conn, cfg)
+			if err != nil {
+				t.Fatalf("acquire partition %d: %v", p, err)
+			}
+			cw := writerOf(t, owner, 0)
+			held := row.fence(owner.CopyFence(), owner.MailboxFence())
+			read := proxy.NoMessageAnswers(t, fanouttest.MessageGet(row.stream), lastBySubject(held.Subject), testnats.UntilReleased)
+			done := make(chan error, 1)
+			go func() { done <- owner.RefreshFences(ctx) }()
+			testwait.Until(t, "the refresh to read its fence again after a retry interval", func() (int, bool) {
+				select {
+				case err := <-done:
+					t.Fatalf("the refresh ended while its fence could not be read: %v", err)
+				default:
+				}
+				return read.Requests(), read.Requests() >= 7
+			})
+			if err := owner.Err(); err != nil {
+				t.Fatalf("the owner stopped while its fence could not be read: %v", err)
+			}
+			src := w.storedSource(t, w.source(t, p))
+			storeOne(t, cw, copyTo(src, sid(p), ctxN(1)), src)
+			if !slices.ContainsFunc(logs.Records(), func(r slog.Record) bool {
+				return r.Level == slog.LevelWarn && strings.Contains(r.Message, "listed and unreadable")
+			}) {
+				t.Fatal("the owner reported no refresh waiting on an unreadable fence")
+			}
+			read.Release()
+			if err := testwait.Receive(t, "the refresh once its fence reads again", done); err != nil {
+				t.Fatalf("the refresh once its fence reads again: %v", err)
+			}
+			if now := row.fence(owner.CopyFence(), owner.MailboxFence()); now.Seq <= held.Seq {
+				t.Fatalf("the owner's %s is at %d after its refresh, want past %d", row.name, now.Seq, held.Seq)
+			}
+		})
 	}
 }

@@ -1,0 +1,21 @@
+Control refresh-stops-at-unreadable-fence of fanout-v-engine: a fence refresh whose install finds no
+version of its fence while the fence's subject is a record the stream's leader lists and cannot
+read (ErrKeyUnavailable) fails, as any other failed fence write, and stops the owner
+(ErrFenceWriteFailed), rather than waiting and storing again each retry interval while the owner
+goes on writing under the versions it holds; only a store refused for room still waits.
+It must fail both rows of TestARefreshOverAnUnreadableFenceWaitsAndStoresOnceItReads:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARefreshOverAnUnreadableFenceWaitsAndStoresOnceItReads$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -597,7 +597,9 @@
+ 	for {
+ 		seq, replaced, err := install(ctx, o.h, o.log, f, o.mailboxes, version, budget)
+ 		room := refusedForRoom(err)
+-		if !room && !errors.Is(err, ErrKeyUnavailable) {
++		// Control refresh-stops-at-unreadable-fence: only a store refused for room waits; a fence
++		// record the leader lists and cannot read fails the refresh, which stops the owner.
++		if !room {
+ 			return seq, replaced, err
+ 		}
+ 		now := o.clock.Now()

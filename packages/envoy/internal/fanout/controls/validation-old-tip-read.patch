@@ -12,7 +12,7 @@ It must fail both rows of TestAValidationRecordOverAListedUnreadableTipAnswersUn
  	for range maxAttempts {
  		var last *bus.SubjectMessage
  		var expected uint64
--		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject)
+-		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject)
 +		// Control validation-old-tip-read: a "no message" answer is an empty subject, with no read of
 +		// the subject in its stream leader's index.
 +		msg, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, subject)

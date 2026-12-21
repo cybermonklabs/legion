@@ -4,8 +4,9 @@
 // for partitions, or the read-once router arm (internal/fanout/router), which contends for the
 // router and for partitions. It reads its settings from one table (settings) and nothing else of
 // its environment, and serves no port: the benchmark reads its costs from the NATS servers, and it
-// logs its counts and the gauge of its clock's skew against the servers'
-// (envoy_fanout_clock_skew_seconds).
+// logs its counts, the gauge of its clock's skew against the servers'
+// (envoy_fanout_clock_skew_seconds) and the count of the expect-empty guard's unreadable subjects
+// of each stream it guards (envoy_unreadable_subject_total), which it exports at 0 from its start.
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -96,12 +99,13 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("fan-out prototype connection failed", "error", err)
 		return 1
 	}
-	arm, err := newArm(conn, v, js, logger)
+	registry, unreadable := unreadableCounter()
+	arm, err := newArm(conn, v, js, logger, unreadable)
 	if err != nil {
 		logger.Error("fan-out prototype settings refused", "error", err)
 		return 2
 	}
-	logger.Info("fan-out prototype started", "layout", v.layout, "holder", v.holder, "partitions", v.partitions)
+	logger.Info("fan-out prototype started", "layout", v.layout, "holder", v.holder, "partitions", v.partitions, unreadableSeries(registry))
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -122,7 +126,7 @@ wait:
 			cancel()
 			break wait
 		case <-counts.C:
-			logCounts(logger, arm)
+			logCounts(logger, arm, registry)
 		}
 	}
 	// The drain: the arm's loops end, then each owner commits through its last settled source and
@@ -138,7 +142,7 @@ wait:
 		logger.Error("fan-out prototype stop failed", "setting", drainLimitSetting, "drain_limit", v.drainLimit.String(), "error", err)
 		return 1
 	}
-	logCounts(logger, arm)
+	logCounts(logger, arm, registry)
 	logger.Info("fan-out prototype stopped")
 	if failed {
 		return 1
@@ -147,8 +151,8 @@ wait:
 }
 
 // newArm is the arm of v's layout on conn, configured by armConfig.
-func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logger) (layoutArm, error) {
-	cfg := armConfig(v, js, logger)
+func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter) (layoutArm, error) {
+	cfg := armConfig(v, js, logger, unreadable)
 	if v.layout == layoutRouter {
 		a, err := router.New(conn, router.Config{Config: cfg})
 		if err != nil {
@@ -164,9 +168,9 @@ func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logg
 }
 
 // logCounts logs what a's owners, and a router arm's routers, counted, what it runs, each
-// partition's largest readings (maxima), and the replica's newest reading of its clock's skew
-// (clockSkew).
-func logCounts(logger *slog.Logger, a layoutArm) {
+// partition's largest readings (maxima), the replica's newest reading of its clock's skew
+// (clockSkew) and registry's unreadable subjects (unreadableSeries).
+func logCounts(logger *slog.Logger, a layoutArm, registry *metrics.Registry) {
 	switch a := a.(type) {
 	case *scan.Arm:
 		c := a.Counts()
@@ -174,7 +178,7 @@ func logCounts(logger *slog.Logger, a layoutArm) {
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
 			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
 			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
-			maxima(c.Maxima), clockSkew(a.ClockSkew()))
+			maxima(c.Maxima), clockSkew(a.ClockSkew()), unreadableSeries(registry))
 	case *router.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "routing", a.Routing(), "stored", c.Stored,
@@ -182,7 +186,7 @@ func logCounts(logger *slog.Logger, a layoutArm) {
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
 			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
 			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
-			maxima(c.Maxima), clockSkew(a.ClockSkew()))
+			maxima(c.Maxima), clockSkew(a.ClockSkew()), unreadableSeries(registry))
 	}
 }
 
@@ -223,6 +227,36 @@ func clockSkew(skew *store.ClockSkew) slog.Attr {
 	return slog.Float64("envoy_fanout_clock_skew_seconds", reading.Skew.Seconds())
 }
 
+// unreadableTotal is the counter of the expect-empty guard's unreadable subjects
+// (bus.RegisterUnreadableSubjects).
+const unreadableTotal = "envoy_unreadable_subject_total"
+
+// unreadableCounter is the program's registry, holding unreadableTotal alone, and that counter,
+// with the series of each stream fan-out guards exported at 0 (store.RegisterUnreadableSeries)
+// before the arm contends for anything.
+func unreadableCounter() (*metrics.Registry, *metrics.Counter) {
+	registry := metrics.New()
+	unreadable := bus.RegisterUnreadableSubjects(registry)
+	store.RegisterUnreadableSeries(unreadable)
+	return registry, unreadable
+}
+
+// unreadableSeries is registry's unreadableTotal as one attribute: a JSON object from each stream
+// it exports a series of to that series' count.
+func unreadableSeries(registry *metrics.Registry) slog.Attr {
+	counts := map[string]int64{}
+	for line := range strings.SplitSeq(string(registry.Text(unreadableTotal)), "\n") {
+		labels, value, ok := strings.Cut(strings.TrimPrefix(line, unreadableTotal+"{"), "} ")
+		_, stream, labeled := strings.Cut(labels, `stream="`)
+		stream, _, _ = strings.Cut(stream, `"`)
+		count, err := strconv.ParseInt(value, 10, 64)
+		if ok && labeled && err == nil {
+			counts[stream] = count
+		}
+	}
+	return slog.Any(unreadableTotal, counts)
+}
+
 // dial is a connection to v's NATS servers as the identity whose user nkey seed v's credentials
 // file holds, made in the background (bus.Dial), which nats.go reconnects for as long as it stays
 // open, with fan-out's inbox prefix. Its environment is the seed alone, so it reads no other
@@ -249,8 +283,9 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 // authority writer reading v's projects from Cipher as the projected token the token file holds, and
 // the contracts' scope predicate with the private projects bucket's visibility; every interval the
 // store's and the arm's own constant. Each owner reads envoy_context_records through the store's
-// head-record adapter, from the first epoch of the bucket's source.
-func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Config {
+// head-record adapter, from the first epoch of the bucket's source, and counts the guard's
+// unreadable subjects on unreadable.
+func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter) scan.Config {
 	return scan.Config{
 		Partitions:      v.partitions,
 		Holder:          v.holder,
@@ -264,7 +299,8 @@ func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Confi
 			CipherURL:     v.cipherURL,
 			CipherAccount: ciphertoken.NewAccountToken(cipherTokenFileSetting, v.cipherTokenFile),
 		},
-		Logger: logger,
+		Logger:     logger,
+		Unreadable: unreadable,
 	}
 }
 

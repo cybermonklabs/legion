@@ -22,39 +22,9 @@ import (
 )
 
 // readKey reads key's newest message in bucket at the bucket's stream's leader, and false where the
-// stream holds no message of it: after a "no message" answer, only where the stream's index counts
-// none (listed); a key the index lists is read again once (readListed).
-func readKey(ctx context.Context, client *bus.Client, log *slog.Logger, bucket, key string) (bus.SubjectMessage, bool, error) {
-	msg, err := client.LastBySubject(ctx, "KV_"+bucket, "$KV."+bucket+"."+key)
-	if !errors.Is(err, bus.ErrNoMessage) {
-		return msg, err == nil, err
-	}
-	if held, err := listed(ctx, client, bucket, key); err != nil || !held {
-		return bus.SubjectMessage{}, false, err
-	}
-	msg, err = readListed(ctx, client, log, bucket, key)
-	return msg, err == nil, err
-}
-
-// listed reports whether the index of the bucket's stream counts a message of key, from the
-// stream's STREAM.INFO at its leader with the key's subject as its filter.
-func listed(ctx context.Context, client *bus.Client, bucket, key string) (bool, error) {
-	subject := "$KV." + bucket + "." + key
-	status, err := client.StreamStatus(ctx, "KV_"+bucket, subject)
-	if err != nil {
-		return false, fmt.Errorf("store: weigh the read of %s that answered no message: %w", key, err)
-	}
-	return status.Subjects[subject] > 0, nil
-}
-
-// readListed reads key's newest message in bucket at the bucket's stream's leader, a key the
-// stream's index lists: a "no message" answer is ErrKeyUnavailable (keyUnavailable).
-func readListed(ctx context.Context, client *bus.Client, log *slog.Logger, bucket, key string) (bus.SubjectMessage, error) {
-	msg, err := client.LastBySubject(ctx, "KV_"+bucket, "$KV."+bucket+"."+key)
-	if errors.Is(err, bus.ErrNoMessage) {
-		err = keyUnavailable(log, "KV_"+bucket, key, err)
-	}
-	return msg, err
+// stream holds no message of it, by the guard's reader rule (readLast).
+func readKey(ctx context.Context, h handles, log *slog.Logger, bucket, key string) (bus.SubjectMessage, bool, error) {
+	return readLast(ctx, h, log, "KV_"+bucket, "$KV."+bucket+"."+key, key)
 }
 
 // keyUnavailable is ErrKeyUnavailable for key of stream, a key the stream's index lists that a read
@@ -70,9 +40,9 @@ func keyUnavailable(log *slog.Logger, stream, key string, why error) error {
 // stream holds none, by the guard's reader rule: the stream message get first, whose answer
 // carries the message, and after a "no message" answer the guard's reads
 // (bus.ReadSubjectMessage), whose get answers the message where the subject is still listed. A
-// subject the leader lists and cannot read is ErrKeyUnavailable, reported to log as an alert. Its
-// callers write expecting the sequence it answers, 0 for none.
-func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject string) (bus.SubjectMessage, bool, error) {
+// subject the leader lists and cannot read is ErrKeyUnavailable, reported to log as an alert that
+// names it as name. A caller acts on the subject holding no message only on its false.
+func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject, name string) (bus.SubjectMessage, bool, error) {
 	msg, err := h.client.LastBySubject(ctx, stream, subject)
 	if !errors.Is(err, bus.ErrNoMessage) {
 		return msg, err == nil, err
@@ -80,9 +50,9 @@ func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject 
 	read, err := bus.ReadSubjectMessage(ctx, h.api, stream, subject, guardWriter)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
-		return bus.SubjectMessage{}, false, keyUnavailable(log, stream, subject, err)
+		return bus.SubjectMessage{}, false, keyUnavailable(log, stream, name, err)
 	case err != nil:
-		return bus.SubjectMessage{}, false, err
+		return bus.SubjectMessage{}, false, fmt.Errorf("store: weigh the read of %s that answered no message: %w", name, err)
 	}
 	return read.Message, read.Read.Listed, nil
 }
@@ -94,39 +64,32 @@ var ErrLiveOwner = errors.New("store: a live owner holds the partition")
 // livenessFree answers nil where the partition's liveness key holds no value. A replica contends
 // for a partition once a read of the key answered not found, as the bucket answers a deleted key,
 // one gone with its age and a stored one a read did not load alike; so the key is read again
-// through the bucket's handle while the stream's index of the key (listed) is read, both at once.
-// A value is ErrLiveOwner. A not-found is absence where the index counts no message of the key;
-// where it counts one, the key's last message is read at the stream's leader (readListed). Its
-// delete or purge marker is absence; a value is ErrLiveOwner and a "no message" is ErrKeyUnavailable.
+// through the bucket's handle, and where that read answers not found too, through the guard's
+// reads at the stream's leader (bus.ReadSubjectMessage), one after the other. A value is
+// ErrLiveOwner. A key the leader's index does not list, or whose last message is its delete or
+// purge marker, is absent, and a record the leader lists and cannot read is ErrKeyUnavailable. A
+// key that leaves by its age between the guard's reads is absent: the guard reads the index again
+// where its get finds no message.
 func (c *Contender) livenessFree(ctx context.Context) error {
 	key := LivenessKey(c.cfg.Partition)
-	type read struct {
-		entry jetstream.KeyValueEntry
-		err   error
-	}
-	again := make(chan read, 1)
-	go func() {
-		entry, err := c.h.liveness.Get(ctx, key)
-		again <- read{entry, err}
-	}()
-	held, err := listed(ctx, c.h.client, topology.FanoutLivenessBucket, key)
-	got := <-again
+	entry, err := c.h.liveness.Get(ctx, key)
 	switch {
-	case got.err == nil:
-		return c.liveOwner(got.entry.Value())
-	case !errors.Is(got.err, jetstream.ErrKeyNotFound):
-		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), got.err)
-	case err != nil || !held:
-		return err
+	case err == nil:
+		return c.liveOwner(entry.Value())
+	case !errors.Is(err, jetstream.ErrKeyNotFound):
+		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
 	}
-	msg, err := readListed(ctx, c.h.client, logger(c.cfg), topology.FanoutLivenessBucket, key)
-	if err != nil {
-		return err
-	}
-	if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
+	stream := "KV_" + topology.FanoutLivenessBucket
+	read, err := bus.ReadSubjectMessage(ctx, c.h.api, stream, "$KV."+topology.FanoutLivenessBucket+"."+key, guardWriter)
+	switch {
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		return keyUnavailable(logger(c.cfg), stream, key, err)
+	case err != nil:
+		return fmt.Errorf("store: weigh the read of %s that answered not found: %w", key, err)
+	case !read.Read.Listed || read.Read.Marker:
 		return nil
 	}
-	return c.liveOwner(msg.Data)
+	return c.liveOwner(read.Message.Data)
 }
 
 // liveOwner is ErrLiveOwner for data, the value of the partition's liveness key.
@@ -161,8 +124,8 @@ type storedCheckpoint struct {
 }
 
 // readCheckpoint is partition's checkpoint, read at envoy_fanout's leader (readKey).
-func readCheckpoint(ctx context.Context, client *bus.Client, log *slog.Logger, partition uint32) (storedCheckpoint, error) {
-	msg, found, err := readKey(ctx, client, log, topology.FanoutStateBucket, CheckpointKey(partition))
+func readCheckpoint(ctx context.Context, h handles, log *slog.Logger, partition uint32) (storedCheckpoint, error) {
+	msg, found, err := readKey(ctx, h, log, topology.FanoutStateBucket, CheckpointKey(partition))
 	if err != nil {
 		return storedCheckpoint{}, fmt.Errorf("store: read %s's checkpoint: %w", slotName(partition), err)
 	}
@@ -202,7 +165,7 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 	} else {
 		var readErr, statusErr error
 		var reads sync.WaitGroup
-		reads.Go(func() { read, readErr = readCheckpoint(ctx, h.client, log, partition) })
+		reads.Go(func() { read, readErr = readCheckpoint(ctx, h, log, partition) })
 		reads.Go(func() { status, statusErr = h.status(ctx, stateStream, "") })
 		reads.Wait()
 		if err := errors.Join(readErr, statusErr); err != nil {

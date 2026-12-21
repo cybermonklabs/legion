@@ -588,7 +588,7 @@ func (w *CopyWriter) tipOf(ctx context.Context, mw mailboxWrite) (mailboxTip, er
 // for a duplicate answer, the store is errTermMarkerRefused.
 func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mailboxTip, error) {
 	var expected mailboxTip
-	last, found, err := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox)
+	last, found, err := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox, mw.mailbox)
 	switch {
 	case err != nil:
 		return mailboxTip{}, fmt.Errorf("store: read the last message on %s for its term marker: %w", mw.mailbox, err)
@@ -618,7 +618,7 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
-		again, found, readErr := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox)
+		again, found, readErr := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox, mw.mailbox)
 		switch {
 		case readErr != nil:
 			return mailboxTip{}, fmt.Errorf("store: read %s again after its term marker's refusal (%w): %w", mw.mailbox, err, readErr)

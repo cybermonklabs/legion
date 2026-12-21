@@ -577,35 +577,48 @@ func (o *Owner) refreshStores(ctx context.Context) error {
 	return nil
 }
 
-// refreshAlertAfter is how long a fence refresh waits for room before the owner alerts: a third of
-// the 72 hours after which the copy fence's version leaves ENVOY_NOTIFICATIONS by age.
+// refreshAlertAfter is how long a fence refresh waits for room, or for a record of its fence that
+// the stream's leader cannot read, before the owner alerts: a third of the 72 hours after which
+// the copy fence's version leaves ENVOY_NOTIFICATIONS by age.
 const refreshAlertAfter = 24 * time.Hour
 
 // installLocked installs f's new version (install) under o.mu, which its caller holds. Where the
-// stream refuses the store for room (refusedForRoom), it reports the refusal, lets o.mu go, so the
-// owner's copies, state batches and other writes go on under the versions it holds, waits
-// retryEvery on the owner's clock, takes o.mu again and installs again, until a store lands; it
-// alerts once it has waited refreshAlertAfter. A copy fence whose version left ENVOY_NOTIFICATIONS
-// by age while it waited stops the owner, since every write that fence guards is refused, and so
-// does the owner's stop by another cause.
+// stream refuses the store for room (refusedForRoom), or the fence holds no version the read finds
+// and its subject is a record the stream's leader lists and cannot read (ErrKeyUnavailable), it
+// reports it, lets o.mu go, so the owner's copies, state batches and other writes go on under the
+// versions it holds, waits retryEvery on the owner's clock, takes o.mu again and installs again,
+// until a store lands; it alerts once it has waited refreshAlertAfter. A copy fence whose subject
+// a read after the wait finds empty (readLast), its version having left ENVOY_NOTIFICATIONS by age,
+// stops the owner, since every write that fence guards is refused, and so does the owner's stop by
+// another cause.
 func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire.FanoutFence, budget *deleteBudget) (uint64, uint64, error) {
 	var since time.Time
 	alerted := false
 	for {
 		seq, replaced, err := install(ctx, o.h, o.log, f, o.mailboxes, version, budget)
-		if !refusedForRoom(err) {
+		room := refusedForRoom(err)
+		if !room && !errors.Is(err, ErrKeyUnavailable) {
 			return seq, replaced, err
 		}
 		now := o.clock.Now()
-		if since.IsZero() {
-			since = now
+		switch {
+		case since.IsZero() && room:
 			o.log.Warn("a fence refresh was refused for room; the owner stores it again each retry interval and writes under the version it holds meanwhile",
 				"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "error", err)
-		}
-		if !alerted && now.Sub(since) >= refreshAlertAfter {
+		case since.IsZero():
+			o.log.Warn("a fence refresh found its fence's record listed and unreadable at its stream's leader; the owner stores it again each retry interval and writes under the version it holds meanwhile",
+				"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "error", err)
+		case !alerted && now.Sub(since) >= refreshAlertAfter && room:
 			alerted = true
 			o.log.Error("a fence refresh has been refused for room for a day; its stream needs room before the copy fence's version leaves ENVOY_NOTIFICATIONS by age",
 				"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "since", since, "error", err)
+		case !alerted && now.Sub(since) >= refreshAlertAfter:
+			alerted = true
+			o.log.Error("a fence refresh has found its fence's record unreadable for a day; its stream's leader needs that record readable before the copy fence's version leaves ENVOY_NOTIFICATIONS by age",
+				"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "since", since, "error", err)
+		}
+		if since.IsZero() {
+			since = now
 		}
 		o.mu.Unlock()
 		slept := o.clock.Sleep(ctx, retryEvery)
@@ -619,12 +632,13 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
 		if f.Stream != bus.Stream {
 			continue
 		}
-		current, err := currentVersion(ctx, o.h.client, f)
-		if err != nil {
+		_, found, err := readLast(ctx, o.h, o.log, f.Stream, f.Subject, f.Subject)
+		switch {
+		case errors.Is(err, ErrKeyUnavailable):
+		case err != nil:
 			return 0, 0, err
-		}
-		if current == nil {
-			return 0, 0, o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("%s's version at %d left %s by age while its refresh waited for room", f.Subject, o.record.CopyFenceSeq, f.Stream))
+		case !found:
+			return 0, 0, o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("%s's version at %d left %s by age while its refresh waited", f.Subject, o.record.CopyFenceSeq, f.Stream))
 		}
 	}
 }
@@ -737,19 +751,22 @@ func (o *Owner) checkFences(ctx context.Context) error {
 	return nil
 }
 
-// checkOwnerKey reads the owner key at envoy_fanout's leader and stops the owner (ErrRestored)
-// unless its last write is still the owner's, at the owner's revision: a restore of envoy_fanout
-// can take the key back to a snapshot from before the owner's activation, and the owner revision
-// is a fence of its own, so an owner whose revision the key no longer holds stores nothing more.
+// checkOwnerKey reads the owner key at envoy_fanout's leader by the guard's reader rule (readLast)
+// and stops the owner (ErrRestored) unless its last write is still the owner's, at the owner's
+// revision: a restore of envoy_fanout can take the key back to a snapshot from before the owner's
+// activation, and the owner revision is a fence of its own, so an owner whose revision the key no
+// longer holds stores nothing more. A key the leader lists and cannot read stops nothing and
+// answers ErrKeyUnavailable.
 func (o *Owner) checkOwnerKey(ctx context.Context) error {
 	o.mu.Lock()
 	revision := o.revision
 	o.mu.Unlock()
-	msg, err := o.h.client.LastBySubject(ctx, stateStream, stateSubject(OwnerKey(o.cfg.Partition)))
-	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+	key := OwnerKey(o.cfg.Partition)
+	msg, found, err := readLast(ctx, o.h, o.log, stateStream, stateSubject(key), key)
+	if err != nil {
 		return fmt.Errorf("store: read partition %d's owner key after a restore: %w", o.cfg.Partition, err)
 	}
-	if err != nil || msg.Sequence != revision {
+	if !found || msg.Sequence != revision {
 		return o.stop(ErrRestored, fmt.Errorf("partition %d's owner key no longer holds the owner's revision %d after a restore", o.cfg.Partition, revision))
 	}
 	return nil
