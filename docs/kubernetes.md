@@ -291,10 +291,6 @@ Where the store also recorded the companion step-wait migrations, follow [`docs/
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-gives-each-owner-the-deployments-plan-guidance.md`](rollbacks/sections/rolling-back-the-release-that-gives-each-owner-the-deployments-plan-guidance.md#rolling-back-the-release-that-gives-each-owner-the-deployments-plan-guidance).
 
-#### Rolling back the release that publishes attestations
-
-This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md`](rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md#rolling-back-the-release-that-publishes-attestations).
-
 #### Rolling back the release that records each task's needs
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`](rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md#rolling-back-the-release-that-records-each-tasks-needs).
