@@ -221,7 +221,7 @@ func callable(model Model) error {
 // only retry is the transport's. anthropic-messages, azure-anthropic and openai-responses are
 // built by the SDK the binary registered (sdks.go), which callable has found. A protocol neither
 // serves is a request it cannot make.
-func languageModel(m Model, client *http.Client) (provider.LanguageModel, provider.ProviderOption, error) {
+func languageModel(m Model, client *http.Client, compactionTrigger bool) (provider.LanguageModel, provider.ProviderOption, error) {
 	endpoint := m.Endpoint
 	switch endpoint.Kind {
 	case AnthropicMessages:
@@ -229,7 +229,7 @@ func languageModel(m Model, client *http.Client) (provider.LanguageModel, provid
 		return sdk.Model(endpoint.BaseURL, m.ID, client), sdk.Options(m.Effort), nil
 	case OpenAIResponses:
 		sdk := responsesSDK()
-		return sdk.Model(endpoint.BaseURL, m.ID, client), sdk.Options(openaiEffort(m.Effort)), nil
+		return sdk.Model(endpoint.BaseURL, m.ID, client), sdk.Options(openaiEffort(m.Effort), compactionTrigger), nil
 	case OpenAIChat:
 		// The caller's own transport puts the token on every request and adds the
 		// endpoint's query parameters, so the client is given neither headers nor query
@@ -287,9 +287,8 @@ func finalOutput(final json.RawMessage) (*finalPartials, error) {
 
 // callSpec is what a Run and a Call each make their model calls of: the model, the conversation,
 // the schema the reply is read against, the bounds of one call, the callbacks that hear of the
-// stream, and the plumbing. A Call leaves onPartial and onStep nil, and sets blocks, which keeps
-// each Anthropic call's content blocks as its output items (Step.Native), and places where it has
-// tool changes to place (caller.at).
+// stream, and the plumbing. A Call leaves onPartial and onStep nil, sets single to keep
+// Anthropic's content blocks (Step.Native), and sets places if it has tool changes to place.
 type callSpec struct {
 	model          Model
 	system         string
@@ -307,17 +306,17 @@ type callSpec struct {
 	log            *slog.Logger
 	clock          Clock
 	base           http.RoundTripper
-	blocks         bool
+	single         bool
 	places         bool
+	compact        *CompactRequest
 }
 
 // caller is what one Run or one Call holds across the stream of its model calls: what it calls
 // them through, and what it reads back off the stream.
 type caller struct {
 	kind Kind
-	// raw is whether the stream's raw provider chunks are read, and blocks whether an Anthropic
-	// call's content blocks are built from them (callSpec.blocks).
-	raw, blocks bool
+	// raw is whether the stream's raw provider chunks are read; single marks a Call.
+	raw, single bool
 	// transport carries every model call, model is what they call, and opts are the stream
 	// options every one of them carries. messages are the request's history and input converted
 	// for the protocol, the history's cache marks placed, and history is how many of them the
@@ -378,11 +377,12 @@ type caller struct {
 // model call is made.
 func newCaller(spec callSpec) (*caller, error) {
 	kind := spec.model.Endpoint.Kind
-	history, historyAt, err := toProvider(spec.history, kind, spec.places)
+	var compaction []json.RawMessage
+	history, historyAt, err := toProvider(spec.history, kind, spec.places, &compaction)
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's history: %w", err)
 	}
-	input, inputAt, err := toProvider(spec.input, kind, spec.places)
+	input, inputAt, err := toProvider(spec.input, kind, spec.places, &compaction)
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
 	}
@@ -405,7 +405,10 @@ func newCaller(spec callSpec) (*caller, error) {
 		transport.base = spec.base
 	}
 	transport.deployment, transport.streamLimit = deploymentOf(spec.model), spec.streamLimit
-	model, options, err := languageModel(spec.model, transport.client())
+	if anthropicKind(kind) {
+		transport.compact, transport.compactionBlocks = spec.compact, compaction
+	}
+	model, options, err := languageModel(spec.model, transport.client(), spec.compact != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -418,9 +421,9 @@ func newCaller(spec callSpec) (*caller, error) {
 		}
 	}
 
-	blocks := spec.blocks && anthropicKind(kind)
+	raw := readsRawChunks(kind) || spec.single && anthropicKind(kind)
 	c := &caller{
-		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
+		kind: kind, raw: raw, single: spec.single,
 		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
 		at:    at,
 		price: spec.model.Price, replyLimit: spec.replyLimit,
@@ -437,10 +440,12 @@ func newCaller(spec callSpec) (*caller, error) {
 		}
 	}
 	c.opts = []aisdk.StreamOption{
-		aisdk.WithMaxOutputTokens(spec.outputTokens),
 		aisdk.WithProviderOptions(options),
 		aisdk.WithMaxRetries(0),
 		aisdk.OnStepFinish(c.stepFinished),
+	}
+	if spec.outputTokens > 0 {
+		c.opts = append(c.opts, aisdk.WithMaxOutputTokens(spec.outputTokens))
 	}
 	if c.raw {
 		c.opts = append(c.opts, aisdk.WithIncludeRawChunks())
@@ -494,8 +499,7 @@ type run struct {
 
 // readsRawChunks is whether a protocol's reply is read back out of the provider's own chunks,
 // which the caller then asks the stream for: openai-responses for each call's output items, and
-// openai-chat for a refusal. An Anthropic call's content blocks are read there too where the
-// caller keeps them (callSpec.blocks).
+// openai-chat for a refusal. A Call also reads the raw chunks of an Anthropic stream.
 func readsRawChunks(kind Kind) bool {
 	return kind == OpenAIResponses || kind == OpenAIChat
 }
@@ -541,11 +545,12 @@ func (c *caller) drain(stream *aisdk.StreamTextResult) {
 			c.callback("OnPartial", func() error { return c.onPartial(call, snapshot) })
 		}
 	}()
+	var compactionText map[string]bool
 	for part := range stream.FullStream() {
 		switch part := part.(type) {
 		case aisdk.StreamStartStep:
 			var call rawCall
-			if c.blocks {
+			if c.single && anthropicKind(c.kind) {
 				call.content = anthropicSDK().Content()
 			}
 			c.calls = append(c.calls, call)
@@ -556,9 +561,18 @@ func (c *caller) drain(stream *aisdk.StreamTextResult) {
 			c.reply(len(part.Text))
 		case aisdk.StreamToolInputDelta:
 			c.reply(len(part.Delta))
+		case aisdk.StreamTextStart:
+			if c.single && anthropicKind(c.kind) && isCompactionJSON(part.ProviderMetadata["anthropic"]) {
+				if compactionText == nil {
+					compactionText = make(map[string]bool)
+				}
+				compactionText[part.ID] = true
+			}
+		case aisdk.StreamTextEnd:
+			delete(compactionText, part.ID)
 		case aisdk.StreamTextDelta:
 			c.reply(len(part.Text))
-			if c.onText == nil || c.failure() != nil {
+			if c.onText == nil || c.failure() != nil || compactionText[part.ID] {
 				continue
 			}
 			c.callback("OnText", func() error { return c.onText(part.Text) })
@@ -754,7 +768,7 @@ func afterHistory(messages []provider.Message, history int) int {
 // given to no OnStep: the SDK can finish a step before drain has counted its parts.
 func (c *caller) stepFinished(state aisdk.OnStepFinishState) {
 	step := Step{
-		Blocks: blocksOf(state.Content, c.kind),
+		Blocks: blocksOf(state.Content, c.kind, c.single),
 		Usage:  priced(state.Usage, c.price),
 		Finish: string(state.FinishReason.Unified),
 		Model:  state.Response.ModelID,
@@ -779,7 +793,7 @@ func replyBytes(blocks []Block) int {
 	bytes := 0
 	for _, block := range blocks {
 		switch block.Kind {
-		case TextBlock, ThinkingBlock, ReasoningBlock:
+		case TextBlock, ThinkingBlock, ReasoningBlock, CompactionBlock:
 			bytes += len(block.Text)
 		case ToolCallBlock:
 			bytes += len(block.Input)
@@ -986,15 +1000,23 @@ func refused(items []json.RawMessage) bool {
 // blocksOf is one model call's content as this package's blocks, in the order the model
 // produced it: its thinking or its reasoning, its text with the phase it was produced in, its
 // tool calls and their results.
-func blocksOf(content []aisdk.ContentPart, kind Kind) []Block {
+func blocksOf(content []aisdk.ContentPart, kind Kind, single bool) []Block {
 	var blocks []Block
 	for _, part := range content {
 		switch part := part.(type) {
 		case aisdk.ReasoningContent:
 			blocks = append(blocks, reasoningBlock(part, kind))
 		case aisdk.TextContent:
-			if part.Text != "" {
+			if single && anthropicKind(kind) && isCompactionJSON(part.ProviderMetadata["anthropic"]) {
+				blocks = append(blocks, Block{Kind: CompactionBlock})
+			} else if part.Text != "" {
 				blocks = append(blocks, Block{Kind: TextBlock, Text: part.Text, Phase: textPhase(part, kind)})
+			}
+		case aisdk.CustomContent:
+			if single && kind == OpenAIResponses && part.Kind == "openai.compaction" {
+				if itemID, encrypted, ok := responsesSDK().CompactionMeta(part.ProviderMetadata); ok && encrypted != nil {
+					blocks = append(blocks, Block{Kind: CompactionBlock, ItemID: itemID, Encrypted: *encrypted})
+				}
 			}
 		case aisdk.ToolCallContent:
 			blocks = append(blocks, Block{Kind: ToolCallBlock, ToolCallID: part.ToolCallID, Name: part.ToolName, Input: part.Input})

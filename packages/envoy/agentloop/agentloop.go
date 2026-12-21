@@ -188,6 +188,9 @@ const (
 	// ReasoningBlock is an OpenAI reasoning item, with the id and encrypted content that
 	// must be replayed with it.
 	ReasoningBlock BlockKind = "reasoning"
+	// CompactionBlock is a provider's compacted conversation, for replay only to the
+	// same API kind and model.
+	CompactionBlock BlockKind = "compaction"
 	// ToolCallBlock is the model asking for one tool call.
 	ToolCallBlock BlockKind = "tool_call"
 	// ToolResultBlock is what a tool answered that call with.
@@ -202,9 +205,9 @@ const (
 type Block struct {
 	// Kind is what the block holds.
 	Kind BlockKind
-	// Text is the block's own text: a text block's prose, a thinking block's summarized
-	// thinking, or a tool result's output. Signature is Anthropic's signature over a
-	// thinking block and Redacted its redacted thinking; both are replayed byte for byte.
+	// Text is prose, summarized thinking, a tool result's output, or an Anthropic
+	// compaction summary. Signature and Redacted are Anthropic thinking's signature
+	// and redacted payload; both are replayed byte for byte.
 	Text, Signature, Redacted string
 	// ToolCallID is the provider's id for a tool call, which ties a tool result back to the
 	// call it answers, and Name is the tool's name.
@@ -213,9 +216,11 @@ type Block struct {
 	Input json.RawMessage
 	// IsError marks a tool result the tool refused rather than answered.
 	IsError bool
-	// ItemID and Encrypted are an OpenAI reasoning item's id and its encrypted content,
-	// replayed byte for byte.
+	// ItemID and Encrypted are the id and encrypted content of an OpenAI reasoning or
+	// compaction item, replayed byte for byte.
 	ItemID, Encrypted string
+	// Raw is the whole Anthropic compaction block, including its signed fields.
+	Raw json.RawMessage
 	// MediaType and Data are an image block's media type and its base64 data.
 	MediaType, Data string
 	// Content holds a tool result's parts, text and image, for a result that is more than

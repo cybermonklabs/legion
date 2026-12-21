@@ -88,7 +88,10 @@ type modelTransport struct {
 	onWait func(until time.Time)
 	// tools is what a Call's tool changes do to its body and its anthropic-beta header
 	// (toolchange.go); the zero value for a Run and a decision.
-	tools toolRewrite
+	tools                 toolRewrite
+	compact               *CompactRequest
+	compactionBlocks      []json.RawMessage
+	compactionDropsChoice bool
 }
 
 // filterPeek is how many bytes of a refused response's body the transport reads for whether it
@@ -271,6 +274,28 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	betas, err := t.tools.betas(req.Header)
 	if err != nil {
 		return nil, &ownFailure{err}
+	}
+	if t.compact != nil || len(t.compactionBlocks) > 0 {
+		if t.compactionDropsChoice {
+			// Call gave the SDK an auto choice in place of the original forced choice.
+			body = rewriteCompaction(body, t.compactionBlocks, t.compact, true)
+		} else {
+			body = withCompaction(body, t.compactionBlocks, t.compact)
+		}
+		if body == nil {
+			return nil, &ownFailure{errors.New("agentloop: could not put the Anthropic compaction blocks back into the request")}
+		}
+		if betas == "" {
+			betas = strings.Join(req.Header.Values("anthropic-beta"), ",")
+		}
+		if !slices.ContainsFunc(strings.Split(betas, ","), func(beta string) bool {
+			return strings.TrimSpace(beta) == AnthropicCompactionBeta
+		}) {
+			if betas != "" {
+				betas += ","
+			}
+			betas += AnthropicCompactionBeta
+		}
 	}
 	ctx := req.Context()
 	// unauthorized is whether the endpoint answered the first attempt 401, so this attempt is the
@@ -739,6 +764,137 @@ func withoutFormat(body []byte, members []jsonPart) []byte {
 		return withoutMember(body, members, i)
 	}
 	return slices.Concat(body[:members[i].start], withoutMember(config, inner, j), body[members[i].end:])
+}
+
+// withCompaction replaces the SDK's lossy compaction placeholders with the stored blocks,
+// keeping the cache marks it placed. It edits JSON ranges instead of marshaling the request
+// again, so the other fields of the cached prefix are untouched. A mismatch returns nil rather
+// than sending a placeholder where the provider requires a signed block.
+func withCompaction(body []byte, blocks []json.RawMessage, request *CompactRequest) []byte {
+	return rewriteCompaction(body, blocks, request, false)
+}
+
+func rewriteCompaction(body []byte, blocks []json.RawMessage, request *CompactRequest, dropChoice bool) []byte {
+	if request == nil && len(blocks) == 0 {
+		return body
+	}
+	members, ok := jsonParts(body, jsontext.KindBeginObject)
+	if !ok {
+		return nil
+	}
+	var out []byte
+	at := 0
+	replace := func(from, to int, value []byte) {
+		if out == nil {
+			out = make([]byte, 0, len(body)+len(value)-(to-from))
+		}
+		out = append(append(out, body[at:from]...), value...)
+		at = to
+	}
+	last := -1
+	for i, field := range members {
+		value := body[field.start:field.end]
+		var remove bool
+		var replacement []byte
+		if request != nil {
+			switch field.name {
+			case "tool_choice":
+				var choice struct{ Type string }
+				_ = json.Unmarshal(value, &choice)
+				remove = dropChoice || choice.Type == "any" || choice.Type == "tool"
+			case "stop_sequences", "context_management", "compaction":
+				remove = true
+			case "output_config":
+				config, _ := jsonParts(value, jsontext.KindBeginObject)
+				if format := memberIndex(config, "format"); format >= 0 {
+					remove = len(config) == 1
+					if !remove {
+						replacement = withoutMember(value, config, format)
+					}
+				}
+			}
+		}
+		if remove {
+			continue
+		}
+		if i > last+1 {
+			if last < 0 {
+				end := members[i-1].end
+				replace(bytes.IndexByte(body, '{')+1, end+bytes.IndexByte(body[end:], ',')+1, nil)
+			} else {
+				replace(members[last].end, members[i-1].end, nil)
+			}
+		}
+		last = i
+		if replacement != nil {
+			replace(field.start, field.end, replacement)
+		}
+		if field.name == "messages" && len(blocks) > 0 {
+			if !replaceCompactionBlocks(value, field.start, blocks, replace) {
+				return nil
+			}
+			blocks = nil
+		}
+	}
+	if len(blocks) != 0 {
+		return nil
+	}
+	if last < len(members)-1 {
+		start := bytes.IndexByte(body, '{') + 1
+		if last >= 0 {
+			start = members[last].end
+		}
+		replace(start, members[len(members)-1].end, nil)
+	}
+	if request != nil {
+		config, _ := json.Marshal(struct {
+			Type         string `json:"type"`
+			Instructions string `json:"instructions,omitempty"`
+		}{Type: "summarize", Instructions: request.Instructions})
+		end := bytes.LastIndexByte(body, '}')
+		replace(end, end, nil)
+		if last >= 0 {
+			out = append(out, ',')
+		}
+		out = append(append(out, `"compaction":`...), config...)
+	}
+	return append(out, body[at:]...)
+}
+
+func replaceCompactionBlocks(messages []byte, offset int, blocks []json.RawMessage, replace func(int, int, []byte)) bool {
+	rows, _ := jsonParts(messages, jsontext.KindBeginArray)
+	for _, row := range rows {
+		message := messages[row.start:row.end]
+		fields, _ := jsonParts(message, jsontext.KindBeginObject)
+		i := memberIndex(fields, "content")
+		if i < 0 {
+			continue
+		}
+		content := message[fields[i].start:fields[i].end]
+		parts, _ := jsonParts(content, jsontext.KindBeginArray)
+		for _, part := range parts {
+			placeholder := content[part.start:part.end]
+			if !isCompactionJSON(placeholder) {
+				continue
+			}
+			if len(blocks) == 0 {
+				return false
+			}
+			raw := []byte(blocks[0])
+			blocks = blocks[1:]
+			keys, _ := jsonParts(placeholder, jsontext.KindBeginObject)
+			if i := memberIndex(keys, "cache_control"); i >= 0 {
+				var err error
+				raw, err = withMember(raw, "cache_control", placeholder[keys[i].start:keys[i].end])
+				if err != nil {
+					return false
+				}
+			}
+			start := offset + row.start + fields[i].start
+			replace(start+part.start, start+part.end, raw)
+		}
+	}
+	return len(blocks) == 0
 }
 
 // offersTools is whether a Messages API request body, a JSON object whose members are members,

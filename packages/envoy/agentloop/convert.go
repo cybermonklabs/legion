@@ -17,7 +17,7 @@ import (
 // each message went among the provider messages, -1 for one left out; else it is nil. An error
 // names the message by its one-based position and what it could not convert, and is a run the
 // caller cannot make.
-func toProvider(messages []Message, kind Kind, place bool) (out []provider.Message, at []int, err error) {
+func toProvider(messages []Message, kind Kind, place bool, compaction *[]json.RawMessage) (out []provider.Message, at []int, err error) {
 	out = make([]provider.Message, 0, len(messages))
 	if place {
 		at = make([]int, len(messages))
@@ -33,7 +33,7 @@ func toProvider(messages []Message, kind Kind, place bool) (out []provider.Messa
 			parts, err = toolParts(m.Blocks)
 			build = provider.NewToolMessage
 		case Assistant:
-			parts, err = assistantParts(m.Blocks, kind)
+			parts, err = assistantParts(m.Blocks, kind, compaction)
 			build = provider.NewAssistantMessage
 		default:
 			err = fmt.Errorf("a %q message", m.Role)
@@ -130,10 +130,10 @@ func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 
 // assistantParts is a model turn's blocks for the protocol the turn goes back to, which is the
 // only part of the conversion the protocol decides.
-func assistantParts(blocks []Block, kind Kind) ([]provider.ContentPart, error) {
+func assistantParts(blocks []Block, kind Kind, compaction *[]json.RawMessage) ([]provider.ContentPart, error) {
 	switch {
 	case anthropicKind(kind):
-		return anthropicParts(blocks)
+		return anthropicParts(blocks, compaction)
 	case kind == OpenAIResponses:
 		return openaiResponsesParts(blocks)
 	case kind == OpenAIChat:
@@ -147,7 +147,7 @@ func assistantParts(blocks []Block, kind Kind) ([]provider.ContentPart, error) {
 // thinking as the caller kept it, redacted thinking's payload, text and tool calls. An OpenAI
 // reasoning item cannot go to Anthropic and is left out. The SDK's Anthropic converter reads a
 // signature and redacted data only from a raw "anthropic" provider option.
-func anthropicParts(blocks []Block) ([]provider.ContentPart, error) {
+func anthropicParts(blocks []Block, compaction *[]json.RawMessage) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.Kind {
@@ -164,6 +164,22 @@ func anthropicParts(blocks []Block) ([]provider.ContentPart, error) {
 				}
 			}
 			parts = append(parts, part)
+		case CompactionBlock:
+			if len(b.Raw) == 0 {
+				continue
+			}
+			if !isCompactionJSON(b.Raw) {
+				return nil, fmt.Errorf("a compaction block is not a Messages API block")
+			}
+			// The provider omits compaction parts with empty text. The transport replaces
+			// this placeholder even when the stored block has no readable summary.
+			part := provider.TextPart(b.Text)
+			if part.Text == "" {
+				part.Text = "compaction"
+			}
+			part.ProviderOptions = anthropicRaw("type", "compaction")
+			parts = append(parts, part)
+			*compaction = append(*compaction, b.Raw)
 		case TextBlock:
 			parts = append(parts, provider.TextPart(b.Text))
 		case ToolCallBlock:
@@ -199,6 +215,10 @@ func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
 			part := provider.ReasoningPart(b.Text)
 			part.ProviderOptions = sdk.ReasoningOptions(b.ItemID, b.Encrypted)
 			parts = append(parts, part)
+		case CompactionBlock:
+			if len(b.Raw) == 0 && b.ItemID != "" && b.Encrypted != "" {
+				parts = append(parts, sdk.CompactionPart(b.ItemID, b.Encrypted))
+			}
 		case TextBlock:
 			part := provider.TextPart(b.Text)
 			if b.Phase != "" {
@@ -226,7 +246,7 @@ func openaiChatParts(blocks []Block) ([]provider.ContentPart, error) {
 			parts = append(parts, provider.TextPart(b.Text))
 		case ToolCallBlock:
 			parts = append(parts, provider.ToolCallPart(b.ToolCallID, b.Name, b.Input))
-		case ThinkingBlock, ReasoningBlock:
+		case ThinkingBlock, ReasoningBlock, CompactionBlock:
 		default:
 			return nil, fmt.Errorf("a %s block in a model turn", b.Kind)
 		}

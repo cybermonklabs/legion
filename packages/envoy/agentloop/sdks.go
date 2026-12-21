@@ -44,12 +44,15 @@ type AnthropicContent = interface {
 // agentloop/responsessdk's SDK is one, which agentloop/protocols registers.
 type ResponsesSDK interface {
 	Model(baseURL, modelID string, client *http.Client) provider.LanguageModel
-	// Options takes the reasoning effort in OpenAI's own words (openaiEffort).
-	Options(reasoningEffort string) provider.ProviderOption
+	// Options takes the reasoning effort in OpenAI's own words (openaiEffort) and whether
+	// the input should end in a compaction trigger.
+	Options(reasoningEffort string, compactionTrigger bool) provider.ProviderOption
 	ReasoningOptions(itemID, encrypted string) provider.ProviderOptions
 	PhaseOptions(phase string) provider.ProviderOptions
 	Breakpoint() provider.ProviderOption
 	Meta(metadata provider.ProviderMetadata) (phase, itemID string, encrypted *string)
+	CompactionMeta(metadata provider.ProviderMetadata) (itemID string, encrypted *string, ok bool)
+	CompactionPart(itemID, encrypted string) provider.ContentPart
 }
 
 // Runs read the registered SDKs from goroutines of their own.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -299,6 +300,11 @@ func (w *sseWriter) event(name string, v any) {
 	w.WriteString("\n\n")
 }
 
+func sseFixture(t *testing.T, name string) reply {
+	t.Helper()
+	return reply{body: recording(t, name)}
+}
+
 // anthropicUsage is a Messages API usage object.
 type anthropicUsage struct {
 	Input, Output, CacheWrite, CacheRead int
@@ -330,6 +336,16 @@ func anthropicStream(stopReason string, usage anthropicUsage, blocks ...map[stri
 			w.event("content_block_start", map[string]any{"type": "content_block_start", "index": i, "content_block": map[string]any{"type": "thinking", "thinking": "", "signature": ""}})
 			w.event("content_block_delta", map[string]any{"type": "content_block_delta", "index": i, "delta": map[string]any{"type": "thinking_delta", "thinking": b["thinking"]}})
 			w.event("content_block_delta", map[string]any{"type": "content_block_delta", "index": i, "delta": map[string]any{"type": "signature_delta", "signature": b["signature"]}})
+		case "compaction":
+			deltas, _ := b["deltas"].([]map[string]any)
+			if len(deltas) > 0 {
+				b = maps.Clone(b)
+				delete(b, "deltas")
+			}
+			w.event("content_block_start", map[string]any{"type": "content_block_start", "index": i, "content_block": b})
+			for _, delta := range deltas {
+				w.event("content_block_delta", map[string]any{"type": "content_block_delta", "index": i, "delta": delta})
+			}
 		case "tool_use":
 			w.event("content_block_start", map[string]any{"type": "content_block_start", "index": i, "content_block": map[string]any{"type": "tool_use", "id": b["id"], "name": b["name"], "input": map[string]any{}}})
 			input, _ := json.Marshal(b["input"])

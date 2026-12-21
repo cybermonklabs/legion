@@ -148,6 +148,16 @@
 // SDK marks Other with no raw reason, as an openai-responses stream that ends before
 // response.completed is: Call decides on the raw reason, not on Other alone.
 //
+// # Provider compaction
+//
+// CallRequest.Compact sends a Responses compaction trigger or a Messages API on-demand summary
+// request. A Messages API compaction request retains the tools and the model's effort, but sends
+// no forced tool choice or structured output format. The reply's CompactionBlock is not prose
+// for OnText. OpenAI's block carries its item id and encrypted content; Anthropic's carries the
+// readable summary and the native JSON, which the transport puts back with its signed fields
+// intact on replay. The caller may replay the block only to the same API kind and requested
+// model. Chat Completions does not send compaction blocks.
+//
 // # Fewer tools
 //
 // A Call never offers fewer tools by changing its tools array, which comes first in the
