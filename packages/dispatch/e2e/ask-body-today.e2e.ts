@@ -1018,8 +1018,8 @@ test("the reading pane keeps its approval view and the block draws the body with
   await paneCopy.click();
   await expect(paneCopy.locator("[data-copy-mark]")).toBeVisible();
 
-  // The standalone document still draws its urgency and copy control in the block's header,
-  // with the question outside the answer body and the byline in the footer.
+  // The standalone document keeps urgency, the copy control and the byline in the block header.
+  // The editor draws the question; the footer draws the answer body.
   await page.goto(data.blockPath);
   const documentBlock = block(documentEditor(page));
   const documentBody = ask(documentBlock, data.records.block).locator(BODY);
@@ -1028,11 +1028,12 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(documentBody).toBeVisible();
   await expect(documentBody).not.toContainText(ASK_TODAY.blockQuestion);
   await expect(documentBody.getByText(KIND)).toHaveCount(0);
-  await expect(
-    documentBody.locator(BYLINE).getByText(data.plannerName, { exact: true })
-  ).toBeVisible();
-  await expect(documentBody.locator(`${BYLINE} time`)).toHaveAttribute("datetime", /.+/);
-  const blockCopy = button(documentBlock.locator("[data-dispatch-ask-header]"), copyName);
+  const documentHeader = documentBlock.locator(":scope > [data-dispatch-ask-header]");
+  const documentByline = documentHeader.locator(`:scope > [data-ask-block-byline] > ${BYLINE}`);
+  await expect(documentByline).toHaveCount(1);
+  await expect(documentByline.getByText(data.plannerName, { exact: true })).toBeVisible();
+  await expect(documentByline.locator("time")).toHaveAttribute("datetime", /.+/);
+  const blockCopy = button(documentHeader, copyName);
   await expect(button(documentBlock, copyName)).toHaveCount(1);
   await blockCopy.click();
   await expect(blockCopy.locator("[data-copy-mark]")).toBeVisible();

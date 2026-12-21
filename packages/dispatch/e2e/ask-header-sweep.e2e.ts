@@ -85,7 +85,7 @@ import { asUser } from "./users";
  *
  * On a framed card, the issue and right-aligned kind lead; the named controls stay together,
  * then the byline shows who asked and when. Copy is in More, not beside the byline. A document
- * block keeps its own editor header and its footer's byline or record.
+ * block keeps its own editor header and places the live byline before the question.
  *
  * The margin rows sweep every age from its actual width at 1280 px, and also resize the actual
  * column down to 280 px and back up. The frame and byline must fit at every step.
@@ -157,6 +157,15 @@ function frameHead(host: Locator): Locator {
 
 function byline(host: Locator): Locator {
   return host.locator(BYLINE).first();
+}
+
+async function blockByline(block: Locator): Promise<Locator> {
+  const line = block.locator(
+    `:scope > [data-dispatch-ask-header] > [data-ask-block-byline] > ${BYLINE}`
+  );
+  await expect(line).toHaveCount(1);
+  await expect(line.locator("time")).toHaveAttribute("datetime", /.+/);
+  return line;
 }
 
 function headFields(settled = false): Drawn {
@@ -818,8 +827,8 @@ test("the margin card's header while its copy control says Copied keeps its line
   }
 });
 
-/** A decision block's own header where a card under it draws the provenance: the urgency and
- *  `Decision`, on one line at every width. */
+/** A read-only decision block's header above its resolution record: the urgency and
+ * `Decision`, on one line at every width. */
 const CARDED_BLOCK: Drawn = {
   fields: { decision: "strong", urgency: "[data-dispatch-ask-pill]" },
   lines: [[0, 1, 1]],
@@ -922,7 +931,7 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
         },
         {
           drawn: bylineFields(false, true),
-          header: byline(block),
+          header: await blockByline(block),
           what: `the block's byline, ${state}`,
         }
       );
@@ -1168,8 +1177,8 @@ test("a failed copy's words stand on a line of their own under the header's firs
 
     await page.goto(`/issues/${open.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
-    const blockCard = await expectHosted(block);
-    await holds(byline(blockCard), bylineFields(false, true), "the decision block's byline");
+    await expectHosted(block);
+    await holds(await blockByline(block), bylineFields(false, true), "the decision block's byline");
     await holdsFailedCopy(
       block.locator("header[data-ask-header]"),
       BLOCK_COPY,
@@ -1306,8 +1315,8 @@ test("a press of the copy control changes no line of the header and moves no par
 
     await page.goto(`/issues/${open.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
-    const blockCard = await expectHosted(block);
-    await holds(byline(blockCard), bylineFields(false, true), "the decision block's byline");
+    await expectHosted(block);
+    await holds(await blockByline(block), bylineFields(false, true), "the decision block's byline");
     await holdsCopied(
       block.locator("header[data-ask-header]"),
       BLOCK_COPY,

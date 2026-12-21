@@ -62,14 +62,14 @@ export interface AskBlockCardProps {
 }
 
 /** The decision block's host for the one ask card every surface shares. It portals into the
- * node view's two slots (see `AskBlockView`): the header names the block type and urgency and
- * lets the reader copy the live ask's reference. The footer draws the ask's byline, exchange
- * and composer or record once the server indexes the block into an ask row and the surface is
- * live. Until then, and on a read-only surface (closed issue, version view), the block reads its
- * own attributes: the options with the chosen ones ticked and the note, and the header names who
- * answered. The one exception is `rowResolution`: there a block whose attribute and ask row are
- * both resolved shows the row's resolution record (its badge and who resolved it), with no
- * composer. A block copied from another document's ask has no ask of its own: it shows its
+ * node view's two slots (see `AskBlockView`): the header names the block type and urgency, lets
+ * the reader copy the live ask's reference, and holds the card's byline before the question.
+ * The footer draws the exchange and composer or record once the server indexes the block into
+ * an ask row and the surface is live. Until then, and on a read-only surface (closed issue,
+ * version view), the block reads its own attributes: the options with the chosen ones ticked
+ * and the note, and the header names who answered. The `rowResolution` exception shows an ask's
+ * resolution record (its badge and who resolved it) when the block and its ask row are resolved,
+ * with no composer. A block copied from another document's ask has no ask of its own: it shows its
  * source's state, and the header links to the document where that ask is answered. Under all of
  * that, a block standing in a body a reader reads (`inBody`) draws one line: the question is
  * text, and it must be opened as an ask before anyone can answer it. The question itself is the
@@ -87,6 +87,7 @@ export const AskBlockCard = memo(function AskBlockCard({
   served,
 }: AskBlockCardProps): ReactNode {
   const facts = askBlockFacts(host.node, served);
+  const [bylineIn, setBylineIn] = useState<HTMLElement | null>(null);
   // The frame's state stamp (`data-dispatch-ask-state`) is what the document's styles read to keep
   // the source option list folded under the caret once the decision is no longer open. The node
   // view stamps the block's own `state` at every redraw of the shell (`applyAskBlockShell`), and
@@ -103,8 +104,8 @@ export const AskBlockCard = memo(function AskBlockCard({
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
       : undefined;
-  // The footer supplies the byline and record. A live AskCard does not mount its shared head
-  // here, so the block supplies the state and the copy without drawing a second byline.
+  // The live card supplies its own byline; the block header keeps state and copy without
+  // repeating the provenance. A read-only resolution card still draws its own record.
   const carded = hosted || resolvedRow !== undefined;
   const reference = hosted ? itemRoute("ask", ask, owner) : undefined;
   return (
@@ -152,6 +153,7 @@ export const AskBlockCard = memo(function AskBlockCard({
               </>
             }
           />
+          {hosted ? <div data-ask-block-byline="" ref={setBylineIn} /> : null}
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}
@@ -169,6 +171,7 @@ export const AskBlockCard = memo(function AskBlockCard({
           ) : hosted ? (
             <AskCard
               ask={ask}
+              bylineIn={bylineIn}
               frame="block"
               markRead
               onAnswered={onAnswered}
