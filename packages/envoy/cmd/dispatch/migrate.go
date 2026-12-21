@@ -5,11 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -66,6 +68,17 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	defer database.Pool.Close()
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
+	}
+	// A text_trees a rollback left plain under recorded partitioning migrations fails the step, so
+	// the rollout stops before any pod of this build starts; the error names the recovery.
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
+		return err
+	}
+	// This build's display-tree partition is made before its pods serve. A failure only logs, as the
+	// boot's does: the serving boot tries again, and a store makes a missing partition at its first
+	// write.
+	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
+		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		return fmt.Errorf("install the block schema from the store: %w", err)

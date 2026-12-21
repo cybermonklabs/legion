@@ -123,7 +123,19 @@ var removedSettings = []removedSetting{
 var retiredSettings = []struct{ Name, Replacement string }{
 	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
 	{"DISPATCH_MERGE_BOT_CI", "the merge bot starts CI by pushing its staging branch, and no setting chooses another way"},
+	{"DISPATCH_ANSWERER", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_API_VERSION", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_DEPLOYMENT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_SCOPE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
 }
+
+// commandBarModelReplacesTheAnswerer is why the answerer's settings are retired.
+const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
 
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the
 // broker (BROKER_UI_TOKEN removed with it) now identifies Dispatch by Dispatch's own projected

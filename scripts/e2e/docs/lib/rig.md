@@ -62,8 +62,10 @@ Each item below names a function, then what it does.
 
 - `keep_port NAME PORT_VAR`
 
-  starts the keeper NAME (`held-port.py keep`, its socket `$work/NAME.sock`), which holds one socket on a port the kernel chose for the whole run, and sets PORT_VAR once it hands out copies.
-  The caller's cleanup stops it (`NAME_pid`).
+  starts the keeper NAME (`held-port.py keep`), which holds one socket on a port the kernel chose for the whole run, and sets PORT_VAR once it hands out copies.
+  Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/rig-keep.XXXXXX`), which `rig_keeper_socket[NAME]` names, not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts `$work` past it.
+  The caller's cleanup stops it (`NAME_pid`), and the keeper removes its socket's directory as it stops (`--remove-socket-dir`).
+  `keep-port.test.ts` drives `keep_port` and `start_kept` from a work directory past that limit: the keeper holds its port, a kept server serves it, and the directory is gone once the keeper stops.
   A configuration can name the port before its service starts, and a restart cannot lose it.
   Between two servers the port listens unanswered, so every poll of it carries a timeout
 
@@ -125,6 +127,7 @@ Each item below names a function, then what it does.
   it refuses, naming both reasons, where no `NAME` on `PATH` is the program itself either.
   mise pins no `NAME` where `mise which NAME` fails saying `NAME is not a mise bin` and `mise ls --current --missing` names no pin mise has not installed, since mise says the same words for a pin it has not installed.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
+  [`host_tools`](./host-tools.md#libhost-toolssh) links a directory of the same kind by another rule.
   A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the rest of the caller's PATH, which stays (`PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`):
   Stage 1 adds `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
   the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux bun` behind its launcher directory

@@ -48,9 +48,11 @@ theorem rowOf_map (f : Row → Row) (hkey : ∀ r, (f r).task = r.task ∧ (f r)
     split <;> simp_all
 
 /-- The rows and linked pull requests a rejoin leaves, where it rejoins: each row of the entered step's key is the
-`rejoinedRow`, and at a reviewer's step no linked pull request holds a decision. -/
+`rejoinedRow`, and at a reviewer's step no linked pull request holds a decision. While a task verifies it rejoins
+nothing (`SettleAttest.rejoin_verifying`), so the rows are those of the hold. -/
 theorem rejoin_rows (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD ti default) = false)
-    (hok : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true) :
+    (hok : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true)
+    (hv : aTaskVerifies st.s.tasks = false) :
     (rejoinAttester st ti).s.rows = st.s.rows.map (fun row =>
       if row.task == (st.s.tasks.getD ti default).id && row.place == firstAttesting (st.s.tasks.getD ti default) &&
         row.role == (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role
@@ -59,7 +61,9 @@ theorem rejoin_rows (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD
       if (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role == Reviewer
       then withoutLinkedDecisions st.s.linked else st.s.linked := by
   rw [rejoin_full st ti hi hok]
-  exact ⟨rfl, rfl⟩
+  unfold rejoinedFrom
+  simp only [hv, Bool.false_eq_true, ↓reduceIte]
+  refine ⟨?_, ?_⟩ <;> first | trivial | rfl
 
 theorem decisionHeld_default : decisionHeld default = false := by decide
 
@@ -80,7 +84,8 @@ def heldDecision (row : Row) : ReviewDecision :=
   if unreported row && row.decision.state == DecisionApproved then row.decision else default
 
 /-- LEGION 2026-12-19 11:30:16Z and ruling (A) of 12:50:38Z, over a rejoin function: the rejoin of a task that
-implements nothing, whose line has an attesting step to go back to, leaves the row of that step's role there with no
+implements nothing, whose line has an attesting step to go back to, where no task of the stepping verifies (while one
+does, the rejoin holds the task instead, LEGION's rule), leaves the row of that step's role there with no
 report (no Commit and no Record), its completion's time and verdict as they were (the settle's rejoin trigger, (2a)),
 and no decision but a person's approval held on an `unreported` row (`heldDecision`); and at a reviewer's step no linked
 pull request holds a decision. -/
@@ -88,6 +93,7 @@ def RejoinClears (rejoin : Stepping → Nat → Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat),
     implements (st.s.tasks.getD ti default) = false →
     (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true →
+    aTaskVerifies st.s.tasks = false →
     let T := st.s.tasks.getD ti default
     let place := firstAttesting T
     let role := (stepAt T place).1.role
@@ -128,7 +134,8 @@ theorem rowAt_role (rows : List Row) (task : String) (place : Int64) (role : Str
 /-- The row of the entered step after the copy's rejoin: the `rejoinedRow` of the row found there, else the row of no
 completion `rowAt` answers. -/
 theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD ti default) = false)
-    (hok : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true) :
+    (hok : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true)
+    (hv : aTaskVerifies st.s.tasks = false) :
     let T := st.s.tasks.getD ti default
     let place := firstAttesting T
     let role := (stepAt T place).1.role
@@ -136,7 +143,7 @@ theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.get
       if (rowOf st.s.rows T.id place role).2 then rejoinedRow (rowAt st.s.rows T.id place role)
       else rowAt st.s.rows T.id place role := by
   dsimp only
-  rw [(rejoin_rows st ti hi hok).1]
+  rw [(rejoin_rows st ti hi hok hv).1]
   generalize st.s.tasks.getD ti default = T
   generalize firstAttesting T = place
   generalize (stepAt T place).1.role = role
@@ -157,9 +164,9 @@ theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.get
     rw [rowAt_missing hm, if_neg h, rowAt_missing h]
 
 theorem rejoin_clears : RejoinClears rejoinAttester := by
-  intro st ti hi hok
-  have hrow := rejoin_rowAt st ti hi hok
-  have hl := (rejoin_rows st ti hi hok).2
+  intro st ti hi hok hv
+  have hrow := rejoin_rowAt st ti hi hok hv
+  have hl := (rejoin_rows st ti hi hok hv).2
   dsimp only at hrow hl ⊢
   generalize st.s.tasks.getD ti default = T at hi hok hrow hl ⊢
   generalize firstAttesting T = place at hok hrow hl ⊢
@@ -202,15 +209,16 @@ def UnreportedRejoins (settle : Stepping → Stepping) : Prop :=
     implements (Z.s.tasks.getD j default) = false → WaitsSettled Z.s (Z.s.tasks.getD j default) →
     WorkUnreported Z.s (Z.s.tasks.getD j default) →
     (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = true →
+    aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = false →
     (settle Z).s.tasks.getD j default = Rejoined (Z.s.tasks.getD j default)
 
 theorem unreported_rejoins : UnreportedRejoins settlePass := by
-  intro Z j hN ha hl hj hi hw hu hok
+  intro Z j hN ha hl hj hi hw hu hok hv
   obtain ⟨m, -, hr⟩ := settle_rule Z hN ha hl
   have h := hr j hj
   unfold AttestRule at h
   dsimp only at h
-  exact (h.2.1 (Or.inr ⟨hi, hw, Or.inr (Or.inl hu)⟩) hok).1
+  exact ((h.2.1 (Or.inr ⟨hi, hw, Or.inr (Or.inl hu)⟩) hok).1 hv).1
 
 /-! ## The statement -/
 
@@ -240,6 +248,7 @@ def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepp
   ∀ (st : Stepping) (ti : Nat),
     implements (st.s.tasks.getD ti default) = false →
     (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true →
+    aTaskVerifies st.s.tasks = false →
     let T := st.s.tasks.getD ti default
     let place := firstAttesting T
     let step := (stepAt T place).1
@@ -253,17 +262,18 @@ def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepp
       (rowAt Z.s.rows T.id place step.role).commit = R.commit →
       (rowAt Z.s.rows T.id place step.role).record = R.record →
       (rowAt Z.s.rows T.id place step.role).decision.person = true →
+      aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = false →
       (settle Z).s.tasks.getD j default = Rejoined (Z.s.tasks.getD j default))
 
 /-- A person's approval passes a rejoined task only on a reviewer report given at or after the rejoin's entry: the
 copy's rejoin and each pass of its settle (`settlePass`) meet `ApprovalAfterRejoin`. -/
 theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass := by
-  intro st ti hi hok
-  have hcl := rejoin_clears st ti hi hok
+  intro st ti hi hok hv
+  have hcl := rejoin_clears st ti hi hok hv
   dsimp only at hcl ⊢
   obtain ⟨hc, hr, -, -, -, -⟩ := hcl
   refine ⟨fun «at» d pr own hp => pullRound_unreported_person «at» _ d pr own hc hr hp, ?_⟩
-  intro Z j hN ha hl hj hid hline hat hrole hw hzc hzr hzp
+  intro Z j hN ha hl hj hid hline hat hrole hw hzc hzr hzp hvZ
   have hrow : stepRow Z.s (Z.s.tasks.getD j default) =
       rowAt Z.s.rows (st.s.tasks.getD ti default).id (firstAttesting (st.s.tasks.getD ti default))
         (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role := by
@@ -289,7 +299,7 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
   have hokZ : (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = true := by
     rw [stepAt_line hline, firstAttesting_line hline]
     exact hok
-  exact unreported_rejoins Z j hN ha hl hj hiZ hw hu hokZ
+  exact unreported_rejoins Z j hN ha hl hj hiZ hw hu hokZ hvZ
 
 /-- info: 'Workflow.RejoinRound.rowOf_map' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rowOf_map
