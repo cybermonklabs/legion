@@ -3632,6 +3632,9 @@ func wtobWB30Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 			return err
 		}
 		object := func(obj map[string]any) error {
+			if err := wtobWB38PlanDocumentCheck(nil, obj); err != nil {
+				return err
+			}
 			return wtobMatchObject("WB-30", obj, record, map[string]func(any) error{"write_recipients": wtobContractChecked})
 		}
 		out.Answer = append(out.Answer, wtobRefusedWriteRule("WB-30", c, wBody, object, want))
@@ -3792,7 +3795,8 @@ func wtobWB30Run(c *identifierWToBCase, key string) (map[string]any, []identifie
 }
 
 // wtobWB30Record is the record B's node of an acceptance gives (StepRead.Record at B): the facts it
-// holds, null or empty for each it does not, attempt 1.
+// holds, null or empty for each it does not, attempt 1, and plan_document null, as a write answers
+// it (WB-38).
 func wtobWB30Record(id string, attrs map[string]any) (map[string]any, error) {
 	for _, name := range slices.Sorted(maps.Keys(attrs)) {
 		if name != "issue" && name != "project" && !slices.Contains(wtobWB30AcceptanceFacts, name) {
@@ -3807,7 +3811,7 @@ func wtobWB30Record(id string, attrs map[string]any) (map[string]any, error) {
 	}
 	result, _ := attrs["result"].(string)
 	return map[string]any{
-		"id": id, "issue": attrs["issue"], "task": attrs["task"], "step": attrs["step"], "kind": attrs["kind"], "role": attrs["role"],
+		"plan_document": nil, "id": id, "issue": attrs["issue"], "task": attrs["task"], "step": attrs["step"], "kind": attrs["kind"], "role": attrs["role"],
 		"type": "", "agent": "", "session": "", "model": "", "set_model": "", "answers": nil, "profile": nil,
 		"generation": attrs["generation"], "attempt": json.Number("1"), "started_at": orNull("started_at"), "ended_at": orNull("ended_at"),
 		"result": result, "returned_to": nil, "report": nil, "rating": nil, "rating_reason": nil, "experiment": nil, "variant": nil,
@@ -4096,7 +4100,7 @@ func wtobWB32Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-38: a step record names the pull request its run worked on ----
+// ---- WB-38: a step record names the pull request its run worked on and the plan it worked from ----
 
 // identifierWB38Routes are the writes that answer a step record (model.StepRecord at B).
 var identifierWB38Routes = []identifierWToBRouteKey{
@@ -4107,16 +4111,41 @@ var identifierWB38Routes = []identifierWToBRouteKey{
 }
 
 // wtobWB38Members are the members B's step record carries and W's does not, both null where the
-// run names no pull request (StepRead.Record at B). A run that names one is outside the entry.
+// run names no pull request (StepRead.Record at B, 9c706020e9). A run that names one is outside
+// the entry.
 var wtobWB38Members = []string{"repo", "pull_request"}
 
-// wtobWB38Cut is both step records with repo and pull_request taken out of B's, where W's lacks
-// both and B's holds both null.
+// wtobWB38PlanDocument is the plan document B's step record names (model.StepRecord.PlanDocument,
+// ddfa756cb7), which a write answers null since it reads no plan. A named plan document is outside
+// the entry until a case and an approval cover it.
+const wtobWB38PlanDocument = "plan_document"
+
+// wtobWB38PlanDocumentCheck is nil where B's step record carries plan_document null and W's, where
+// the case has one, lacks it.
+func wtobWB38PlanDocumentCheck(w, b map[string]any) error {
+	if _, has := w[wtobWB38PlanDocument]; has {
+		return fmt.Errorf("WB-38 requires W's step record to lack %s", wtobWB38PlanDocument)
+	}
+	value, has := b[wtobWB38PlanDocument]
+	if !has {
+		return fmt.Errorf("WB-38 requires B's step record to carry %s", wtobWB38PlanDocument)
+	}
+	if value != nil {
+		return fmt.Errorf("WB-38 permits B's step record %s null alone, as a write answers it, not %v", wtobWB38PlanDocument, value)
+	}
+	return nil
+}
+
+// wtobWB38Cut is both step records with repo, pull_request and plan_document taken out of B's,
+// where W's lacks all three and B's holds each null.
 func wtobWB38Cut(left, right any) (map[string]any, map[string]any, error) {
 	w, wOK := left.(map[string]any)
 	b, bOK := right.(map[string]any)
 	if !wOK || !bOK {
 		return nil, nil, fmt.Errorf("WB-38 requires both step records, got left=%T right=%T", left, right)
+	}
+	if err := wtobWB38PlanDocumentCheck(w, b); err != nil {
+		return nil, nil, err
 	}
 	for _, member := range wtobWB38Members {
 		if _, has := w[member]; has {
@@ -4126,11 +4155,12 @@ func wtobWB38Cut(left, right any) (map[string]any, map[string]any, error) {
 			return nil, nil, fmt.Errorf("WB-38 requires B's step record to carry %s null: a run that names a pull request is outside the entry", member)
 		}
 	}
-	return w, wtobWithout(b, wtobWB38Members...), nil
+	return w, wtobWithout(b, append(slices.Clone(wtobWB38Members), wtobWB38PlanDocument)...), nil
 }
 
 // wtobWB38Answer permits B's step record answer, and the answer a fresh key keeps of it, to carry
-// repo and pull_request null where W's carries neither; every other member compares as it is.
+// repo, pull_request and plan_document null where W's carries none of them; every other member
+// compares as it is.
 func wtobWB38Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeObject || !wtobOnRoutes(c, identifierWB38Routes) {
 		return nil
@@ -4141,7 +4171,7 @@ func wtobWB38Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 		if err != nil {
 			return nil, nil, false, err
 		}
-		for _, member := range wtobWB38Members {
+		for _, member := range append(slices.Clone(wtobWB38Members), wtobWB38PlanDocument) {
 			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$." + member, Kind: "compat", Source: "WB-38"})
 		}
 		return w, b, false, nil
@@ -4168,7 +4198,7 @@ func wtobWB38Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 			return nil, nil, false, errors.New("WB-38 requires B's stored answer as JSON bytes")
 		}
 		cut := []byte(raw)
-		for _, member := range wtobWB38Members {
+		for _, member := range append(slices.Clone(wtobWB38Members), wtobWB38PlanDocument) {
 			if cut, _, err = identifierCutMember(cut, "$."+member); err != nil {
 				return nil, nil, false, fmt.Errorf("WB-38 stored answer: %w", err)
 			}
