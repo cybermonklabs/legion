@@ -759,10 +759,12 @@ func TestACompletedReceiptIsNotOpen(t *testing.T) {
 
 // relayEndCase is what a row of the run-end inventory works on: an outcome rig holding its
 // binding whose session holds one open receipt (open) on its live run, the session's stand-in,
-// and, for a row that lapses a record, the clock the session registry judges records on.
+// for a row that lapses a record, the clock the session registry judges records on, and a gate
+// installed before the rig's first wake, which a row arms to keep the loop from hearing a change.
 type relayEndCase struct {
 	rig       *outcomeRig
 	clock     *stateClock
+	gate      *loopGate
 	sessionID string
 	standIn   *sessionStandIn
 	open      relayedFrame
@@ -806,16 +808,6 @@ func ownCheckAfterPause(t *testing.T, c relayEndCase, change func()) {
 	awaitEnded(t, run)
 }
 
-// unheard runs change while the relay set reads no ownership, so the session cache's change
-// callback, which enqueues only for an owner (onChange), tells the loop nothing of the change the
-// write makes at once. The cache's watcher delivers the same write again later, and that change
-// can reach the loop: a row that must keep the loop from hearing a write holds it (loopGate).
-func unheard(rig *outcomeRig, change func()) {
-	rig.relays.owned.Store(false)
-	change()
-	rig.relays.owned.Store(true)
-}
-
 // moveElsewhere writes sessionID's entry as a registration through another machine's listener.
 func moveElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 	t.Helper()
@@ -853,6 +845,7 @@ func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 			} else {
 				c.rig = newOutcomeRig(t)
 			}
+			c.gate = newLoopGate(t, c.rig.relays)
 			c.rig.relays.setOwned(true)
 			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
 			before, _ := c.rig.relayOf(c.sessionID)
@@ -912,7 +905,12 @@ func relayEndRows() []relayEndRow {
 			}},
 		{name: "the run's own check answers not_ours", ends: true,
 			end: func(t *testing.T, c relayEndCase) {
-				ownCheckAfterPause(t, c, func() { unheard(c.rig, func() { moveElsewhere(t, c.rig, c.sessionID) }) })
+				ownCheckAfterPause(t, c, func() {
+					c.gate.holdLoop(t, c.rig.relays)
+					moveElsewhere(t, c.rig, c.sessionID)
+				})
+				awaitCounts(t, c.rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0})
+				c.gate.release()
 			}},
 		{name: "the run's own check answers session_gone", ends: true, lapses: true,
 			end: func(t *testing.T, c relayEndCase) {
@@ -1105,16 +1103,23 @@ func TestAStopAllEndsALiveRelayOnceAtItsRunsExit(t *testing.T) {
 
 // A relay its run's own check ended, the run returned, before the not-ours notice reached the
 // loop: the session's registration then starts a new relay, with a new id and record, and its
-// receipts count there; the ended relay's open receipt counts once.
+// receipts count there; the ended relay's open receipt counts once. The loop is held from before
+// the move until the run has returned (loopGate), so only the run's own check can end the relay.
 func TestARunAfterItsRelayEndedStartsANewRelay(t *testing.T) {
 	t.Parallel()
-	rig := startOutcomeRig(t)
+	rig := newOutcomeRig(t)
+	gate := newLoopGate(t, rig.relays)
+	rig.relays.setOwned(true)
 	const sessionID = "ses_outcome_after_end"
 	standIn, open := rig.openReceipt(t, sessionID)
 	ended, _ := rig.relayOf(sessionID)
 	ownCheckAfterPause(t, relayEndCase{rig: rig, sessionID: sessionID, standIn: standIn, open: open},
-		func() { unheard(rig, func() { moveElsewhere(t, rig, sessionID) }) })
+		func() {
+			gate.holdLoop(t, rig.relays)
+			moveElsewhere(t, rig, sessionID)
+		})
 	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0})
+	gate.release()
 
 	standIn.silent.Store(false)
 	rig.register(t, sessionID)

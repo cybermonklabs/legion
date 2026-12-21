@@ -167,6 +167,24 @@ func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, wa
 	}
 }
 
+// received waits until stand has received every frame l counted sent since before, and answers how
+// many frames stand received. l counts a copy sent when its publish returns, which can come before
+// the session has the copy, so a frame count read then can miss a copy still on its way. l's count
+// is the whole process's, so a row reads it only where l sends no session anything more, and the
+// two counts then settle on one value.
+func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before outcomeCounts, stand *listenertest.StandIn) int {
+	t.Helper()
+	sent := outcomeSeries(outcomeSent)
+	type counts struct {
+		Frames int
+		Sent   float64
+	}
+	return testwait.Until(t, fmt.Sprintf("the stand-in to receive every frame listener port %d counted sent", l.Port), func() (counts, bool) {
+		now := counts{Frames: stand.Frames(), Sent: processSeries(t, l, sent) - before[sent]}
+		return now, now.Sent == float64(now.Frames)
+	}).Frames
+}
+
 func (p *outcomesProof) settled(t *testing.T, id string, through uint64) {
 	t.Helper()
 	testwait.Until(t, id+"'s consumer to acknowledge its completed frames", func() (string, bool) {
@@ -622,9 +640,9 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	p.a.Control.Await(t, mark, id+"'s relay to end as its record lapses", func(e listenertest.Event) bool {
 		return e.Kind == listenertest.EventRunExit && e.SessionID == id && e.Reason == relayCancelSessionGone.String()
 	})
-	// The probe's copies the ended relay sent are read off, so the frames read below are those the
-	// session's new relay sends.
-	for range stand.Frames() - len(owed) {
+	// The probe's copies the ended relay sent are read off, once each has reached the stand-in, so
+	// the frames read below are those the session's new relay sends.
+	for range p.received(t, p.a, before, stand) - len(owed) {
 		stand.Next(t)
 	}
 	if info := sessionConsumerInfo(t, p.publisher, id); uint64(info.NumAckPending)+info.NumPending != uint64(len(owed)) {
@@ -638,8 +656,9 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	nextOf(t, stand, "O4 owed 1")
 	nextOf(t, stand, "O4 owed 2")
 	p.settled(t, id, owed[1])
+	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames()), outcomeSeries(outcomeRedelivered): float64(stand.Frames() - len(owed)),
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - len(owed)),
 		handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
 	})
 }
@@ -657,7 +676,7 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	before := outcomeSnapshot(t, p.a)
 	owed := p.owedFrames(t, stand, id, "clean stop owed 1", "clean stop owed 2")
 	p.stopSession(t, id, float64(len(owed)))
-	probes := stand.Frames() - len(owed)
+	probes := p.received(t, p.a, before, stand) - len(owed)
 	for range probes {
 		stand.Next(t)
 	}
@@ -666,8 +685,9 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	nextOf(t, stand, "clean stop owed 1")
 	nextOf(t, stand, "clean stop owed 2")
 	p.settled(t, id, owed[1])
+	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames()), handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
+		outcomeSeries(outcomeSent): float64(frames), handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
 		outcomeSeries(outcomeExpired): 2, expirySeries(expirySessionGone): 2, outcomeSeries(outcomeRedelivered): float64(probes),
 	})
 }
@@ -876,8 +896,9 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	if status, answer := callListener(t, p.a.Port, http.MethodDelete, "/v1/sessions/"+legacy, ""); status/100 != 2 {
 		t.Fatalf("stop %s: %d %s", legacy, status, answer)
 	}
+	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames()), outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 2),
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 2),
 		outcomeSeries(outcomeExpired): 2, expirySeries(expirySessionGone): 2,
 	})
 }
@@ -919,8 +940,9 @@ func (p *outcomesProof) interiorRemoval(t *testing.T) {
 		t.Errorf("%s reads %g after the removal, want %g: the removed message is still owed", owedSeries(recipientLive), owed, liveBefore)
 	}
 	stepPresence(t, p.a.Control)
+	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames()), outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 1),
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 1),
 		outcomeSeries(outcomeExpired): 1, removedSeries: 1,
 	})
 	answer.Store(true)
@@ -1058,9 +1080,11 @@ func (p *outcomesProof) handOver(t *testing.T) {
 // standing one expires. B pulls U alone, which is not answered, and pauses; the session answers
 // received to the probe of U that B sends again, which counts U's receipt at B above its boundary
 // and takes B to the full restart, which recreates the consumer, raises H past U, and sends T and
-// U as delivery 1, both answered received. A's cache then hears the move: A counts T delivered
-// and open at its relay's end; B counts T as a receipt after a hand-over, U as received, and one
-// move.
+// U as delivery 1, both answered received. A's cache then hears the move, and A's run gives T back
+// with a nak on the consumer's name before its relay ends, where A counts T delivered and open.
+// B's recreated consumer kept that name, holds T awaiting an acknowledgement, and has made the
+// delivery the nak names, so it sends T to B again at once, as delivery 2, answered received
+// (sessionRelays.handOver). B counts T as a receipt after a hand-over, U as received, and one move.
 func (p *outcomesProof) overlapRecreation(t *testing.T) {
 	const id = "ses_outcomes_o7c"
 	var atB atomic.Bool
@@ -1111,7 +1135,12 @@ func (p *outcomesProof) overlapRecreation(t *testing.T) {
 	awaitAtLeast(t, p.b, outcomeSeries(outcomeReceived), beforeB[outcomeSeries(outcomeReceived)]+1)
 	p.a.Control.Release(t, heard.ID)
 	awaitRelayLeft(t, p.a, mark, id)
+	handOver := awaitLogRecords(t, p.a, relayEventForget, map[string]any{"session_id": id, "cause": string(relayForgetHandOver)}, 1)[0]
+	if got := recordSeqs(t, handOver); !slices.Equal(got, []uint64{tSeq}) {
+		t.Fatalf("A's hand-over gave back %v, want T at %d", got, tSeq)
+	}
 	p.a.Control.Release(t, aPull.ID)
+	movedFrame(t, stand, "O7c T", aInbox, "2")
 	p.delta(t, p.a, beforeA, outcomeCounts{
 		outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, openReceiptsTotalMetric: 1,
 	})
