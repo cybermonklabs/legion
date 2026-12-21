@@ -129,6 +129,7 @@ go_library(
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/consumernames",
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
@@ -207,6 +208,8 @@ go_test(
         "gh_token_capture_test.go",
         "gh_watch_test.go",
         "git_commit_test.go",
+        "git_fifo_linux_test.go",
+        "git_fifo_other_test.go",
         "git_isolated_test.go",
         "git_isolated_values_test.go",
         "git_test.go",
@@ -278,6 +281,7 @@ go_test(
         "workspace_init_pins_test.go",
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
+        "workspace_init_watchman_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//:.github/go-release-targets.json",  # keep
@@ -295,9 +299,15 @@ go_test(
     deadline = 900,  # keep
     embed = [":legion_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # resources and cpu: what those builds hold, which Bazel would otherwise count as one test's
+    # 100 MB and one CPU: 2,680 MB resident at once in run 50601219288's test-x86_64 (12) (its
+    # leg's `ci-leg: machine` line, 08:32:21Z), with margin; cpu:2 counts it as two of the leg's
+    # four CPUs.
     tags = [
+        "cpu:2",
         "no-sandbox",
         "requires-network",
+        "resources:memory:3000",
         "x86_64",
     ],  # keep
     deps = [
@@ -425,6 +435,14 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/leakguard:__pkg__",
     ],
+)
+
+# The saved gh help's version, which //.github/scripts:check_gh_version holds to the worker
+# image's gh pin.
+# keep
+exports_files(
+    ["testdata/gh-help/VERSION"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

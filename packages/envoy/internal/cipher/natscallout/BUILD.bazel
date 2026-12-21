@@ -9,7 +9,9 @@ _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 # keep
 GO_LIST = [
     "TestOnlyTheDispatchServiceGetsTheRoomSubjects",
+    "TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream",
     "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
+    "TestTheServiceAdmitsNoClientThatMaySubscribeTheCILane",
 ]
 
 _HUB_TIMEOUT = _STORM + [
@@ -72,6 +74,7 @@ go_test(
         "holdview_test.go",
         "hubclock_test.go",
         "hubrecord_test.go",
+        "intake_test.go",
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
@@ -97,6 +100,7 @@ go_test(
         "stepdown_test.go",
         "storm_process_test.go",
         "storm_test.go",
+        "stream_owners_test.go",
         "tokens_test.go",
     ],
     # The storms that hold a hub to its real authorization timeout (_HUB_TIMEOUT) run in
@@ -116,6 +120,9 @@ go_test(
     # Its hold and budget tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL);
     # storetest skips each when that variable is unset.
     services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,608 MB at once (run 50592398535's test-arm64 (11),
+    # its leg's `ci-leg: machine` line at 06:57:41Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",

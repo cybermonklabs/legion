@@ -204,7 +204,15 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 	controllerResume.Generation, controllerResume.BootToken = 2, "boot-g2"
 	controllerResume.ResumeSessionFile = controllerSession
 	return map[string]manifestCase{
-		"root":   {spec: rootSpec(t)},
+		"root": {spec: rootSpec(t)},
+		// root-p0 is root whose issue record resolves to P0: its pod template carries
+		// labelGatewayClass=high beside its fencing counter annotation.
+		"root-p0": {
+			spec: rootSpec(t),
+			gatewayClass: runtime.GatewayClass{
+				Recorded: true, High: true, Seq: 1, OwnPriority: "P0", ResolvedKnown: true, ResolvedPriority: "P0",
+			},
+		},
 		"worker": {spec: workerSpec(t)},
 		// claude-worker is a case of its own so every Oh My Pi one keeps pinning that pod unchanged
 		// by the Claude backend, and a pod change made for Claude Code alone shows in its golden
@@ -229,6 +237,7 @@ type manifestCase struct {
 	agentSecrets      *AgentSecrets
 	sandbox           SandboxConfig
 	controllerAccount string
+	gatewayClass      runtime.GatewayClass
 }
 
 // Tests build every case's manifest on one shared runtime, applying each case first, so a case that
@@ -238,6 +247,14 @@ func (c manifestCase) apply(r *Runtime) {
 	r.agentSecrets, r.sandboxConfig = c.agentSecrets, c.sandbox
 	r.pod.ControllerServiceAccount = c.controllerAccount
 	r.podShapes = podShapes(r)
+	c.applyGatewayClass(r)
+}
+
+// applyGatewayClass puts c's gateway-class record into r's fake store when c is an issue case.
+func (c manifestCase) applyGatewayClass(r *Runtime) {
+	if store, ok := r.store.(*fakeStore); ok && c.spec.Issue != "" {
+		store.setGatewayClass(c.spec.Issue, c.gatewayClass)
+	}
 }
 
 // manifestOf is the Sandbox as the API server holds it once the relaunch's Running patch is
@@ -323,11 +340,8 @@ func TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations(
 	for name, tc := range manifestCases(t) {
 		t.Run(name, func(t *testing.T) {
 			tc.apply(r)
-			l, err := r.prepare(tc.spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := stopEvictionAnnotations(r, l.kind, l.microVM, true)
+			l := launchOf(t, r, tc.spec)
+			want := stopEvictionAnnotations(r, l.kind, l.microVM, true, l.gatewayMark.seq)
 			if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 				t.Errorf("pod annotations = %v, want exactly %v", got, want)
 			}
@@ -374,7 +388,7 @@ func TestABurstableIssuePodCarriesNoSafeToEvictAnnotation(t *testing.T) {
 					if (l.microVM != nil) != (sandbox.Type == SandboxMicroVM) {
 						t.Fatalf("the %s's launch in a %s project runs in a microVM: %v", role, sandboxName, l.microVM != nil)
 					}
-					want := stopEvictionAnnotations(r, l.kind, l.microVM, tc.extended)
+					want := stopEvictionAnnotations(r, l.kind, l.microVM, tc.extended, l.gatewayMark.seq)
 					if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 						t.Errorf("the issue pod of the %s's launch carries %v, want exactly %v", role, got, want)
 					}
@@ -382,7 +396,7 @@ func TestABurstableIssuePodCarriesNoSafeToEvictAnnotation(t *testing.T) {
 				// The controller's pod runs where the project's sandbox puts it, a microVM one's in a
 				// microVM, so its shape is its own launch's.
 				cl := launchOf(t, r, controllerSpec(t))
-				controller := stopEvictionAnnotations(r, cl.kind, cl.microVM, true)
+				controller := stopEvictionAnnotations(r, cl.kind, cl.microVM, true, cl.gatewayMark.seq)
 				if got := r.podTemplate(cl).Metadata.Annotations; !maps.Equal(got, controller) {
 					t.Errorf("the controller's pod carries %v, want exactly %v", got, controller)
 				}
@@ -454,11 +468,11 @@ func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
 			if err != nil {
 				t.Fatalf("configure with the controller's pod reserving %+v: %v", controller, err)
 			}
-			want := stopEvictionAnnotations(r, controllerPod{}, nil, true)
+			want := stopEvictionAnnotations(r, controllerPod{}, nil, true, testGatewayClassBoot)
 			if got := podAnnotations(t, r, controllerSpec(t)); !maps.Equal(got, want) {
 				t.Errorf("the controller's pod carries %v, want exactly %v", got, want)
 			}
-			issue := stopEvictionAnnotations(r, issuePod{}, nil, true)
+			issue := stopEvictionAnnotations(r, issuePod{}, nil, true, 0)
 			if got := podAnnotations(t, r, rootSpec(t)); !maps.Equal(got, issue) {
 				t.Errorf("the issue pod carries %v, want exactly %v", got, issue)
 			}
@@ -466,11 +480,12 @@ func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
 	}
 }
 
-func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extended bool) map[string]string {
+func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extended bool, gatewaySeq int64) map[string]string {
 	want := map[string]string{
 		doNotDisruptAnnotation:     "true",
 		podShapeAnnotation:         podShape(r, kind, microVM),
 		contractAnnotation:         strconv.Itoa(testContracts.Daemon),
+		gatewayClassSeqAnnotation:  strconv.FormatInt(gatewaySeq, 10),
 		settingsOverlaysAnnotation: noOverlaysRecord(kind.roles(r.issueRoles)),
 	}
 	if extended {
@@ -480,8 +495,9 @@ func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extende
 		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
 	}
 	if microVM != nil {
-		// testMicroVM's 256 MiB.
+		// testMicroVM's 256 MiB, and the guest's segmentation offload off.
 		want[kataDefaultMemoryAnnotation] = "256"
+		want[kataKernelParamsAnnotation] = "virtio_net.gso=0"
 	}
 	return want
 }
@@ -2618,6 +2634,7 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 					// The case's enrollment and controller account alone: its sandbox, gVisor's, is
 					// the block's here.
 					r.agentSecrets, r.pod.ControllerServiceAccount = tc.agentSecrets, tc.controllerAccount
+					tc.applyGatewayClass(r)
 					checkGolden(t, name, manifestOf(t, r, tc.spec))
 					template := r.podTemplate(launchOf(t, r, tc.spec))
 					if got := renderedSandbox(t, template); got != SandboxGVisor {
@@ -2943,10 +2960,12 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	if got := renderedSandbox(t, template); got != SandboxMicroVM {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
-	// The guest memory it asks Kata for is testMicroVM's 256 MiB.
+	// The guest memory it asks Kata for is testMicroVM's 256 MiB, and its guest NIC's segmentation
+	// offload is off.
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
-		contractAnnotation: strconv.Itoa(testContracts.Daemon), leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
-		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
+		contractAnnotation: strconv.Itoa(testContracts.Daemon), gatewayClassSeqAnnotation: "0", leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
+		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256",
+		kataKernelParamsAnnotation: "virtio_net.gso=0"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
 	}
@@ -3039,6 +3058,14 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 					t.Errorf("%s asks Kata for %s=%q, want no such annotation", what, kataDefaultMemoryAnnotation, memory)
 				case pod.memory != "" && memory != pod.memory:
 					t.Errorf("%s asks Kata for %s=%q (carried %t), want %q", what, kataDefaultMemoryAnnotation, memory, carried, pod.memory)
+				}
+				// Every microVM pod, and no other, turns its guest NIC's segmentation offload off.
+				params, asked := pod.template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]
+				switch {
+				case pod.memory == "" && asked:
+					t.Errorf("%s asks Kata for the guest kernel parameters %q, want none", what, params)
+				case pod.memory != "" && params != "virtio_net.gso=0":
+					t.Errorf("%s asks Kata for the guest kernel parameters %q (carried %t), want virtio_net.gso=0", what, params, asked)
 				}
 				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
 					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
@@ -3278,8 +3305,10 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 				if value, ok := pod.template.Metadata.Labels[labelSandbox]; ok {
 					t.Errorf("the %s pod is labelled %s=%q", pod.kind, labelSandbox, value)
 				}
-				if value, ok := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]; ok {
-					t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, kataDefaultMemoryAnnotation, value)
+				for _, key := range []string{kataDefaultMemoryAnnotation, kataKernelParamsAnnotation} {
+					if value, ok := pod.template.Metadata.Annotations[key]; ok {
+						t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, key, value)
+					}
 				}
 				for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
 					if slices.Contains(c.Command, "--microvm") {

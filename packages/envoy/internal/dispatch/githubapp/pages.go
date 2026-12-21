@@ -398,14 +398,23 @@ func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, n
 	})
 }
 
-// commitPullsPerPage is GitHub's default page size for a commit's pull requests: each carries its
-// body and both its repositories, so a page of 100 can pass the 1 MiB bound of a read.
-const commitPullsPerPage = 30
+// commitPullsPerPage is GitHub's default page size for a commit's pull requests, and
+// CommitPullRequestsResponseLimit bounds each page's body in place of the generic 1 MiB
+// (responseLimit). Each pull request in the list is GitHub's whole object, with its body and both
+// its repositories, and a commit that many pull requests hold, such as one merged into each of
+// their branches, fills every page with them: one such page of 30 has measured 1,917,258 bytes, its
+// largest pull request 277,376 bytes. Thirty of that largest fit within PollResponseLimit twice
+// over, where a page of 100 of them would pass it.
+const (
+	commitPullsPerPage              = 30
+	CommitPullRequestsResponseLimit = PollResponseLimit
+)
 
 // ListCommitPullRequests visits each page of the pull requests GitHub associates with commit sha,
-// following GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
-// installation token. GitHub's 422 for a commit the repository lacks ends the listing with no page
-// visited; any other refusal ends it with CheckRepositoryResponse's error.
+// each read within CommitPullRequestsResponseLimit, following GitHub's next-page links, and reads
+// at most maxPages pages. Each page asks for its own installation token. GitHub's 422 for a commit
+// the repository lacks ends the listing with no page visited; a page past the bound ends it with a
+// *ResponseTooLargeError, and any other refusal with CheckRepositoryResponse's error.
 func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha string, maxPages int, retry PageRetry, visit func([]byte) error) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -416,7 +425,7 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
 		}
-		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: CommitPullRequestsResponseLimit}, retry)
 		if err == nil {
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target, http.StatusUnprocessableEntity)
 		}
