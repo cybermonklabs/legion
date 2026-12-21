@@ -375,7 +375,19 @@ const SUGGESTION = {
   suggestion: { accepted: null, replace_with: "The replacement line." },
 } satisfies Comment;
 
-const firstConversationCases: [string, PanelReads, string, string][] = [
+const previewCorpus = [
+  ["prose is only an HTML comment", "<!-- no reader-visible words -->", false],
+  ["prose is a thematic break", "---", false],
+  ["prose is a reference definition", "[def]: https://example.com", false],
+  ["prose is an image only", "![Diagram](/icon.svg)", false],
+  ["prose is a fenced HTML comment", "```\n<!-- literal code -->\n```", true],
+  ["prose follows an HTML comment", "<!-- private -->\n\nSome visible prose.", true],
+  ["prose is an indented HTML comment", "    <!-- shown as code -->", true],
+] as const;
+
+type FirstConversationCase = [label: string, reads: PanelReads, id: string, content: string];
+
+const firstConversationCases: FirstConversationCase[] = [
   [
     "an answered ask",
     { asks: [{ ...ANSWERED_ASK, last_reply: null, thread: thread(ANSWERED_ASK) }] },
@@ -394,6 +406,14 @@ const firstConversationCases: [string, PanelReads, string, string][] = [
     "comment:comment-1",
     "del",
   ],
+  ...previewCorpus.flatMap(([label, body, readsAsText]) =>
+    ([false, true] as const).map<FirstConversationCase>((suggestion) => [
+      `a ${suggestion ? "suggestion" : "comment"} whose ${label}`,
+      { comments: [{ ...(suggestion ? SUGGESTION : COMMENT), body }] },
+      "comment:comment-1",
+      readsAsText ? "[data-markdown-preview]" : suggestion ? "del" : "p",
+    ])
+  ),
   [
     "an unanchored suggestion with replacement text alone",
     { comments: [{ ...SUGGESTION, anchor: null, body: "" }] },
@@ -471,6 +491,9 @@ test.each(firstConversationCases)(
       const panelMarks = [...card.querySelectorAll("[elementtiming=issue-panel-content]")];
       expect(panelMarks).toHaveLength(1);
       expect(panelMarks[0]?.closest(content)).not.toBeNull();
+      if (_label.includes("an image only")) {
+        expect(card.querySelector('img[alt="Diagram"]')).not.toBeNull();
+      }
     } finally {
       view.unmount();
       marks.mockRestore();

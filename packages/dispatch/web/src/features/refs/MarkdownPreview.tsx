@@ -1,5 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { markdownClassName } from "./markdown-engine";
@@ -72,6 +72,7 @@ export function MarkdownPreview({
   lead,
   lines,
   markdown,
+  onTextPaint,
   source,
   surface,
   taskComments,
@@ -96,6 +97,8 @@ export function MarkdownPreview({
   lead?: string;
   lines: 1 | 2 | 3;
   markdown: string;
+  /** Whether the finished preview contains nonblank text, not markup or image attributes. */
+  onTextPaint?: (hasWords: boolean) => void;
   /** The record this text is - the ask, comment, message or document version whose text it is
    *  (`TextSource`); none for text of no record, which links no `#id`. */
   source?: TextSource;
@@ -119,6 +122,35 @@ export function MarkdownPreview({
   wholeText?: boolean;
 }): ReactNode {
   const root = useRef<HTMLSpanElement>(null);
+  const paint = useRef<
+    | {
+        markdown: string;
+        tree: DisplayTree | undefined;
+        lead: string | undefined;
+        hasWords: boolean;
+      }
+    | undefined
+  >(undefined);
+  const syncTiming = useCallback(() => {
+    const element = root.current;
+    const drawn = paint.current;
+    const mark =
+      drawn?.markdown === markdown && drawn.tree === tree && drawn.lead === lead && drawn.hasWords
+        ? (elementTiming ?? null)
+        : null;
+    if (element === null || element.getAttribute("elementtiming") === mark) return;
+    if (mark === null) element.removeAttribute("elementtiming");
+    else element.setAttribute("elementtiming", mark);
+  }, [elementTiming, lead, markdown, tree]);
+  const textPaint = () => {
+    const element = root.current;
+    if (element === null) return;
+    // The same text reading controls the mark here and the card's fallback.
+    const hasWords = Boolean(element.textContent?.trim());
+    paint.current = { markdown, tree, lead, hasWords };
+    syncTiming();
+    onTextPaint?.(hasWords);
+  };
   const decorate = useCallback<DecorateMarkdown>(
     (element) => {
       // The marks the paint drew; a mark a reference draws is React's, and it reads the class
@@ -145,12 +177,14 @@ export function MarkdownPreview({
       decorate,
       // A preview shows a body, so raw HTML in one reads as the text it shows: an HTML comment
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
+      onRendered: elementTiming === undefined && onTextPaint === undefined ? undefined : textPaint,
       rawHtml: "text",
       references,
       taskComments,
       wholeText,
     }
   );
+  useLayoutEffect(syncTiming, [syncTiming]);
   // The whole text for a pointer reader is the one plain-text projection, where a reference
   // reads as its target's own name rather than as its short form (`PlainText`), by the facts
   // the body beside it is drawn with: the record the text is (`source`), and what its markdown
@@ -169,7 +203,6 @@ export function MarkdownPreview({
       data-markdown-preview=""
       ref={root}
       title={title?.text}
-      {...{ elementtiming: elementTiming }}
     >
       {reads}
       {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}

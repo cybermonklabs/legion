@@ -1,5 +1,5 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
@@ -206,12 +206,14 @@ function CollapsedRootPreview({
   deleted,
   elementTiming,
   lines,
+  onTextPaint,
 }: {
   className?: string;
   comment: ThreadComment;
   deleted: PostDeletion | null;
   elementTiming?: string;
   lines: 1 | 2;
+  onTextPaint: (hasWords: boolean) => void;
 }): ReactNode {
   return (
     <span className={`flex min-w-0 items-baseline gap-1 ${className}`}>
@@ -221,6 +223,7 @@ function CollapsedRootPreview({
         deleted={deleted}
         elementTiming={elementTiming}
         lines={lines}
+        onTextPaint={onTextPaint}
         markdown={comment.body}
         source={textSourceOf("comment", comment.id, comment.issue_key)}
         surface="margin-thread-preview"
@@ -488,14 +491,28 @@ export function ThreadCard({
   const rootDeleted = postDeletion(root);
   const rootSuggestion = root.suggestion;
   const { elementtiming } = useTurnFirstScreen();
+  const [wordlessProse, setWordlessProse] = useState<{
+    body: string;
+    tree: ThreadComment["body_tree"];
+  }>();
+  const proseIsWordless =
+    wordlessProse?.body === root.body && wordlessProse.tree === root.body_tree;
+  const onTextPaint = (hasWords: boolean) => {
+    if (hasWords) {
+      if (wordlessProse !== undefined) setWordlessProse(undefined);
+    } else if (!proseIsWordless) {
+      setWordlessProse({ body: root.body, tree: root.body_tree });
+    }
+  };
   const showProsePreview =
     rootSuggestion === null ||
     rootDeleted !== null ||
     (root.body !== "Suggested replacement." && root.body.trim() !== "");
+  const proseHasWords = showProsePreview && (rootDeleted !== null || !proseIsWordless);
   // An unanchored suggestion can still show replacement text when it has no prose.
   const showSuggestionDiff =
     rootSuggestion !== null &&
-    (showProsePreview
+    (proseHasWords
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
@@ -907,7 +924,7 @@ export function ThreadCard({
                   <span className="block space-y-1 font-mono text-xs">
                     <SuggestionDiff
                       clamp
-                      firstText={!showProsePreview}
+                      firstText={!proseHasWords}
                       quote={root.anchor?.quote}
                       suggestion={rootSuggestion}
                     />
@@ -930,8 +947,10 @@ export function ThreadCard({
                   deleted={rootDeleted}
                   elementTiming={elementtiming}
                   lines={showSuggestionDiff ? 1 : 2}
+                  onTextPaint={onTextPaint}
                 />
-              ) : showSuggestionDiff ? null : (
+              ) : null}
+              {proseHasWords || showSuggestionDiff ? null : (
                 <CommentByline
                   comment={root}
                   deleted={rootDeleted}
