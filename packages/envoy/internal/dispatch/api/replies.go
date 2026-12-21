@@ -33,7 +33,7 @@ import (
 // user_threads (migration 0095) keeps one row per person per thread, maintained by the triggers
 // 0095-0097 install, so the Reply reads touch only the person's own rows, each state through its
 // own partial index: user_threads_unread_covering for Unread, user_threads_inbox for Inbox,
-// and user_threads_dismissed for Dismissed. An Agent row is a person's one-off message to an
+// and user_threads_dismissed_covering for Dismissed. An Agent row is a person's one-off message to an
 // agent session:
 // BTW, a broadcast's copy, or a Send or Aside the session did not take as a turn of its live
 // conversation - holding a reply from that session; its dismissal is a row of

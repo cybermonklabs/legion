@@ -546,11 +546,11 @@ func dismissedScaleStatements() []dismissedScaleExplained {
 		{"unread count", "agent page and total", myAgentCountedRowsQuery,
 			"messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed"},
 		{"dismissed page 1", "reply page", myRepliesDismissedPageQuery,
-			"user_threads_dismissed", "user_threads", "", ""},
+			"user_threads_dismissed_covering", "user_threads", "", ""},
 		{"dismissed page 1", "agent page", myAgentDismissedRowsQuery,
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at", ""},
 		{"dismissed page 50,000 deep", "reply page", myRepliesDismissedFromQuery,
-			"user_threads_dismissed", "user_threads", "", ""},
+			"user_threads_dismissed_covering", "user_threads", "", ""},
 		{"dismissed page 50,000 deep", "agent page", myAgentDismissedFromQuery,
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at", ""},
 		// The two write routes sort the rows they matched by thread id, which is the lock order
