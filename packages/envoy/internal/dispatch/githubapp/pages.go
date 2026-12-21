@@ -39,8 +39,10 @@ func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[
 	var failure error
 	retry(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
 		result, failure = cache.get(asked, key, installationLookupCalls, fetch)
-		var status *StatusError
-		if errors.As(failure, &status) {
+		if failure == nil {
+			return nil, 0, nil, nil
+		}
+		if status, ok := errors.AsType[*StatusError](failure); ok {
 			return nil, status.Status, nil, nil
 		}
 		return nil, 0, nil, failure
