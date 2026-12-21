@@ -304,6 +304,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - the agent subjects (contracts.AgentTopicPrefix): a send;
 //   - the role subjects of each project, in the form that names the project
 //     (contracts.RoleTopicPrefix + project): a role message;
+//   - the Legion report subject of each project (bus.LegionReportSubject): the receipt its relay
+//     sends a Legion daemon of that project once its session answered a frame done. So an edge
+//     machine can write a receipt or a dead letter for its own projects' daemon notices alone, as
+//     it can already message their roles; a shared listener writes every project's;
 //   - the relay subjects (bus.DeliverSubjectPrefix): a frame to a session whose consumer it holds;
 //   - every edge machine's relay receipts (bus.RelayReplyPrefix), which the listener serving a
 //     session's relay socket publishes a frame's receipt on, on the family of the machine that
@@ -473,6 +477,12 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
+	}
+	// Each entry is written for each project in turn, as a hub renders the golden's one project's
+	// entries (edge.golden.json), so a multi-project grant lists every role subject, then every
+	// report subject.
+	for _, project := range projects {
+		publish = append(publish, bus.LegionReportSubject(project))
 	}
 	publish = append(publish,
 		bus.DeliverSubjectPrefix+"*",
