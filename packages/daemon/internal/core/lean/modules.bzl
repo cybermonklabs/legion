@@ -1131,6 +1131,9 @@ MODULES = {
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.GateInputHeads": [
+        "Cores.Workflow.ProofsSettle",
+    ],
     "Cores.Workflow.GateRepair": [
         "Cores.Workflow.LackingRules",
     ],

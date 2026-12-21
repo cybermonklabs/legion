@@ -160,7 +160,8 @@ theorem r0_progressing (reaches : Notice → Prop) : Progressing reaches r0 := b
   have hc := r0_report reaches
   refine two_tasks (P := NextMove reaches r0) (by decide +kernel) ?_ hc t ht
   exact .waitsOn (u := r0.tasks.getD 1 default) (by decide +kernel)
-    (WaitsFor.attester (x := (r0.tasks.getD 0 default).id) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (WaitsFor.attester (x := (r0.tasks.getD 0 default).id) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)
       AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)) hc
 
 /-! ## Fact 1: the reviewer's report -/
