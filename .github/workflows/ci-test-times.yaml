@@ -1,0 +1,57 @@
+name: CI test times
+
+# The live test times: each hour, the test times of every group run (the merge bot's staging
+# pushes) that ended since the last fold, folded by `test-times supplement` into the table the run
+# before kept, and kept as the artifact test-times, which ci.yaml's targets job reads beside the
+# checked-in .github/ci/test-times.json (.github/scripts/ci-targets/live-times.sh). So the leg
+# packer packs from the times the latest runs measured, and no pull request edits a shared file to
+# keep them current. The packer only places tests, so a fold that fails costs an hour's freshness
+# and nothing else: the next run folds what it left, and with no table at all the packer reads the
+# checked-in one.
+# why: .github/ci-notes/ci-job-targets.md#the-live-test-times
+on:
+  # Off the hour, as codeql.yaml's cron is: a cron on the hour queues behind everyone else's.
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One fold at a time, so each starts from the table the last one kept.
+concurrency:
+  group: ci-test-times
+  cancel-in-progress: false
+
+jobs:
+  fold:
+    runs-on: ubuntu-24.04-arm
+    # A fold reads 1 or 2 runs an hour, and at most 8 (live-times.sh's MAX_RUNS), each about 265 MB
+    # of leg evidence (run 50688967040's 34 bazel-bep artifacts), downloaded and deleted one run at
+    # a time.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Fold the group runs that ended since the last table
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-targets/live-times.sh fold "$RUNNER_TEMP/live-times"
+      - name: Keep the table
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-times
+          path: ${{ runner.temp }}/live-times/test-times.json
+          if-no-files-found: error
+          retention-days: 30
