@@ -172,6 +172,8 @@ result="$evidence/results.json"
 package=example.com/module/pkg
 report() {
   status=0
+  # An early exit must not leave the previous case's evidence looking current.
+  rm -f -- "$result" "$evidence/verdict.tsv"
   : > "$evidence/summary.md"
   out=$(GITHUB_STEP_SUMMARY="$evidence/summary.md" bash "$runner" report "$evidence" "$package" "$1" "$2") || status=$?
   printf '%s\n' "$out"

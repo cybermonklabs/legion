@@ -76,10 +76,19 @@ To build a live proof's daemon test driver with the Go race detector, dispatch i
 The default is `false`, and scheduled runs are unchanged.
 Scripts that do not use the live driver do not read this option.
 
+For a manually dispatched proof, use the returned run ID, or [find the exact request title](#named-go-tests) if no ID was returned.
+
 A nightly run makes the whole hosted set on `main`, but each `dispatch_only` row:
 GitHub starts a scheduled run from the default branch alone, so it proves main's scripts, never a pull request's.
 
-Use the returned run ID, or [find the exact request title](#named-go-tests) if no ID was returned.
+For a nightly proof, list scheduled runs and select the ID of the run you want:
+
+```sh
+gh run list --repo cybermonklabs/legion --workflow e2e.yaml --event schedule --branch main \
+  --json databaseId,createdAt,headSha,url
+```
+
+With either ID, read the result and download the evidence:
 
 ```sh
 gh run view <run id>        # one job per proof, each named for its script, and which one failed
