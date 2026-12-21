@@ -3955,14 +3955,16 @@ func wtobFxImages(tables map[string][]r4TableRow, table string) []map[string]any
 
 // wtobFxBOnlyFacts is what WB-18's rows bind to on B's side: its own build, its window and its
 // tables, each side's rows after the window (identifierWToBCase.LeftAfter and RightAfter), nil
-// where a side kept none, and where the window is a write W refused and B accepted, WB-11b's walk
-// of it with the write's own transactions read (refused), nil otherwise.
+// where a side kept none, where the window is a write W refused and B accepted, WB-11b's walk of
+// it with the write's own transactions read (refused), nil otherwise, and where each side's own
+// request names its document (wtobFxRequestDocument), B's document's W counterpart (requested).
 type wtobFxBOnlyFacts struct {
 	own           string
 	window        identifierTimeWindow
 	tables        map[string][]r4TableRow
 	wAfter, after map[string]identifierSnapshotTable
 	refused       *wtobFxRefusedWrite
+	requested     map[string]string
 }
 
 // wtobFxBOnly takes out each table of WB-18 that B holds and W's schema lacks, every row held to
@@ -4043,9 +4045,11 @@ func wtobFxRankLockOrders(rows []r4TableRow, tables map[string][]r4TableRow) err
 //     document's artifact_versions rows the window added;
 //   - a row changed for a document the window added versions to, with version_count alone moved,
 //     by exactly those versions, to the number of the document's versions in B's rows after the
-//     window, where W's window added as many versions to the document of the same issue and slug;
-//     or, where the window is a write W refused and B accepted, by the versions that write's own
-//     transaction added (wtobFxRefusedWriteCount).
+//     window, where W's window added as many versions to W's document of the same issue and slug,
+//     or, where B's rows after the window do not hold the document, to the document W's own request
+//     names where B's own request names B's (facts.requested); or, where the window is a
+//     write W refused and B accepted, by the versions that write's own transaction added
+//     (wtobFxRefusedWriteCount).
 //
 // A count of any other document, another column, or a deleted count is a gap.
 func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTables map[string][]r4TableRow) error {
@@ -4101,6 +4105,9 @@ func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTab
 			}
 			place, placed := places[artifact]
 			wDocument, paired := wDocuments[place]
+			if requested, named := facts.requested[artifact]; !placed && named {
+				wDocument, placed, paired = requested, true, true
+			}
 			switch {
 			case versions[artifact] == 0:
 				return fmt.Errorf("a count changed in a window that added no version to its document")
@@ -4393,7 +4400,8 @@ func wtobFxOwnerRepairs(rows []r4TableRow, facts wtobFxBOnlyFacts) error {
 // wtobWB18Answer takes out each of the six tables B's schema adds that a window's delta holds. Where
 // the window is a write W refused and B accepted, WB-11b's walk of it, with the write's own
 // transactions read, binds the counts it changed (wtobFxRefusedWriteCount); a walk WB-11b refuses or
-// marks a gap binds none, and WB-11b's own rule names why.
+// marks a gap binds none, and WB-11b's own rule names why. Where each side's own request names its
+// document, B's document is paired with W's through them (wtobFxRequestDocument).
 func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -4407,7 +4415,26 @@ func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if walk, err := wtobFxRefusedWriteOf(c); err == nil && walk != nil && wtobFxSucceeded(c.B) && walk.gaps() == nil && walk.ownTransactions() == nil {
 		facts.refused = walk
 	}
+	if bDoc, wDoc := wtobFxRequestDocument(c.B.Sent), wtobFxRequestDocument(c.W.Sent); bDoc != "" && wDoc != "" && c.B.Sent.Pattern == c.W.Sent.Pattern {
+		facts.requested = map[string]string{bDoc: wDoc}
+	}
 	return wtobFxBOnly(w.Tables, facts, out)
+}
+
+// wtobFxRequestDocument is the document a request to a route under /api/v1/artifacts/{id} or
+// /api/v2/artifacts/{id} names in its path, "" for any other request: each build seeds a document
+// of its own, and each side's own request names that side's.
+func wtobFxRequestDocument(sent *identifierSentRequest) string {
+	if sent == nil {
+		return ""
+	}
+	for _, prefix := range []string{"/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}"} {
+		if sent.Pattern == prefix || strings.HasPrefix(sent.Pattern, prefix+"/") {
+			doc, _ := wtobFxParam(identifierWToBRequest{Pattern: sent.Pattern, Path: sent.Path}, "id")
+			return doc
+		}
+	}
+	return ""
 }
 
 func wtobWB18Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
