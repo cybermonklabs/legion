@@ -102,29 +102,25 @@ func (p *Provider) resultGrantLifetime() time.Duration {
 }
 
 // writeResultGrant writes the grant of the run decide decided onto session, on the transaction
-// ctx carries, and answers the placeholder the run is handed and the grant. The grant holds the
-// session's decision whole (its subject, session name, principal, granted scopes and extra claims),
-// the placeholder's hash alone, and the results entry it is made under (AirlockSettings.EntryDigest).
+// ctx carries. The grant holds the session's decision whole (its subject,
+// session name, principal, scopes and extra claims), the proxy password's hash,
+// and the results entry it is made under (AirlockSettings.EntryDigest).
 // The session's access-token expiry is set to the grant's end, so claimSession holds the name until
 // then.
-func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (string, oauthstore.MintedGrant, error) {
-	held, err := placeholder.Mint(placeholder.MintedPrefix(oauthwire.AirlockResultsWord))
-	if err != nil {
-		return "", oauthstore.MintedGrant{}, err
-	}
+func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, password string) (oauthstore.MintedGrant, error) {
 	name, _ := session.Extra[ClaimSession].(string)
 	expires := time.Now().Add(p.resultGrantLifetime()).UTC().Truncate(time.Microsecond)
 	session.SetExpiresAt(oauth2.AccessToken, expires)
 	grant := oauthstore.MintedGrant{
-		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
+		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(password),
 		Subject: session.Subject, Session: name, Principal: session.Principal,
 		Scopes: []string(request.GetGrantedScopes()), Extra: maps.Clone(session.Extra),
 		EntryDigest: p.airlock.EntryDigest, ExpiresAt: expires,
 	}
 	if err := p.store.CreateResultGrant(ctx, grant); err != nil {
-		return "", oauthstore.MintedGrant{}, err
+		return oauthstore.MintedGrant{}, err
 	}
-	return held, grant, nil
+	return grant, nil
 }
 
 // grantResult writes the result grant of a result entry's run that asked for the proxy
@@ -139,7 +135,15 @@ func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, se
 	if p.airlock == nil {
 		return nil, oauth2.ErrServerError.WithHint("This broker's proxy binds no " + oauthwire.AirlockResultsName + ", so it grants no result entry's run a placeholder.")
 	}
-	held, grant, err := p.writeResultGrant(ctx, request, session)
+	held, err := placeholder.Mint(placeholder.MintedPrefix(oauthwire.AirlockResultsWord))
+	if err != nil {
+		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	password := placeholder.ProxyPasswordForMintedPlaceholder(held)
+	if password == "" {
+		return nil, oauth2.ErrServerError.WithHint("The broker could not make a result proxy password.")
+	}
+	grant, err := p.writeResultGrant(ctx, request, session, password)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -150,7 +154,7 @@ func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, se
 		"expires_in":           int64(time.Until(grant.ExpiresAt).Round(time.Second) / time.Second),
 		oauthwire.ExtraGrantID: oauthwire.AirlockResultsWord + ":" + grant.ID,
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
-			ProxyURL: p.airlock.ProxyURL, CACertificate: p.airlock.proxyRoots(), ProxyPassword: held,
+			ProxyURL: p.airlock.ProxyURL, CACertificate: p.airlock.proxyRoots(), ProxyPassword: password,
 			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {
 				Value: held, Slots: map[string]string{resultValueSlot: held}, Hosts: p.airlock.ResultHosts,
 			}},
