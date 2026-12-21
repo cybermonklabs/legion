@@ -54,7 +54,8 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 	const nameA, nameB = "A", "B"
 	volumes := map[string]imageDriftVolume{}
 	plans := map[string]idleRigPlan{}
-	r := newIdleWakeRigWith(t, idleRigOptions{BeforeBoot: func(r *idleWakeRig) {
+	t.Log("image drift: initialized the real Git origin; preparing the I1 daemon")
+	r := newIdleWakeRigWith(t, idleRigOptions{StageBound: imageDriftPatience, BeforeBoot: func(r *idleWakeRig) {
 		for _, issue := range r.issues {
 			run := imageDriftOpenRun(r, issue)
 			disk := filepath.Join(root, issue.name)
@@ -74,6 +75,7 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 			r.pods.mu.Lock()
 			r.pods.workspaces[issue.key] = ws.Dir
 			r.pods.mu.Unlock()
+			t.Logf("image drift: seeded issue %s (%s) with claim %s and Git branch %s", issue.name, issue.key, run.Claim, run.Branch)
 		}
 		r.kube.mu.Lock()
 		r.kube.onPodGone = func(pod string) {
@@ -115,25 +117,33 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 			t.Fatalf("setup: issue %s has pod %q on %q, want a pod on image I1", issue.name, uid, image)
 		}
 		old[issue.key] = uid
-		idleRigEventually(t, "the background job of "+issue.name+" to write and report", func() bool {
-			return imageDriftClaim(r, st, issue).ActivityBackground && imageDriftFileSize(volumes[issue.pod].work.BackgroundFile) > 0
+		writer := volumes[issue.pod].work.BackgroundFile
+		r.observeStage("issue "+issue.name+"'s writer to write and report on I1", func(ctx context.Context) (bool, string) {
+			c := imageDriftClaim(ctx, r, st, issue)
+			size := imageDriftFileSize(writer)
+			return c.ActivityBackground && size > 0, fmt.Sprintf("%s, writer bytes=%d", imageDriftClaimStatus(c), size)
 		})
 		open[issue.key] = imageDriftStep(r, st, issue)
 	}
 
 	// A new deployment changes only the configured worker image. It must discover drift on the
 	// original pods, not on pods the test edited to simulate the new image.
+	t.Log("image drift: stopping the I1 daemon before the image update")
 	r.stopDaemon()
+	t.Log("image drift: I1 daemon stopped")
 	k := *r.cfg.Runtime.Kubernetes
 	k.Image = imageDriftImage2
 	r.cfg.Runtime.Kubernetes = &k
+	t.Log("image drift: restarting the daemon with I2")
 	r.restart()
+	t.Log("image drift: I2 daemon restarted on the original store and cluster")
 	for _, issue := range []idleRigIssue{a, b} {
-		idleRigEventually(t, "the new daemon to mark issue "+issue.name+"'s I1 pod and see its live role", func() bool {
-			c := imageDriftClaim(r, st, issue)
-			return r.logged(quietMarkedLine, map[string]string{"issue": issue.key, "pod": old[issue.key]}) == 1 &&
-				c.Locator != nil && c.Locator.Sandbox != nil && c.Locator.Sandbox.PodUID == old[issue.key] &&
-				(c.State == supervise.StateReady || c.State == supervise.StateIdle) && c.ActivityBackground
+		r.observeStage("the I2 daemon to mark issue "+issue.name+"'s I1 pod and see its live role", func(ctx context.Context) (bool, string) {
+			c := imageDriftClaim(ctx, r, st, issue)
+			marks := r.logged(quietMarkedLine, map[string]string{"issue": issue.key, "pod": old[issue.key]})
+			return marks == 1 && c.Locator != nil && c.Locator.Sandbox != nil && c.Locator.Sandbox.PodUID == old[issue.key] &&
+					(c.State == supervise.StateReady || c.State == supervise.StateIdle) && c.ActivityBackground,
+				fmt.Sprintf("%s, marks for %s=%d", imageDriftClaimStatus(c), old[issue.key], marks)
 		})
 	}
 
@@ -142,15 +152,18 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 	if head := gitRun.Run(root, git, "--git-dir="+origin, "rev-parse", "refs/heads/"+plans[nameA].ImageDrift.Branch); head != turnA.commit {
 		t.Fatalf("before issue A's turn ends, origin holds %s, want its pushed commit %s", head, turnA.commit)
 	}
+	t.Logf("image drift: A's commit %s is on origin while the turn is open", turnA.commit)
 	imageDriftEndTurn(r, st, a, old[a.key], turnA, plans[nameA].ImageDrift.BackgroundFile)
 	registrationsA := r.agents.role(a.key, string(a.role)).Registered
 	planA := plans[nameA]
 	planA.Background = nil
+	t.Log("image drift: allowing A's writer to stop before the daemon reads the workspace")
 	r.agents.setPlan(a.key, string(a.role), planA)
-	idleRigEventually(t, "issue A to report its writer stopped or to leave the old pod", func() bool {
+	r.observeStage("issue A to report its writer stopped or leave the old pod", func(ctx context.Context) (bool, string) {
 		uid, _ := imageDriftPod(r, a)
-		c := imageDriftClaim(r, st, a)
-		return uid != old[a.key] || (!c.ActivityBackground && c.ActivityAt.After(turnA.start))
+		c := imageDriftClaim(ctx, r, st, a)
+		return uid != old[a.key] || (!c.ActivityBackground && c.ActivityAt.After(turnA.start)),
+			fmt.Sprintf("%s, actual pod=%q", imageDriftClaimStatus(c), uid)
 	})
 	var newA string
 	if !testwait.Holds(imageDriftPatience, idleRigPoll, func() bool {
@@ -167,9 +180,11 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 		}
 		t.Fatalf("issue A left its original pod but did not return on image I2: pod=%q image=%q\n%s", uid, image, r.diagnose())
 	}
+	t.Logf("image drift: A returned on I2 as pod %s", newA)
 	imageDriftSessionOn(r, st, a, open[a.key], newA, registrationsA+1)
-	idleRigEventually(t, "issue A's quiet replacement to finish", func() bool {
-		return r.logged(quietReplacedLine, map[string]string{"issue": a.key, "pod": old[a.key]}) == 1
+	r.observeStage("issue A's quiet replacement to finish", func(context.Context) (bool, string) {
+		count := r.logged(quietReplacedLine, map[string]string{"issue": a.key, "pod": old[a.key]})
+		return count == 1, fmt.Sprintf("completed replacements of %s=%d", old[a.key], count)
 	})
 	if got := gitRun.Run(root, git, "--git-dir="+origin, "rev-parse", "refs/heads/"+planA.ImageDrift.Branch); got != turnA.commit {
 		t.Fatalf("after replacement, issue A's branch on origin holds %s, want %s", got, turnA.commit)
@@ -188,10 +203,12 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 	if _, err := gitRun.Try(root, git, "--git-dir="+origin, "cat-file", "-e", turnB.commit+"^{commit}"); err == nil {
 		t.Fatalf("setup: B's unpublished commit %s exists on origin", turnB.commit)
 	}
+	t.Logf("image drift: B's commit %s exists only on its I1 disk", turnB.commit)
 	imageDriftEndTurn(r, st, b, old[b.key], turnB, vB.work.BackgroundFile)
 	registrationsB := r.agents.role(b.key, string(b.role)).Registered
 	planB := plans[nameB]
 	planB.Background = nil
+	t.Log("image drift: allowing B's writer to stop before the daemon reads the workspace")
 	r.agents.setPlan(b.key, string(b.role), planB)
 	// Keep the no-read control on a behavioral assertion: when B is replaced, inspect its new
 	// clone before failing so that a lost commit is observed, not inferred from a missing log.
@@ -212,6 +229,7 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 	}) {
 		t.Fatalf("issue B's quiet replacement did not record that the read of the original pod found its unpublished commit %s\n%s", turnB.commit, r.diagnose())
 	}
+	t.Log("image drift: the workspace read reported B's commit and kept its I1 pod")
 	if uid, image := imageDriftPod(r, b); uid != old[b.key] || image != idleRigImage || r.pods.stops(b.pod) != 0 {
 		t.Fatalf("issue B did not keep pod %s on image I1: got %s on %s", old[b.key], uid, image)
 	}
@@ -253,13 +271,22 @@ func imageDriftPod(r *idleWakeRig, issue idleRigIssue) (uid, image string) {
 	return pod.uid, pod.pod.Spec.Containers[0].Image
 }
 
-func imageDriftClaim(r *idleWakeRig, st *store.Store, issue idleRigIssue) supervise.Claim {
+func imageDriftClaim(ctx context.Context, r *idleWakeRig, st *store.Store, issue idleRigIssue) supervise.Claim {
 	r.t.Helper()
-	claim, found, err := st.ReadClaim(r.t.Context(), r.token(issue))
+	claim, found, err := st.ReadClaim(ctx, r.token(issue))
 	if err != nil || !found {
 		r.t.Fatalf("read the claim of issue %s: found=%t err=%v", issue.name, found, err)
 	}
 	return claim
+}
+
+func imageDriftClaimStatus(c supervise.Claim) string {
+	pod := ""
+	if c.Locator != nil && c.Locator.Sandbox != nil {
+		pod = c.Locator.Sandbox.PodUID
+	}
+	return fmt.Sprintf("claim=%s, generation=%d, pod=%q, session=%q, start=%s, end=%s, activity=%s, writer=%t",
+		c.State, c.Generation, pod, c.Session, c.LastTurnStart, c.LastTurnEnd, c.ActivityAt, c.ActivityBackground)
 }
 
 func imageDriftOpenRun(r *idleWakeRig, issue idleRigIssue) record.Run {
@@ -285,7 +312,9 @@ type imageDriftOpenStep struct {
 
 func imageDriftStep(r *idleWakeRig, st *store.Store, issue idleRigIssue) imageDriftOpenStep {
 	r.t.Helper()
-	c := imageDriftClaim(r, st, issue)
+	ctx, cancel := context.WithTimeout(r.t.Context(), 15*time.Second)
+	defer cancel()
+	c := imageDriftClaim(ctx, r, st, issue)
 	if c.Session == "" || c.SessionFile == "" {
 		r.t.Fatalf("the open step of issue %s has no registered session", issue.name)
 	}
@@ -294,13 +323,13 @@ func imageDriftStep(r *idleWakeRig, st *store.Store, issue idleRigIssue) imageDr
 
 func imageDriftSessionOn(r *idleWakeRig, st *store.Store, issue idleRigIssue, step imageDriftOpenStep, pod string, registrations int) {
 	r.t.Helper()
-	status := func() bool {
-		c := imageDriftClaim(r, st, issue)
+	r.observeStage("the open step of "+issue.name+" to have a ready session", func(ctx context.Context) (bool, string) {
+		c := imageDriftClaim(ctx, r, st, issue)
+		count := r.agents.role(issue.key, string(issue.role)).Registered
 		return c.Locator != nil && c.Locator.Sandbox != nil && c.Locator.Sandbox.PodUID == pod &&
-			(c.State == supervise.StateReady || c.State == supervise.StateIdle) && c.UpdateRound == "" &&
-			r.agents.role(issue.key, string(issue.role)).Registered >= registrations
-	}
-	idleRigEventually(r.t, "the open step of "+issue.name+" to have a ready session", status)
+				(c.State == supervise.StateReady || c.State == supervise.StateIdle) && c.UpdateRound == "" && count >= registrations,
+			fmt.Sprintf("%s, registrations=%d, want %d on pod %s", imageDriftClaimStatus(c), count, registrations, pod)
+	})
 	ready := imageDriftStep(r, st, issue)
 	seen := r.agents.role(issue.key, string(issue.role))
 	if ready.run.Ref != step.run.Ref || ready.session != step.session || ready.sessionFile != step.sessionFile ||
@@ -310,7 +339,9 @@ func imageDriftSessionOn(r *idleWakeRig, st *store.Store, issue idleRigIssue, st
 	if issue.name == "A" && seen.Resumes[registrations-1] != step.sessionFile {
 		r.t.Fatalf("issue A's next pod resumed %q, want the open step's saved session %q", seen.Resumes[registrations-1], step.sessionFile)
 	}
-	holder, state, err := roleHolderLookup(r.listener.url, listenerCredential{})(r.t.Context(), string(step.run.Claim))
+	ctx, cancel := context.WithTimeout(r.t.Context(), 15*time.Second)
+	defer cancel()
+	holder, state, err := roleHolderLookup(r.listener.url, listenerCredential{})(ctx, string(step.run.Claim))
 	if err != nil || holder != step.session || state != "live" {
 		r.t.Fatalf("Envoy holds %q (%s) for issue %s's open step, want live session %q: %v", holder, state, issue.name, step.session, err)
 	}
@@ -324,36 +355,43 @@ type imageDriftOpenTurn struct {
 func imageDriftStartTurn(r *idleWakeRig, st *store.Store, issue idleRigIssue, uid string, work *idleRigImageDrift) imageDriftOpenTurn {
 	t := r.t
 	t.Helper()
-	before := imageDriftClaim(r, st, issue)
-	pulls := imageDriftQuietPulls(r, issue)
-	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(before.Token)+"/deliver", api.DeliverRequest{Task: imageDriftTask}, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	before := imageDriftClaim(ctx, r, st, issue)
+	pulls := imageDriftQuietPulls(ctx, r, issue)
+	t.Logf("image drift: delivering the Git turn to issue %s (%s)", issue.name, before.Token)
+	status, body := r.api.requestUnder(ctx, http.MethodPost, "/legion/v1/operator/claims/"+string(before.Token)+"/deliver", api.DeliverRequest{Task: imageDriftTask}, true)
 	if status != http.StatusOK && status != http.StatusAccepted {
 		t.Fatalf("start the turn of issue %s: %d %s", issue.name, status, body)
 	}
 	var turn imageDriftOpenTurn
-	idleRigEventually(t, "the scheduler to judge issue "+issue.name+" while its turn is held", func() bool {
+	r.observeStage("the scheduler to judge issue "+issue.name+" while its turn is held", func(ctx context.Context) (bool, string) {
 		imageDriftStillOnI1(r, issue, uid, "its turn ended before its report")
-		c := imageDriftClaim(r, st, issue)
+		c := imageDriftClaim(ctx, r, st, issue)
 		if c.State != supervise.StateWorking || !c.LastTurnStart.After(before.LastTurnStart) {
-			return false
+			return false, imageDriftClaimStatus(c)
 		}
 		turn.start = c.LastTurnStart
-		return imageDriftJudged(r, issue, uid, pulls)
+		judged := imageDriftJudged(ctx, r, issue, uid, pulls)
+		return judged, fmt.Sprintf("%s, judged turn on old pod=%t", imageDriftClaimStatus(c), judged)
 	})
+	t.Logf("image drift: allowing issue %s's held turn to make its Git commit", issue.name)
 	if err := os.WriteFile(work.CommitGate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	idleRigEventually(t, "the Git commit of issue "+issue.name+" while its turn is still open", func() bool {
+	r.observeStage("the Git commit of issue "+issue.name+" while its turn is still open", func(ctx context.Context) (bool, string) {
 		imageDriftStillOnI1(r, issue, uid, "its turn ended before its report")
 		for _, receipt := range r.agents.messages(issue.key, string(issue.role)) {
 			if receipt.ID == imageDriftReceipt {
 				turn.commit = receipt.Text
-				return true
+				return true, "commit=" + turn.commit
 			}
 		}
-		return false
+		return false, imageDriftClaimStatus(imageDriftClaim(ctx, r, st, issue))
 	})
-	if c := imageDriftClaim(r, st, issue); c.State != supervise.StateWorking || !c.LastTurnStart.Equal(turn.start) || c.LastTurnEnd.After(turn.start) {
+	last, end := context.WithTimeout(t.Context(), 15*time.Second)
+	defer end()
+	if c := imageDriftClaim(last, r, st, issue); c.State != supervise.StateWorking || !c.LastTurnStart.Equal(turn.start) || c.LastTurnEnd.After(turn.start) {
 		t.Fatalf("issue %s's turn ended before its report: claim now %s, start=%s, end=%s", issue.name, c.State, c.LastTurnStart, c.LastTurnEnd)
 	}
 	return turn
@@ -361,34 +399,39 @@ func imageDriftStartTurn(r *idleWakeRig, st *store.Store, issue idleRigIssue, ui
 
 func imageDriftEndTurn(r *idleWakeRig, st *store.Store, issue idleRigIssue, uid string, turn imageDriftOpenTurn, written string) {
 	r.t.Helper()
-	pulls := imageDriftQuietPulls(r, issue)
+	ctx, cancel := context.WithTimeout(r.t.Context(), 15*time.Second)
+	defer cancel()
+	pulls := imageDriftQuietPulls(ctx, r, issue)
+	r.t.Logf("image drift: allowing issue %s's turn-end report with a writer still running", issue.name)
 	r.agents.releaseTurn(issue.key, string(issue.role))
-	idleRigEventually(r.t, "the scheduler to judge issue "+issue.name+" after its turn ended with a background writer", func() bool {
+	r.observeStage("the scheduler to judge issue "+issue.name+" after its turn ended with a background writer", func(ctx context.Context) (bool, string) {
 		imageDriftStillOnI1(r, issue, uid, "its background job was still writing")
-		c := imageDriftClaim(r, st, issue)
+		c := imageDriftClaim(ctx, r, st, issue)
 		return c.LastTurnStart.Equal(turn.start) && c.LastTurnEnd.After(turn.start) && c.ActivityAt.After(turn.start) &&
-			c.ActivityBackground && imageDriftJudged(r, issue, uid, pulls)
+				c.ActivityBackground && imageDriftJudged(ctx, r, issue, uid, pulls),
+			imageDriftClaimStatus(c)
 	})
 	size := imageDriftFileSize(written)
-	idleRigEventually(r.t, "issue "+issue.name+"'s job to make another disk write after the turn", func() bool {
+	r.observeStage("issue "+issue.name+"'s job to write again after the turn", func(context.Context) (bool, string) {
 		imageDriftStillOnI1(r, issue, uid, "its background job was still writing")
-		return imageDriftFileSize(written) > size
+		now := imageDriftFileSize(written)
+		return now > size, fmt.Sprintf("writer bytes=%d, at the turn end=%d", now, size)
 	})
 }
 
-func imageDriftQuietPulls(r *idleWakeRig, issue idleRigIssue) int64 {
+func imageDriftQuietPulls(ctx context.Context, r *idleWakeRig, issue idleRigIssue) int64 {
 	r.t.Helper()
 	var pulls int64
-	if err := r.pool.QueryRow(r.t.Context(), `select pulls from quiet_replacements where project = $1 and issue = $2`, r.project, issue.key).Scan(&pulls); err != nil {
+	if err := r.pool.QueryRow(ctx, `select pulls from quiet_replacements where project = $1 and issue = $2`, r.project, issue.key).Scan(&pulls); err != nil {
 		r.t.Fatal(err)
 	}
 	return pulls
 }
 
-func imageDriftJudged(r *idleWakeRig, issue idleRigIssue, pod string, after int64) bool {
+func imageDriftJudged(ctx context.Context, r *idleWakeRig, issue idleRigIssue, pod string, after int64) bool {
 	r.t.Helper()
 	var judged bool
-	if err := r.pool.QueryRow(r.t.Context(), `select exists (select 1 from quiet_replacements where project = $1 and issue = $2 and pod = $3 and pulls > $4 and due > now())`,
+	if err := r.pool.QueryRow(ctx, `select exists (select 1 from quiet_replacements where project = $1 and issue = $2 and pod = $3 and pulls > $4 and due > now())`,
 		r.project, issue.key, pod, after).Scan(&judged); err != nil {
 		r.t.Fatal(err)
 	}

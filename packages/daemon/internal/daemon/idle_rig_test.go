@@ -109,6 +109,7 @@ type idleWakeRig struct {
 	built       *built
 	api         *daemon
 	clock       supervise.Clock
+	stageBound  time.Duration
 	// issues are the rig's issues, in the order they were seeded.
 	issues []idleRigIssue
 	// daemonLog is where a copy of the daemon's log is kept.
@@ -162,6 +163,8 @@ type idleRigOptions struct {
 	BeforeBoot  func(*idleWakeRig)
 	Clock       supervise.Clock
 	Parents     map[string]string
+	// StageBound caps fixture observations. Zero keeps the existing test-deadline waits.
+	StageBound time.Duration
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -213,7 +216,8 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket,
+		stageBound: opts.StageBound}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -431,18 +435,78 @@ func (r *idleWakeRig) boot() {
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
 	r.t.Cleanup(r.stopDaemon)
-	awaitHealthz(r.t, r.cfg, done)
+	if r.stageBound == 0 {
+		awaitHealthz(r.t, r.cfg, done)
+	} else {
+		r.awaitBoundedHealthz(done)
+	}
+	if r.stageBound != 0 {
+		r.t.Logf("image drift: daemon boot completed on %s", r.cfg.Runtime.Kubernetes.Image)
+	}
 	transport := &http.Transport{}
 	r.t.Cleanup(transport.CloseIdleConnections)
-	// Every request the rig makes of the daemon carries replyContext's context and no timeout of
-	// the client's own, as every request it makes of the listener does: an answer a loaded machine
-	// makes slow is waited for, and a poll that asks the daemon as it gives up, 30 s before the
-	// test binary's deadline, still has its answer.
+	// The ordinary rig lets a reply run to the test deadline. A diagnostic stage also bounds
+	// each request, so a hung operator read cannot hide the stage that issued it.
 	replies, cancelReplies := replyContext(r.t)
 	r.t.Cleanup(cancelReplies)
-	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: &http.Client{Transport: transport},
+	client := &http.Client{Transport: transport}
+	if r.stageBound != 0 {
+		client.Timeout = min(15*time.Second, r.stageBound)
+	}
+	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: client,
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
+}
+
+func (r *idleWakeRig) awaitBoundedHealthz(done chan error) {
+	r.t.Helper()
+	url := "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port) + "/healthz"
+	var last string
+	r.observeStage("the daemon to answer /healthz on "+r.cfg.Runtime.Kubernetes.Image, func(ctx context.Context) (bool, string) {
+		select {
+		case exited := <-done:
+			done <- exited
+			r.t.Fatalf("image drift: the daemon exited before /healthz: %v\n%s", exited, r.diagnose())
+		default:
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		response, err := pollClient.Do(req)
+		if err != nil {
+			if ctx.Err() == nil || last == "" {
+				last = err.Error()
+			}
+			return false, last
+		}
+		_ = response.Body.Close()
+		last = response.Status
+		return response.StatusCode == http.StatusOK, last
+	})
+}
+
+// observeStage waits on both a polling bound and a context for reads that can block.
+func (r *idleWakeRig) observeStage(what string, read func(context.Context) (bool, string)) {
+	r.t.Helper()
+	r.t.Logf("image drift: waiting for %s", what)
+	bound := testwait.Bounded(r.t, r.stageBound, testwait.Margin)
+	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
+	defer cancel()
+	var last string
+	if !testwait.Holds(bound, idleRigPoll, func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		ok, observed := read(ctx)
+		if observed != "" {
+			last = observed
+		}
+		return ok
+	}) {
+		r.t.Fatalf("image drift: %s did not happen within %s; last read: %s\n%s", what, bound, last, r.diagnose())
+	}
+	r.t.Logf("image drift: observed %s: %s", what, last)
 }
 
 // logFile keeps a copy of the daemon's log beside the test, under the test's own temporary
@@ -538,6 +602,13 @@ func (r *idleWakeRig) stopDaemon() {
 		return
 	}
 	stop()
+	if r.stageBound != 0 {
+		bound := testwait.Bounded(r.t, r.stageBound, testwait.Margin)
+		if err := testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done); err != nil {
+			r.t.Errorf("run: %v", err)
+		}
+		return
+	}
 	if err := testwait.Receive(r.t, "the daemon's run to return after its stop", done); err != nil {
 		r.t.Errorf("run: %v", err)
 	}
@@ -676,6 +747,17 @@ func (r *idleWakeRig) launch(issue idleRigIssue) {
 		}
 	}()
 	token := r.token(issue)
+	if r.stageBound != 0 {
+		r.observeStage("issue "+issue.name+"'s original pod and registered worker", func(_ context.Context) (bool, string) {
+			c := r.api.claim(token)
+			seen := r.agents.role(issue.key, string(issue.role))
+			pod, exists := r.kube.controllerSandboxPodOf(issue.pod)
+			return idleRigWorking(c) && seen.Registered > 0,
+				fmt.Sprintf("claim=%s, session=%q, registrations=%d, sandbox=%s, pod=%q, exists=%t",
+					c.State, c.Session, seen.Registered, r.kube.mode(issue.pod), pod.uid, exists)
+		})
+		return
+	}
 	idleRigEventually(r.t, "the pod of "+issue.key+" running its role, registered and ready", func() bool {
 		return idleRigWorking(r.api.claim(token)) && r.agents.role(issue.key, string(issue.role)).Registered > 0
 	})
