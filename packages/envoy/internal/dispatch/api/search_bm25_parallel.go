@@ -59,17 +59,16 @@ func (plan searchBM25Plan) name() string {
 }
 
 // planBM25 decides a search's bm25 read. A search calls it first in its transaction, before any
-// savepoint: pg_export_snapshot refuses inside a subtransaction (SQLSTATE 25001), and pgx's nested
-// Rollback rolls back to its savepoint and keeps it, so every statement after a savepoint read that
-// rolled back (embeddingProjectKeysFilled) runs inside one. It reads the query's reading where the
-// caller has not, then the path (searchBM25PathFor). Only where the path is wide and kinds was
-// minted (prepareSearchKindRead) does it reserve the extra slots and connections
-// (searchKindRead.acquire) and export the snapshot, so a search that reads narrow holds no extra
-// connection and exports nothing (TestANarrowSearchReservesNoKindScan). The reservation waits at
-// most searchKindScanAcquireWait for each connection while the search holds its own: the slots are
-// taken without waiting and each acquire gives up, so it cannot deadlock. Where it cannot reserve,
-// the read runs the one statement. An export that fails has aborted the transaction, so the plan
-// answers it as the read's failure.
+// savepoint: pg_export_snapshot refuses inside a subtransaction (SQLSTATE 25001), so the plan runs
+// before the fill-progress read opens its savepoint (embeddingProjectKeysFilled). It reads the
+// query's reading where the caller has not, then the path (searchBM25PathFor). Only where the path
+// is wide and kinds was minted (prepareSearchKindRead) does it reserve the extra slots and
+// connections (searchKindRead.acquire) and export the snapshot, so a search that reads narrow holds
+// no extra connection and exports nothing (TestANarrowSearchReservesNoKindScan). The reservation
+// waits at most searchKindScanAcquireWait for each connection while the search holds its own: the
+// slots are taken without waiting and each acquire gives up, so it cannot deadlock. Where it cannot
+// reserve, the read runs the one statement. An export that fails has aborted the transaction, so
+// the plan answers it as the read's failure.
 func planBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, kinds *searchKindRead, pool *store.Pool) searchBM25Plan {
 	plan := searchBM25Plan{started: time.Now()}
 	plan.err = plan.decide(ctx, tx, parameters, kinds, pool)

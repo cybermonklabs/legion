@@ -22,11 +22,23 @@ import (
 // the page's posts, their authors and the search's record.
 const searchPlainRoundTrips = 13
 
+// searchSplitOwnRoundTrips is what a plain search whose wide read splits (searchKindRead.run)
+// sends on its own connection beyond searchPlainRoundTrips: the snapshot export (planBM25); a
+// statement timeout before the first kind's list (readSearchKindPart), which replaces the one
+// read; the timeout and the read of the few-title scan and the newest list; and the merge with the
+// timeout before it. searchSplitExtraRoundTrips is what each extra connection sends: the batch
+// that opens its transaction on the exported snapshot, the statement timeout, its part's read and
+// the rollback.
+const searchSplitOwnRoundTrips, searchSplitExtraRoundTrips = 6, 4
+
 // A plain search of the present, by keywords on a server with no embedder as the load test's
 // Dispatch runs it and by meaning on one with an embedder, costs searchPlainRoundTrips round trips,
 // counted on the search's own request (roundTrips) after a first search has read the server's
 // one-time readiness. Each count waits for the detached record insert. It sends no savepoint and
-// no numnode statement of its own, since the query's reading answers it.
+// no numnode statement of its own, since the query's reading answers it. The server runs the
+// single statement (searchKindScansInline): the test runs beside others whose searches draw on the
+// process-wide kind scan slots, so whether this one splits would follow them, and
+// TestAPlainSplitSearchCostsItsSplitsRoundTrips counts the split.
 //
 // Control: with runSearch's numnode statement sent again for a search the route read (the
 // statement the reading replaced), each search made one round trip more and this test failed.
@@ -50,6 +62,7 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 				options.embedder = c.embedder
 			}
 			handler, _, _, served := newRegisteredTestServer(t, options)
+			served.searchKindScansInline = true
 			issue := createInteractionIssue(t, handler, "TRIPS", "Outbox latency under load", "")
 			for _, body := range []string{"the outbox latency rose", "outbox latency fell again"} {
 				searchComment(t, handler, issue.Key, "alice", body)
@@ -86,6 +99,77 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 			}
 			if len(trips) != searchPlainRoundTrips {
 				t.Errorf("the search made %d round trips, want %d:\n%s", len(trips), searchPlainRoundTrips, strings.Join(heads, "\n"))
+			}
+		})
+	}
+}
+
+// A plain search whose wide read splits costs searchPlainRoundTrips, searchSplitOwnRoundTrips more
+// on its own connection, and searchSplitExtraRoundTrips for each extra connection it opens (the
+// batches that import its snapshot), by keywords and by meaning, on the fixture of
+// TestAPlainSearchOfThePresentCostsThirteenRoundTrips.
+func TestAPlainSplitSearchCostsItsSplitsRoundTrips(t *testing.T) {
+	// Not parallel: it needs free slots of searchKindScanSlots, the process-wide cap other tests'
+	// searches draw on.
+	const target = "/api/v1/search?q=outbox+latency"
+	for _, c := range []struct {
+		name     string
+		embedder *fakeEmbedder
+	}{
+		{"keywords, no embedder", nil},
+		{"meaning", &fakeEmbedder{vectors: map[string][]float32{"outbox latency": queryVector()}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			counter := &roundTrips{}
+			options, database := tracedIssueReadOptions(t, counter)
+			options.searchItemsWorkerRuns = true
+			if c.embedder != nil {
+				options.embedder = c.embedder
+			}
+			handler, _, deps, served := newRegisteredTestServer(t, options)
+			issue := createInteractionIssue(t, handler, "TRIPS", "Outbox latency under load", "")
+			for _, body := range []string{"the outbox latency rose", "outbox latency fell again"} {
+				searchComment(t, handler, issue.Key, "alice", body)
+			}
+			drainSearchItems(t, context.Background(), database)
+			// Each extra connection is open and idle, so the split's acquires are granted within
+			// their short wait rather than falling back while a connection opens.
+			warmKindScanPool(t, deps.Store, 8)
+
+			first := countedGet(t, handler, target)
+			if first.Code != http.StatusOK {
+				t.Fatalf("the first search answered %d: %s", first.Code, first.Body.String())
+			}
+			served.detached.Wait()
+			counter.take()
+			response := countedGet(t, handler, target)
+			served.detached.Wait()
+			trips := counter.take()
+			if response.Code != http.StatusOK {
+				t.Fatalf("the search answered %d: %s", response.Code, response.Body.String())
+			}
+			extras := 0
+			heads := make([]string, len(trips))
+			for at, statement := range trips {
+				full := strings.Join(strings.Fields(statement), " ")
+				if strings.HasPrefix(full, "begin isolation level repeatable read read only; set transaction snapshot ") {
+					extras++
+				}
+				heads[at] = full
+				if len(heads[at]) > 80 {
+					heads[at] = heads[at][:80]
+				}
+				if unwantedSearchRoundTrip(full) {
+					t.Errorf("round trip %d is %q, which a search of the present does not send", at+1, heads[at])
+				}
+			}
+			if extras == 0 {
+				t.Fatalf("the search opened no extra connection, so it did not split:\n%s", strings.Join(heads, "\n"))
+			}
+			want := searchPlainRoundTrips + searchSplitOwnRoundTrips + searchSplitExtraRoundTrips*extras
+			if len(trips) != want {
+				t.Errorf("the split search made %d round trips with %d extra connections, want %d:\n%s",
+					len(trips), extras, want, strings.Join(heads, "\n"))
 			}
 		})
 	}

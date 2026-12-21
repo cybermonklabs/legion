@@ -3366,11 +3366,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// joined one whatever the fill has reached, and a search naming no project runs the
 		// unscoped one, so neither pays for the progress row's savepoint. The choice is made over
 		// this search's own kinds, so a request naming a kind runs the scope it would have run
-		// anyway with that kind's rows left out, rather than one choice overriding the other.
+		// anyway with that kind's rows left out, rather than one choice overriding the other. A
+		// search whose plan failed answers that failure (readBM25Planned), so it reads no progress
+		// on the transaction the failure aborted
+		// (TestAMeaningSearchWhosePlanFailedReadsNoFillProgress).
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && parameters.namesProjects() && s.embeddingProjectKeysFilled(ctx, tx)
+		filled := plan.err == nil && !filtered && parameters.namesProjects() && s.embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
 		if several {
 			statement, shape = meaningStatementForSeveral(statements, filled, filtered)

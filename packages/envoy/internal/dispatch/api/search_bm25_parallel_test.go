@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -326,6 +327,10 @@ func TestSearchParallelReadAnswersTheSingleStatementRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// A t.Fatal below, such as readScoredSearchRows's, ends the test with tx open; the rollback
+		// gives its connection back before the pool closes. It answers ErrTxClosed, harmlessly, where
+		// the loop has rolled tx back already.
+		testcleanup.Add(t, func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
 		var scoredWant []scoredSearchRow
 		read, err := readBM25(t.Context(), tx, parameters, time.Minute)
 		if err != nil {
@@ -650,12 +655,12 @@ func TestAnExtraKindScanReadsTheSearchsExportedSnapshot(t *testing.T) {
 	if kinds == nil {
 		t.Fatal("the wide search prepared no kind scans")
 	}
-	t.Cleanup(kinds.close)
+	testcleanup.Add(t, kinds.close)
 	tx, err := served.beginKeywordRead(ctx, parameters, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
 	plan := planBM25(ctx, tx, parameters, kinds, database.Pool)
 	if plan.err != nil || plan.split == nil {
 		t.Fatalf("the wide search did not reserve its split: err=%v split=%p", plan.err, plan.split)
@@ -671,7 +676,7 @@ func TestAnExtraKindScanReadsTheSearchsExportedSnapshot(t *testing.T) {
 		answered <- answer{read, err}
 	}()
 	// Runs before the rollback and the close registered above, which need the read to have returned.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		hold.release()
 		testwait.Receive(t, "the split read to return once its open batches go on", done)
 	})
@@ -1019,7 +1024,7 @@ func kindScanAcquirePool(t *testing.T, database *store.Store, trace *kindScanAcq
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(conn.Release)
+		testcleanup.Add(t, conn.Release)
 	}
 	return limited
 }
@@ -1043,7 +1048,7 @@ func TestARefusedKindScanAcquireGivesUpWithinItsShortWait(t *testing.T) {
 	if kinds == nil {
 		t.Fatal("the wide search prepared no kind scans")
 	}
-	t.Cleanup(kinds.close)
+	testcleanup.Add(t, kinds.close)
 	mark := trace.recorded()
 	if acquired, err := kinds.acquire(limited.Pool); acquired || err != nil {
 		t.Fatalf("the read's acquire on a pool with no free connection answered acquired=%t err=%v; want it refused, with no error", acquired, err)
@@ -1069,7 +1074,7 @@ func TestAPartlyRefusedKindScanAcquireGivesBackEverySlotAndConnection(t *testing
 	if kinds == nil {
 		t.Fatal("the wide search prepared no kind scans")
 	}
-	t.Cleanup(kinds.close)
+	testcleanup.Add(t, kinds.close)
 	extra := len(kinds.marks)
 	if extra < 2 {
 		t.Fatalf("the wide search has %d extra part(s); want two or more, so one acquire can be granted before one is refused", extra)
@@ -1343,6 +1348,86 @@ func TestAReadThatFailedBeforeItsPathRecordsNoPath(t *testing.T) {
 			}
 			if read.path != want {
 				t.Errorf("a read that failed %s recorded path %q; want %q", test.name, read.path, want)
+			}
+		})
+	}
+}
+
+// searchPlanShareTracer records every statement a search starts after its plan's share read
+// (searchBM25ProjectShares), and where fail is set it cancels the search's context as that read
+// starts, so the plan fails there.
+type searchPlanShareTracer struct {
+	fail   bool
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	shared bool
+	after  []string
+}
+
+func (s *searchPlanShareTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.shared:
+		s.after = append(s.after, data.SQL)
+	case data.SQL == searchBM25ProjectShares:
+		s.shared = true
+		if s.fail {
+			s.cancel()
+		}
+	}
+	return ctx
+}
+
+func (*searchPlanShareTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A meaning search whose plan failed reads no fill progress (embeddingProjectKeysFilled): the
+// plan's error is the search's answer (readBM25Planned), and the progress read would run on the
+// transaction the failure aborted, log a warning for a failure that was the plan's, and hold a
+// reserved split's extra connections across its lock wait. The control is the same search with
+// the plan answering, which must read the progress, so the first arm's absence is the failure's
+// own and not a search that never reads it.
+func TestAMeaningSearchWhosePlanFailedReadsNoFillProgress(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{true, false} {
+		name := "the plan answered"
+		if fail {
+			name = "the plan failed at its share read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			trace := &searchPlanShareTracer{fail: fail}
+			_, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			trace.mu.Lock()
+			trace.cancel = cancel
+			trace.mu.Unlock()
+			// One project, unfiltered: the search the progress read is for, and one whose path
+			// the share read chooses.
+			parameters := searchParameters{text: "sextant", project: "P", limit: searchDefaultLimit, viewer: everyProjectViewer}
+			_, err := served.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
+			trace.mu.Lock()
+			shared, after := trace.shared, slices.Clone(trace.after)
+			trace.mu.Unlock()
+			if !shared {
+				t.Fatal("the search ran no share read, so this arm holds nothing")
+			}
+			read := slices.Contains(after, embeddingProjectKeysFilledSavepoint)
+			if fail {
+				if err == nil {
+					t.Fatal("the search answered no error, so its plan did not fail")
+				}
+				if read {
+					t.Errorf("a search whose plan failed read the fill's progress after it: %q", after)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the search failed: %v", err)
+			}
+			if !read {
+				t.Errorf("a search whose plan answered read no fill progress, so the failed arm's absence shows nothing: %q", after)
 			}
 		})
 	}

@@ -40,6 +40,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -398,7 +399,7 @@ func divergenceStore(t *testing.T, databaseURL string, capture *divergenceMergeC
 	if err != nil {
 		t.Fatalf("open the corpus: %v", err)
 	}
-	t.Cleanup(pool.Close)
+	testcleanup.Add(t, pool.Close)
 	database := &store.Store{Pool: store.NewPool(pool)}
 	if err := pool.Ping(t.Context()); err != nil {
 		t.Fatalf("reach the corpus: %v", err)
@@ -950,7 +951,7 @@ func newDivergenceWriter(t *testing.T, databaseURL string) *divergenceWriter {
 	if err != nil {
 		t.Fatalf("open the writer's pool: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		// The rows the writer left are its own, named by their id, and the corpus is disposable;
 		// it still takes them back, so a reader of the dump afterwards sees the corpus it restored.
 		if _, err := pool.Exec(context.Background(), "delete from search_items where id like $1", divergenceFixturePrefix+"-%"); err != nil {
