@@ -188,6 +188,22 @@ describe("DISPATCH_E2E_SIGNIN", () => {
   );
 
   test(
+    "a release's B goes without the RUM fixture while A, this tree's, and the proxy keep it",
+    async () => {
+      const listeners = await listenersIn({
+        ...twoProcesses,
+        DISPATCH_E2E_BINARY_B: "release/envoy-dispatch",
+      });
+      const rum = (id: string) =>
+        listeners.find((listener) => listener.id === id)?.env?.DISPATCH_E2E_RUM_FIXTURE;
+      expect(rum("round-robin-proxy")).toBe("1");
+      expect(rum("dispatch-a")).toBe("1");
+      expect(rum("dispatch-b")).toBe("0");
+    },
+    rowLimit("short")
+  );
+
+  test(
     "the issuer's port joins the collision check under oidc only",
     async () => {
       const resolve = [
