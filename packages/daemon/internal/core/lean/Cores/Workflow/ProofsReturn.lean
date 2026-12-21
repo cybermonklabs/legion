@@ -791,7 +791,7 @@ def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
 
 /-- One pass of `returnInputs`' loop for the failed input `id`: an input that is not revocable (its steps did not
 pass, or its work is on main by its own pull request) or has no implementing place stays; else it returns as
-`returnInput` returns it. -/
+`returnInput` returns it, and its fail keeps the receipt of that return (`markReturned`). -/
 def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) : Stepping :=
   let input := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
   if !revocable input || lastImplementation input == 0 then st
@@ -800,8 +800,9 @@ def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (
     let moved := returnedInput st.s id
     let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
       carried "" default
-    markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
+    let out := markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
       q.effects.length id (returnWhy st.s t row id)
+    { out with s.evidence := markReturned out.s.evidence id t.id t.«at» }
 
 def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff) :
     List String → List (String × List Effect × List Effect) × Stepping

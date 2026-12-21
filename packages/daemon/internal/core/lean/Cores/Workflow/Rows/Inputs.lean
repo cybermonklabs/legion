@@ -385,9 +385,8 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
         (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0) (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr)
         (by rw [hbX0]; exact hm)
       rw [hbX0] at hkey hent
-      -- The receipt of the return writes the evidence alone, so every reading below is the return's own
-      -- (`returnInputMarked_tasks`, `returnInputMarked_effects`).
-      simp only [returnInputMarked_tasks, returnInputMarked_effects]
+      -- The receipt of the return writes the evidence alone (`returnInputMarked_tasks`,
+      -- `returnInputMarked_effects`), so every reading below is the return's own.
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0
       · subst hj0'
