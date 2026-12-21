@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -55,8 +56,10 @@ func TestRepeatedRoleRunsEachPosition(t *testing.T) {
 				)`, r.key).Scan(&open); err != nil || !open {
 					t.Fatalf("replaying the first turn returned %d %s; step 2 must still have its first run open (error: %v)", status, body, err)
 				}
-				if status != http.StatusConflict && status != http.StatusOK {
-					t.Fatalf("replaying the first turn returned %d %s, want a conflict or the previous result", status, body)
+				var refusal api.Failure
+				if status != http.StatusConflict || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "HANDOFF_GRANT_SUPERSEDED" ||
+					!strings.HasSuffix(refusal.Error, ": "+api.GrantSupersededInstruction) {
+					t.Fatalf("replaying the first turn returned %d %s, want 409 HANDOFF_GRANT_SUPERSEDED ending with %q", status, body, api.GrantSupersededInstruction)
 				}
 			}
 			r.lasts["a"] = r.repo.Commit(t, step.branch, map[string]string{"second.txt": "the second implementation\n"}, "Implement the second step")

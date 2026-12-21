@@ -774,6 +774,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   refused `HANDOFF_NOT_CURRENT_STEP`: no task moves and no completion fact is recorded, its key
   stays unspent, and the worker ends its turn without completing. The daemon tells the claim of a
   plan's task it owes nothing.
+- **A keyed agent's completion from behind its later work.** A step key names an agent that can
+  work more than one step of its task under one claim, so a turn of an earlier step can still send
+  a completion once the claim works a later one. A grant carries the claim's work revision at its
+  mint, which moves each time the claim is given a task and each time its work is taken back, and
+  a keyed claim's completion whose grant is of an older revision is refused
+  `HANDOFF_GRANT_SUPERSEDED`: nothing is recorded, no task is queued, and the worker ends its turn
+  without completing. A step is completed only from the turn of its own task.
 - **An implementer's completion without an eligible own pull request** is refused (`HANDOFF_NO_PULL_REQUEST`).
   For an open pull request, the head must match the completion's commit.
   An eligible recorded merge of the change's own pull request can permit completion.

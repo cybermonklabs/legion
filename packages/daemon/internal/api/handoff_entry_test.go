@@ -245,6 +245,14 @@ func TestNotCurrentStepInstructionGolden(t *testing.T) {
 	golden(t, "not-current-step.json", map[string]string{"code": "HANDOFF_NOT_CURRENT_STEP", "instruction": coreworkflow.NotCurrentStepInstruction})
 }
 
+// What a worker refused HANDOFF_GRANT_SUPERSEDED is told to do is one text in two languages: the
+// completion route ends every such refusal with GrantSupersededInstruction, and the legion tool's
+// description (GRANT_SUPERSEDED_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`)
+// carries it after the code. This golden is where the two meet.
+func TestGrantSupersededInstructionGolden(t *testing.T) {
+	golden(t, "grant-superseded.json", map[string]string{"code": "HANDOFF_GRANT_SUPERSEDED", "instruction": GrantSupersededInstruction})
+}
+
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has

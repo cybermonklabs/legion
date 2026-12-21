@@ -125,6 +125,14 @@ const handoffRecordRetired = "this completion names handoffId or handoffVersion,
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
 	"Complete again with report, the handoff as one JSON object, and without handoffId and handoffVersion"
 
+// GrantSupersededInstruction is what a HANDOFF_GRANT_SUPERSEDED refusal tells the worker after the
+// clause that names the claim: the one text the plugins' GRANT_SUPERSEDED_INSTRUCTION holds. The
+// turn that sent the completion is behind the claim's work, and a retry from it would mint a grant
+// of the later work, so the words send the report nowhere but to the end of the turn.
+const GrantSupersededInstruction = "end this turn without completing, and never send this completion's report, commit or verdict " +
+	"for the claim's later work: a step is completed only from the turn of its own task, whose handoff_complete mints a fresh grant, " +
+	"and the daemon sends you any next task itself"
+
 // HandoffCompleteResponse confirms that the completion fact committed. It carries nothing: the
 // daemon merges nothing and reads no head, so no completion has anything to answer with.
 type HandoffCompleteResponse struct{}
@@ -314,9 +322,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A keyed session can work a later step under the same claim. Its old grant must not
-	// authorize a completion against the snapshot of that later assignment.
+	// authorize a completion against the snapshot of that later assignment. Unlike
+	// HANDOFF_STALE_ENTRY, this refusal queues nothing.
 	if _, keyed := c.SessionAgent.Key(); keyed && c.WorkRevision != grant.WorkRevision {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_ENTRY", "this grant is for different work; report from the turn serving this step. Nothing was recorded.")
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_GRANT_SUPERSEDED", fmt.Sprintf(
+			"%s's %s claim was given other work, or had its work taken back, after the grant of this completion was minted, and this call recorded nothing: %s",
+			grant.Issue, grant.Role, GrantSupersededInstruction))
 		return
 	}
 	// One snapshot supplies the stored claim, the served retro, the phase this completion is of,
