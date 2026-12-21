@@ -367,7 +367,8 @@ var technicalDispatch = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witne
 	"Workflow.Witnesses.TechnicalDispatch.checks_do_not_run_the_implementing_gate",
 	"Workflow.Witnesses.TechnicalDispatch.technical_observation_keeps_approval",
 	"Workflow.Witnesses.TechnicalDispatch.ordinary_implementation_report_runs_gate",
-	"Workflow.Witnesses.TechnicalDispatch.deferred_report_needs_suffix")
+	"Workflow.Witnesses.TechnicalDispatch.deferred_report_needs_suffix",
+	"Workflow.Witnesses.TechnicalDispatch.repeated_receipt_does_not_run_report_suffix")
 
 func TestLean_TechnicalDispatch(t *testing.T) {
 	for _, name := range technicalDispatch.Names {

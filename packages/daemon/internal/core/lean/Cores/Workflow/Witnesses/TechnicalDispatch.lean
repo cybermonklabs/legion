@@ -95,4 +95,21 @@ theorem deferred_report_needs_suffix :
     out.2.map (·.kind) = [EffectOpen, EffectReadMergeState, EffectClose] := by
   decide +kernel
 
+/-- A repeat refusal keeps a technical wait that would be withdrawn if this path ran the
+taken-report suffix. -/
+theorem repeated_receipt_does_not_run_report_suffix :
+    let pending : WorkPoint := ⟨ObligationTechnicalRead, "LEG-7/gone/2/technical-read", 7⟩
+    let s := { implementation with
+      tasks := implementation.tasks.map (fun t => { t with state := TaskVerifying }),
+      receipts := [⟨"merger", "h1", 3, 1⟩], technicalReads := [pending] }
+    let r : Report :=
+      { key := "again", task := "a", claim := "merger", commit := "h1", role := Merger, generation := 3, serving := 0 }
+    let out := step s (NewReport 300 r)
+    let planted := reconcileTechnicalReads { s := out.1, effects := out.2, «at» := 300 } s default
+    out.1.technicalReads = [pending] ∧ out.1.applied = [] ∧
+    out.2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+      [(EffectRefuse, 409, "HANDOFF_ALREADY_RECORDED")] ∧
+    planted.s.technicalReads = [] ∧ planted.effects.map (·.kind) = [EffectRefuse, EffectMoot] := by
+  decide +kernel
+
 end Workflow.Witnesses.TechnicalDispatch
