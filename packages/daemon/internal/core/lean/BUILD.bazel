@@ -21,11 +21,25 @@ cc_library(name = "no_link")
 # leancores_test holds to what leancores writes.
 filegroup(
     name = "modules_inputs",
-    srcs = glob([
-        "Cores/**/*.lean",
-        "entries/**/*.json",
-    ]) + ["modules.bzl"],
+    srcs = glob(
+        [
+            "Cores/**/*.lean",
+            "entries/**/*.json",
+        ],
+        exclude = ["entries/proofs/**"],
+    ) + ["modules.bzl"],
     visibility = ["//packages/daemon/internal/core/lean/leancores:__pkg__"],
+)
+
+filegroup(
+    name = "goose_inputs",
+    srcs = glob(["Cores/**/*.lean"]) + ["entries/proofs/goose.json"],
+    visibility = ["//packages/daemon/internal/core/goose:__pkg__"],
+)
+
+exports_files(
+    ["entries/proofs/goose.json"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # A target for each module (modules.bzl), and each entry's archive, link and tests, the harness's,

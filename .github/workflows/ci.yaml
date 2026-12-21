@@ -126,6 +126,7 @@ jobs:
       timeouts: ${{ steps.select.outputs.timeouts }}
       ordinary-timeouts: ${{ steps.select.outputs.ordinary-timeouts }}
       daily-timeouts: ${{ steps.select.outputs.daily-timeouts }}
+      goose-leg: ${{ steps.select.outputs.goose-leg }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,6 +206,9 @@ jobs:
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+          goose_target=$(jq -er .target packages/daemon/internal/core/lean/entries/proofs/goose.json)
+          bazel query --output=label "$goose_target"
+          .github/scripts/ci-ok-goose.sh select "$RUNNER_TEMP/ci-targets" "$route" "$CI_JOB" >> "$GITHUB_OUTPUT"
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok
@@ -652,6 +656,10 @@ jobs:
         timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
         run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
+      - &verdict
+        name: Judge this leg
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
@@ -677,10 +685,6 @@ jobs:
         name: Warn that this leg's evidence was not kept
         if: ${{ !cancelled() && steps.upload.outcome != 'success' }}
         run: echo "::warning::bazel-bep-${{ github.job }}-${{ matrix.leg }} was not kept, its upload ended ${{ steps.upload.outcome }}"
-      - &verdict
-        name: Judge this leg
-        if: ${{ !cancelled() }}
-        run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
       # why: .github/ci-notes/ci-job-test-arm64.md#the-failed-targets
       - &failed-targets
         name: Keep the failed targets
@@ -1001,6 +1005,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
+      - name: Require a passing verdict for the selected Goose gate
+        if: needs.targets.result == 'success' && needs.gate.outputs.tests != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOOSE_LEG: ${{ needs.targets.outputs.goose-leg }}
+          GOOSE_TEST_JOB_RESULT: ${{ needs.test-arm64.result }}
+        run: .github/scripts/ci-ok-goose.sh verify-run
       # why: .github/ci-notes/ci-job-targets.md#a-failure-the-group-did-not-cause
       - name: Judge the failed test legs against the group's change
         id: untouched

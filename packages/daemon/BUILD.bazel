@@ -418,6 +418,7 @@ filegroup(
         "//packages/daemon/internal/core:all_files",
         "//packages/daemon/internal/core/daemon:all_files",
         "//packages/daemon/internal/core/daemon/leancopy:all_files",
+        "//packages/daemon/internal/core/goose:all_files",
         "//packages/daemon/internal/core/lean:all_files",
         "//packages/daemon/internal/core/lean/leancores:all_files",
         "//packages/daemon/internal/core/leancodec:all_files",
@@ -585,6 +586,7 @@ filegroup(
         "//packages/daemon/internal/core:context_files",
         "//packages/daemon/internal/core/daemon:context_files",
         "//packages/daemon/internal/core/daemon/leancopy:context_files",
+        "//packages/daemon/internal/core/goose:context_files",
         "//packages/daemon/internal/core/lean:context_files",
         "//packages/daemon/internal/core/lean/leancores:context_files",
         "//packages/daemon/internal/core/leancodec:context_files",
@@ -723,16 +725,18 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/core/goose:__pkg__",
         "//scripts:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module's go.sum, read by //:go_work and the offline Goose translation.
 # keep
 exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
+        "//packages/daemon/internal/core/goose:__pkg__",
     ],
 )
 
