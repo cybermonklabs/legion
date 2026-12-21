@@ -354,8 +354,9 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the Dispatch lint's choice of check or check --exact (fixture git remotes; no
-    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
+    # Job test-arm64: the Dispatch lint's choice of check or check --exact from the run's base
+    # (fixture git remotes; no GitHub): dispatch-modules-mode.sh, which the boundary check
+    # (:dispatch_boundary) runs first, alone and through with-legion-base.sh.
     harness_test(
         name = "dispatch_modules_mode_test",
         src = "dispatch-modules-mode.test.sh",
@@ -363,6 +364,7 @@ def tree_checks_targets():
             "dispatch-modules-mode.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
+            "with-legion-base.sh",
         ],
     )
 
@@ -456,12 +458,17 @@ def tree_checks_targets():
     # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
     # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
     # packages/claude-envoy and packages/test-fixtures with the root configuration.
+    # resources:memory: its processes held 3,137 MB at once (run 50601219288's test-arm64 (4), its
+    # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "check_biome_tree",
         src = "check-biome-tree.sh",
         checkout = True,
         data = ["//:tree"],
-        tags = ["no-sandbox"],
+        tags = [
+            "no-sandbox",
+            "resources:memory:3500",
+        ],
     )
 
     # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
@@ -603,15 +610,24 @@ def tree_checks_targets():
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
-    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to
-    # choose check or check --exact. Its data are the files the check reads, so a change to any of
-    # them reaches it.
+    # module cache lacks: no-sandbox, requires-network. It chooses check or check --exact from the
+    # change since the run's base, LEGION_BASE_SHA, which with-legion-base.sh hands it as
+    # DISPATCH_MODULES_BASE once it has checked that the checkout holds the commit, whatever the
+    # event; with the no-base fact CI_COMPARISON_KIND=none it chooses check. Its data are the files
+    # the check reads, so a change to any of them reaches it.
+    # resources:memory: its processes held 1,118 MB at once (run 50592398535's test-arm64 (5), its
+    # leg's `ci-leg: machine` line at 06:51:24Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "dispatch_boundary",
         timeout = "long",
-        src = "dispatch-boundary.sh",
+        src = "with-legion-base.sh",
+        args = [
+            "DISPATCH_MODULES_BASE",
+            ".github/scripts/dispatch-boundary.sh",
+        ],
         checkout = True,
         data = [
+            "dispatch-boundary.sh",
             "dispatch-modules-mode.sh",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
@@ -634,9 +650,13 @@ def tree_checks_targets():
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],
-        env_inherit = ["GITHUB_EVENT_NAME"],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
         tags = [
             "no-sandbox",
             "requires-network",
+            "resources:memory:1300",
         ],
     )
