@@ -59,15 +59,15 @@ func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListener
 }
 
 // newClusteredHubListenerSettings resolves the session listener l, declared at path, and the
-// listener user the hub renders for it: both nil without one, where natsReplicas, which only the
-// listener takes, is refused, and so is tailnet, whose hosts forward the Tailscale Service's port
-// 9020 to it, and streamsOperatorMade without authCallout, since the listener takes it and, beside
-// the callout, the hub's static users do, so with neither nothing does. The listener runs as its
-// machine id in a pod of its own and serves on every address of that pod on the listener's
-// default port, reached through its cluster Service, which a
-// NetworkPolicy admits the tailnet entry's pods and the pods of clientNamespaces alone to, and
-// where each tailnet host forwards the Tailscale Service's port 9020; it reaches NATS through the
-// hub's client Service. Its machine id is tailnet.serviceName by default with tailnet and
+// listener user the hub renders for it: both nil without one, where natsReplicas and
+// notificationsRetention, which only the listener takes, are refused, and so is tailnet, whose
+// hosts forward the Tailscale Service's port 9020 to it, and streamsOperatorMade without
+// authCallout, since the listener takes it and, beside the callout, the hub's static users do, so
+// with neither nothing does. The listener runs as its machine id in a pod of its own and serves on
+// every address of that pod on the listener's default port, reached through its cluster Service,
+// which a NetworkPolicy admits the tailnet entry's pods and the pods of clientNamespaces alone to,
+// and where each tailnet host forwards the Tailscale Service's port 9020; it reaches NATS through
+// the hub's client Service. Its machine id is tailnet.serviceName by default with tailnet and
 // required without it, where no other name of the hub's is the listener's, and is held, naming
 // <path>.machineId, to the durable of the listener's consumer-name mode
 // (core.CheckMachineIDInMode): with consumerNames fresh that is a fresh name, listener-<id>~ and
@@ -114,6 +114,9 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		}
 		if args.StreamsOperatorMade != nil && args.AuthCallout == nil {
 			return nil, nil, core.InputErrorf("streamsOperatorMade", "streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout: the listener takes it (ENVOY_STREAMS_OPERATOR_MADE), and beside authCallout it narrows the hub's static users")
+		}
+		if args.NotificationsRetention != nil {
+			return nil, nil, core.InputErrorf("notificationsRetention", "notificationsRetention is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_NOTIFICATIONS_RETENTION)")
 		}
 		return nil, nil, nil
 	}
@@ -227,6 +230,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		AllowedHosts:            hosts,
 		NATSReplicas:            s.natsReplicas,
 		StreamMaxBytes:          s.streamMaxBytes,
+		NotificationsRetention:  s.notificationsRetention,
 		SenderMessagesPerMinute: rate,
 		SenderMessageBurst:      burst,
 		StreamsOperatorMade:     args.StreamsOperatorMade != nil && *args.StreamsOperatorMade,
