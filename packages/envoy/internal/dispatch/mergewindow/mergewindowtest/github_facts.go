@@ -204,8 +204,10 @@ func GitHubInputCases() []GitHubInputCase {
 			p.GitHubReadiness.HeadChecks.Contexts[0] = mergewindow.GitHubCheckEvidence{Name: "ci-ok", State: "SUCCESS"}
 		}},
 		{Name: "unpinned_context", Ready: true, Change: func(p *mergewindow.PullRequest) {
-			p.GitHubReadiness.Rules.Checks.CheckApps = nil
-			p.GitHubReadiness.HeadChecks.Contexts[0] = mergewindow.GitHubCheckEvidence{Name: "ci-ok", State: "SUCCESS"}
+			const unpinned = "compat-status"
+			o := p.GitHubReadiness
+			o.Rules.Required = append(o.Rules.Required, unpinned)
+			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: unpinned, State: "SUCCESS"})
 		}},
 		{Name: "stack_trunk_rules", Change: func(p *mergewindow.PullRequest) {
 			p.BaseRef, p.StackKnown, p.Stack = "below", true, &mergewindow.StackPlace{Number: 91, Trunk: "main"}
