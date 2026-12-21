@@ -1284,29 +1284,42 @@ func wtobV3TestWB36(t *testing.T) {
 // wtobV3TestWB36PullRequests holds WB-36's words for a pull request GitHub answered gone to the
 // text B writes from the answer its own GitHub stand-in recorded, at each place the case reads it:
 // the R4 observation's db_reason, the timeline read's prs and the unfetchable_reason the pass
-// window wrote. Every side records the same answers, as the stand-in's handler is the case's.
+// window wrote. Every side records the same answers, as the stand-in's handler is the case's, and
+// holds beside it another pull request whose error both sides word alike, which the rule leaves
+// to the comparison.
 func wtobV3TestWB36PullRequests(t *testing.T) {
 	const (
 		target = "/repos/acme/r4prunfetch/pulls/9042"
 		gone   = `{"message":"PR gone"}`
 		textW  = "fetch acme/r4prunfetch PR #9042: pull request not found or gone (status 404)"
 		headB  = "fetch acme/r4prunfetch PR #9042: pull request not found or gone: status 404: "
+		noInst = "mint installation token for acme/r4deletedrepo PR #9043: the GitHub App is not installed on acme/r4deletedrepo"
 	)
 	recorded := func(target, body string) []r4TableRow {
 		return []r4TableRow{{Key: "GET " + target, Columns: map[string]any{"method": http.MethodGet, "target": target, "status": float64(http.StatusNotFound), "answer": body}}}
 	}
 	observed := func(mode identifierComparisonMode, wText, bText string, answers []r4TableRow) identifierWToBObservationCase {
 		side := func(text string, win identifierTimeWindow) r4Observation {
-			timeline, err := json.Marshal(map[string]any{"prs": []any{map[string]any{"repo": "acme/r4prunfetch", "number": 9042, "unfetchable_reason": text}}})
+			timeline, err := json.Marshal(map[string]any{"prs": []any{
+				map[string]any{"repo": "acme/r4prunfetch", "number": 9042, "unfetchable_reason": text},
+				map[string]any{"repo": "acme/r4deletedrepo", "number": 9043, "unfetchable_reason": noInst},
+			}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			row := wtobFxRow("repo=acme/r4prunfetch,number=9042", "changed", map[string]any{"unfetchable_reason": nil}, map[string]any{"unfetchable_reason": text})
+			row := func(key, text string) r4TableRow {
+				return wtobFxRow(key, "changed", map[string]any{"unfetchable_reason": nil}, map[string]any{"unfetchable_reason": text})
+			}
 			return r4Observation{
-				Tables: map[string][]r4TableRow{"delivery_pull_requests": {{Key: "pr=404", Columns: map[string]any{"db_reason": text}}}, "github_answers": answers},
+				Tables: map[string][]r4TableRow{
+					"delivery_pull_requests": {{Key: "pr=404", Columns: map[string]any{"db_reason": text}}, {Key: "pr=no_inst", Columns: map[string]any{"db_reason": noInst}}},
+					"github_answers":         answers,
+				},
 				Answers: map[string]identifierObservedAnswer{
-					"timeline":    wtobFxAnswer(http.MethodGet, http.StatusOK, string(timeline), http.Header{"Content-Type": {"application/json"}}, nil, nil),
-					"window:pass": wtobFxNeutral(wtobFxDelta(win, map[string][]r4TableRow{"delivery_pull_requests": {row}}, nil, nil), nil),
+					"timeline": wtobFxAnswer(http.MethodGet, http.StatusOK, string(timeline), http.Header{"Content-Type": {"application/json"}}, nil, nil),
+					"window:pass": wtobFxNeutral(wtobFxDelta(win, map[string][]r4TableRow{"delivery_pull_requests": {
+						row("repo=acme/r4prunfetch,number=9042", text), row("repo=acme/r4deletedrepo,number=9043", noInst),
+					}}, nil, nil), nil),
 				},
 			}
 		}
