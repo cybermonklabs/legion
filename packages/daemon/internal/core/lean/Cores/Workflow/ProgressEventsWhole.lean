@@ -133,14 +133,13 @@ event (`roundEvent`) is `ProgressRoundEvent.roundEvent_keeps`. The hypotheses ar
 statement of its goal: `SiteA` (a reset's rerun of a task at its merge that is not idle; LEGION's yes to A2, mirrored
 when its Go lands), `SiteBReturn` and `SiteBSettle` (a passed task whose round stands; LEGION's yes to B2, mirrored
 when its Go lands), `SiteC` (the delivered branch of a reset; closes with lane B's mirror of S3's Go c4ff4dda, C1 and
-C3), `SiteE` (a reset's rerun off the merge whose reruns hold the task's place; closes with the mirror of S3's Go
-095e77b9 and the invariant clause "a task with reruns stands at its merge"), and `PassKeeps`
-(`ProgressReport.settleRound_keeps`'s `hPass`, the pass of a rerun, pending S3's Go 1d26d7c0 mirror). -/
+C3), and `PassKeeps` (`ProgressReport.settleRound_keeps`'s `hPass`, the pass of a rerun, pending S3's Go 1d26d7c0
+mirror). `ProgressFinal` discharges each with its named `site_*` sorry. -/
 theorem eventKeeps_pullRequest (hA : ProgressRoundEvent.SiteA) (hC : ProgressRoundEvent.SiteC)
-    (hE : ProgressRoundEvent.SiteE) (hBr : ProgressRoundEvent.SiteBReturn) (hBs : ProgressRoundEvent.SiteBSettle)
+    (hBr : ProgressRoundEvent.SiteBReturn) (hBs : ProgressRoundEvent.SiteBSettle)
     (hPass : ProgressRoundEvent.PassKeeps) : EventKeeps step EventPullRequest :=
   eventKeeps_pullRequest_of ProgressRoundEvent.moveOn_implementing_keeps
-    fun _ _ _ _ h hpr => ProgressRoundEvent.roundEvent_keeps hA hC hE hBr hBs hPass h hpr
+    fun _ _ _ _ h hpr => ProgressRoundEvent.roundEvent_keeps hA hC hBr hBs hPass h hpr
 
 
 /-! ## `Settle` -/

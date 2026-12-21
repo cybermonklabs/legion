@@ -775,6 +775,11 @@ theorem Contract0.rerunsAtMerge {s : State} (h : Contract0 s) : RerunsAtMerge s 
   unfold Contract0 Contract at h
   exact h.2.2.2.2.1.2.2.2.2
 
+/-- A task that stands at no merge owes no rerun (`RerunsAtMerge`): the form a write of a task off its merge reads. -/
+theorem Contract0.reruns_nil {s : State} (h : Contract0 s) {t : Task} (ht : t ∈ s.tasks)
+    (hs : standing t ≠ Merging) : t.reruns = [] :=
+  Classical.byContradiction fun hr => hs (h.rerunsAtMerge t ht hr)
+
 theorem contract0_mk {s : State} (h1 : TasksContract s) (h2 : s.runningAgentsKnown = true)
     (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s)
     (h11 : NoMergeWaits s) (h12 : RerunPlaces s) (h13 : OwesFresh s) (h14 : WaitsOnePerTask s)

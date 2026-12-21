@@ -27,8 +27,8 @@ The sites this module leaves open, each a named hypothesis stating its goal (S3O
 - `SiteC`: the delivered branch of a reset with no new commit (`rerunDelivered`): Go 1d26d7c0 compares the entries by
   equality (`approval.go:343-352`), so a refused start above the delivered run is withdrawn and not owed again. Pending
   the Go fix (`rerunDelivered` against a superseding owe), the invariant clause C1 and the named premise C3.
-- `SiteE`: a reset's rerun of a task off its merge whose reruns hold its own place: `supersedeReruns` withdraws the
-  start owed at that place (it spares the held start at the task's place, not the owed one).
+- No site off the merge: `resetApproval` runs `rerunAgain` only at the merge (S3's Go 095e77b9 guard, mirrored by
+  `S3OnMain.MirrorReset`), as `resetOn`'s other branch does.
 - `ProgressReport.settleRound_keeps`'s `hPass` (`PassKeeps`): the pass of a rerun, pending S3's Go 1d26d7c0 mirror.
 -/
 
@@ -724,18 +724,6 @@ def SiteC : Prop :=
       rerunDelivered st.s (st.s.tasks.getD ti default) first = true) →
     ProgressEntry.Keeps P (rerunAgain st ti why stale false)
 
-/-- **Site E, open** (S3OnMain.RoundEvent to S3OnMain, 2026-12-21): a reset's rerun of a task off its merge whose reruns
-hold its own place. `supersedeReruns` spares the held start at the task's own place but not the start owed there, so a
-task idle at that place that carries only that owed start (`IdleCarried`) loses it. The copy's `resetApproval` runs
-`rerunAgain` off the merge; S3's Go 095e77b9 runs it only at the merge (`S3OnMain.MirrorReset` mirrors that guard), and
-the invariant clause "a task with reruns stands at its merge" (`S3OnMain.InvClauses`) leaves no such task. -/
-def SiteE : Prop :=
-  ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool),
-    ProgressEntry.Keeps P st → ti < st.s.tasks.length →
-    standing (st.s.tasks.getD ti default) ≠ Merging →
-    (st.s.tasks.getD ti default).«at» ∈ (st.s.tasks.getD ti default).reruns →
-    ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit)
-
 /-- **Site B, open, the return** (S3OnMain to Main, 2026-12-20, B; LEGION's yes to B2, mirrored when its Go lands:
 `returnWork` sets a passed task running): a request for changes at the merge returns a passed task, which `returnWork`
 leaves passed at its return place (`Ledger`'s `Always`). -/
@@ -991,14 +979,6 @@ theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} 
     ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit) :=
   rerunAgain_keeps_of hA hC h hi why hstale newCommit fun hm' => absurd hm hm'
 
-/-- A reset's rerun anywhere keeps the invariant, but at the open sites A, C and E (`resetApproval` of the copy runs it
-off the merge; see `SiteE`). -/
-theorem rerunAgainAny_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String × Int64)} {st : Stepping}
-    (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
-    (hstale : StaleOf st ti stale) (newCommit : Bool) :
-    ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit) :=
-  rerunAgain_keeps_of hA hC h hi why hstale newCommit fun hm hat => hE P st ti why stale newCommit h hi hm hat
-
 /-! ## The reset of the approval and the reset event -/
 
 /-- The approval reset: its answer and why it reset, which the invariant does not read. -/
@@ -1019,38 +999,32 @@ theorem keeps_iteId {P : List (String × Int64)} {c : Prop} [Decidable c] {a b :
   keeps_ite ha hb
 
 /-- **The approval's reset keeps the invariant** (`resetApproval`), but at the open sites: the approval reads no and
-why it reset is written (`fr_resetWhy`), and the stale steps run again (`rerunAgainAny_keeps`; at the merge alone once
-S3's Go 095e77b9 guard is mirrored, `rerunAgain_keeps`). -/
-theorem resetApproval_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String × Int64)} {st : Stepping}
+why it reset is written (`fr_resetWhy`), and at the merge the stale steps run again (`rerunAgain_keeps`; the guard is
+S3's Go 095e77b9). -/
+theorem resetApproval_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
     (hstale : StaleOf st ti stale) (newCommit : Bool) :
     ProgressEntry.Keeps P (resetApproval st ti why stale newCommit) := by
-  have hR : ∀ X : Stepping, ProgressEntry.Fr st X → X.s.tasks = st.s.tasks →
-      ProgressEntry.Keeps P (rerunAgain X ti why stale newCommit) := by
-    intro X f hX
-    have hiX : ti < X.s.tasks.length := by rw [hX]; exact hi
-    have hsX : StaleOf X ti stale := by unfold StaleOf; rw [hX]; exact hstale
-    exact rerunAgainAny_keeps hA hC hE (h.fr f) hiX why hsX newCommit
   unfold resetApproval
   dsimp only
-  repeat' (first | with_reducible apply keeps_ite | intro _)
-  all_goals first
-    | (with_reducible exact h)
-    | (with_reducible show ProgressEntry.Keeps P (rerunAgain _ _ _ _ _)
-       exact hR _ (fr_resetWhy _ _) rfl)
-    | exact h.fr (fr_resetWhy _ _)
+  split
+  · exact h
+  · split
+    · rename_i hm
+      exact rerunAgain_keeps hA hC (h.fr (fr_resetWhy _ _)) hi why hstale (beq_iff_eq.mp hm) newCommit
+    · exact h.fr (fr_resetWhy _ _)
 
 /-- **A reset event keeps the invariant** (`resetOn`), but at the open sites: the approval's reset
 (`resetApproval_keeps`), or a new commit's rerun at the merge where the approval reads no (`rerunAgain_keeps`), or
 nothing. The places a reset makes stale are steps of the task's line that are no merge (`stale_steps`). -/
-theorem resetOn_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String × Int64)} {st : Stepping}
+theorem resetOn_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (x : OwnEvent) :
     ProgressEntry.Keeps P (resetOn st ti x) := by
   unfold resetOn
   split
   · dsimp only
     split
-    · exact resetApproval_keeps hA hC hE h hi _ (fun hb => stale_steps hb _) _
+    · exact resetApproval_keeps hA hC h hi _ (fun hb => stale_steps hb _) _
     · split
       · rename_i hcond
         simp only [Bool.and_eq_true, beq_iff_eq] at hcond
@@ -1072,7 +1046,7 @@ theorem fr_ownChange (st : Stepping) (pr : PullRequest) (hs : pr.state = st.s.pu
 /-- **A change of a pull request keeps the invariant** (`changeOn`): the task's own takes the place of the state's, its
 state and merge base the event's, which the fact's write left as the state holds them (`EventOK`); its approval resets
 (`resetOn_keeps`) and the merger is told; a linked one is written among the linked pull requests. -/
-theorem changeOn_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String × Int64)} {st : Stepping}
+theorem changeOn_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (p : PullRequestEvent)
     (hpr : st.s.ownsPullRequest p.pullRequest = true → p.pullRequest.state = st.s.pullRequest.state ∧
       p.pullRequest.mergedIntoIssueBase = st.s.pullRequest.mergedIntoIssueBase) :
@@ -1081,7 +1055,7 @@ theorem changeOn_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String 
   dsimp only [Id.run, pure, bind]
   split
   · rename_i hown
-    exact tellMerger_keeps (resetOn_keeps hA hC hE
+    exact tellMerger_keeps (resetOn_keeps hA hC
       (h.fr (fr_ownChange st p.pullRequest (hpr hown).1 (hpr hown).2)) hi _) ti
   · repeat' (first | with_reducible apply keeps_iteId | with_reducible apply keeps_ite | intro _ | split)
     all_goals try (first
@@ -1095,11 +1069,11 @@ before the merge, tells the reviewer on work on main (`tellRejection`), or leave
 task (`ProgressReport.keeps_rerunReturn`; a passed task, `SiteBReturn`); a decision is written (`decideEach`) and the
 approval set or reset (`startApproval`). Each choice is split first (`keeps_ite`, as `StartAgentRelease.reviewOn_keeps`
 splits them for `AgentInv`); each leaf is the input, a frame of it (`round_fr`), or one of those writes on a frame. -/
-theorem reviewOn_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) (hBr : SiteBReturn) {P : List (String × Int64)}
+theorem reviewOn_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) {P : List (String × Int64)}
     {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (rv : Review) :
     ProgressEntry.Keeps P (reviewOn st ti rv) := by
   have hR : ∀ X : Stepping, ProgressEntry.Fr st X → ∀ x, ProgressEntry.Keeps P (resetOn X ti x) := fun X f x =>
-    resetOn_keeps hA hC hE (h.fr f) (by rw [length_of_view f.1.tasks]; exact hi) x
+    resetOn_keeps hA hC (h.fr f) (by rw [length_of_view f.1.tasks]; exact hi) x
   have hRet : ∀ X : Stepping, ProgressEntry.Fr st X →
       ¬ (standing (st.s.tasks.getD ti default) != Merging) = true →
       ∀ c reason n w, ProgressEntry.Keeps P (returnWork (clearReruns X ti) ti 0 c reason n w) := by
@@ -1207,7 +1181,7 @@ theorem moveOn_implementing_keeps : ∀ (P : List (String × Int64)) (st : Stepp
 (`ProgressEvents.pullRequestEvent_keeps_of`); else the review (`reviewOn_keeps`) or the change (`changeOn_keeps`;
 the event carries the pull request the fact's write left, `EventOK`), then the round after it (`roundAfter_keeps`),
 which a passed task on main skips (as `StartAgentRelease.roundEvent_keeps` splits it). -/
-theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) (hBr : SiteBReturn) (hBs : SiteBSettle)
+theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) (hBs : SiteBSettle)
     (hPass : PassKeeps) {P : List (String × Int64)} {s : State} {at_ : Core.Time} {p : PullRequestEvent}
     (h : InvAt P s)
     (hpr : s.ownsPullRequest p.pullRequest = true → p.pullRequest.state = s.pullRequest.state ∧
@@ -1244,8 +1218,8 @@ theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) (hBr : SiteBRetu
   · exact (hQ _).mpr (ProgressEvents.pullRequestEvent_keeps_of moveOn_implementing_keeps h hpr)
   · refine hK _ (hE' _ ?_ ?_ _ _)
     · split
-      · exact reviewOn_keeps hA hC hE hBr h0 hti _
-      · exact changeOn_keeps hA hC hE h0 hti p hpr
+      · exact reviewOn_keeps hA hC hBr h0 hti _
+      · exact changeOn_keeps hA hC h0 hti p hpr
     · split
       · exact reviewOn_ids _ _ _ h.1.1.1 hti
       · exact changeOn_ids _ _ _
