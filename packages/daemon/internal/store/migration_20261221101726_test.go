@@ -3,21 +3,54 @@ package store
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 	t.Parallel()
+	type planRows struct {
+		generation, version, givenSecondsLater int
+		a, b, integration                      string
+		attests                                bool
+	}
+	const (
+		applies = iota
+		finish
+		giveAtZero
+		giveAtCurrent
+	)
+	waitingAtZero := planRows{0, 1, 0, "waiting", "waiting", "waiting", true}
+	waitingCopy := planRows{1, 1, 0, "waiting", "waiting", "waiting", true}
+	doneCopy := planRows{1, 1, 0, "done", "done", "done", true}
 	for _, tc := range []struct {
-		name, state, kind, bState                 string
-		planGeneration, issueGeneration, position int
-		carried                                   bool
+		name, phase       string
+		generation, drain int
+		regive            bool
+		plans             []planRows
 	}{
-		{"running integration", "running", "step", "done", 1, 1, 1, false},
-		{"done integration beside a waiting task", "done", "step", "waiting", 1, 1, 1, false},
-		{"plan registered before the issue", "waiting", "", "waiting", 0, 0, 0, false},
-		{"generation zero plan before the recorded issue takes its first step", "waiting", "", "waiting", 0, 1, 0, false},
-		{"drained plan carried from generation zero", "waiting", "", "waiting", 0, 1, 0, true},
-		{"drained plan carried on orphan readmission", "running", "step", "done", 1, 2, 1, true},
+		{"running integration", "testing", 1, finish, false, []planRows{{1, 1, 0, "done", "done", "running", true}}},
+		{"done integration beside a waiting task", "testing", 1, finish, false, []planRows{{1, 1, 0, "done", "waiting", "done", true}}},
+		{"plan registered before the issue", "", 0, giveAtZero, false, []planRows{waitingAtZero}},
+		{"generation zero plan before the recorded issue takes its first step", "admitted", 1, giveAtCurrent, false, []planRows{waitingAtZero}},
+		{"drained plan carried from generation zero", "testing", 1, applies, false, []planRows{waitingAtZero, doneCopy}},
+		{"drained plan carried on orphan readmission", "testing", 2, applies, false, []planRows{
+			{1, 1, 0, "done", "done", "running", true}, {2, 1, 0, "done", "done", "done", true},
+		}},
+		{"newer plan at the issue generation supersedes generation zero", "admitted", 1, applies, false, []planRows{
+			waitingAtZero, {1, 2, 1, "waiting", "waiting", "waiting", false},
+		}},
+		{"newer plan at the issue generation still has a list", "admitted", 1, finish, false, []planRows{
+			waitingAtZero, {1, 2, 1, "waiting", "waiting", "waiting", true},
+		}},
+		{"drained copy given again", "testing", 1, applies, true, []planRows{waitingAtZero, doneCopy}},
+		{"unfinished copy given again", "testing", 1, finish, true, []planRows{waitingAtZero, waitingCopy}},
+		{"parked child's newer generation zero plan beside an older carry", "done", 1, giveAtZero, false, []planRows{
+			{generation: 0, version: 1}, {0, 2, 1, "waiting", "waiting", "waiting", true}, doneCopy,
+		}},
+		{"first step can take a plan from a generation the issue left", "admitted", 2, giveAtCurrent, false, []planRows{doneCopy}},
+		{"current plan displaces the earlier generation's plan", "admitted", 2, applies, false, []planRows{
+			doneCopy, {2, 2, 1, "waiting", "waiting", "waiting", false},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := emptyStore(t)
@@ -28,40 +61,63 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 					t.Fatalf("%s: %v", sql, err)
 				}
 			}
-			if tc.issueGeneration != 0 {
-				phase := "testing"
-				if tc.planGeneration == 0 && !tc.carried {
-					phase = "admitted"
-				}
-				exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-					values ('LEGION-208', 'LEGION-208', 'LEGION', 'Test the integration', $1, $2, 'in_progress', 'A', 1)`,
-					phase, tc.issueGeneration)
+			const issue = "LEGION-208"
+			tree, status, giver := issue, "in_progress", "legion-legion-legion-208-architect"
+			if tc.phase == "done" {
+				tree, status, giver = "LEGION-207", "backlog", "legion-legion-legion-207-architect"
 			}
-			exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-				values ('LEGION-208', $1, 1, 'owner', 'integration-plan', 'legion-legion-legion-208-architect', now())`, tc.planGeneration)
-			exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, state, running_kind, position) values
-				('LEGION-208', $1, 'a', 1, 'Build A.', '{}', null, case when $1::bigint = 0 then 'waiting' else 'done' end, '', 0),
-				('LEGION-208', $1, 'b', 1, 'Build B.', '{}', null, $2, '', 0),
-				('LEGION-208', $1, 'integration', 1, 'Test A with B.', '{a,b}', '{a}', $3, $4, $5)`,
-				tc.planGeneration, tc.bState, tc.state, tc.kind, tc.position)
-			exec(`insert into plan_steps (issue, generation, task, position, role, type) values
-				('LEGION-208', $1, 'a', 1, 'implementer', 'implementation'),
-				('LEGION-208', $1, 'b', 1, 'implementer', 'implementation'),
-				('LEGION-208', $1, 'b', 2, 'tester', 'testing'),
-				('LEGION-208', $1, 'integration', 1, 'tester', 'testing')`, tc.planGeneration)
-			wantSelection, wantAfter := []string{"{a}"}, []string{"NULL"}
-			if tc.carried {
+			if tc.generation != 0 {
+				exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($1, $2, 'LEGION', 'Test the integration', $3, $4, $5, 'A', 1)`,
+					issue, tree, tc.phase, tc.generation, status)
+			}
+			var givenAt time.Time
+			if err := st.Pool().QueryRow(t.Context(), `select now()`).Scan(&givenAt); err != nil {
+				t.Fatal(err)
+			}
+			give := func(p planRows) {
+				t.Helper()
 				exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-					select issue, $2, version, source, artifact_id, given_by, given_at
-					from issue_plans where issue = 'LEGION-208' and generation = $1`, tc.planGeneration, tc.issueGeneration)
-				exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, state, running_kind, position)
-					select issue, $2, task, plan_version, block_text, needs, attests, 'done', running_kind, position
-					from plan_tasks where issue = 'LEGION-208' and generation = $1`, tc.planGeneration, tc.issueGeneration)
-				exec(`insert into plan_steps (issue, generation, task, position, role, type)
-					select issue, $2, task, position, role, type
-					from plan_steps where issue = 'LEGION-208' and generation = $1`, tc.planGeneration, tc.issueGeneration)
-				wantSelection = append(wantSelection, "{a}")
-				wantAfter = append(wantAfter, "NULL")
+					values ($1, $2, $3, 'owner', 'integration-plan', $4, $5)`,
+					issue, p.generation, p.version, giver,
+					givenAt.Add(time.Duration(p.givenSecondsLater)*time.Second))
+				if p.integration == "" {
+					return
+				}
+				kind, position := "", 0
+				if p.integration == "running" || p.integration == "done" {
+					kind, position = "step", 1
+				}
+				exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, state, running_kind, position) values
+					($1, $2, 'a', $3, 'Build A.', '{}', null, $4, '', 0),
+					($1, $2, 'b', $3, 'Build B.', '{}', null, $5, '', 0),
+					($1, $2, 'integration', $3, 'Test A with B.', '{a,b}', case when $6 then '{a}'::text[] end, $7, $8, $9)
+					on conflict (issue, generation, task) do update set
+						plan_version = excluded.plan_version, attests = excluded.attests`,
+					issue, p.generation, p.version, p.a, p.b, p.attests, p.integration, kind, position)
+				exec(`insert into plan_steps (issue, generation, task, position, role, type) values
+					($1, $2, 'a', 1, 'implementer', 'implementation'),
+					($1, $2, 'b', 1, 'implementer', 'implementation'),
+					($1, $2, 'b', 2, 'tester', 'testing'),
+					($1, $2, 'integration', 1, 'tester', 'testing')
+					on conflict (issue, generation, task, position) do nothing`, issue, p.generation)
+			}
+			var wantSelection, wantAfter []string
+			for _, p := range tc.plans {
+				give(p)
+				if p.integration != "" {
+					selection := "NULL"
+					if p.attests {
+						selection = "{a}"
+					}
+					wantSelection = append(wantSelection, selection)
+					wantAfter = append(wantAfter, "NULL")
+				}
+			}
+			if tc.regive {
+				exec(`update issue_plans set earlier_givers = earlier_givers || given_by, given_by = $3, given_at = $4
+					where issue = $1 and generation = $2 and version = 1`,
+					issue, tc.generation, "legion-legion-legion-208-sub-owner", givenAt.Add(time.Second))
 			}
 			const cols = `select column_name from information_schema.columns where table_schema = current_schema()
 				and table_name = 'plan_tasks' and column_name = 'attests'`
@@ -70,8 +126,8 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 				t.Fatalf("the integration tasks before rollback select %q, want %q", got, wantSelection)
 			}
 			back := wayBackOf(t, planTaskAttestsVersion, "the release that stores explicit attests")
-			if !tc.carried {
-				const tasks = `select to_jsonb(t)::text from plan_tasks t order by task`
+			if tc.drain != applies {
+				const tasks = `select to_jsonb(t)::text from plan_tasks t order by generation, task`
 				before := rowsAsText(t, st, tasks)
 				const refusal = "ERROR: finish or cancel plans with explicit attests and stop new attests registrations before rollback (SQLSTATE P0001)"
 				if err := runWayBack(t, st, back); err == nil || err.Error() != refusal {
@@ -84,14 +140,18 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 				if got := timesRecorded(t, st, planTaskAttestsVersion); got != 1 {
 					t.Fatalf("version rows after refusal = %d, want one", got)
 				}
-				if tc.planGeneration == 0 {
-					exec(`update plan_tasks set attests = null where task = 'integration'`)
-				} else {
-					exec(`update plan_tasks set state = 'done'`)
+				switch tc.drain {
+				case finish:
+					exec(`update plan_tasks set state = 'done' where issue = $1 and generation = $2`, issue, tc.generation)
+				case giveAtZero:
+					give(planRows{0, 3, 2, "waiting", "waiting", "waiting", false})
+				case giveAtCurrent:
+					give(planRows{tc.generation, 3, 2, "waiting", "waiting", "waiting", false})
+					wantAfter = append(wantAfter, "NULL")
 				}
 			}
 			if err := runWayBack(t, st, back); err != nil {
-				t.Fatalf("the way back after draining the current plan: %v", err)
+				t.Fatalf("the way back with no blocking plan: %v", err)
 			}
 			if got := rowsAsText(t, st, cols); len(got) != 0 {
 				t.Fatalf("attests columns after the way back = %q, want none", got)

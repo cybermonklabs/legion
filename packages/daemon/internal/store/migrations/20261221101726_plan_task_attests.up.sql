@@ -10,10 +10,10 @@
 -- those blocks in later versions.
 --
 -- Plan writers start adding attests only after this release runs everywhere. Stop them from
--- adding it before rollback. With the current daemons still running, finish or cancel every
--- affected plan before running the way back or pinning the earlier daemon. Follow
--- docs/rollbacks/20261221101726_plan_task_attests.md. The check includes plans registered before
--- their issue starts, and refuses a finished attester's plan while another task can still run.
+-- adding it before rollback. With the current daemons running, clear the blockers as
+-- docs/rollbacks/20261221101726_plan_task_attests.md describes. The check cannot tell whether a
+-- plan's giver still owns the issue. A newer plan from an earlier owner can hide a generation-zero
+-- plan. The runbook's saved list still includes that issue.
 -- Run the way back with every daemon on the database stopped.
 --
 -- begin;
@@ -24,19 +24,26 @@
 --       select 1 from plan_tasks selected
 --       where selected.attests is not null
 --         and (
---           exists (select 1 from issues i where i.key = selected.issue and i.generation = selected.generation)
+--           (
+--             exists (select 1 from issues i where i.key = selected.issue and i.generation = selected.generation)
+--             and exists (
+--               select 1 from plan_tasks unfinished
+--               where unfinished.issue = selected.issue and unfinished.generation = selected.generation
+--                 and unfinished.state not in ('done', 'left')
+--             )
+--           )
 --           or (selected.generation = 0 and not exists (
---             select 1 from issue_plans registered
---             join issue_plans carried on carried.issue = registered.issue and carried.generation > 0
---               and carried.version = registered.version and carried.artifact_id = registered.artifact_id
---               and carried.given_at = registered.given_at
---             where registered.issue = selected.issue and registered.generation = 0
+--             select 1 from issue_plans zero
+--             join issue_plans later on later.issue = zero.issue and later.generation > 0
+--               and later.given_at >= zero.given_at
+--             where zero.issue = selected.issue and zero.generation = 0
+--               and zero.version = (select max(version) from issue_plans v where v.issue = zero.issue and v.generation = 0)
 --           ))
---         )
---         and exists (
---           select 1 from plan_tasks unfinished
---           where unfinished.issue = selected.issue and unfinished.generation = selected.generation
---             and unfinished.state not in ('done', 'left')
+--           or exists (
+--             select 1 from issues i
+--             where i.key = selected.issue and i.phase in ('admitted', 'awaiting_person')
+--               and not exists (select 1 from issue_plans own where own.issue = i.key and own.generation = i.generation)
+--           )
 --         )
 --     ) then
 --       raise exception 'finish or cancel plans with explicit attests and stop new attests registrations before rollback';
