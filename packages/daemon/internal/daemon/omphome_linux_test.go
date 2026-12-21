@@ -8,6 +8,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"os"
@@ -35,31 +36,29 @@ import (
 // find a directory refilled behind it and fail with `directory not empty` after every check of
 // the run has passed.
 //
-// What it ends is every process whose HOME is this home, read from the process itself
-// (/proc/<pid>/environ) rather than from a list of what was started: a pane's environment names
-// it (localRuntime.paneEnvironment), and so does anything a pane starts, however it detaches, so
-// the set is closed under detachment and needs no name of what Oh My Pi runs.
+// HOME in /proc/<pid>/environ identifies the proof's detached broker. A Chromium
+// child can write under the browser profile without exposing that environment:
+// it may drop HOME or make its environment unreadable. Hold those descendants
+// by their process IDs before signalling the broker, while the links still exist.
 func takeDownOmpHome(t *testing.T, home string) {
 	t.Helper()
 	left, err := endProcessesUnderHome(home, 10*time.Second)
 	if err != nil {
 		t.Errorf("end the processes still running under %s: %v", home, err)
+		return
 	}
 	if len(left) != 0 {
 		t.Errorf("%d process(es) still run under %s after SIGKILL: %v", len(left), home, left)
+		return
 	}
 	if err := os.RemoveAll(home); err != nil {
 		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
 	}
 }
 
-// endProcessesUnderHome SIGKILLs every live process whose HOME is home, this one aside, and waits
-// up to within for each to exit, then looks again, since a process killed while it started
-// another leaves that one behind. Each is signalled and waited on through the pidfd it was held
-// by when its HOME was read (holdProcessesUnderHome), so the signal reaches that process or none:
-// a pid the kernel gave another process since the read is never signalled. It answers the pids
-// still alive at the end, none for a home nothing runs under, and an error only where /proc
-// cannot be read at all.
+// endProcessesUnderHome kills the proof's processes and waits for each pidfd
+// to report exit. A PID reused after a scan cannot receive the signal.
+// It scans again to catch processes started during shutdown.
 func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 	deadline := time.Now().Add(within)
 	for {
@@ -93,33 +92,68 @@ type heldProcess struct {
 	fd  int
 }
 
-// holdProcessesUnderHome holds by a pidfd every live process whose environment holds exactly
-// HOME=home, this process aside, and the caller closes each fd. The pidfd is opened before the
-// environment is read, and the process is asked whether it has exited after the read: one that
-// has not held its pid from the open to that answer, so the environment read was its own. One
-// that exited, one of another user and one whose environment cannot be read are not held.
+// holdProcessesUnderHome holds the processes whose HOME matches and their
+// descendants. The caller closes the returned pidfds. Open every pidfd before
+// reading parent links, and check both ends of a link after reading it, so a
+// recycled PID cannot attach an unrelated child to the proof.
 func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
 	want := []byte("HOME=" + home)
-	var held []heldProcess
+	type process struct {
+		fd, parent int
+		owned      bool
+	}
+	live := make(map[int]process)
+	self := os.Getpid()
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid == os.Getpid() {
+		if err != nil || pid == self {
 			continue
 		}
 		fd, err := unix.PidfdOpen(pid, 0)
 		if err != nil {
 			continue
 		}
-		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
-		if err != nil || !hasEnvPair(environ, want) || pidfdExitedBy(fd, time.Time{}) {
-			_ = unix.Close(fd)
+		live[pid] = process{fd: fd}
+	}
+	for pid, p := range live {
+		dir := "/proc/" + strconv.Itoa(pid) + "/"
+		environ, _ := os.ReadFile(dir + "environ")
+		p.owned = hasEnvPair(environ, want)
+		if !p.owned {
+			status, _ := os.ReadFile(dir + "status")
+			ppid := parentOf(string(status))
+			if parent, ok := live[ppid]; ok && !pidfdExitedBy(parent.fd, time.Time{}) {
+				p.parent = ppid
+			}
+		}
+		if pidfdExitedBy(p.fd, time.Time{}) {
+			_ = unix.Close(p.fd)
+			delete(live, pid)
 			continue
 		}
-		held = append(held, heldProcess{pid: pid, fd: fd})
+		live[pid] = p
+	}
+	for changed := true; changed; {
+		changed = false
+		for pid, p := range live {
+			if !p.owned && live[p.parent].owned {
+				p.owned = true
+				live[pid] = p
+				changed = true
+			}
+		}
+	}
+	var held []heldProcess
+	for pid, p := range live {
+		if p.owned {
+			held = append(held, heldProcess{pid: pid, fd: p.fd})
+		} else {
+			_ = unix.Close(p.fd)
+		}
 	}
 	return held, nil
 }
@@ -167,6 +201,63 @@ func pidsUnderHome(home string) ([]int, error) {
 		_ = unix.Close(p.fd)
 	}
 	return pids, nil
+}
+
+func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
+	t.Parallel()
+	home := filepath.Join(t.TempDir(), "omp-home")
+	profile := filepath.Join(home, ".omp", "profiles", "proof", "run", "daemons", "omp.browser.headless.profile", "Default")
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ready, pipeWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	broker := exec.Command("bash", "-c", `env -u HOME bash -c 'set -e; : >"$1/Preferences"; echo "$$"; sleep 3600; :' writer "$1" & wait`, "broker", profile)
+	broker.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
+	broker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	broker.Stdout, broker.Stderr = pipeWriter, os.Stderr
+	err = broker.Start()
+	pipeWriter.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// The unreaped broker PID still identifies our own process group.
+		_ = syscall.Kill(-broker.Process.Pid, syscall.SIGKILL)
+		_ = broker.Wait()
+	})
+	if err := ready.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(ready).ReadString('\n')
+	if err != nil {
+		t.Fatalf("wait for the profile writer: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || pid <= 0 {
+		t.Fatalf("get the profile writer PID from %q: %v", line, err)
+	}
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+	if err != nil || hasEnvPair(environ, []byte("HOME="+home)) || pidfdExitedBy(fd, time.Time{}) {
+		t.Fatalf("control: expected a live profile writer without the test HOME, environment read error: %v", err)
+	}
+
+	takeDownOmpHome(t, home)
+
+	if !pidfdExitedBy(fd, time.Time{}) {
+		t.Fatalf("profile writer %d was still running after home cleanup", pid)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("stat Oh My Pi home after cleanup: %v; want it gone", err)
+	}
 }
 
 // A process a proof's pane left behind in a session of its own, as Oh My Pi's daemon broker is,
