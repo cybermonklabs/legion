@@ -25,7 +25,10 @@ import (
 // (quint/src/cliHelpers.ts:143), which lets each run's wrapper module define the operator its
 // config names, as quint would have transpiled it.
 const (
-	tlcStackSize  = "-Xss515m"
+	tlcStackSize = "-Xss515m"
+	// TLC asks for Java's throughput collector at startup; the default collector left a ci search
+	// unfinished at its time limit.
+	tlcCollector  = "-XX:+UseParallelGC"
 	tlaProperties = "INIT q_init\nNEXT q_step\n"
 )
 
@@ -251,7 +254,7 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	// TLC reads <module>.cfg beside its main file, so the config is not an argument
 	// (quint/src/tlc.ts:139-152 runs the same command line).
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
-		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta,
+		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
 	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)

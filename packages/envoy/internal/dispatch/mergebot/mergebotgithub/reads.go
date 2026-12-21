@@ -380,9 +380,11 @@ func ranToAFailure(job delivery.FetchedJob) bool {
 // (delivery.ListPullRequestFiles) where the pull request is still at head, by GitHub's status of
 // it: a removed file's path in Removed; an added or copied file's path in Files and Added; a
 // renamed file's new path in Files and Added, and its previous path in Removed; and every other
-// file's path in Files. Truncated is set when the listing is shorter than GitHub's count,
-// or the head or count differs before and after the file read. A moved head names no
-// historical change, and its files must not identify a cause.
+// file's path in Files. Truncated is set when the listing is shorter than GitHub's count, when a
+// page of it passes the bound a page is read within even 10 to a page
+// (*githubapp.PullRequestFilesPageTooLargeError), which the same head meets again, or when the
+// head or count differs before and after the file read. A moved head names no historical change,
+// and its files must not identify a cause.
 func (r Reads) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -398,6 +400,11 @@ func (r Reads) Changes(ctx context.Context, repo string, number int, head string
 		return change, nil
 	}
 	files, err := delivery.ListPullRequestFiles(ctx, r.clock, r.client, owner, name, number)
+	var tooLarge *githubapp.PullRequestFilesPageTooLargeError
+	if errors.As(err, &tooLarge) {
+		change.Truncated = true
+		return change, nil
+	}
 	if err != nil {
 		return mergebot.MemberChange{}, err
 	}
@@ -434,7 +441,7 @@ func botRepo(ctx context.Context, repo string) (context.Context, string, string,
 	return githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name, nil
 }
 
-// Commit reads the root tree and the parents of the commit sha.
+// Commit reads the root tree, the parents and the committer date of the commit sha.
 func (r Reads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -445,7 +452,7 @@ func (r Reads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, e
 		return mergebot.Commit{}, err
 	}
 	commit, err := r.client.GitCommit(ctx, token, owner, name, sha)
-	return mergebot.Commit{Tree: commit.Tree, Parents: commit.Parents}, err
+	return mergebot.Commit{Tree: commit.Tree, Parents: commit.Parents, CommittedAt: commit.CommittedAt}, err
 }
 
 // BranchHead reads the commit branch of repo points at now.

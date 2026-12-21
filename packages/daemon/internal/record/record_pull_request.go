@@ -315,7 +315,7 @@ type PullRequest struct {
 	// conflict or a transition at the head it names sends nothing (an ask made at the task's
 	// implementation step (MergeForward.Own) covers that step only); the merge_forward row's
 	// executor in internal/daemon, which finishes undelivered once the record's ask no longer names
-	// the row's head; Engine.handoff, which refuses a completion at MergeForward.Head once the
+	// the row's head; the workflow core's report (mergedForwardRefusal), which refuses a completion at MergeForward.Head once the
 	// record's head has moved off it, or at the head of any merge forward of Earlier the record's
 	// head is not (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed
 	// head as the head to merge as MergedHeadApproval says.
@@ -362,7 +362,8 @@ type PullRequest struct {
 	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
 	// It is zero when no merge time has been recorded.
 	MergedAt time.Time
-	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
+	// MergedIntoIssueBase records whether the merge went into another Legion issue's branch
+	// (workflow's Engine.OtherIssueBase), whether or not that issue had a pull request then.
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
 	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its

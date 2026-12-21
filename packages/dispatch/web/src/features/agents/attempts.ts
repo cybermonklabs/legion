@@ -6,7 +6,10 @@ import {
   rowAnsweredWithError,
 } from "../conversation/delivery";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
-import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
+import type {
+  RetryCapabilities,
+  TargetedMessageAttempt,
+} from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
 /** Dispatch lists attempts in ascending order. Only the latest one to this session can mark the message. */
@@ -57,18 +60,11 @@ export function deliveryAttempts(
   });
 }
 
-/** The Retry row a delivered reply's turn offers (`ReplyTurn`): the modes its target takes, read
- *  off the capabilities it advertises (`capabilitiesForTarget`; undefined, every capability
- *  unknown, offers each), and the write that retries it. */
+/** The Retry row a delivered reply's turn offers (`ReplyTurn`): what it judges its target's modes
+ *  by (`RetryCapabilities`), and the write that retries it. */
 export function replyRetry(
-  capabilities: readonly string[] | undefined,
+  capabilities: RetryCapabilities,
   retry: { readonly mutate: (delivery: MessageDeliveryMode) => void; readonly isPending: boolean }
 ): NonNullable<ReplyDelivery["retry"]> {
-  return {
-    canAside: capabilities?.includes("aside") !== false,
-    canBtw: capabilities?.includes("btw") !== false,
-    canSteer: capabilities?.includes("steer") !== false,
-    onRetry: retry.mutate,
-    retrying: retry.isPending,
-  };
+  return { capabilities, onRetry: retry.mutate, retrying: retry.isPending };
 }

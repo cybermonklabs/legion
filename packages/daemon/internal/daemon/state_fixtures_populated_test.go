@@ -457,20 +457,17 @@ func populatedRecord(s *seeding) {
 	// (projection's Project): the runs of the default steps the seed of each record wrote
 	// (workflow's defaultRows, recordtest.SeedAt). The root made three passes, two of them ended by
 	// a review that requested changes, each pair of the moves back that made them; the escalated
-	// root's one pass ended in its round; the handed-over root's work was sent back once in the tree
-	// it was handed over from; the waiting reviewing root's implementer passed once; and the stuck
-	// one's twice, the first sent back by its
-	// review.
+	// root's one pass ended in its round; the waiting reviewing root's implementer passed once; and
+	// the stuck one's twice, the first sent back by its review.
 	for _, counted := range []struct {
 		key        string
 		generation uint64
 		counts     record.ReturnCounts
 	}{
-		{"LEGION-208", 3, record.ReturnCounts{Pass: 3, Rounds: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1, "testing-implementing": 1}}},
-		{"LEGION-210", 1, record.ReturnCounts{Pass: 1, Rounds: 1}},
-		{"LEGION-211", 2, record.ReturnCounts{Rounds: 1}},
+		{"LEGION-208", 3, record.ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 1, "testing-implementing": 1}}},
+		{"LEGION-210", 1, record.ReturnCounts{Pass: 1}},
 		{"LEGION-218", 1, record.ReturnCounts{Pass: 1}},
-		{"LEGION-219", 3, record.ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}}},
+		{"LEGION-219", 3, record.ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}},
 	} {
 		s.in(counted.key+"'s implementer counts", func(ctx context.Context, tx pgx.Tx) error {
 			return s.records.PutReturnCounts(ctx, tx, counted.key, counted.generation, planwords.DefaultTask, counted.counts)
@@ -538,7 +535,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	// (populatedRecord's runs).
 	for _, row := range []record.PhaseRow{
 		{Issue: "LEGION-207", Role: claim.RoleImplementer, Claim: token("LEGION-207", claim.RoleImplementer),
-			HandoffCommit: "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40", Pass: 1, Rounds: 1},
+			HandoffCommit: "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40", Pass: 1},
 		// Its reviewer approved the head that merged; the claim is gone, so it is no worker.
 		{Issue: "LEGION-207", Role: claim.RoleReviewer, Pass: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40"}},
@@ -573,7 +570,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 		// The architect and the reviewer were told of the stuck round (workflow's
 		// tellStuckMergeState), which the decision's two marks record.
-		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2, Rounds: 1,
+		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2,
 			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
 				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
 		// The move of LEGION-240's and LEGION-241's tasks into the checker's step raised the
@@ -608,9 +605,10 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	}
 	for _, c := range []supervise.Claim{
 		// The pacing holds this claim's relaunch onto this daemon's plugin: its process registered
-		// at the fleet's floor.
+		// at the fleet's floor. Its turn began before this daemon started, so the worker's claim
+		// view carries a turn start.
 		{Token: token("LEGION-207", claim.RoleImplementer), Project: "legion", Tree: "LEGION-207", Issue: "LEGION-207", Role: claim.RoleImplementer,
-			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207",
+			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207", LastTurnStart: at(22, 9, 14, 0),
 			Locator: populatedPodLocator(token("LEGION-207", claim.RoleImplementer), "LEGION-207", 2), PluginContract: api.ServingFloor},
 		// The architect is ready in the pod: the turn it began and ended, its ready, the cause its
 		// process was last found gone under and a start failure of a launch since that ready, each
