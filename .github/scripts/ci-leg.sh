@@ -41,14 +41,20 @@
 #             script's steps, while an empty part whose entry says docker (targets.py gives the
 #             test Docker's canary, a ci-step test in no part, to its class's one empty leg where
 #             the class selects nothing else) sets up, runs the canary's step, and is then passed
-#             by validate, ordinary and verdict as a validated empty part; go-envoy-infra=true
-#             where it holds one of that entry's two host-go readers,
+#             by validate, ordinary and verdict as a validated empty part; host-go=true and
+#             buildx=true where the part holds a label and the leg's ordinary run executes more
+#             than its fast tests (every route but pull_request), else false, so a pull request's
+#             leg restores none of the host Go caches (go-daemon, go-envoy-test, go-envoy-race),
+#             whose every reader is external, and sets up no buildx builder, whose every user builds
+#             an image the route leaves out; go-envoy-infra=true where host-go is true and the part
+#             holds one of that entry's two host-go readers,
 #             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
 #             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
-#             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
-#             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
-#             build cache (about 1 GB, ci.yaml's test-x86_64); dispatch-build-cache, the entry's
+#             go-envoy-darwin-vet=true where host-go is true and the part holds
+#             //packages/envoy:go_vet_darwin, else go-envoy-darwin-vet=false, so only the leg that
+#             runs that vet restores its own darwin build cache (about 1 GB, ci.yaml's test-x86_64);
+#             dispatch-build-cache, the entry's
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
 #             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
@@ -903,7 +909,9 @@ cmd_ordinary() {
   # Bazel to the same rule, so the merge group or the train runs those once.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
   local fast=()
-  [ "$(field route)" != pull_request ] || fast=(--test_timeout_filters=short,moderate --test_tag_filters=-external)
+  if fast_only; then
+    fast=(--test_timeout_filters=short,moderate --test_tag_filters=-external)
+  fi
   mkdir -p "$legdir/ordinary"
   # The leg's own deadline, CI_LEG_DEADLINE_MARGIN_SECONDS (60) before the step's limit, from this
   # shell's start (SECONDS), which is the step's: the step runs this script with exec. In a job
@@ -1161,22 +1169,44 @@ cmd_failed_targets() {
   bash "$script_dir/leg-failed-targets.sh" "$job" "$leg" "$rc" || status=$?
   exit "$status"
 }
+# fast_only: whether the leg's ordinary run executes its part's fast tests alone, none tagged
+# external and none whose timeout is long or eternal (cmd_ordinary's filters), as on the
+# pull_request route.
+fast_only() {
+  [ "$(field route)" = pull_request ]
+}
+
 # The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
 # <restores output>=<the variable its tests declare in env_inherit>.
 VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
-  local empty=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
+  local empty=false whole=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
   # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
   # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
+  # A leg that runs its fast tests alone (fast_only) restores no host Go cache and starts no buildx
+  # builder. Every test that runs the job's host go over its module cache is external: it runs in
+  # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network). The fast tests
+  # that run the host go over the job's build cache (go_build_tags_test, go_name_lists_test and
+  # part of check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
+  # each entry by its inputs, and no test key holds the cache's content. Every image the builder
+  # builds is a long or eternal test (worker_image, smoke_image, heldport_image,
+  # merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
+  # listener image, which targets.py leaves out of a pull request.
+  # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
+  if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then
+    whole=true
+  fi
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
-      //packages/envoy:go_vet_darwin) darwin_vet=true ;;
+      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=$whole ;;
+      //packages/envoy:go_vet_darwin) darwin_vet=$whole ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
+  echo "host-go=$whole" >> "$GITHUB_OUTPUT"
+  echo "buildx=$whole" >> "$GITHUB_OUTPUT"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
@@ -1194,7 +1224,7 @@ cmd_restores() {
   elif [ "${#labels[@]}" -eq 0 ]; then
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

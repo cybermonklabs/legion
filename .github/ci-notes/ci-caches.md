@@ -114,6 +114,38 @@ its build cache on the toolchain that compiled it, so such an entry costs only i
 entry carries the readers' key itself, so GitHub's matching gives a reader the newest entry whose
 key starts with it: the last fill's.
 
+## Which legs restore the host Go caches
+
+A test leg of ci.yaml restores go-daemon, go-envoy-test and go-envoy-race (go-envoy-race on test-arm64 alone), go-envoy-infra and go-envoy-darwin-vet only where `ci-leg.sh restores` writes `host-go=true`: the part holds a label and the leg's ordinary run executes more than its fast tests, which is every route but `pull_request`.
+A pull request's ordinary run passes `--test_timeout_filters=short,moderate --test_tag_filters=-external` (`ci-leg.sh`'s `fast_only`), and every test that runs the job's host go over the job's module cache is external: it runs in the checkout (`no-sandbox`, as api_census_test and the forced-order targets do) or fetches modules (`requires-network`), and the test macros add `external` to a `requires-network` test and to a `no-sandbox` or `local` one that is not `cacheable` (`bazel/sh/defs.bzl`).
+So no test on a pull request reads the module cache.
+Three sandboxed tests that a pull request can run (moderate, not external, all under `.github/scripts`) run the host go over the job's build cache: go_build_tags_test, go_name_lists_test and part of check_go_work_sum_test.
+On a pull request they find it empty and compile the standard-library objects they need, which costs time only, and only when a change reaches one of them (the remote cache serves their results otherwise).
+Each test run twice on 4 CPUs of a dev box on 2026-12-20, first over an empty build cache and then over the one the first run left (go1.27.3), took this much more CPU cold: go_build_tags_test 26 s (88 s against 62 s, 980 cache files), go_name_lists_test 5 s (333 s against 329 s, 9 files, within the box's noise), check_go_work_sum_test none (61 s both, 3 files).
+That is an upper bound for a leg: the warm run reused all the test had compiled, which a restored entry need not hold.
+
+test-x86_64's buildx builder (`docker/setup-buildx-action`) starts on the same rule, on `restores`' `buildx`: each image it builds is a test whose timeout is long or eternal (worker_image, smoke_image, heldport_image, merge_window_image, intake_receiver_image_amd64), which the same filters leave out, or prepare's build for a reader of the listener image, which targets.py's `pull_request` route leaves out of every part.
+Its step took 10 s at the median and 13 s at p90 of the 15 test-x86_64 pull request legs below.
+
+What a skipped restore changes is speed alone, never a key or a result.
+The tests see the caches through `GOCACHE` and `GOMODCACHE` (`.bazelrc`'s `test:ci --test_env` lines), whose values setup-bazel's `export-go-env` reads from `go env` (with `GOROOT`) and which name the same paths with or without a restore; `GOPATH` is a bare `--test_env` that the job leaves unset.
+`LEGION_RUNNER_TOOLS` hashes the `go` and `gofmt` that setup-bazel's `host-go` puts on PATH (Bazel's Go SDK, [a Bazel job's host go](#a-bazel-jobs-host-go-is-bazels-go-sdk)), outside both caches, and every leg that sets up still runs that step.
+Go keys each build cache entry by its inputs, and setup-bazel makes `GOCACHE` and `GOMODCACHE` writable paths of the sandbox, so a test whose host go finds an empty build cache compiles what a restore would have given it and gets the same result.
+
+In the pull request legs read on 2026-12-20 (the 12 test-arm64 and 15 test-x86_64 legs of run 50631154220, the one run among the last 30 completed ci.yaml runs of the `pull_request` event whose test legs set up; its selection placed external tests in parts, which #10768's selection no longer does), those restores took these times of each leg's setup:
+
+| Leg | Restores skipped | Their time, from the steps' logs |
+| --- | --- | --- |
+| test-x86_64 | go-daemon (1,414 MB), go-envoy-test (1,210 MB) | 47 s and 40 s in job 156230780448; the step's p50 was 39 s |
+| test-arm64 | go-daemon (777 MB), go-envoy-test (685 MB), go-envoy-race (535 MB) | 19 s, 33 s and 24 s in job 156230780400 |
+
+Per leg, those restores and the chmods between them (with buildx on test-x86_64) came to 96 s at the median of the 15 test-x86_64 legs (64 to 109 s) and 60 s at the median of the 12 test-arm64 legs (47 to 80 s, in two groups: six legs 47 to 49 s and six 71 to 80 s).
+Leg 4 of test-arm64 also restored go-envoy-infra (24 s and a 1 s chmod), which counted in raises that leg's total to 74 s and the median to 72.5 s; on #10768's selection no pull request part holds go-envoy-infra's readers, so that restore was already gone and this change saves none of it.
+
+Each restore spends most of its time extracting, not downloading: go-daemon's 1,414 MB downloaded in 6 s and extracted in 41 s on test-x86_64.
+The elan restore stays on a pull request's test-arm64 legs, though its readers (`airlock_model`, `formal_model_airlock`) are external too: install-elan installs nothing where the restored home holds `bin/elan`, the elan key names only the Lean toolchain, so the restored elan can differ from the `elan` row, and `lake` on PATH is in `LEGION_RUNNER_TOOLS`, which every test's key holds.
+The other setup steps of a pull request's leg stay for the same reason or because its fast tests read them: each step that puts a program on PATH (setup-bazel's host go, setup-bun, setup-node, jj, zsh, changie, crane, elan, the model tools, tmux, helm, pulumi, strace) and the locale step change `LEGION_RUNNER_TOOLS`, so leaving one out would give every pull request test a key no merge group writes; setup-bazel's repository cache serves the analysis every Bazel command makes, which the remote cache does not serve; the test images serve the `requires-docker` tests, which are cacheable and run on a pull request.
+
 ## Why each fill builds on the newest entry of its family
 
 Every Go family but go-envoy-infra is filled again on every push to main: the fill restores the
@@ -688,7 +720,7 @@ The release's darwin targets add one module to the module closure of the x86_64 
 The moved infra race and live targets are Bazel runs under `--config=race` and `--config=natslive`.
 rules_go compiles their `go_test` targets into Bazel's own caches, not into this host-Go entry,
 so the fill makes neither of those test builds.
-`ci-leg.sh restores` writes go-envoy-infra=true for `//packages/envoy/infra:go_vet_darwin` and `//packages/envoy/infra/host:host_pulumilive_test` alone, so a leg whose part holds only other tests of the infra module downloads none of the entry: they are Bazel go_tests, tests on the declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or host-go builds of the envoy module's commands (core_natslive_test, gcp_natslive_test), which go-envoy-test serves.
+`ci-leg.sh restores` writes go-envoy-infra=true for `//packages/envoy/infra:go_vet_darwin` and `//packages/envoy/infra/host:host_pulumilive_test` alone, and only where it writes host-go=true ([which legs restore the host Go caches](#which-legs-restore-the-host-go-caches)), so a leg whose part holds only other tests of the infra module downloads none of the entry: they are Bazel go_tests, tests on the declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or host-go builds of the envoy module's commands (core_natslive_test, gcp_natslive_test), which go-envoy-test serves.
 The entry's size since the fill split its builds by runner is unmeasured; before the split it was 1,167,226,291 bytes on x64 and 1,594,620,716 on arm64 ([the zips table](#why-the-fills-delete-the-module-zips)).
 
 ## What envoy-infra-superseded deletes
