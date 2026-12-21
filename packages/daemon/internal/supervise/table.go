@@ -140,8 +140,12 @@ type StreamPromptResult struct {
 	Generation   uint64
 }
 
-// StreamClosed is the claim's connection closing. It says nothing about the process by itself.
-type StreamClosed struct{ Claim claim.Token }
+// StreamClosed says nothing about the process by itself. Generation 0 leaves the generation
+// unknown, so the claim's process is still probed.
+type StreamClosed struct {
+	Claim      claim.Token
+	Generation uint64
+}
 
 // StreamLateRefusal is Oh My Pi refusing a prompt after it acknowledged it: a failed response for
 // the same request, following the successful one. Outcome is what the stream minted from the
@@ -3728,9 +3732,11 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 }
 
 // registrationDeadline is a process that has had its boot intervals and whose agent never became
-// ready — it never registered, or registered and never said it was ready. Without a held
-// suspension, it is retired, counted and relaunched under OutcomeNeverRegistered, whose charge is
-// the policy's (relaunchAfterFailure, Charges). A relaunch the tree lifecycle refuses is checked
+// ready — it never registered, or registered and never said it was ready. An older connection
+// holding its stream is outside this process's control, so that lock-out holds its deadline
+// without charge. Without a held suspension or lock-out, it is retired, counted and relaunched
+// under OutcomeNeverRegistered, whose charge is the policy's (relaunchAfterFailure, Charges).
+// A relaunch the tree lifecycle refuses is checked
 // before the retirement, so the process is kept and the deadline tried again at the probe
 // interval, as one whose stop fails is: that check asks whether the tree may launch at all, which
 // is no outcome question. A suspension that holds (an operator's or the controller's) retained
@@ -3762,6 +3768,23 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 	if m.held != nil && m.held.By.Holds() {
 		return m.suspendHeld(ctx)
+	}
+	if m.deps.LockedOut != nil {
+		locked, endedAgo, ended := m.deps.LockedOut(m.claim.Token, m.claim.Generation)
+		if locked {
+			m.log.Info("supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing",
+				"generation", m.claim.Generation)
+			m.armRegistration()
+			return nil
+		}
+		// The time inside the lock-out is not the launch's: it gets its whole window from the
+		// older connection's close, however briefly the lock-out held and whenever it ended.
+		if rest := m.registrationWindow() - endedAgo; ended && rest > 0 {
+			m.log.Info("supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing",
+				"generation", m.claim.Generation, "after", rest)
+			m.arm(TimerRegistration, rest, "")
+			return nil
+		}
 	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {

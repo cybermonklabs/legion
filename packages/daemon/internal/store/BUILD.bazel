@@ -6,6 +6,7 @@ go_library(
         "agent_conversations.go",
         "answer_questions.go",
         "answer_tool_calls.go",
+        "boot_tokens.go",
         "capabilities.go",
         "claim_agent.go",
         "claim_indexes.go",

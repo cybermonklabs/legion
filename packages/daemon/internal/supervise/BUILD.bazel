@@ -115,6 +115,7 @@ go_test(
         "launch_failure_window_test.go",
         "leakcheck_test.go",
         "lifecycle_test.go",
+        "lockout_test.go",
         "look_task_test.go",
         "machine_test.go",
         "main_test.go",

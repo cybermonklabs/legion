@@ -1952,9 +1952,50 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
   disk's shape changes, or when the daemon resets it after a failed init container
   (`docs/kubernetes.md` in the repository, "A kept volume on a microVM pod").
-- **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
-  working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
-  Nothing to do.
+
+- **`worker-stream: rejected hello (stale worker generation)`** means an older generation tried to connect after the daemon launched a newer one.
+  The daemon sends that shim a stop frame before closing the connection.
+  The line names `claim`, the hello's `generation`, and `boundGeneration` where another connection is bound.
+  A shim from an older worker image may ignore a stop frame before its hello is acknowledged; it keeps redialling until its pod runs the newer image.
+
+- **`worker-stream: rejected hello (already bound to a live stream)`** means a second process of the bound generation tried to connect.
+  It stays refused; the existing connection is kept.
+  The line names `claim`, `generation` and `boundGeneration`.
+
+- **`worker-stream: rejected hello (already bound to a live stream of an older generation, which has been told to stop)`** means the daemon launched the current process while an older generation's connection stayed open.
+  The older connection gets one stop frame.
+  The current process binds on its next hello after that connection closes.
+
+- **`worker-stream: told an older generation's connection to stop`** records a successful stop-frame write, with `claim`, the newer `generation` and `boundGeneration`.
+  It does not mean the older process has exited.
+
+- **`worker-stream: ended an older generation's connection that sent nothing after its stop frame`** means the older connection sent no line in the two minutes after its stop frame.
+  The daemon asked for its state throughout that window, then closed it so the newer process could bind.
+  A connection that sends any line in that window is kept.
+
+- **`worker-stream: could not tell an older generation's connection to stop`** means the stop-frame write failed.
+  The failed write closes that older connection; the newer process binds on its next hello.
+
+- **`supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing`** means the current process is waiting for the older connection to close.
+  The held deadline spends no launch failure and starts no further generation.
+
+- **`supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing`** means the lock-out ended shortly before the launch's deadline.
+  The launch gets a whole registration window from the older connection's close; if it still has not registered by then, its deadline charges it as usual.
+
+- **`worker-stream: could not set keepalive on an accepted connection`** or **`worker-stream: could not set TCP_USER_TIMEOUT on an accepted connection`** means the kernel refused a TCP setting.
+  Inspect the line's `error`: keepalive is 15 seconds idle, 15 seconds between probes and nine probes; Linux's user timeout is two minutes.
+  Together they bound a connection whose far end acknowledges nothing, even with a stop frame waiting unacknowledged.
+  Unix sockets use neither setting.
+
+- **`[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting`** means the daemon recognised a replaced launch's boot token and told its shim to stop.
+  The shim exits 143 without starting Oh My Pi.
+  If its wrapped process already runs, the shim sends it SIGTERM and kills it after the five-second grace if it has not exited.
+
+- **`LEGION FLEET ALERT` with `case=newer_process_refused`** means the newer process has waited five minutes and the older connection remains bound after showing activity in the two-minute window following its stop frame.
+  The line names `claim`, the newer `generation` and `boundGeneration`, once until that connection closes.
+  A person must inspect and end the older process on its node; the newer process binds once the older connection closes.
+  The controller receives no notice of this case.
+
 - **`worker-stream: could not resolve a hello's boot token; the shim redials`** means the daemon's
   Postgres did not answer while a pod's shim said hello. The hello is not refused: the shim
   redials, and the hello is accepted once the store answers. If the line keeps coming, look at the

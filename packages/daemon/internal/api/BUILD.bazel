@@ -232,6 +232,7 @@ go_test(
         "backward_entry_test.go",
         "backward_moves_test.go",
         "backward_return_to_test.go",
+        "boottoken_prior_test.go",
         "cause_times_test.go",
         "check_role_retry_test.go",
         "child_status_record_test.go",

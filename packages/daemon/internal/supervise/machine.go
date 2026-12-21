@@ -1553,6 +1553,9 @@ type Deps struct {
 	Log      *slog.Logger
 	Limits   Limits
 	Timeouts Timeouts
+	// An older connection can prevent a healthy launch from registering; nil holds no deadline.
+	// With none bound now, it reports how long ago the last lock-out of that generation ended.
+	LockedOut func(token claim.Token, generation uint64) (locked bool, endedAgo time.Duration, ended bool)
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -4681,6 +4684,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		}
 		if m.launchRecordsNoProcess() {
 			m.dropStale("StreamHello", "process", fmt.Sprint(ev.Generation), "none")
+			return false, nil
+		}
+	case StreamClosed:
+		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
+			m.dropStale("StreamClosed", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
 			return false, nil
 		}
 	case StreamAnswered:
@@ -7964,11 +7972,15 @@ func (m *Machine) armBoot() {
 // one a tmux launch (ProvisionBound always zero) gets throughout, and so does a claim registered
 // (register, or restored there), whose agent has that long to say it is ready.
 func (m *Machine) armRegistration() {
+	m.arm(TimerRegistration, m.registrationWindow(), "")
+}
+
+func (m *Machine) registrationWindow() time.Duration {
 	grace := time.Duration(0)
 	if m.claim.State == StateLaunching {
 		grace = m.deps.Runtime.ProvisionBound()
 	}
-	m.arm(TimerRegistration, runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace), "")
+	return runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace)
 }
 
 // arm schedules one timer of a kind for a wait, replacing any of that kind already armed. Its
