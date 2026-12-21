@@ -564,9 +564,9 @@ func resolveArgs(actor model.Actor, viewer *model.Viewer) ([4]any, error) {
 	if actor.Kind == "session" {
 		viewer.Session = actor.ID
 	}
-	var person *string
+	var person any
 	if viewer.Person != "" {
-		person = &viewer.Person
+		person = viewer.Person
 	}
 	return [4]any{person, actor.Credential.Session != "", actor.Kind != "user" || actor.Act != nil, actor.Credential.Projects}, nil
 }

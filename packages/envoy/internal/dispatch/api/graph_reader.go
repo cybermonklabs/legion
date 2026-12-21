@@ -146,9 +146,14 @@ func (s *server) withinSeenProjectIssueList(next http.HandlerFunc) http.HandlerF
 		r, ok := s.readsDocumentProjectOf(w, r, projectPathKey, func(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, errProjectNotFound())
 		})
-		if ok {
-			next(w, r)
+		if !ok {
+			return
 		}
+		if r.PathValue("key") == "" {
+			s.writeHandlerError(w, r, errProjectNotFound())
+			return
+		}
+		next(w, r)
 	}
 }
 
