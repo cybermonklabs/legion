@@ -11,6 +11,12 @@
     "job": {
       "type": "string"
     },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/GroupMember"
+      },
+      "type": "array"
+    },
     "recorded_at": {
       "format": "date-time",
       "type": "string"

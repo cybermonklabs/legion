@@ -148,6 +148,14 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 		token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("push", actionsStagingRef, commit, row.job))
 		assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, row.path, row.body, token))
 	}
+	response := rig.asPerson(t, http.MethodGet, targetReportPath+"?"+url.Values{"commit": {commit}, "target": {reportedTarget}}.Encode(), nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read staging reports: %d %s", response.Code, response.Body.String())
+	}
+	listed := decodeBody[ciTargetReports](t, response).Reports
+	if len(listed) != 1 || !slices.Equal(listed[0].Members, members) {
+		t.Fatalf("stored target report lost its member list: %s", response.Body.String())
+	}
 	run := cireports.GroupRun{Repository: actionsRepository, Commit: commit, ID: reportProbeRunID, Attempt: 1}
 	for _, member := range members {
 		evidence, _, err := cireports.GroupEvidenceAt(t.Context(), rig.database.Pool, run, member, reportedTarget)
@@ -165,13 +173,14 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 func TestOrdinaryReportCannotNameStagingMembers(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
+	relay := relayToken(t, rig, "selection-report")
 	members := []citarget.GroupMember{{Number: 30, Head: actionsPullHead}}
 	report := targetReportBody(actionsPullHead)
 	report["members"] = members
 	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, report, ownTargetToken(t, rig)), http.StatusBadRequest, "RESULT_INPUT")
 	selection := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
 	selection["members"] = members
-	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, selection, relayToken(t, rig, "selection-report")), http.StatusBadRequest, "RESULT_INPUT")
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, selection, relay), http.StatusBadRequest, "RESULT_INPUT")
 }
 
 func TestAPushRunOfAnotherBranchIsRefused(t *testing.T) {

@@ -9,6 +9,12 @@
     "invocation": {
       "type": "string"
     },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/GroupMember"
+      },
+      "type": "array"
+    },
     "records": {
       "items": {
         "$ref": "#/components/schemas/CITargetRecord"

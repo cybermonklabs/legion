@@ -12,6 +12,12 @@
     "configuration": {
       "type": "string"
     },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/GroupMember"
+      },
+      "type": "array"
+    },
     "not_selected": {
       "items": {
         "type": "string"
