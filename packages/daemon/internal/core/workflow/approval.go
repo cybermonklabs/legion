@@ -44,9 +44,13 @@ func beforeMerge(t Task, places []int64) []int64 {
 // type review, the owner's acceptance aside, and with testing the steps of the type testing too.
 func typedStalePlaces(t Task, testing bool) []int64 {
 	return beforeMerge(t, placesFrom(func(step LineStep) bool {
-		return !step.Owner && step.Phase != Accepting &&
-			(step.Phase == Reviewing || step.Type == TypeReview || testing && (step.Phase == Testing || step.Type == TypeTesting))
+		return typedStaleStep(step, testing)
 	}, t.Line))
+}
+
+func typedStaleStep(step LineStep, testing bool) bool {
+	return !step.Owner && step.Phase != Accepting &&
+		(step.Phase == Reviewing || step.Type == TypeReview || testing && (step.Phase == Testing || step.Type == TypeTesting))
 }
 
 // A task with input attestations needs fresh passes from the steps the merge gate reads.
@@ -122,10 +126,15 @@ func (st *stepping) oweRerun(ti int, why string) {
 	st.s.Tasks = tasks
 }
 
+const approvalRerunUnavailable = "no reviewer step can run again before this merge"
+
 // An approval can be missing without ever having been reset, so the reason is optional.
 func holdWhy(pr PullRequest, t Task) string {
 	switch {
 	case rolePlace(t, Reviewer) != 0 && !pr.Approval.Yes:
+		if pr.ResetWhy == approvalRerunUnavailable {
+			return pr.ResetWhy
+		}
 		why := ""
 		if pr.ResetWhy != "" {
 			why = " (" + pr.ResetWhy + ")"
@@ -174,18 +183,27 @@ func (st *stepping) tellMergerApproval(ti int) {
 	}
 	st.s.PullRequest.MergerTold = told
 	merger := claimOf(st.s, t, t.At)
-	if merger == "" {
+	reviewStuck := needsReview && !pr.Approval.Yes && pr.ResetWhy == approvalRerunUnavailable
+	if merger == "" && !reviewStuck {
 		return
 	}
-	words := mergeHoldWords(pr, holdWhy(pr, t))
+	var words string
 	if merges {
 		if needsReview {
 			words = mergeMayWords(pr, pr.Head)
 		} else {
 			words = fmt.Sprintf("No stale step remains for pull request %s: merge head %s only.", prName(pr.Repo, pr.Number), pr.Head)
 		}
+	} else {
+		words = mergeHoldWords(pr, holdWhy(pr, t))
 	}
-	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: merger, Role: Merger, Body: words}})
+	if reviewStuck {
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID,
+			Place: t.At, Why: words}})
+	}
+	if merger != "" {
+		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: merger, Role: Merger, Body: words}})
+	}
 }
 
 // A pass can go stale before a task enters its merge.
@@ -198,7 +216,7 @@ func (st *stepping) afterEntry(t Task, step LineStep) {
 	if hasReruns {
 		st.oweRerun(ti, st.s.PullRequest.ResetWhy)
 	}
-	if st.checkMergerApproval(ti) || hasReruns {
+	if st.checkMergerApproval(ti) || hasReruns || st.s.PullRequest.ResetWhy == approvalRerunUnavailable {
 		st.tellMergerApproval(ti)
 	}
 }
@@ -393,10 +411,19 @@ func (st *stepping) carryLegacyApproval(ti int, preMergeHead string, discarded b
 	if pr.Task != t.ID || pr.State != PullRequestOpen || pr.Approval.Yes {
 		return
 	}
-	place, atMerge := rolePlace(t, Reviewer), standing(t) == Merging
-	if !isStepPlace(t, place) || place >= t.At ||
-		!discarded && (!atMerge || pr.ResetWhy != "" || len(t.Reruns) != 0) ||
-		!atMerge && t.At >= mergePlace(t) {
+	place, atMerge, merge := rolePlace(t, Reviewer), standing(t) == Merging, mergePlace(t)
+	if !isStepPlace(t, place) || place >= t.At || !atMerge && (!discarded || t.At >= merge) {
+		return
+	}
+	if place >= merge || !typedStaleStep(t.Line[place-1], false) {
+		if pr.ResetWhy != approvalRerunUnavailable {
+			st.s.PullRequest.ResetWhy = approvalRerunUnavailable
+			// An earlier hold at this head may have given a different reason.
+			st.s.PullRequest.MergerTold = ""
+		}
+		return
+	}
+	if !discarded && (pr.ResetWhy != "" || len(t.Reruns) != 0) {
 		return
 	}
 	if completionApproves(rowAt(st.s.Rows, t.ID, place, Reviewer), preMergeHead) {
