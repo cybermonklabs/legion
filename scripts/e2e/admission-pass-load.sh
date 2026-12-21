@@ -82,6 +82,8 @@ esac
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
 . "$here/lib/nats-server.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
+. "$here/lib/port-range.sh"
 source_dir=${LOAD_SOURCE:-$(cd "$here/../.." && pwd)}
 : "${LOAD_WORK:?LOAD_WORK must name a scratch directory for the run}"
 : "${LOAD_HEAD:?LOAD_HEAD must name the head commit}"
@@ -161,12 +163,17 @@ upload() {
 
 pids=()
 pg_data=''
+# PostgreSQL's unix socket goes in a short directory of its own, which cleanup removes: a unix
+# socket path holds at most 107 bytes, and a long LOAD_WORK puts $work/sock past it.
+pg_socket_dir=$(umask 077 && mktemp -d /tmp/apl-pg.XXXXXXXX) ||
+  fail "prerequisites: could not create a private PostgreSQL socket directory in /tmp"
 cleanup() {
   local pid
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   if [ -n "$pg_data" ]; then
     "$PGBIN/pg_ctl" --pgdata "$pg_data" --wait --mode fast stop >/dev/null 2>&1 || true
   fi
+  rm -rf "$pg_socket_dir"
 }
 trap cleanup EXIT
 
@@ -177,6 +184,13 @@ done
 
 head=$(git -C "$source_dir" rev-parse "$LOAD_HEAD^{commit}")
 mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, Y $live_issues_y, X $pass_read_x, source $source_dir"
+# PostgreSQL's port for every arm. PostgreSQL can take neither a held socket nor port 0 with a
+# report, so the port is fixed, held by no other proof, and below the machine's ephemeral port
+# range (lib/port-range.sh): a gVisor pod's range is 16000-65535, and a port inside it can be held
+# by a client socket of the run itself, which fails the server's bind.
+pg_port=15100
+ports_below_ephemeral_range "admission pass load" "$pg_port" ||
+  fail "PostgreSQL's port $pg_port lies inside the ephemeral port range (above)"
 
 # Each arm's tree is its commit's archive, so neither arm reads the other's files.
 tree_of() {
@@ -294,14 +308,14 @@ mark "nats-server $("$nats_bin" --version)"
 # run_arm ARM TEST DIR runs the driver's TEST for ARM into DIR, on a PostgreSQL 18 and a
 # nats-server of the run's own, both started fresh and stopped after it.
 run_arm() {
-  local arm=$1 test_name=$2 dir=$3 port=55433 status=0 nats_port commit=$head
+  local arm=$1 test_name=$2 dir=$3 port=$pg_port status=0 nats_port commit=$head
   [ "$arm" = head ] || commit=$base
   rm -rf "$dir" "$work/pg" "$work/nats-store"
-  mkdir -p "$dir" "$work/sock" "$work/nats-store"
+  mkdir -p "$dir" "$work/nats-store"
   pg_data=$work/pg
   "$PGBIN/initdb" --pgdata "$pg_data" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$dir/initdb.log" ||
     fail "$arm: initdb failed; see $dir/initdb.log"
-  "$PGBIN/pg_ctl" --pgdata "$pg_data" --log "$dir/postgres.log" --wait --timeout 300 --options "-p $port -k $work/sock \
+  "$PGBIN/pg_ctl" --pgdata "$pg_data" --log "$dir/postgres.log" --wait --timeout 300 --options "-p $port -k $pg_socket_dir \
     -c listen_addresses=127.0.0.1 -c max_connections=300 -c shared_buffers=2GB -c shared_preload_libraries=pg_stat_statements \
     -c pg_stat_statements.max=10000 -c track_activity_query_size=65536 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off" start ||
     fail "$arm: PostgreSQL did not start; see $dir/postgres.log"
