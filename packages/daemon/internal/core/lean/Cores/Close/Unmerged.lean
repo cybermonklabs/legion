@@ -170,10 +170,11 @@ def OnlyProvesCounted (prove : Facts → List String → CarriedHead → Carried
 theorem proves_only_counted : OnlyProvesCounted proveCarried := by
   intro f held r ha hb
   by_cases h : (f.fresh.isSome && r.pendingFor f.generation && held.contains r.input.head) = true
-  · have hp := Bool.and_eq_true.mp h
-    have hf := Bool.and_eq_true.mp hp.1
-    exact ⟨hf.1, hf.2, hp.2⟩
-  · simp [proveCarried, h, hb] at ha
+  · simp only [Bool.and_eq_true] at h
+    exact ⟨h.1.1, h.1.2, h.2⟩
+  · unfold proveCarried at ha
+    rw [ite_eq_right h] at ha
+    exact (hb ha).elim
 
 theorem retired_reason_not_read (generation : UInt64) (r : CarriedHead)
     (h : r.state = .proved ∨ r.state = .withdrawn) : r.pendingFor generation = false := by
@@ -229,8 +230,8 @@ def original : CarriedHead := ⟨⟨"t", "h1"⟩, 3, .open⟩
 def receipt : CarriedHead := markCarriedMerge 3 original
 
 def counted : Facts :=
-  { mainGateFacts with generation := 3, enteredGeneration := 3, unmerged := [],
-    read := some ⟨3, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩ }
+  let read : Read := ⟨3, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩
+  { mainGateFacts with generation := 3, enteredGeneration := 3, unmerged := [], read := some read }
 
 def stale : Facts := { counted with entered := ⟨5, 0⟩ }
 
