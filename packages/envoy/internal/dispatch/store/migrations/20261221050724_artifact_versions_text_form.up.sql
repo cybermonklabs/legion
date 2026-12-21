@@ -1,4 +1,4 @@
--- 20261220135955_artifact_versions_text_form.up.sql — the stored form of each document version, in
+-- 20261221050724_artifact_versions_text_form.up.sql — the stored form of each document version, in
 -- a table of its own keyed by the version row.
 --
 -- A document version stores either its whole text in artifact_versions.markdown or a reverse byte

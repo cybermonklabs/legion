@@ -107,7 +107,7 @@ const tables = [
   "doc_snapshots",
   "doc_updates",
   "artifact_versions",
-  // Each version's form row (migration 20261220135955_artifact_versions_text_form), keyed by the
+  // Each version's form row (migration 20261221050724_artifact_versions_text_form), keyed by the
   // version's id. No foreign key reaches it, so the closure below does not find it: it goes with
   // artifact_versions, whose rows it describes, or a row's form rows would outlive its versions.
   "artifact_version_forms",
@@ -459,7 +459,7 @@ const kept: Readonly<Record<string, string>> = {
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
-    "each live server process's registration that it reads delta rows (migration 20261220135957), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
+    "each live server process's registration that it reads delta rows (migration 20261221050726), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
