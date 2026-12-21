@@ -25,7 +25,7 @@ namespace SettleAttest
 
 /-- The fields of a task the join readers read: its id, needs, line and heads, and whether its steps passed. -/
 def view (u : Task) : String × List String × List LineStep × String × String × Bool :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u)
+  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, inputPassed u)
 
 /-! ## A task whose attestation is complete -/
 

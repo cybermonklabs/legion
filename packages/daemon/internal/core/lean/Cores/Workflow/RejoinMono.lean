@@ -27,6 +27,9 @@ set_option linter.unusedSimpArgs false
 theorem rejoined_stepsPassed (t : Task) : stepsPassed (Rejoined t) = false := by
   simp [stepsPassed, Rejoined]; decide
 
+theorem rejoined_inputPassed (t : Task) : inputPassed (Rejoined t) = false := by
+  simp [inputPassed, rejoined_stepsPassed, gatedPassed, Rejoined, WaitJoin, WaitAttestation]
+
 theorem rejoined_isDone (t : Task) : isDone (Rejoined t) = false := by
   simp [isDone, Rejoined]; decide
 
@@ -73,11 +76,11 @@ theorem RejoinLe.taskOf {a b : List Task} (h : RejoinLe a b) (id : String) :
 
 /-- A task of `b` whose steps passed is `a`'s. -/
 theorem RejoinLe.taskOf_passed {a b : List Task} (h : RejoinLe a b) (id : String)
-    (hp : stepsPassed (Workflow.taskOf b id).1 = true) : Workflow.taskOf b id = Workflow.taskOf a id := by
+    (hp : inputPassed (Workflow.taskOf b id).1 = true) : Workflow.taskOf b id = Workflow.taskOf a id := by
   obtain ⟨hok, hv⟩ := h.taskOf id
   rcases hv with hv | hv
   · exact Prod.ext hv hok
-  · rw [hv, rejoined_stepsPassed] at hp
+  · rw [hv, rejoined_inputPassed] at hp
     exact absurd hp (by decide)
 
 /-! ## Loops that stop early -/
@@ -199,9 +202,10 @@ theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task)
   congr 1
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
-/-- Where the join of `t` is ready, each task it joins passed. -/
-theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
-    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+/-- A ready join names an input eligible to supply its passed head, and the head is not empty. -/
+theorem joinInputs_heads (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ t.needs ++ implementationInputs tasks t,
+      inputPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "" := by
   unfold joinInputs at hr
   simp only [Id.run_bind] at hr
   revert hr
@@ -217,15 +221,20 @@ theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks
     rw [hv] at hr
     exact absurd hr (by decide)
   · rename_i heq
-    refine forIn_none_all (fun id => stepsPassed (Workflow.taskOf tasks id).1 = true) _ (fun a acc => ?_) L [] heq
+    refine forIn_none_all (fun id => inputPassed (Workflow.taskOf tasks id).1 = true ∧
+      (Workflow.taskOf tasks id).1.passedHead ≠ "") _ (fun a acc => ?_) L [] heq
     dsimp only
     split
     · exact Or.inr ⟨_, _, rfl⟩
     · rename_i hc
       refine Or.inl ⟨?_, ?_⟩
-      · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
-        simpa using hc.1.2
+      · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, beq_iff_eq] at hc
+        exact ⟨by simpa using hc.1.2, hc.2⟩
       · split <;> exact ⟨_, rfl⟩
+
+theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ t.needs ++ implementationInputs tasks t, inputPassed (Workflow.taskOf tasks id).1 = true :=
+  fun id hid => (joinInputs_heads tasks t hr id hid).1
 
 /-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
 theorem joinInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
@@ -333,7 +342,7 @@ theorem attesterCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : att
             rcases hv with rfl | rfl
             · exact Or.inl rfl
             · by_cases hcb : ((!(evidenceOf sa.evidence id t.id acc).2 || (Rejoined ta).passedHead == "" ||
-                  id != t.id && !stepsPassed (Rejoined ta) ||
+                  id != t.id && !inputPassed (Rejoined ta) ||
                   (evidenceOf sa.evidence id t.id acc).1.sourceHead != (Rejoined ta).passedHead ||
                   (evidenceOf sa.evidence id t.id acc).1.verdict != VerdictPass ||
                   (evidenceOf sa.evidence id t.id acc).1.readHead == "") = true)
@@ -341,13 +350,13 @@ theorem attesterCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : att
                 exact ⟨false, (), by rw [if_pos hcb]; rfl⟩
               · left
                 have hca : ¬ ((!(evidenceOf sa.evidence id t.id acc).2 || ta.passedHead == "" ||
-                    id != t.id && !stepsPassed ta ||
+                    id != t.id && !inputPassed ta ||
                     (evidenceOf sa.evidence id t.id acc).1.sourceHead != ta.passedHead ||
                     (evidenceOf sa.evidence id t.id acc).1.verdict != VerdictPass ||
                     (evidenceOf sa.evidence id t.id acc).1.readHead == "") = true) := by
                   intro hca
                   apply hcb
-                  simp only [rejoined_stepsPassed, Bool.not_false, Bool.and_true] at hcb ⊢
+                  simp only [rejoined_inputPassed, Bool.not_false, Bool.and_true] at hcb ⊢
                   simp only [Bool.or_eq_true, Bool.and_eq_true] at hca ⊢
                   show _
                   rcases hca with ((((h1 | h1) | ⟨h1, -⟩) | h1) | h1) | h1
@@ -689,10 +698,8 @@ private theorem gateInputCovered_rej {sa sb : State} (h : Rej sa sb) (t a : Task
     rcases hinput with same | rejoined
     · rwa [same] at hc
     · rw [rejoined] at hc
-      have hp : gatedPassed (Rejoined (taskOf sa.tasks id).1) = false := by
-        simp [gatedPassed, Rejoined, WaitJoin, WaitAttestation]
       have hh : (Rejoined (taskOf sa.tasks id).1).passedHead = (taskOf sa.tasks id).1.passedHead := rfl
-      simp only [hp, hh, rejoined_stepsPassed, Bool.or_false, Bool.and_eq_true] at hc
+      simp only [hh, rejoined_inputPassed, Bool.or_false, Bool.and_eq_true] at hc
       simp only [Bool.and_eq_true]
       obtain ⟨⟨⟨⟨⟨ok, head⟩, self⟩, source⟩, verdict⟩, read⟩ := hc
       exact ⟨⟨⟨⟨⟨ok, head⟩, by simp [self]⟩, source⟩, verdict⟩, read⟩

@@ -251,6 +251,123 @@ theorem co_read_recursion_refuted :
   have opens : (mergeAttested coReadPassed 0).1 = true := by decide +kernel
   rw [co_read_recursion_fires.2, opens] <;> decide
 
+/-- Keep the gate's evidence and effects, but restore the wait for unrelated work. -/
+def broadGate (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  let result := mergeAttested st ti
+  let t := (finishAttested st).s.tasks.getD ti default
+  let blocked := result.2.s.tasks.any fun u => u.id != t.id && !inputDone u
+  (result.1 && !blocked, result.2)
+
+/-- B is still open, but A does not read B. The old outer loop alone shuts the gate. -/
+theorem broad_gate_refuted :
+    (broadGate (coReadGate false (coReadEvidence "ha")) 0).1 = false ∧
+    (mergeAttested (coReadGate false (coReadEvidence "ha")) 0).1 = true ∧
+    broadGate (coReadGate true (coReadEvidence "ha")) 0 = mergeAttested (coReadGate true (coReadEvidence "ha")) 0 := by
+  decide +kernel
+
+/-- A needs U, which attests B. B and U are done, but U's report covers B's old head. -/
+def finishedAttesterAtGate : Stepping :=
+  let heads : List Input := [{ key := "b", head := "hb" }, { key := "u", head := "hu" }]
+  let a := { aGate false with
+    needs := ["u"], joinedInputs := [{ key := "b", head := "hb" }, { key := "head:a", head := "ha" },
+      { key := "u", head := "hu" }], readCompared := heads }
+  let u : Task := { (default : Task) with
+    id := "u", state := TaskDone, «at» := 1, line := [testStep], needs := ["b"], passedHead := "hu" }
+  let evidence : Attestation := { (default : Attestation) with
+    task := "b", attester := "u", position := 1, sourceHead := "old-hb", readHead := "hu", verdict := VerdictPass }
+  let row : Row := { (default : Row) with
+    task := "a", role := Implementer, place := 1, completed := 10, commit := "ha" }
+  { s := { (default : State) with attests := true, tasks := [a, bInput true, u], evidence := [evidence], rows := [row] },
+    effects := [], «at» := 20 }
+
+/-- The stale gate stays shut; the final pass owes U exactly one join, not a merger start. -/
+theorem finished_attester_rejoins :
+    let x := finishedAttesterAtGate
+    let a := x.s.tasks.getD 0 default
+    let b := x.s.tasks.getD 1 default
+    let u := x.s.tasks.getD 2 default
+    inputDone b = true ∧ inputDone u = true ∧ inputPassed b = true ∧ b.passedHead ≠ "" ∧
+    reads x.s.tasks a.id b.id = true ∧ passedHeadCurrent x.s a = true ∧
+    gateInputCovered x.s a u 1 b.id = false ∧ (mergeAttested x 0).1 = false ∧
+    (let out := settle x.s x.«at»
+     out.1.tasks.getD 0 default = a ∧ out.1.tasks.getD 1 default = b ∧
+       (out.1.tasks.getD 2 default).wait = WaitJoin ∧
+       (out.1.tasks.getD 2 default).joinAttempt = u.joinAttempt + 1 ∧
+       out.2.map (·.kind) = [EffectJoin] ∧
+       (out.2.getD 0 default).join.task = u.id ∧ (out.2.getD 0 default).join.place = 1 ∧
+       (out.2.getD 0 default).join.attempt = u.joinAttempt + 1) := by
+  decide +kernel
+
+/-- The same settle with the final repair omitted leaves the missing attester stuck. -/
+def settleWithoutFinishedRejoin (s : State) (at_ : Core.Time) : State × List Effect :=
+  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  (st.s, st.effects)
+
+theorem skipping_finished_rejoin_stalls :
+    let x := finishedAttesterAtGate
+    settleWithoutFinishedRejoin x.s x.«at» = (x.s, []) := by
+  decide +kernel
+
+/-- A second gate reading the same completed input does not request a second join of U. -/
+def twoGatesOneAttester : State :=
+  let s := finishedAttesterAtGate.s
+  let source := s.tasks.getD 0 default
+  let second := { source with
+    id := "z", joinedInputs := [{ key := "b", head := "hb" }, { key := "head:z", head := "ha" },
+      { key := "u", head := "hu" }] }
+  let secondRow := { s.rows.getD 0 default with task := second.id }
+  { s with tasks := s.tasks ++ [second], rows := s.rows ++ [secondRow] }
+
+theorem two_gates_owe_one_rejoin :
+    let out := settle twoGatesOneAttester 20
+    out.2.map (·.kind) = [EffectJoin] ∧ (out.2.getD 0 default).join.task = "u" ∧
+      (out.1.tasks.getD 0 default).wait = WaitAttestation ∧
+      (out.1.tasks.getD 3 default).wait = WaitAttestation := by
+  decide +kernel
+
+/-- The planted gate accepts an otherwise passing attestation without checking its input head. -/
+def gateWithoutSourceHead (st : Stepping) (ti : Nat) : Bool :=
+  let s := (finishAttested st).s
+  let t := s.tasks.getD ti default
+  let ready := s.tasks.all fun u => u.id == t.id || inputDone u || !reads s.tasks t.id u.id
+  let coverage := s.tasks.all fun a =>
+    (List.range a.line.length).all fun i =>
+      let p := Int64.ofNat (i + 1)
+      !isStepPlace a p || (attestedInputs s a p).all fun id =>
+        if !reads s.tasks t.id id then true
+        else
+          let input := (taskOf s.tasks id).1
+          let (evidence, found) := evidenceOf s.evidence id a.id p
+          found && input.passedHead != "" && (id == a.id || inputPassed input) &&
+            evidence.verdict == VerdictPass && evidence.readHead != ""
+  ready && (onMain t || (passedHeadCurrent s t && inputsDone s.tasks t && joinedCurrent s.tasks t &&
+    coverage && containsAttestationHeads s t))
+
+def coveredFinishedAttesterAtGate : Stepping :=
+  let x := finishedAttesterAtGate
+  let t := x.s.tasks.getD 0 default
+  let covered : Input := { key := "attestation:b:u:1", head := "hu" }
+  let t := { t with
+    joinedInputs := putInput t.joinedInputs covered, readCompared := putInput t.readCompared covered }
+  { x with s.tasks := x.s.tasks.set 0 t, s.evidence := x.s.evidence.map fun a => { a with sourceHead := "hb" } }
+
+theorem stale_gate_does_not_advance :
+    gateWithoutSourceHead finishedAttesterAtGate 0 = true ∧
+    (mergeAttested finishedAttesterAtGate 0).1 = false ∧
+    (mergeAttested coveredFinishedAttesterAtGate 0).1 = true ∧
+    (settle coveredFinishedAttesterAtGate.s coveredFinishedAttesterAtGate.«at»).2.all
+      (fun f => f.kind != EffectJoin || f.join.task != "u") = true := by
+  decide +kernel
+
+theorem on_main_attester_requests_fresh_entry :
+    let x := finishedAttesterAtGate
+    let t := x.s.tasks.getD 2 default
+    let s := { x.s with tasks := x.s.tasks.set 2 { t with passedHeadOnMain := true } }
+    staleAttesterMoves s = [.oweOnMain 2 1 { key := "b", head := "hb" }] ∧
+      (mergeAttested { x with s } 0).1 = false := by
+  decide +kernel
+
 /-- info: 'Workflow.Witnesses.MergedGate.co_read_recursion_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms co_read_recursion_refuted
 

@@ -568,15 +568,16 @@ is made again where Lingers is false (`JoinedAgain`); then each task whose own h
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
-states). Each pass works on the stepping the pass before it left, and the `Settle`'s state and effects are the last
-one's.
+states). The final pass asks a new join of each finished off-main attester whose gate evidence is stale. Each pass
+works on the stepping the pass before it left, and the event returns the final pass's state and effects.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ let out := rejoinStaleFinishedAttesters (returnLacking D)
+        settle s t = (out.s, out.effects) := by
   have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
   have hNB : ((endOverRuns (settleAttestations { s, effects := [], «at» := t }) none).s.tasks.map (·.id)).Nodup := by
     rw [hR]
@@ -586,20 +587,22 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
   exact ⟨_, _, _, _, copy_repeated _ hN, hR, heldReleased_releaseHeldRetro _ hNB, joinedAgain_joinCarried _, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the five passes in their order from the
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the passes in their order from the
 event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
     ∃ A B C D : Stepping,
       AttestationsRepeated { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧ let out := rejoinStaleFinishedAttesters (returnLacking D)
+        f s e = (out.s, out.effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
+        JoinedAgain C D ∧ let out := rejoinStaleFinishedAttesters (returnLacking D)
+        f s (NewSettle t) = (out.s, out.effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by

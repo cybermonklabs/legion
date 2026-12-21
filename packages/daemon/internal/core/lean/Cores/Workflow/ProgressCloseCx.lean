@@ -20,6 +20,9 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
 - `cx_workNotStandingImpl` and `cx_workNotStandingMain`: a wait whose work does not stand, of a task that implements and
   of one on main (the stall `WorkNotStanding`; its non-implementing off-main case is `Stalls.workNotStanding_stalls`).
 - `gate_cycle`, `gate_no_moves`: the deadlock of `Stalls.gateDeadlock` (the stall `StaleOwnEvidence`).
+- `gate_unrelated_not_waited`: the merge's gate waits for no open task it does not read (`WaitsFor.gate` needs
+  `reads`), where the gate before the per-task gate waited for every other task not done; its control, the gate's wait
+  for the need it reads.
 - The controls of rules #10082 carries, each read by the kernel: `gate_stale_control` (the settle's stale-join rejoin),
   `read_after_return_control` (a read answered after its need returned leaves no deadlock), `unreadableGate_control`
   (the gate-unreadable rejoin of the merge task), and `pullMoved_answer_refused` (E1's guard refuses a read answer at a
@@ -205,17 +208,44 @@ theorem cx_ownAttestationStale : CloseCx selfStale 300 OwnAttestationStale := by
 /-! ## The deadlock of an attester's stale evidence (`StaleOwnEvidence`) -/
 
 /-- In `Stalls.gateDeadlock` each of `t` and `m` waits for the other: `t`'s attestation reads its attester `m`, which
-does not cover `t` at `h1` (`WaitsFor.attester`), and `m`'s gate waits for `t`, which is not done (`WaitsFor.gate`). -/
+does not cover `t` at `h1` (`WaitsFor.attester`; `t` passed, so it stands at no merge's gate), and `m`'s gate waits for
+its need `t`, which it reads and which is not done (`WaitsFor.gate`). -/
 theorem gate_cycle : WaitsFor gateDeadlock gateInput gateMerge ∧ WaitsFor gateDeadlock gateMerge gateInput :=
-  ⟨WaitsFor.attester (x := "t") (by decide +kernel) (by decide +kernel) (by decide +kernel) AttestReach.self
-      (by decide +kernel) (by decide +kernel) (by decide +kernel),
-    WaitsFor.gate (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+  ⟨WaitsFor.attester (x := "t") (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    WaitsFor.gate (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel)⟩
 
 /-- In `Stalls.gateDeadlock` neither `t` nor `m` has a next move, by induction on `NextMove` (`no_move_all`). -/
 theorem gate_no_moves (reaches : Notice → Prop) :
     ¬ NextMove reaches gateDeadlock gateInput ∧ ¬ NextMove reaches gateDeadlock gateMerge :=
   ⟨(no_move_all (by decide +kernel) _ · (by decide +kernel)),
     (no_move_all (by decide +kernel) _ · (by decide +kernel))⟩
+
+/-! ## The merge's gate waits only for the tasks it reads -/
+
+/-- `z` implements at place 1 and runs there; no task needs it, and it needs nothing. -/
+def unrelatedTask : Task :=
+  { (default : Task) with id := "z", line := [implStep], «at» := 1, state := TaskRunning }
+
+/-- `Stalls.gateDeadlock` with `z` beside it: `m` stands at its merge's gate and reads its need `t`, not `z`. -/
+def gateBesideUnrelated : State := { gateDeadlock with tasks := [gateInput, gateMerge, unrelatedTask] }
+
+/-- **The merge's gate waits for no task it does not read.** In `gateBesideUnrelated` the merge task `m` stands at its
+merge's gate (`AtMergeGate`), and `z` is another task that is not done: the gate edge before the per-task gate (`m`
+merges and waits for its attestation, `z` is not `m` and not done) took `z`. `m` does not read `z`; `z` is neither `m`'s
+need nor an input of it, attests nothing, and is no input that `m` reads, so no case of `WaitsFor` takes it
+(`waitsFor_cases`). The control: `m`'s gate waits for its need `t`, which it reads and which is not done
+(`WaitsFor.gate`). -/
+theorem gate_unrelated_not_waited :
+    (AtMergeGate gateMerge ∧ merges gateMerge = true ∧ gateMerge.wait = WaitAttestation ∧
+        unrelatedTask.id ≠ gateMerge.id ∧ Finished unrelatedTask = false) ∧
+      reads gateBesideUnrelated.tasks gateMerge.id unrelatedTask.id = false ∧
+      ¬ WaitsFor gateBesideUnrelated gateMerge unrelatedTask ∧ WaitsFor gateBesideUnrelated gateMerge gateInput :=
+  ⟨by decide +kernel, by decide +kernel,
+    fun h => (by decide +kernel : ¬ WaitsForCases gateBesideUnrelated gateMerge unrelatedTask) (waitsFor_cases h).2,
+    WaitsFor.gate (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel)⟩
 
 /-! ## The controls of the rules #10082 carries -/
 
@@ -242,8 +272,8 @@ theorem gate_stale_control :
   rw [hl, List.mem_cons, List.mem_singleton] at hx
   rcases hx with rfl | rfl
   · refine NextMove.waitsOn (u := rejoinedMerge) (Or.inl (by decide +kernel)) ?_ hm
-    exact WaitsFor.attester (x := "t") (by rw [hl]; decide +kernel) (by decide +kernel) (by decide +kernel)
-      AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    exact WaitsFor.attester (x := "t") (by decide +kernel) (by rw [hl]; decide +kernel) (by decide +kernel)
+      (by decide +kernel) AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)
   · exact hm
 
 /-- Task `t` after its return: it runs again at its implementation, its old pass at `h0` kept. -/
@@ -383,6 +413,10 @@ info: 'Workflow.Progress.Close.Cx.cx_ownAttestationStale' depends on axioms: [pr
 #guard_msgs in #print axioms gate_cycle
 /-- info: 'Workflow.Progress.Close.Cx.gate_no_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_no_moves
+/--
+info: 'Workflow.Progress.Close.Cx.gate_unrelated_not_waited' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms gate_unrelated_not_waited
 /-- info: 'Workflow.Progress.Close.Cx.gate_stale_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_stale_control
 /--

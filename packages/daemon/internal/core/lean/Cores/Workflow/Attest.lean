@@ -43,6 +43,25 @@ def implements (t : Task) : Bool :=
 def stepsPassed (t : Task) : Bool :=
   t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone
 
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+/-- Only a task whose last step passed and waits at its merge gate can supply a gated head. -/
+def gatedPassed (t : Task) : Bool :=
+  merges t && t.state == TaskRunning && t.wait == WaitAttestation &&
+    isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
+
+def inputPassed (t : Task) : Bool := stepsPassed t || gatedPassed t
+
+theorem inputPassed_of_stepsPassed {t : Task} (h : stepsPassed t = true) : inputPassed t = true := by
+  simp [inputPassed, h]
+
+theorem inputPassed_eq_of_not_merges {t : Task} (h : merges t = false) : inputPassed t = stepsPassed t := by
+  simp [inputPassed, gatedPassed, h]
+
+theorem inputPassed_eq_of_not_gate {t : Task} (h : t.wait ≠ WaitAttestation) : inputPassed t = stepsPassed t := by
+  simp [inputPassed, gatedPassed, beq_eq_false_iff_ne.mpr h]
+
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
@@ -75,7 +94,7 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  stepsPassed t && !onMain t
+  inputPassed t && !onMain t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
@@ -131,7 +150,7 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   for id in t.needs ++ implementationInputs tasks t do
     let (need, ok) := taskOf tasks id
-    if !ok || !stepsPassed need || need.passedHead == "" then
+    if !ok || !inputPassed need || need.passedHead == "" then
       return ([], false)
     inputs := putInput inputs { key := id, head := need.passedHead }
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
@@ -157,7 +176,7 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
       return ([], false)
   for id in attestedInputs s t place do
     let (input, _) := taskOf s.tasks id
-    if input.passedHead == "" || id != t.id && !stepsPassed input then
+    if input.passedHead == "" || id != t.id && !inputPassed input then
       return ([], false)
     inputs := putInput inputs { key := id, head := input.passedHead }
   return (inputs, true)
@@ -677,7 +696,7 @@ def attesterCovered (s : State) (t : Task) : Bool := Id.run do
       for id in attestedInputs s t p do
         let (input, _) := taskOf s.tasks id
         let (a, ok) := evidenceOf s.evidence id t.id p
-        if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
+        if !ok || input.passedHead == "" || id != t.id && !inputPassed input ||
             a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
           return false
     p := p + 1
@@ -730,14 +749,6 @@ def visitReads (tasks : List Task) («to» : String) : Nat → String → List S
 def reads (tasks : List Task) («from» «to» : String) : Bool :=
   (visitReads tasks «to» ((tasks.map fun u => u.needs.length).sum + 2) «from» []).1
 
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
-
-/-- A merging task waiting at its last passed step can supply that head to an attester. -/
-def gatedPassed (t : Task) : Bool :=
-  merges t && t.state == TaskRunning && t.wait == WaitAttestation &&
-    isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
-
 /-- A gate checks evidence for an input only if the merging task reads that input.
 An attester's other inputs do not extend the gate's scope. -/
 def gateInputCovered (s : State) (merger attester : Task) (p : Int64) (id : String) : Bool :=
@@ -745,7 +756,7 @@ def gateInputCovered (s : State) (merger attester : Task) (p : Int64) (id : Stri
   else
     let input := (taskOf s.tasks id).1
     let (a, ok) := evidenceOf s.evidence id attester.id p
-    ok && input.passedHead != "" && (id == attester.id || stepsPassed input || gatedPassed input) &&
+    ok && input.passedHead != "" && (id == attester.id || inputPassed input) &&
       a.sourceHead == input.passedHead && a.verdict == VerdictPass && a.readHead != ""
 
 def gateAttesterCovered (s : State) (merger attester : Task) : Bool :=

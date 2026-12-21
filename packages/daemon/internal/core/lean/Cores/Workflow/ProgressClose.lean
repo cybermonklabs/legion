@@ -32,10 +32,11 @@ branch a `sorry` with that comment, and `Excluded` is the conjunction of their n
   rank the needs lower (`NeedsAcyclic`): every need done gives its start (`startReady`), else it waits on a need that is
   not done, which has not passed and is lower (`needsWait`); a waiting task's read is due (M4) or it waits (M6) for a task
   that neither attests nor has yet to start, or for a need or input that has not passed, which is lower.
-* A task that passed, or waits at the merge's gate (`attest_next`): its read is due (M4), or it waits for another open
-  task (M6) that is not attesting, or that is lower in the plan: a need or an implementation input, or any task the
-  merge's gate waits for (the one merge, `OneMerge`, is needed by no task); or for an attester that waits for a task
-  that does not attest, or for one that waits for its attestation and does not merge (`byRank_next`).
+* A task that passed, or waits for its attestation and merges (`attest_next`): its read is due (M4), or it waits for
+  another open task (M6) that is not attesting, or that is lower (`DownEdge`): a need or an implementation input, a task
+  it reads (`reads_rank`), or a blocker of its merge's gate, which does not merge (the one merge, `OneMerge`, is needed
+  by no task); or for an attester that waits for a task that does not attest, or for one that waits for its attestation
+  and does not merge (`byRank_next`).
   `AttestSettled` is what the close leaves of each attesting task; `ProgressCloseSettle.lean` reads it from the copy.
 -/
 
@@ -112,7 +113,7 @@ def FinishedAttesterUncovered (s : State) : Prop :=
 where it fails. -/
 def coverFails (s : State) (t : Task) (p : Int64) (id : String) : Bool :=
   !(evidenceOf s.evidence id t.id p).2 || (taskOf s.tasks id).1.passedHead == "" ||
-    id != t.id && !stepsPassed (taskOf s.tasks id).1 ||
+    id != t.id && !inputPassed (taskOf s.tasks id).1 ||
     (evidenceOf s.evidence id t.id p).1.sourceHead != (taskOf s.tasks id).1.passedHead ||
     (evidenceOf s.evidence id t.id p).1.verdict != VerdictPass ||
     (evidenceOf s.evidence id t.id p).1.readHead == ""
@@ -272,10 +273,16 @@ structure Excluded (s : State) : Prop where
 
 /-! ## What the close leaves of the attesting tasks -/
 
-/-- `u` is lower than `t` for the merge's gate or the plan's needs: one of `t`'s needs or implementation inputs, or,
-where `t` merges, any other task. -/
+/-- `u` is lower than `t` for the plan's needs or the merge's gate, by the edge that names it: one of `t`'s needs or
+implementation inputs (`WaitsFor.input`, `WaitsFor.need`), lower by the rank the needs lower; another task `t` reads
+(`WaitsFor.gate`), lower by that rank too (`reads_rank`); or another task `t`'s merge's gate waits for, an attester
+of an input it reads or an input of a finished one (`WaitsFor.gateAttester`, `WaitsFor.gateThroughFinished`), which
+no rank orders: it does not merge, since `t` does and the issue has one merge (`OneMerge`), so `attest_next` reads its
+move before `t`'s. The gate does not make every other task lower: it waits only for the tasks it reads and for the
+attesters of the inputs it reads. -/
 def DownEdge (s : State) (t u : Task) : Prop :=
-  u.id ∈ t.needs ++ implementationInputs s.tasks t ∨ (merges t = true ∧ u.id ≠ t.id)
+  u.id ∈ t.needs ++ implementationInputs s.tasks t ∨ (u.id ≠ t.id ∧ reads s.tasks t.id u.id = true) ∨
+    (AtMergeGate t ∧ u.id ≠ t.id)
 
 /-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), or it waits
 (`WaitsFor`) for a task that neither attests nor has yet to start, or for a need or implementation input that has not
@@ -514,10 +521,59 @@ private theorem visitReads_rank (tasks : List Task) (rank : String → Nat) (tar
           intro hf
           simp at hf
 
+/-- A dependency reached by a nonempty read path is some task's need. -/
+private theorem visitReads_needed (tasks : List Task) (target : String) :
+    ∀ fuel source seen, (visitReads tasks target fuel source seen).1 = true →
+      source = target ∨ ∃ w ∈ tasks, target ∈ w.needs
+  | 0, _, _, h => by simp [visitReads] at h
+  | fuel + 1, source, seen, h => by
+    by_cases same : source = target
+    · exact Or.inl same
+    · right
+      unfold visitReads at h
+      simp only [beq_iff_eq, same, ↓reduceIte] at h
+      by_cases hseen : seen.contains source = true
+      · have mem : source ∈ seen := by simpa using hseen
+        simp [mem] at h
+      · simp only [hseen, ↓reduceIte] at h
+        rcases loaded : taskOf tasks source with ⟨u, ok⟩
+        simp only [loaded] at h
+        cases ok
+        · simp at h
+        · have hu := taskOf_found (tasks := tasks) (id := source) (by rw [loaded])
+          rw [loaded] at hu
+          simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+          have hfold : ∀ (l : List String), (∀ n ∈ l, n ∈ u.needs) → ∀ acc : Bool × List String,
+              (acc.1 = true → ∃ w ∈ tasks, target ∈ w.needs) →
+              (l.foldl (fun (f, seen) n => if f then (true, seen) else visitReads tasks target fuel n seen) acc).1 = true →
+              ∃ w ∈ tasks, target ∈ w.needs := by
+            intro l
+            induction l with
+            | nil => intro _ _ ha hf; exact ha hf
+            | cons n l ih =>
+              intro hl acc ha hf
+              have hn := hl n (List.mem_cons_self ..)
+              apply ih (fun m hm => hl m (List.mem_cons_of_mem _ hm)) _ _ hf
+              obtain ⟨b, seen'⟩ := acc
+              cases b
+              · intro hv
+                rcases visitReads_needed tasks target fuel n seen' hv with he | hw
+                · exact ⟨u, hu.1, by rwa [he] at hn⟩
+                · exact hw
+              · intro _; exact ha rfl
+          refine hfold u.needs (fun _ hm => hm) _ ?_ h
+          intro hf
+          simp at hf
+
 theorem reads_rank {tasks : List Task} {rank : String → Nat}
     (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) {source target : String}
     (hne : source ≠ target) (h : reads tasks source target = true) : rank target < rank source :=
   (visitReads_rank tasks rank target hrank _ source [] h).resolve_left hne
+
+/-- A dependency reached by a nonempty read path is some task's need. -/
+theorem reads_needed {tasks : List Task} {source target : String} (hne : source ≠ target)
+    (h : reads tasks source target = true) : ∃ w ∈ tasks, target ∈ w.needs :=
+  (visitReads_needed tasks target _ source [] h).resolve_left hne
 
 theorem visitInputs_rank (tasks : List Task) (rank : String → Nat) (R : Nat)
     (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) :
@@ -615,12 +671,13 @@ theorem implementationInputs_rank {tasks : List Task} {rank : String → Nat}
 
 /-! ## A task that passed or waits for its attestation -/
 
-/-- A task lower than `t` (`DownEdge`) is of a rank below `t`'s, or `t` merges; and it does not merge. -/
+/-- A task lower than `t` (`DownEdge`) does not merge, and is of a rank below `t`'s (a need, an implementation input, or
+a task `t` reads), or `t` merges (a blocker of its merge's gate). -/
 theorem downEdge_lower {s : State} (hI : Inv s) {rank : String → Nat}
     (hrank : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id) {t u : Task} (ht : t ∈ s.tasks) (hu : u ∈ s.tasks)
     (h : DownEdge s t u) : merges u = false ∧ (rank u.id < rank t.id ∨ merges t = true) := by
   have hM := hI.1.2.2.2.2.1
-  rcases h with h | ⟨hm, hne⟩
+  rcases h with h | ⟨hne, hread⟩ | ⟨hg, hne⟩
   · rcases List.mem_append.mp h with h | h
     · refine ⟨?_, Or.inl (hrank t ht _ h)⟩
       cases hmu : merges u
@@ -631,10 +688,15 @@ theorem downEdge_lower {s : State} (hI : Inv s) {rank : String → Nat}
       cases hmu : merges u
       · rfl
       · exact absurd hn (hM.2 w hw u hu hmu)
-  · refine ⟨?_, Or.inr hm⟩
+  · obtain ⟨w, hw, hn⟩ := reads_needed (Ne.symm hne) hread
+    refine ⟨?_, Or.inl (reads_rank hrank (Ne.symm hne) hread)⟩
     cases hmu : merges u
     · rfl
-    · exact absurd (hM.1 t ht u hu hm hmu).symm hne
+    · exact absurd hn (hM.2 w hw u hu hmu)
+  · refine ⟨?_, Or.inr hg.2.2.1⟩
+    cases hmu : merges u
+    · rfl
+    · exact absurd (hM.1 t ht u hu hg.2.2.1 hmu).symm hne
 
 /-- A task the reading reaches by the rank the needs lower: one that has yet to start (M6 on a need, or M9), or one
 that waits for its attestation and does not merge. -/

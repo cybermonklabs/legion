@@ -789,9 +789,9 @@ def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
     head := (s.tasks.getD (taskIndex s.tasks id).1 default).passedHead,
     reviewHead := row.decision.head, reviewBody := row.decision.body }
 
-/-- One pass of `returnInputs`' loop for the failed input `id`: an input that is not revocable (its steps did not
-pass, or its work is on main by its own pull request) or has no implementing place stays; else it returns as
-`returnInput` returns it. -/
+/-- One pass of `returnInputs`' loop for the failed input `id`: an input that is not revocable (it has not passed,
+neither by its steps nor at its merge's gate, `inputPassed`, or its work is on main, `onMain`) or has no implementing
+place stays; else it returns as `returnInput` returns it. -/
 def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) : Stepping :=
   let input := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
   if !revocable input || lastImplementation input == 0 then st

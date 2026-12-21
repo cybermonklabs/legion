@@ -1,4 +1,5 @@
 import Cores.Workflow.Fact
+import Cores.Workflow.GateRules
 import Cores.Workflow.Rows.Inputs
 
 /-!
@@ -150,31 +151,53 @@ inductive AttestReach (s : State) (a : String) : String → Prop
       attesterCovered s v = true → AttestReach s a y → y ∈ attesterInputs s v → x ∈ attesterInputs s v →
       AttestReach s a x
 
+def AtMergeGate (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ SettleAttest.GateRead t
+
+instance (t : Task) : Decidable (AtMergeGate t) := by unfold AtMergeGate; infer_instance
+
+def GateMissingAt (s : State) (t a : Task) (i : Nat) (id : String) : Prop :=
+  let p := Int64.ofNat (i + 1)
+  i ∈ List.range a.line.length ∧ isStepPlace a p = true ∧ id ∈ attestedInputs s a p ∧
+    reads s.tasks t.id id = true ∧ gateInputCovered s t a p id = false
+
+instance (s : State) (t a : Task) (i : Nat) (id : String) : Decidable (GateMissingAt s t a i id) := by
+  unfold GateMissingAt
+  infer_instance
+
 /-- R7 and R24: what the attesting task `t` waits for in the other task `u`, each a term of the settle's gates. -/
 inductive WaitsFor (s : State) (t : Task) : Task → Prop
   /-- R7, "Legion starts a task when each task that it needs passed its last step": an input its join takes has not
   passed (`joinInputs`, `Attest.lean:107-116`). -/
   | input {u : Task} : u ∈ s.tasks → u.id ∈ t.needs ++ implementationInputs s.tasks t →
-      (stepsPassed u = false ∨ u.passedHead = "") → Finished u = false → WaitsFor s t u
+      (inputPassed u = false ∨ u.passedHead = "") → Finished u = false → WaitsFor s t u
   /-- R7, R24: a need is not done (`inputsDone`, `Attest.lean:554-555`), which the finish and the gate read. -/
   | need {u : Task} : u ∈ s.tasks → u.id ∈ t.needs → Finished u = false → WaitsFor s t u
-  /-- R24, the merge's gate: another task is not done (`mergeAttested`, `Attest.lean:743-745`). -/
-  | gate {u : Task} : merges t = true → t.wait = WaitAttestation → u ∈ s.tasks → u.id ≠ t.id → Finished u = false →
-      WaitsFor s t u
+  /-- The merge gate waits for a task it reads that is not done (`mergeAttested`). -/
+  | gate {u : Task} : merges t = true → t.wait = WaitAttestation → u ∈ s.tasks → u.id ≠ t.id →
+      reads s.tasks t.id u.id = true → Finished u = false → WaitsFor s t u
   /-- R24: an attester that reads an id `t`'s attestation reads (`AttestReach`) has not covered it (`taskAttested`,
   `attesterCovered`, `Attest.lean:576-618`). -/
-  | attester {u : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id → u.line.any (fun step => step.attests) = true →
+  | attester {u : Task} {x : String} : ¬ AtMergeGate t → u ∈ s.tasks → u.id ≠ t.id →
+      u.line.any (fun step => step.attests) = true →
       AttestReach s t.id x → x ∈ attesterInputs s u → attesterCovered s u = false → Finished u = false →
       WaitsFor s t u
   /-- R24: an attester that reads an id `t`'s attestation reads has not covered it, and is itself finished, so no
   rerun takes it (LEGION 2026-12-18, the done attester whose input went back to running): its coverage fails on an
   input `w` of its own that has not passed its steps (`attesterCovered`'s `id != u.id && !stepsPassed input`,
   `Attest.lean:650-661`), and `t` waits for that input. -/
-  | throughFinished {u w : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id →
+  | throughFinished {u w : Task} {x : String} : ¬ AtMergeGate t → u ∈ s.tasks → u.id ≠ t.id →
       u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attesterInputs s u →
       attesterCovered s u = false → Finished u = true →
-      w ∈ s.tasks → w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = false → Finished w = false →
+      w ∈ s.tasks → w.id ∈ attesterInputs s u → w.id ≠ u.id → inputPassed w = false → Finished w = false →
       WaitsFor s t w
+  /-- A gate waits for an open attester with an uncovered step on a relevant input (`gateInputCovered`). -/
+  | gateAttester {u : Task} {i : Nat} {id : String} : AtMergeGate t → onMain t = false →
+      u ∈ s.tasks → u.id ≠ t.id → Finished u = false → GateMissingAt s t u i id → WaitsFor s t u
+  /-- A finished attester can block the gate only through the relevant input whose passed head it lacks. -/
+  | gateThroughFinished {u w : Task} {i : Nat} : AtMergeGate t → onMain t = false → u ∈ s.tasks →
+      u.id ≠ t.id → Finished u = true → w ∈ s.tasks → w.id ≠ t.id → w.id ≠ u.id → Finished w = false →
+      (inputPassed w = false ∨ w.passedHead = "") → GateMissingAt s t u i w.id → WaitsFor s t w
 
 /-! ## M7 and M8 -/
 
@@ -564,14 +587,21 @@ theorem WaitsFor.mem {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tas
 /-- A decidable test that holds wherever `WaitsFor` does (`waitsFor_cases`): its cases over a task of the state, the
 attester's read of `t` left out. A refutation shows it false of every task. -/
 def WaitsForCases (s : State) (t u : Task) : Prop :=
-  (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ (stepsPassed u = false ∨ u.passedHead = "") ∧
+  (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ (inputPassed u = false ∨ u.passedHead = "") ∧
       Finished u = false) ∨
     (u.id ∈ t.needs ∧ Finished u = false) ∨
-    (merges t = true ∧ t.wait = WaitAttestation ∧ u.id ≠ t.id ∧ Finished u = false) ∨
-    (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u = false ∧
+    (merges t = true ∧ t.wait = WaitAttestation ∧ u.id ≠ t.id ∧ reads s.tasks t.id u.id = true ∧
       Finished u = false) ∨
-    (∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.line.any (fun step => step.attests) = true ∧ attesterCovered s v = false ∧
-      Finished v = true ∧ u.id ∈ attesterInputs s v ∧ u.id ≠ v.id ∧ stepsPassed u = false ∧ Finished u = false)
+    (¬ AtMergeGate t ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
+      attesterCovered s u = false ∧ Finished u = false) ∨
+    (¬ AtMergeGate t ∧ ∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.line.any (fun step => step.attests) = true ∧
+      attesterCovered s v = false ∧ Finished v = true ∧ u.id ∈ attesterInputs s v ∧ u.id ≠ v.id ∧
+      inputPassed u = false ∧ Finished u = false) ∨
+    (AtMergeGate t ∧ onMain t = false ∧ u.id ≠ t.id ∧ Finished u = false ∧
+      ∃ i ∈ List.range u.line.length, ∃ id ∈ attestedInputs s u (Int64.ofNat (i + 1)), GateMissingAt s t u i id) ∨
+    (AtMergeGate t ∧ onMain t = false ∧ u.id ≠ t.id ∧ Finished u = false ∧
+      (inputPassed u = false ∨ u.passedHead = "") ∧ ∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.id ≠ u.id ∧ Finished v = true ∧
+      ∃ i ∈ List.range v.line.length, GateMissingAt s t v i u.id)
 
 instance (s : State) (t u : Task) : Decidable (WaitsForCases s t u) := by unfold WaitsForCases; infer_instance
 
@@ -580,10 +610,16 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   cases h with
   | input _ h1 h2 h3 => exact Or.inl ⟨h1, h2, h3⟩
   | need _ h1 h3 => exact Or.inr (Or.inl ⟨h1, h3⟩)
-  | gate h1 h2 _ h4 h3 => exact Or.inr (Or.inr (Or.inl ⟨h1, h2, h4, h3⟩))
-  | attester _ h1 h2 _ _ h5 h3 => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨h1, h2, h5, h3⟩)))
-  | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
-    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
+  | gate hm hw _ hne hread hfin => exact Or.inr (Or.inr (Or.inl ⟨hm, hw, hne, hread, hfin⟩))
+  | attester hng _ hne ha _ _ hcov hfin =>
+    exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hng, hne, ha, hcov, hfin⟩)))
+  | throughFinished hng hv hne ha _ _ hcov hfin _ hinput hin hready hw =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hng, _, hv, hne, ha, hcov, hfin, hinput, hin, hready, hw⟩))))
+  | gateAttester hg hm _ hne hf hc =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hg, hm, hne, hf, _, hc.1, _, hc.2.2.1, hc⟩)))))
+  | gateThroughFinished hg hm hv hne hvf _ hun hvu huf hpass hc =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨hg, hm, hun, huf, hpass, _, hv, hne, Ne.symm hvu, hvf, _, hc.1, hc⟩)))))
 
 /-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
 waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of

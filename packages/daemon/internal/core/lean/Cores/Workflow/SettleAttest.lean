@@ -28,7 +28,7 @@ set_option linter.unusedSimpArgs false
 
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
-      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v := by
+      u.joinedHead = v.joinedHead ∧ inputPassed u = inputPassed v := by
   simpa [view] using h
 
 theorem ids_of_view {a b : List Task} (h : a.map view = b.map view) : a.map (·.id) = b.map (·.id) := by
@@ -141,7 +141,7 @@ theorem view_finished (s : State) (T : Task) : view (finished s T) = view T := b
   unfold finished
   split
   · rename_i h
-    simp [view, stepsPassed, h.1]
+    simp [view, inputPassed, stepsPassed, h.1]
   · rfl
 
 theorem incomplete_iff (s : State) (t : Task) :
