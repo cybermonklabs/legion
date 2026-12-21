@@ -395,6 +395,8 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		case cievidence.Equal:
 			if in.read == nil {
 				in.observe(&next.rowFacts, false)
+			} else {
+				next.LastMessageAt = held.LastMessageAt
 			}
 		}
 	}
