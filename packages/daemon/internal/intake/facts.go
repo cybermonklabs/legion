@@ -81,6 +81,9 @@ type DispatchIssue struct {
 	// at the fact (TakeStatusSource), as a listing's or a view's preparation takes them. With
 	// StatusChanged, it tells a fact whose actor set the status it shows from an edit's.
 	StatusSourced bool
+	// StatusSourceSeq is the sequence of the status change the actor fields were taken from
+	// (TakeStatusSource, the daemon's takeChildTodoSource); 0 where StatusSourced is false.
+	StatusSourceSeq int64
 	// SupersededTodo means the current Dispatch row no longer shows the delivered child Todo.
 	SupersededTodo bool
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,

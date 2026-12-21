@@ -1112,10 +1112,12 @@ type statusWrites struct {
 // refusal through it, so a refusal is finished as any permanent refusal is and anything else
 // retries, both exactly as they would without the wrapper. A failure before either write — the
 // issue read that opens the run — is returned as it is, and finishRefused reads it as a run
-// whose writes both still stand to be made.
+// whose writes both still stand to be made. shown is the status Dispatch showed the issue at the
+// read the refused write was made at, "" where no write was made.
 type statusWriteFailure struct {
 	err   error
 	wrote statusWrites
+	shown string
 }
 
 func (e *statusWriteFailure) Error() string { return e.err.Error() }
@@ -1127,15 +1129,21 @@ func (e *statusWriteFailure) Unwrap() error { return e.err }
 // Each outcome leaves the architect something else to do. A reason refused beside a status that
 // is set leaves the daemon's only word on why the issue ended on no issue, so the notice says how
 // long that reason was and how it began, and the architect posts what a person still needs
-// itself. A status Dispatch refused leaves the issue at the status it had while the daemon's own
-// record reads the one the row wrote, which only a person's move on the issue settles, and the
-// reason beside it may be posted already, which nobody should post a second time.
-func statusWriteRefused(issue string, payload record.StatusWrite, cause error, wrote statusWrites) record.Notice {
+// itself. A status Dispatch refused leaves the issue at the status it had (shown) while the
+// daemon's own record reads the one the row wrote. Only a person or the project's controller
+// moves the issue then: where they paused it, the pause is theirs to end and the architect leaves
+// it, and otherwise the architect asks the controller. The reason beside it may be posted
+// already, which nobody should post a second time.
+func statusWriteRefused(issue string, payload record.StatusWrite, cause error, wrote statusWrites, shown string) record.Notice {
 	told := fmt.Sprintf("Dispatch refused a write Legion was making on %s and the daemon will not make it again. Dispatch answered: %s.", issue, storetext.FarSideError(cause.Error()))
-	if wrote.status {
+	switch {
+	case wrote.status:
 		told += fmt.Sprintf(" The status %s was set on the issue all the same.", payload.Status)
-	} else {
-		told += fmt.Sprintf(" The status %s is not set, so the issue keeps the status it has while the daemon's own record reads %s: the two disagree, and settling that is yours — ask a person with `dispatch ask` to set the status on the issue.",
+	case dispatch.Parked(shown):
+		told += fmt.Sprintf(" The status %s is not set: the issue stands at %s, where a person or the project's controller paused it, while the daemon's own record reads %s. Leave it as it stands: whoever paused it resumes it.",
+			payload.Status, shown, payload.Status)
+	default:
+		told += fmt.Sprintf(" The status %s is not set, so the issue keeps the status it has while the daemon's own record reads %s: the two disagree, and only a person or the project's controller can set the status. Ask the controller with escalate.",
 			payload.Status, payload.Status)
 	}
 	if payload.Reason != "" {
@@ -1160,10 +1168,11 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
 	var failure *statusWriteFailure
 	var wrote statusWrites
+	var shown string
 	if errors.As(cause, &failure) {
-		wrote = failure.wrote
+		wrote, shown = failure.wrote, failure.shown
 	}
-	notice, err := record.NewOutboxRow(row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote), r.now().UTC())
+	notice, err := record.NewOutboxRow(row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote, shown), r.now().UTC())
 	if err != nil {
 		return func(context.Context, pgx.Tx) error { return err }, nil, false
 	}
@@ -1812,8 +1821,8 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
-	if err := r.writeStatus(ctx, row, payload, rule, issue); err != nil {
-		return &statusWriteFailure{err: err, wrote: statusWrites{reason: refused == nil && payload.Reason != ""}}
+	if shown, err := r.writeStatus(ctx, row, payload, rule, issue); err != nil {
+		return &statusWriteFailure{err: err, wrote: statusWrites{reason: refused == nil && payload.Reason != ""}, shown: shown.Status}
 	}
 	// The status stands, so a reason Dispatch refused for good is reported with that fact rather
 	// than retried: the row is finished refused and the architect told which of the two writes
@@ -1864,8 +1873,10 @@ const statusWriteReads = 3
 // it is sent at (ownWrite), so its event takes no asker a route recorded below it. Every request
 // answers the same question to this loop: whether the issue changed under it, which Dispatch's
 // ISSUE_CHANGED and ownWrite's fence of another write at that reading (errOwnWriteFenced) both say,
-// and which this loop then reads and judges by the row's rule as for every kind.
-func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
+// and which this loop then reads and judges by the row's rule as for every kind. It answers its
+// last read of the issue, the one a refused request was sent at, which the refusal's notice names
+// (statusWriteRefused).
+func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) (dispatch.Issue, error) {
 	send := r.patchStatus
 	if payload.Kind == record.NextChangeStatusRow {
 		send = (&nextChangeWrite{r: r, rule: rule}).send
@@ -1878,31 +1889,31 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status and wrote nothing",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
-			return nil
+			return read, nil
 		}
 		changed, err := send(ctx, row, payload, read)
 		if err != nil || !changed {
-			return err
+			return read, err
 		}
 		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
-			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
+			return read, fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status after the issue changed under it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
-			return nil
+			return read, nil
 		}
 		if read.Status != payload.ObservedStatus {
 			r.log.Info("outbox status write finished without writing: its issue was moved to another status after the row read it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status, "observed", payload.ObservedStatus, "dispatch", read.Status)
-			return r.finishUnwrittenReading(ctx, row, payload)
+			return read, r.finishUnwrittenReading(ctx, row, payload)
 		}
 		wanted, err := rule.stillWanted(ctx, r, row, payload, read)
 		if err != nil || !wanted {
-			return err
+			return read, err
 		}
 	}
-	return fmt.Errorf("set Dispatch issue %s to %s: it changed under each of the %d reads this attempt made",
+	return read, fmt.Errorf("set Dispatch issue %s to %s: it changed under each of the %d reads this attempt made",
 		row.Issue, payload.Status, statusWriteReads)
 }
 

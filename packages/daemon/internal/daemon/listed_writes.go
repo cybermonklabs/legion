@@ -17,25 +17,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// listedWriteLeftOut says whether err, the failure of the read listedWrite makes for a recorded
-// issue of a listing, leaves that issue out of the listing's admission, and logs the line that says
-// so: an event log of the issue the daemon cannot read (leftOutOfListing, whose line it is), or a
-// 5xx Dispatch answered the read with, coded or not. A 5xx can be about that one issue's log (an
-// ask event whose stored payload Dispatch cannot read answers 500 for that log alone), and it can be
-// an outage of Dispatch's database, which answers every read of the events route with a coded 500
-// INTERNAL. Either way the listing goes on with the other summaries, and its caller reads the issue
-// again: the retry after the boot for the boot's listing and its own passes
-// (retryListedWritesOnce), and the issue reconcile for its own reads, which owe the issue
-// (reconcileIssues). So a summary only the listing shows, a person's todo among them, is not lost
-// to an outage that began after the listing. The 5xx is logged at Error, but at Warn for a record
-// the issue reconcile found level (level): such a summary moves nothing an event would move, the
-// reconcile reads it again on its own backoff, and an Error at each of those passes would page on
-// a rename. Every other failure says nothing about the one issue and fails the listing: a transport
-// failure, which is no answer at all (dispatch.TransientError), every 4xx, which the events route
-// answers for every request alike (the label setter's read in reconcileListing says which), and
-// every failure that is no answer of Dispatch's. The boot then reads again where it waits the
-// failure out (readinessAttempt), and a pass of the retry or of the issue reconcile tries again on
-// its backoff.
+// listedWriteLeftOut says whether err, the failure of a listing's read of an issue's event log —
+// listedWrite's for a recorded issue, or the read of who set an unrecorded todo child's todo
+// (prefetchListedChildTodoHistories) — leaves that issue out of the listing's admission, and logs
+// the line that says so: an event log of the issue the daemon cannot read (leftOutOfListing, whose
+// line it is), or a 5xx Dispatch answered the read with, coded or not. A 5xx can be about that one
+// issue's log (an ask event whose stored payload Dispatch cannot read answers 500 for that log
+// alone), and it can be an outage of Dispatch's database, which answers every read of the events
+// route with a coded 500 INTERNAL. Either way the listing goes on with the other summaries, and its
+// caller reads the issue again: the retry after the boot for the boot's listing, a repository
+// recovery's and its own passes (retryListedWritesOnce), and the issue reconcile for its own reads,
+// which owe the issue (reconcileIssues). So a summary only the listing shows, a person's todo among
+// them, is not lost to an outage that began after the listing. The 5xx is logged at Error, but at
+// Warn for a record the issue reconcile found level (level): such a summary moves nothing an event
+// would move, the reconcile reads it again on its own backoff, and an Error at each of those passes
+// would page on a rename. Every other failure says nothing about the one issue and fails the
+// listing: a transport failure, which is no answer at all (dispatch.TransientError), every 4xx,
+// which the events route answers for every request alike (the label setter's read in
+// reconcileListing says which), and every failure that is no answer of Dispatch's. The boot then
+// reads again where it waits the failure out (readinessAttempt), and a pass of the retry, of a
+// recovery or of the issue reconcile tries again on its backoff.
 func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, level bool) bool {
 	if w.leftOutOfListing(key, err) {
 		return true
@@ -72,14 +73,16 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 // (intake.StatusChange.DaemonActor), which the fact carries whatever its WriteID, so the engine
 // takes the listed status as it takes that change's own event: a phase status the daemon wrote
 // before a close the record holds committed keeps the close (workflow's echoUnderClose), and a
-// person's change carries no daemon author and applies. A person's change also gives the fact its
-// Seq as StatusMoveSeq, the proof of a move the engine takes only while the record has not applied
-// that change when the fact applies (workflow's statusMoved), since the consumer can apply it while
-// this reads the log, and its person as PersonActor (intake.StatusChange.Person), as the change's
-// own event names who asked. Only the newest change at or below the listing's sequence gives the
-// fact its author, never the newest event of another kind or a change after the listing; with no
-// change there, the fact has none. A change committed after the listing is never taken: the
-// listing does not show it, and its own event comes to the consumer in its turn.
+// person's change carries no daemon author and applies. A change a person, a session Dispatch
+// authorized or the project's controller made also gives the fact its Seq as StatusMoveSeq, the
+// proof of a move the engine takes only while the record has not applied that change when the fact
+// applies (workflow's statusMoved), since the consumer can apply it while this reads the log; the
+// daemon's own write gives none, as its own event proves no move. A person's change gives the fact
+// its person as PersonActor (intake.StatusChange.Person) too, as the change's own event names who
+// asked. Only the newest change at or below the listing's sequence gives the fact its author,
+// never the newest event of another kind or a change after the listing; with no change there, the
+// fact has none. A change committed after the listing is never taken: the listing does not show
+// it, and its own event comes to the consumer in its turn.
 //
 // A newer listing of an issue still in the workflow reads the log even when its status matches
 // the record or no marked write is open: the record can commit a close before admission applies
@@ -161,21 +164,38 @@ func (w *workflowRuntime) personsMoveDecide(ctx context.Context, records map[str
 	return decides, nil
 }
 
-// listedWriteOwed is what the retry after the boot owes a recorded issue a listing left out
-// (listedWriteLeftOut): seq is the sequence of the summary it left out, and inWorkflow whether the
-// issue's record stood in the workflow (record.InWorkflow) when it did.
+// listedWriteOwed is what the retry after the boot owes an issue a listing left out
+// (listedWriteLeftOut): seq is the sequence of the summary it left out, inWorkflow whether the
+// issue's record stood in the workflow (record.InWorkflow) when it did, and unrecorded whether the
+// issue was an unrecorded todo child, which the workflow then held no record of.
 type listedWriteOwed struct {
 	seq        int64
 	inWorkflow bool
+	unrecorded bool
 }
 
-// oweListedWrites sets what the retry after the boot owes to owed, the recorded issues a listing
-// that committed left out (reconcileListing): the boot's listing's, and those of each pass of the
+// oweListedWrites sets what the retry after the boot owes to owed, the issues a listing that
+// committed left out (reconcileListing): the boot's listing's, and those of each pass of the
 // retry that committed, which takes up every issue owed before it.
 func (w *workflowRuntime) oweListedWrites(owed map[string]listedWriteOwed) {
 	w.listedWritesMu.Lock()
 	defer w.listedWritesMu.Unlock()
 	w.listedWritesOwed = owed
+}
+
+// oweListedWritesToo adds owed, the unrecorded todo children a repository recovery's listing that
+// committed left out (recoverRepositories), to what the retry after the boot owes. The recovery
+// runs on the refresher's goroutine, as the retry does, so the retry's next turn takes them up.
+func (w *workflowRuntime) oweListedWritesToo(owed map[string]listedWriteOwed) {
+	if len(owed) == 0 {
+		return
+	}
+	w.listedWritesMu.Lock()
+	defer w.listedWritesMu.Unlock()
+	merged := make(map[string]listedWriteOwed, len(w.listedWritesOwed)+len(owed))
+	maps.Copy(merged, w.listedWritesOwed)
+	maps.Copy(merged, owed)
+	w.listedWritesOwed = merged
 }
 
 // owesListedWrites says whether the retry after the boot owes any issue a read: the cause of the
@@ -186,24 +206,27 @@ func (w *workflowRuntime) owesListedWrites() bool {
 	return len(w.listedWritesOwed) != 0
 }
 
-// retryListedWritesOnce is the refresher's eighth job, the retry the daemon owns of each recorded
-// issue a listing left out of admission on a read of the write of its listed status that failed on
-// Dispatch's side (listedWriteLeftOut). The boot's listing leaves such an issue out, and a pass of
-// this retry can leave it out again; without the retry, its record and its identity would stand
-// untouched until its next event, and a summary only the listing shows would be lost.
+// retryListedWritesOnce is the refresher's eighth job, the retry the daemon owns of each issue a
+// listing left out of admission on a read of its event log that failed on Dispatch's side
+// (listedWriteLeftOut): a recorded issue's read of the write of its listed status, and an
+// unrecorded todo child's read of who set its todo. The boot's listing and a repository
+// recovery's leave such an issue out, and a pass of this retry can leave it out again; without
+// the retry, a record and its identity would stand untouched until the issue's next event, and a
+// summary only the listing shows would be lost.
 //
 // A pass is one read of Dispatch's project listing, applied as a recovery's listing is
-// (reconcileListing, boot false), scoped to the summaries of the issues still owed, whose write
-// each summary's preparation reads again (listedWrite). An issue owed no longer is passed over:
-// one the workflow no longer records, one whose record has applied a fact at or past the sequence
-// of the summary left out, which then holds all that summary showed, and one that has left the
+// (reconcileListing, boot false), scoped to the summaries of the issues still owed, whose log each
+// summary's preparation reads again (listedWrite, prefetchListedChildTodoHistories). An issue
+// owed no longer is passed over: one the workflow no longer records, but for an unrecorded todo
+// child it still records nothing of; one whose record has applied a fact at or past the sequence
+// of the summary left out, which then holds all that summary showed; and one that has left the
 // workflow (record.InWorkflow) since the listing left it out, parked or handed over among them,
 // unless its record stands closed, at phase done with status done (record.DoneStatus). A close
 // moves no applied sequence, so one that commits after the listing left the issue out keeps the
 // issue owed while its record is behind that summary: the preparation reads its log as a closed
 // record's, a person's move only that log holds applies (workflow's statusMoved), and the daemon's
 // own echo keeps the close (workflow's echoUnderClose). An issue whose read fails on Dispatch's
-// side again is left out again, with the listing's line; one whose write the listing prepared goes
+// side again is left out again, with the listing's line; one whose log the listing read goes
 // through admission as the boot's listing would apply it. A pass that commits leaves owed only the
 // issues it left out again (oweListedWrites). A listing that fails is logged here, and every issue
 // stays owed.
@@ -223,8 +246,8 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 		_, leftOut, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			left, in := owed[summary.Key]
 			recorded := records[summary.Key]
-			return in && recorded != nil && recorded.Behind(left.seq) &&
-				(!left.inWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus)
+			return in && (recorded == nil && left.unrecorded || recorded != nil && recorded.Behind(left.seq) &&
+				(!left.inWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus))
 		}, false, nil)
 	}
 	if err != nil {

@@ -173,7 +173,7 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 // (StatusMoveSeq) where a person, a session Dispatch authorized or the project's controller made
 // it; the daemon's own write proves none, since its live event proves none either.
 func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
-	f.StatusRights, f.DaemonActor, f.StatusSourced = source.StatusRights, source.DaemonActor, true
+	f.StatusRights, f.DaemonActor, f.StatusSourced, f.StatusSourceSeq = source.StatusRights, source.DaemonActor, true, source.Seq
 	f.ActorSession, f.PersonActor = sessionOf(source.Actor, source.DaemonActor), source.Person()
 	f.Requester = statusRequester(f.ActorSession, source.StatusRole)
 	if !source.DaemonActor && (source.Actor.Person() || source.StatusRights || f.Requester != "") {
@@ -201,6 +201,12 @@ func (f DispatchIssue) ChildTodo() bool {
 // and Dispatch marks no edit.
 func (f DispatchIssue) UnprovenChildTodo() bool {
 	return f.ChildTodo() && (f.StatusChanged || f.StatusSourced) && f.ActorSession != "" && !f.StatusRights
+}
+
+// ArchitectStatus says Dispatch authorized the status change of a session that is not the
+// project's controller: on a child Legion runs, its managing architect's.
+func (f DispatchIssue) ArchitectStatus() bool {
+	return f.StatusRights && f.ActorSession != "" && f.Requester != claim.RoleController
 }
 
 // StatusChangeTo is a status change of an issue's Dispatch event log (StatusChange) with the status

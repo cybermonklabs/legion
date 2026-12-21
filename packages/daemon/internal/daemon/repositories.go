@@ -1013,10 +1013,11 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 //  7. The recorded issues' follow of Dispatch's resolution (followRecorded), at once when a
 //     request wakes it (followWake; requestFollowOf says which requests do), and on
 //     reads().retry while one is owed (followReasons).
-//  8. The retry after the boot of each recorded issue a listing left out of admission on a read of
-//     the write of its listed status that failed on Dispatch's side (retryListedWritesOnce), on
-//     reads().retry while any is owed (owesListedWrites). Only the boot's listing, before the
-//     refresher starts, and the job's own passes change what is owed, so no wake asks for it.
+//  8. The retry after the boot of each issue a listing left out of admission on a read of its event
+//     log that failed on Dispatch's side (retryListedWritesOnce), on reads().retry while any is
+//     owed (owesListedWrites). Only the boot's listing, before the refresher starts, and the
+//     refresher's own jobs change what is owed (a recovery's listing, and the retry's own passes),
+//     so no wake asks for it.
 //  9. The issue reconcile (reconcileOwed), at once when the intake asks for it
 //     (issueReconcileWake): the issue whose Dispatch event it gave up, or every issue of the
 //     project once the Dispatch consumer was created past a gap; and on reads().retry while a pass
@@ -1409,9 +1410,10 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	// scopedOn is the repository that brought each issue of the scope into it (recoveredOn).
 	scopedOn := map[string]string{}
 	var refused []string
+	var leftOut map[string]listedWriteOwed
 	if err == nil {
 		scope := recoveredOn(repos, silenced, issues)
-		refused, _, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
+		refused, leftOut, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			repo, in := scope(records, summary)
 			if !in {
 				return false
@@ -1430,6 +1432,10 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 			"repositories", names, "error", err)
 		return
 	}
+	// An unrecorded todo child the listing left out on a read of its event log that failed on
+	// Dispatch's side is owed to the retry after the boot, which reads that log again: what failed
+	// is no read of GitHub, so it is no part of what the recovery waits on.
+	w.oweListedWritesToo(leftOut)
 	if len(refused) != 0 {
 		kept := make(map[string]map[string]bool, len(refused))
 		for _, key := range refused {
@@ -2792,23 +2798,40 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *intake.DispatchIssue, at int64) error {
 	if event.Status == "todo" && event.StatusChanged && event.Seq == at {
 		fact.ActorSession, fact.PersonActor = event.ActorSession, event.PersonActor
-		fact.StatusRights, fact.DaemonActor, fact.StatusSourced = event.StatusRights, event.DaemonActor, true
+		fact.StatusRights, fact.DaemonActor, fact.StatusSourced, fact.StatusSourceSeq = event.StatusRights, event.DaemonActor, true, event.Seq
 		fact.Requester = event.Requester
 		return nil
 	}
 	return w.readChildTodoHistory(ctx, fact.Key).take(fact, at)
 }
 
+// childTodoHistory is the read of an unrecorded todo child's whole Dispatch event log that names
+// who set its todo (take); read is false where the listing read none (sourceRead).
 type childTodoHistory struct {
 	events []json.RawMessage
 	err    error
+	read   bool
 }
 
-func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, records map[string]*record.Issue, scope []dispatch.IssueSummary) []childTodoHistory {
+// prefetchListedChildTodoHistories reads, beside each other, the event log of each unrecorded todo
+// child of scope that a pass of admission over this listing can record: one labelled for Legion,
+// which the pass can record as a root of its own, and one whose chain reaches Legion (legionChain).
+// Each read stands at its summary's place in scope; nil where it reads none. A listing holds every
+// person's subtask, and the log of no other todo child is read, since nothing the listing applies
+// records one.
+func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, records map[string]*record.Issue, walk ancestry,
+	issues, scope []dispatch.IssueSummary) []childTodoHistory {
 	var histories []childTodoHistory
+	var labelled map[string]bool
 	var group errgroup.Group
 	for i, summary := range scope {
 		if records[summary.Key] != nil || summary.Status != "todo" || intake.ParentKey(summary.Parent) == "" {
+			continue
+		}
+		if labelled == nil {
+			labelled = labelledKeys(issues)
+		}
+		if !summary.HandedOver && !legionChain(records, walk, labelled, summary.Key) {
 			continue
 		}
 		if histories == nil {
@@ -2825,12 +2848,45 @@ func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, 
 	return histories
 }
 
+// sourceRead says whether histories, prefetchListedChildTodoHistories' answer, holds a read of the
+// event log of the summary at i.
+func sourceRead(histories []childTodoHistory, i int) bool {
+	return histories != nil && histories[i].read
+}
+
+// labelledKeys is the key of every issue of the listing labelled for Legion.
+func labelledKeys(issues []dispatch.IssueSummary) map[string]bool {
+	labelled := map[string]bool{}
+	for _, summary := range issues {
+		if summary.HandedOver {
+			labelled[summary.Key] = true
+		}
+	}
+	return labelled
+}
+
+// legionChain says whether key's Dispatch parent chain, as the listing shows it (walk), reaches an
+// issue the workflow records or one the listing shows labelled for Legion. A pass of admission
+// records an unlabelled todo child only under a parent recorded before it in that pass, in a live
+// tree, and that parent is recorded already, is a labelled root the pass records (a queued root's
+// tree is live), or is a todo child the pass records first (admit's parentsFirst), at any depth.
+// The chain stops at an issue outside the listing, and at a repeated key.
+func legionChain(records map[string]*record.Issue, walk ancestry, labelled map[string]bool, key string) bool {
+	for parent, steps := walk[key], 0; parent != "" && steps < len(walk); steps++ {
+		if records[parent] != nil || labelled[parent] {
+			return true
+		}
+		parent = walk[parent]
+	}
+	return false
+}
+
 func (w *workflowRuntime) readChildTodoHistory(ctx context.Context, key string) childTodoHistory {
 	events, err := w.dispatch.EventsAfter(ctx, key, 0)
 	if err != nil {
 		err = fmt.Errorf("read the status history of %s from Dispatch: %w", key, err)
 	}
-	return childTodoHistory{events: events, err: err}
+	return childTodoHistory{events: events, err: err, read: true}
 }
 
 func (h childTodoHistory) take(fact *intake.DispatchIssue, at int64) error {

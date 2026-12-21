@@ -922,7 +922,8 @@ func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
 				if err != nil {
 					return fmt.Errorf("outbox row %d: %w", row.ID, err)
 				}
-				return runner.writeStatus(ctx, row, payload, rule, shown)
+				_, err = runner.writeStatus(ctx, row, payload, rule, shown)
+				return err
 			}},
 		{name: "the drop a permanent refusal makes", run: func(ctx context.Context, runner *outbox) error {
 			// finishRefused asks the kind what it leaves behind, so a kind with no rule fails

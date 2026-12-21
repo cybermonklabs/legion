@@ -64,15 +64,14 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 		r.replay(original)
 		r.held(child.Key, "approval", beforeApproval)
 		r.approve(r.parent.PrimaryArtifactID)
-		r.checkStartAcrossBoot(child.Key, generation, original)
+		start := r.checkStartAcrossBoot(child.Key, generation, original)
 
-		r.refusedStatus(child.Key, "in_progress", "todo", "already started")
+		r.startedTodo(child.Key, start)
 		r.formerOperationsRefused(child.Key)
 		paused := r.create(asPerson, "Realign the guide rails", map[string]any{"parent": r.parent.Key})
 		parked := r.setStatus(paused.Key, "backlog")
 		r.applied(r.newestEvent(paused.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parked.LastSeq }))
 		r.refusedStatus(paused.Key, "backlog", "todo", "paused")
-		r.noStart(paused.Key)
 	})
 
 	t.Run("unbound_child_waits_for_capacity_then_dependency", func(t *testing.T) {
@@ -401,6 +400,39 @@ func (r *childStartOnceRig) refusedStatusBy(by statusWriter, key, current, reque
 	t.Logf("Dispatch refused session %s's %s to %s on %s: %s", by.session, current, requested, key, refusal.Error)
 }
 
+// startedTodo is the managing architect's todo on key, a child started as start, which Dispatch
+// refuses as already started. A missing refusal is an error that lets the step go on: where
+// Dispatch took the write, the daemon applies its event, and the child keeps its one start, its
+// generation and its phase, since the workflow core keeps the run of a started child the
+// architect signals again (coreworkflow.ChildTodoOf).
+func (r *childStartOnceRig) startedTodo(key string, start childStartEntry) {
+	t := r.t
+	t.Helper()
+	if got := r.issue(key).Status; got != "in_progress" {
+		t.Fatalf("%s is %s before the architect's todo on it, want in_progress", key, got)
+	}
+	at := r.d.state().Issues[key].Phase
+	status, answer := r.patchStatus(r.architect, key, "todo")
+	var refusal struct{ Code, Error string }
+	if status == http.StatusForbidden && json.Unmarshal(answer, &refusal) == nil && refusal.Code == "STATUS_WRITE_NOT_PERMITTED" &&
+		strings.Contains(refusal.Error, "already started") {
+		if got := r.issue(key).Status; got != "in_progress" {
+			t.Fatalf("Dispatch changed %s to %s after refusing the architect's todo, want in_progress", key, got)
+		}
+		return
+	}
+	t.Errorf("the architect's todo on started child %s = HTTP %d %s; want STATUS_WRITE_NOT_PERMITTED naming %q", key, status, answer, "already started")
+	var updated scratchIssue
+	if status != http.StatusOK || json.Unmarshal(answer, &updated) != nil || updated.Status != "todo" {
+		return
+	}
+	r.applied(r.newestEvent(key, "issue.updated", func(e scratchEvent) bool { return e.Seq == updated.LastSeq }))
+	r.sameStart(start)
+	if got := r.d.state().Issues[key].Phase; got != at {
+		t.Fatalf("the architect's todo on started child %s moved it from %s to %s, want its run kept", key, at, got)
+	}
+}
+
 // formerOperationsRefused calls the routes release_children and park_child called, as a plugin of
 // the release before sends them, and holds the started child to its one start.
 func (r *childStartOnceRig) formerOperationsRefused(key string) {
@@ -428,6 +460,11 @@ func (r *childStartOnceRig) formerOperationsRefused(key string) {
 	}
 }
 
+// replay publishes the stored envelope of the architect's todo again under a new stream message, as
+// a redelivery: it proves the sequence fence alone. The consumer applies only the event Dispatch
+// stores, read back by the envelope's event id, at the sequence the record has applied, and no todo
+// of the architect's comes at a newer sequence, since Dispatch refuses it on a started child
+// (refusedStatus).
 func (r *childStartOnceRig) replay(original *jetstream.RawStreamMsg) {
 	r.t.Helper()
 	// Do not reuse the broker's Nats-Msg-Id: JetStream would suppress the publish before the daemon saw it.
@@ -489,7 +526,7 @@ func childEntryOf(issue api.Issue) childStartEntry {
 	return start
 }
 
-func (r *childStartOnceRig) checkStartAcrossBoot(key string, generation uint64, original *jetstream.RawStreamMsg) {
+func (r *childStartOnceRig) checkStartAcrossBoot(key string, generation uint64, original *jetstream.RawStreamMsg) childStartEntry {
 	t := r.t
 	t.Helper()
 	token := r.roleToken(key, claim.RolePlanner)
@@ -522,6 +559,7 @@ func (r *childStartOnceRig) checkStartAcrossBoot(key string, generation uint64, 
 		t.Fatalf("pending delivery after replay and boot = %+v, want %q at generation %d", got, task.ID, task.Generation)
 	}
 	t.Logf("%s generation %d, task %s, planner %s: reread assignment %d after restart and acknowledged replay; one start", key, generation, want.task, want.claim, want.entry)
+	return want
 }
 
 func (r *childStartOnceRig) sameStart(want childStartEntry) {

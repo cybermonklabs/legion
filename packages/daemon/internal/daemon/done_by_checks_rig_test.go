@@ -111,8 +111,8 @@ type doneByChecksOptions struct {
 	// restarts the scratch Dispatch without it so all daemon reads and writes run on the
 	// real staged schema.
 	seedStagedDocuments bool
-	// parentStatusRule lists the project in Dispatch's parent-status rule, which every project on
-	// this release runs under; Dispatch marks a status write's status_role only under the rule.
+	// parentStatusRule lists the project in Dispatch's parent-status rule, which this release needs
+	// its project in; Dispatch marks a status write's status_rights and status_role only under it.
 	parentStatusRule bool
 	// beforeBoot, when set, seeds a state left by an earlier daemon after the rig's usual
 	// issue and GitHub setup. It runs before any daemon can process the operation under test.
