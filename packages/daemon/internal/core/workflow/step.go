@@ -409,7 +409,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	// A group re-entry can end this run before its new start, so name its failed end first.
-	endBeforeEntry := worked.Generation != 0
+	endBeforeEntry := worked.Generation != 0 && grouped(t)
 	if endBeforeEntry {
 		st.emit(Effect{Kind: EffectEndStep, Step: worked})
 	}
