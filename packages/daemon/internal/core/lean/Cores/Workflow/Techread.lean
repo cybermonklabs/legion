@@ -85,11 +85,12 @@ def technicalReadRow (s : State) (ref : WorkPoint) : Option Row :=
 
 def technicalReadTask (s : State) (row : Row) : Task × Bool :=
   let (t, found) := taskOf s.tasks row.task
+  if !found || s.outOfWorkflow then (default, false) else
   let (review, hasReview) := stepAt t row.place
+  if !hasReview || review.role != Reviewer || review.phase != Reviewing ||
+      (t.state != TaskRunning && t.state != TaskHeld) then (default, false) else
   let (current, hasCurrent) := stepAt t t.«at»
-  (t, found && !s.outOfWorkflow && hasReview && review.role == Reviewer && review.phase == Reviewing &&
-    (t.state == TaskRunning || t.state == TaskHeld) && hasCurrent &&
-    (t.«at» == row.place || t.«at» < row.place && current.phase == Testing))
+  (t, hasCurrent && (t.«at» == row.place || t.«at» < row.place && current.phase == Testing))
 
 /-- `reviewround.IsHead`: forty bytes, each a digit or `a` to `f`. Forty such characters are forty
 such bytes, and any other character is no such byte. -/
