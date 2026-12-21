@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -135,6 +136,7 @@ func r4MergeStateCaseResolution(t *testing.T, h *identifierRefusalsHarness) {
 			}
 			bObs := base.obs[form.name]
 			_, bh := r4OutputsBackgroundConfigs(t, nil, &r4OutputsBackground{obs: bObs}, r4OutputsBackground{obs: head.obs[form.name]}, nil, nil)
+			r4MergeStateRecordTimes(&bh, bObs, head.obs[form.name])
 			if form.hasLoneCR {
 				bh.Permitted = []r4PermittedTransform{
 					{RuleID: r4MergeStateRule, Location: r4LogLocation(r4MergeStateStream, 0, "repo"), Kind: r4TransformWholeIdentifier, Slot: form.value},
@@ -220,8 +222,9 @@ func r4MergeStateObserve(t *testing.T, h *identifierRefusalsHarness, role string
 			t.Fatalf("%s logged no resolution failure naming repository %s", role, repo)
 		}
 		key := mergestate.Key(mergestate.PullRequest{Owner: form.value, Repo: repo, Number: r4MergeStateNumber, TopicOnly: true})
+		raw := r4NativeGetKVBytes(t, eph.Stack.Probes.NATSJetStream, bus.MergeStateBucket, key)
 		var rec mergestate.Record
-		if err := json.Unmarshal(r4NativeGetKVBytes(t, eph.Stack.Probes.NATSJetStream, bus.MergeStateBucket, key), &rec); err != nil {
+		if err := json.Unmarshal(raw, &rec); err != nil {
 			t.Fatalf("%s decode the topic record of %s: %v", role, form.name, err)
 		}
 		t.Logf("merge-state line role=%s form=%s: %s", role, form.name, r4MergeStateLoggedLine(line, forms))
@@ -233,11 +236,64 @@ func r4MergeStateObserve(t *testing.T, h *identifierRefusalsHarness, role string
 			Logs:   map[string][]r4LogEntry{r4MergeStateStream: {r4OutputsLine(line, win)}},
 			Tables: map[string][]r4TableRow{r4MergeStateTable: {{
 				Key:     "form=" + form.name,
-				Columns: map[string]any{"owner": rec.Owner, "repo": rec.Repo, "number": rec.Number, "topic_only": rec.TopicOnly},
+				Columns: r4NativeDecodeObject(t, role+" topic record of "+form.name, raw),
 			}}},
 		}
 	}
 	return side
+}
+
+// r4MergeStateHorizon is the furthest past its clock a time a topic record holds can be: the
+// listener's interest, three scans on (mergestate's ScanInterval), the reader's next read, a
+// ladder wait on (LadderWait), and a claim's end, a claim wait on (ClaimWait).
+var r4MergeStateHorizon = max(3*mergestate.ScanInterval, mergestate.LadderWait, mergestate.ClaimWait)
+
+// r4MergeStateTimeMembers are the members of a topic record and of the events, reads and claim it
+// holds that hold a time as epoch milliseconds.
+var r4MergeStateTimeMembers = []string{"next_read_at", "interest_until", "closed_at", "confirmed_at", "at", "until"}
+
+// r4MergeStateRecordTimes binds, in cfg's comparison of left's topic records with right's, each
+// time a record holds as epoch milliseconds (r4MergeStateTimeMembers) to its own side: a time its
+// listener or reader took from its clock inside its side's window, or that clock plus at most
+// r4MergeStateHorizon.
+func r4MergeStateRecordTimes(cfg *r4ComparisonConfig, left, right r4Observation) {
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
+	inside := func(value any, win identifierTimeWindow) bool {
+		number, ok := value.(json.Number)
+		ms, err := number.Int64()
+		at := time.UnixMilli(ms)
+		return ok && err == nil && !at.Before(win.Start.Truncate(time.Millisecond)) && !at.After(win.End.Add(r4MergeStateHorizon))
+	}
+	bind := identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+		if inside(l, left.Window) && inside(r, right.Window) {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "timestamp", Source: "epoch milliseconds of each side's own clock in its window, up to the record's longest wait past it"})
+			return
+		}
+		res.differ(path+" epoch milliseconds outside its side's window and the record's longest wait past it",
+			identifierGeneratedFact("timestamp", path, "epoch milliseconds outside its side's window and the record's longest wait past it", l, r))
+	}}
+	for _, row := range left.Tables[r4MergeStateTable] {
+		var walk func(path string, node any)
+		walk = func(path string, node any) {
+			switch v := node.(type) {
+			case map[string]any:
+				for key, member := range v {
+					if _, number := member.(json.Number); number && slices.Contains(r4MergeStateTimeMembers, key) {
+						cfg.TableTimestamps[path+"."+key] = bind
+						continue
+					}
+					walk(path+"."+key, member)
+				}
+			case []any:
+				for index, element := range v {
+					walk(fmt.Sprintf("%s[%d]", path, index), element)
+				}
+			}
+		}
+		walk("table:"+r4MergeStateTable+"["+row.Key+"]", row.Columns)
+	}
 }
 
 // r4MergeStateLoggedLine is line as the run's own log may hold it: each seeded lone-CR owner, in the
