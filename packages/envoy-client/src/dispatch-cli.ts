@@ -176,13 +176,34 @@ const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not ca
 const NOT_A_REFUSAL = [
   DISPATCH_WARNING_PREFIX,
   STATE_WRITE_FAILED,
-  // An older checkout notice on one line, of either form. A path-led refusal also starts with
-  // `dispatch: /`, and a path can hold the other form's words, so each form is held to its own
-  // fixed ending.
-  /^dispatch: \/.+? is not read: mkdir -p .*\/\.envoy\/envoy\.json'?$/,
-  /^dispatch: \/.+? is not read, and is on another filesystem than .* on the machine that owns it$/,
   /^dispatch: \d+ pictures? of this result (?:is|are) not written to a file: /,
 ];
+/** An older checkout notice on one line, of either form: its fixed ending, then its start, which
+ *  ends before that ending begins. A path-led refusal also starts with `dispatch: /`, and a path
+ *  can hold the other form's words, so each form is held to its own ending. A line is split at a
+ *  newline alone, so it keeps any CR, U+2028 or U+2029 its path holds, which the start's one
+ *  quantifier crosses (the s flag). That quantifier is lazy, so the start found is the shortest:
+ *  where any start ends before the ending, it does. One quantifier, read only after the ending,
+ *  keeps the read linear in the line's length. */
+const OLDER_CHECKOUT_NOTICES = [
+  {
+    endings: ["/.envoy/envoy.json", "/.envoy/envoy.json'"],
+    start: /^dispatch: \/.+? is not read: mkdir -p /s,
+  },
+  {
+    endings: [" on the machine that owns it"],
+    start: /^dispatch: \/.+? is not read, and is on another filesystem than /s,
+  },
+];
+
+function olderCheckoutNotice(line: string): boolean {
+  return OLDER_CHECKOUT_NOTICES.some(({ endings, start }) => {
+    const ending = endings.find((fixed) => line.endsWith(fixed));
+    if (ending === undefined) return false;
+    const opening = start.exec(line);
+    return opening !== null && opening[0].length <= line.length - ending.length;
+  });
+}
 
 export interface CliRefusal {
   /** The refusal's first line. */
@@ -207,6 +228,7 @@ export function cliRefusals(text: string): CliRefusal[] {
     if (!line.startsWith("dispatch: ")) continue;
     if (NOT_A_REFUSAL.some((ok) => (typeof ok === "string" ? line.startsWith(ok) : ok.test(line))))
       continue;
+    if (olderCheckoutNotice(line)) continue;
     found.push({ line, command: null });
   }
   return found;

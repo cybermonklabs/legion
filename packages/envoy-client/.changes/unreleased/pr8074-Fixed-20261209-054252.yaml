@@ -11,8 +11,8 @@ body: >-
   and so did the cross-filesystem notice on every path, since the old pattern
   did not accept the comma after `is not read`. Older one-line notices are still
   recognized, by their absolute path and by their form's fixed ending: a path
-  holding the other form's words no longer makes such a notice a refusal, and a
-  refusal that starts with a path stays a refusal.
+  holding the other form's words, or a CR, U+2028 or U+2029, no longer makes such
+  a notice a refusal, and a refusal that starts with a path stays a refusal.
 time: 2026-12-09T05:42:52Z
 custom:
   Issue: pr8074

@@ -5037,11 +5037,11 @@ describe("cliRefusals", () => {
     expect(requests).toEqual([]);
   });
 
-  // Older checkout notices on one line may name a space or a quote and still read as no refusal,
-  // and a path may hold the other form's words before its own form's. The refusal after them is
-  // the command's for a chosen file in that checkout that turns Dispatch off, which starts with
-  // the same path. Each name runs as a case of its own, so a name with no space tests the
-  // cross-filesystem notice's comma apart from the space.
+  // Older checkout notices on one line may name a space, a quote or a line break other than a
+  // newline (CR, U+2028, U+2029) and still read as no refusal, and a path may hold the other form's
+  // words before its own form's. The refusal after them is the command's for a chosen file in that
+  // checkout that turns Dispatch off, which starts with the same path. Each name runs as a case of
+  // its own, so a name with no space tests the cross-filesystem notice's comma apart from the space.
   test.each([
     "x y",
     "sq'x",
@@ -5049,6 +5049,9 @@ describe("cliRefusals", () => {
     "a b/it's here",
     "a is not read, and is on another filesystem than b",
     "a is not read: mkdir -p b",
+    "cr\rx",
+    "ls\u2028x",
+    "ps\u2029x",
   ])("legacy checkout notices on one line preserve a following refusal: %s", async (name) => {
     const cwd = join(makeDirectory(), name);
     const oldDirectory = join(cwd, ".opencode");
@@ -5080,6 +5083,23 @@ describe("cliRefusals", () => {
     expect(cliRefusals(`${notice}\n${off.problem}\n`)).toEqual([
       { line: off.problem, command: null },
     ]);
+  });
+
+  // A path-led refusal can repeat both forms' markers, or share one space between a form's marker
+  // and its ending, and so hold neither form's whole notice. A command's output can hold one line as
+  // long as itself, and the skill-scenario scorer reads the lines of a transcript's shell and eval
+  // output through cliRefusals. Two patterns with two unbounded quantifiers each take time
+  // quadratic in such a line: 50.6 s on a megabyte of markers in an issue pod under gVisor, and more
+  // than 170 s on this row's two, where cliRefusals takes under 2 ms. The row sets no guard of its
+  // own, so test:main's 45000 ms bounds that work.
+  test("path-led refusals of legacy notice markers with no ending of their own stay refusals", () => {
+    const markers = "a is not read: mkdir -p b is not read, and is on another filesystem than c ";
+    for (const line of [
+      `dispatch: /${markers.repeat(Math.ceil((2 << 20) / markers.length))}`,
+      "dispatch: /a is not read, and is on another filesystem than on the machine that owns it",
+    ]) {
+      expect(cliRefusals(`${line}\n`), line.slice(0, 80)).toEqual([{ line, command: null }]);
+    }
   });
 
   test("each produced move notice preserves genuine refusals", async () => {
