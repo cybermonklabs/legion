@@ -432,8 +432,8 @@ func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 		{name: "a ci_repo check spelled with .git", check: "c1", verification: ciRepoCheck("acme/widgets.git")},
 		{name: "a ci_repo check spelled in capitals with .GIT", check: "c1", verification: ciRepoCheck("Acme/Widgets.GIT")},
 		{name: "a ci_repo check spelled with spaces around it", check: "c1", verification: ciRepoCheck(" acme/widgets ")},
-		// A blank ci_repo names no repository, so the ordinary read compares the check with every
-		// head, and the gate requires it at the other repository's pull request too.
+		// A blank ci_repo names no repository, so the check applies to a pull request of every
+		// repository, and the gate requires it at the other repository's pull request too.
 		{name: "a blank ci_repo", check: "c1", verification: ciRepoCheck(" "), other: []string{"c1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
