@@ -142,8 +142,11 @@ func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 }
 
 // ci-ok admits a failed test job where its untouched step said pass, and so does NativeVerdict: the
-// admitted leg's own failed checks then fail no verdict. A failed leg whose untouched step did not
-// say pass stays red, and so does a cancelled leg, which ci-ok-judge.sh admits never.
+// admitted job's failed checks then fail no verdict. ci-ok-judge.sh admits only a job whose GitHub
+// result is failure, and the untouched step speaks only of legs whose verdict failed. So a failed
+// leg the untouched step did not admit stays red; so does a job with a cancelled or unfinished leg;
+// so does a job whose legs GitHub passed, whatever check failed in them; and an owed check that
+// left no result stays red in any job.
 func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 	for _, row := range []struct {
 		name      string
@@ -155,10 +158,45 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 		{name: "a failed leg the untouched step admitted", untouched: "pass"},
 		{name: "a failed leg the untouched step did not admit", untouched: "fail", reason: "ci-ok: test-x86_64 ended failure"},
 		{
-			name:      "a cancelled leg",
+			name:      "a cancelled leg beside the failed one",
 			untouched: "pass",
-			mutate:    func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "test-x86_64", "12").Conclusion = "cancelled" },
+			mutate:    func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "test-x86_64", "1").Conclusion = "cancelled" },
 			reason:    "ci-ok: test-x86_64 ended failure",
+		},
+		{
+			name:      "an unfinished leg beside the failed one",
+			untouched: "pass",
+			mutate:    func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "test-x86_64", "1").Conclusion = "" },
+			reason:    "ci-ok: test-x86_64 ended failure",
+		},
+		{
+			name:      "a docker leg GitHub passed whose canary was skipped",
+			untouched: "pass",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				if !n.Selection.Legs["test-arm64"]["1"].Docker {
+					t.Fatal("test-arm64 (1) is no docker leg in the capture")
+				}
+				concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the test Docker's contract", "skipped")
+			},
+			reason: "test-arm64 (1): check ci-step missing",
+		},
+		{
+			name:      "a leg GitHub passed whose graph checks failed",
+			untouched: "pass",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the graph, its inputs, the image triggers and the Go test name lists", "failure")
+			},
+			reason: "test-arm64 (1): check graph-checks failed",
+		},
+		{
+			name:      "the failed leg's own canary left no result",
+			untouched: "pass",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				leg := n.Selection.Legs["test-x86_64"]["12"]
+				leg.Docker = true
+				n.Selection.Legs["test-x86_64"]["12"] = leg
+			},
+			reason: "test-x86_64 (12): check ci-step missing",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
