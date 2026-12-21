@@ -215,15 +215,40 @@ check "names the leg once" "$(contains "$err" "::error::daily comparison: UNKNOW
 check "and nothing more for it" "$(is "$(grep -c "test-arm64 leg 1" <<< "$err")" 1)"
 
 # actions/download-artifact extracts a pattern's lone match into its path, with no directory of the
-# artifact's name: a labelled dispatch that runs one leg uploads one artifact. It is that leg's only
-# where the labels its ordinary run's test results name are the leg's labels.
+# artifact's name: a labelled dispatch that runs one leg uploads one artifact. It is read as that
+# leg's only where the labels its ordinary run's test results name are the leg's labels.
 ONE_LEG='{"test-arm64": {"1": {"labels": ["//a:one_test"], "daily": ["//a:one_test"]}},
+  "test-x86_64": {"1": {"labels": [], "daily": []}}}'
+ONE_LEG_OF_TWO='{"test-arm64": {"1": {"labels": ["//a:one_test", "//a:two_test"], "daily": ["//a:one_test", "//a:two_test"]}},
   "test-x86_64": {"1": {"labels": [], "daily": []}}}'
 
 new_case "the one owed leg's artifact extracted into the legs directory itself is read"
 selection "$ONE_LEG"
 leg_ran test-arm64 1 //a:one_test
 compared test-arm64 1 //a:one_test same cache PASSED PASSED
+ran_ordinary test-arm64 1 //a:one_test
+lone test-arm64 1
+report
+check "exits 0" "$(is "$status" 0)"
+check "counts it compared and served" "$(is "$(counts)" "1/1/1/0/0/0/0/0/0/0")"
+check "annotates nothing" "$(is "$err" "")"
+
+new_case "a lone artifact whose results spell the leg's label with the main repository's @@ is read"
+selection "$ONE_LEG"
+leg_ran test-arm64 1 //a:one_test
+compared test-arm64 1 //a:one_test same cache PASSED PASSED
+ran_ordinary test-arm64 1 @@//a:one_test
+lone test-arm64 1
+report
+check "exits 0" "$(is "$status" 0)"
+check "counts it compared and served" "$(is "$(counts)" "1/1/1/0/0/0/0/0/0/0")"
+check "annotates nothing" "$(is "$err" "")"
+
+new_case "a lone artifact is read where the manifest spells the leg's label with the main repository's @@"
+selection '{"test-arm64": {"1": {"labels": ["@@//a:one_test"], "daily": ["@@//a:one_test"]}},
+  "test-x86_64": {"1": {"labels": [], "daily": []}}}'
+leg_ran test-arm64 1 @@//a:one_test
+compared test-arm64 1 @@//a:one_test same cache PASSED PASSED
 ran_ordinary test-arm64 1 //a:one_test
 lone test-arm64 1
 report
@@ -239,21 +264,37 @@ ran_ordinary test-arm64 1 //x:other_test
 lone test-arm64 1
 report
 check "exits 1" "$(is "$status" 1)"
-check "names the artifact's results as another leg's or short, not the artifact missing" \
+check "names the artifact's results as another leg's, not the artifact missing" \
   "$(contains "$err" "UNKNOWN test-arm64 leg 1: the one artifact downloaded is not read as this leg's: its ordinary results name 0 of its 1 label(s) and 1 other label(s)")"
 
-new_case "with one leg owed, a lone artifact whose results are short of the leg's labels names them short"
-selection '{"test-arm64": {"1": {"labels": ["//a:one_test", "//a:two_test"], "daily": ["//a:one_test", "//a:two_test"]}},
-  "test-x86_64": {"1": {"labels": [], "daily": []}}}'
+new_case "with one leg owed, a lone artifact whose results name the leg's labels and others gives both counts alone"
+selection "$ONE_LEG_OF_TWO"
+leg_ran test-arm64 1 //a:one_test //a:two_test
+ran_ordinary test-arm64 1 //a:one_test //x:other_test //x:third_test
+lone test-arm64 1
+report
+check "exits 1" "$(is "$status" 1)"
+check "names 1 of its 2 labels and 2 other labels, and nothing more" \
+  "$(is "$(grep "test-arm64 leg 1" <<< "$err")" "::error::daily comparison: UNKNOWN test-arm64 leg 1: the one artifact downloaded is not read as this leg's: its ordinary results name 1 of its 2 label(s) and 2 other label(s) (another leg's artifact), so its pair cannot be read (2 of its targets not compared)")"
+
+new_case "with one leg owed, a lone artifact whose results are short of the leg's labels is named the leg's, short"
+selection "$ONE_LEG_OF_TWO"
 leg_ran test-arm64 1 //a:one_test //a:two_test
 compared test-arm64 1 //a:one_test same cache PASSED PASSED
 ran_ordinary test-arm64 1 //a:one_test
 lone test-arm64 1
 report
 check "exits 1" "$(is "$status" 1)"
-check "names 1 of its 2 labels, not the artifact missing" \
-  "$(contains "$err" "UNKNOWN test-arm64 leg 1: the one artifact downloaded is not read as this leg's: its ordinary results name 1 of its 2 label(s) and 0 other label(s) (a build that stopped before its tests, or another leg's artifact), so its pair cannot be read")"
-check "and not as no artifact" "$(is "$(grep -c "no evidence artifact" <<< "$err")" 0)"
+check "names the artifact the leg's, its results 1 of its 2 labels" \
+  "$(contains "$err" "UNKNOWN test-arm64 leg 1: the one artifact downloaded is this leg's, but its ordinary results name 1 of its 2 label(s) and no other (a build that stopped before its tests), so its pair is not read")"
+check "and neither as no artifact nor as another leg's" \
+  "$(is "$(grep -c -e "no evidence artifact" -e "not read as this leg's" <<< "$err")" 0)"
+check "the leg is UNKNOWN" "$(is "$(jq -r '.legs[] | select(.job == "test-arm64") | .state' "$case/out/report.json")" unknown)"
+: > "$case/legs/ordinary/test-results.jsonl"
+report
+check "with no result at all: exits 1" "$(is "$status" 1)"
+check "with no result at all: names 0 of its 2 labels, the artifact the leg's" \
+  "$(contains "$err" "UNKNOWN test-arm64 leg 1: the one artifact downloaded is this leg's, but its ordinary results name 0 of its 2 label(s) and no other")"
 
 new_case "with one leg owed, an empty leg's lone artifact, which ran no test, is read as no leg's"
 selection "$ONE_LEG"
