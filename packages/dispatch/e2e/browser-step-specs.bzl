@@ -16,10 +16,10 @@ E2E_CLOCK_SPECS = [
     "e2e/textarea-list-newline-timing.e2e.ts",
 ]
 
-# The other files the lanes' parallel projects leave out (e2e/playwright.config.ts's testIgnore of
-# chromium, iphone, webkit and firefox): the bus file, the ask card's pictures (run only where
-# their project is named), the verified GitHub snippet file (the OIDC two-process profile), the
-# view-switch timings (on demand), the visual file and the nesting-layout specs
+# The other files the full lane's parallel projects leave out (e2e/playwright.config.ts's
+# testIgnore of chromium, iphone, webkit and firefox): the bus file, the ask card's pictures (run
+# only where their project is named), the verified GitHub snippet file (the OIDC two-process
+# profile), the view-switch timings (on demand), the visual file and the nesting-layout specs
 # (E2E_LAYOUT_SPECS, below). The .multiprocess.e2e.ts files are left out by their suffix.
 E2E_OTHER_STEP_SPECS = [
     "e2e/answer-parties.bus.e2e.ts",

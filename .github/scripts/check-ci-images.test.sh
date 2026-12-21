@@ -30,8 +30,12 @@ NATS=sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
 BUN=sha256:1b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f607182
 BUN_SLIM=sha256:2c3d4e5f607182932c3d4e5f607182932c3d4e5f607182932c3d4e5f60718293
 GOLANG=sha256:3d4e5f60718293a43d4e5f60718293a43d4e5f60718293a43d4e5f60718293a4
+BROWSER=sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 PGVECTOR_DOCKERFILE=.github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 BUILT_WORKFLOW=.github/workflows/ci-image-build.yaml
+TAR_BUILD=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
+TAR_BUILD_NEXT=sha256:93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
+TAR_DOCKERFILE=.github/tar-build/tar-build.Dockerfile
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
 # The same package as a job's services: and container: images name it (check-ci-images.sh's
 # RUNNER_REGISTRY): the runner logs in before it pulls from a registry host of exactly ghcr.io.
@@ -50,10 +54,9 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
-    "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/packages/envoy/internal/eventstoreimage" \
@@ -131,6 +134,10 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
 YAML
+  cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the CI tools
+YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
@@ -152,8 +159,7 @@ FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
   local go_file
-  for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
-    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+  for go_file in packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
     packages/envoy/internal/eventstoreimage/main.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
@@ -287,6 +293,18 @@ run_check() {
   set -e
 }
 
+# browser_row <root>: appends the row for the image this repository builds rather than copies,
+# the browser image .github/workflows/ci-image-build.yaml pushes. Its tag is the rule a built
+# row's tag follows: the Dockerfile's name without the .Dockerfile suffix, then the first eight
+# hex characters of the digest.
+browser_row() {
+  cat >> "$1/.github/ci-images.yaml" <<YAML
+  - built: .github/docker/browser.Dockerfile
+    tag: browser-60718293
+    digest: $BROWSER
+YAML
+}
+
 # browser_job <root> <digest>: appends a job that runs in a container at that digest, the shape
 # every job that can launch WebKit or Firefox takes.
 browser_job() {
@@ -299,6 +317,94 @@ browser_job() {
       - run: bun test
 YAML
 }
+
+# tar_row <root> <digest>: appends the tar-build row at that digest, the one row only main builds.
+tar_row() {
+  cat >> "$1/.github/ci-images.yaml" <<YAML
+  - built: $TAR_DOCKERFILE
+    tag: tar-build-${2:7:8}
+    digest: $2
+YAML
+}
+
+# recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the
+# Dockerfile's own path, every file of the directory it sits in and the build workflow — which is
+# what the build stamps into the image it pushes and what rule 10 holds that label to. The rule
+# is .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it with,
+# because a second copy of the rule here would be a hash this test demands and no build ever
+# writes. The second argument is the row's Dockerfile, .github/docker/browser.Dockerfile where a
+# case gives none.
+recipe() {
+  (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
+    DOCKERFILE="${2:-.github/docker/browser.Dockerfile}" \
+    WORKFLOW="$BUILT_WORKFLOW" python3 -c '
+import os
+
+from ci_images import recipe_sha256
+
+print(recipe_sha256(os.environ["DOCKERFILE"], os.environ["WORKFLOW"]))
+')
+}
+
+echo "case: the build's prepare step builds the tar-build image on main alone"
+# ci_images.py's build_outputs, which .github/workflows/ci-image-build.yaml's prepare job runs,
+# refuses the tar-build image on any other ref before the build, so neither a dispatch of
+# image-publish.yaml nor one of ci-image-build.yaml pushes or attests it there. A push to main
+# reuses the image main built of this recipe, which recipe_tag names, and else the row's image,
+# which the build compares with the recipe; a dispatch of main publishes whatever the label says.
+root=$(fixture tar-build-outputs)
+tar_row "$root" "$TAR_BUILD"
+browser_row "$root"
+recipe_tag="tar-build-recipe-$(recipe "$root" "$TAR_DOCKERFILE" | cut -c1-12)"
+# The stand-in crane answers `crane digest <registry>:<tag>` from TAGS, `<tag>=<digest>` pairs,
+# and fails as crane does for a tag the package does not hold; it reaches no network.
+mkdir -p "$work/outputs-bin"
+cat > "$work/outputs-bin/crane" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = digest ] || { echo "this test's crane answers digest alone" >&2; exit 2; }
+for pair in ${TAGS:-}; do
+  if [ "${2##*:}" = "${pair%%=*}" ]; then echo "${pair#*=}"; exit 0; fi
+done
+echo "Error: fetching manifest $2: MANIFEST_UNKNOWN" >&2
+exit 1
+SH
+chmod +x "$work/outputs-bin/crane"
+# build_out <ref> <event> <args>...: runs ci_images.py in this case's tree, as the build's jobs
+# do, on that ref and event, setting `out` to what it printed, `err` to its errors and `status`.
+build_out() {
+  local ref=$1 event=$2
+  shift 2
+  set +e
+  out=$(cd "$root" && PATH="$work/outputs-bin:$PATH" GITHUB_REF=$ref GITHUB_EVENT_NAME=$event \
+    python3 .github/scripts/ci_images.py "$@" 2> "$work/build-err")
+  status=$?
+  set -e
+  err=$(< "$work/build-err")
+}
+build_out refs/heads/feature workflow_dispatch "$TAR_DOCKERFILE" .github/tar-build
+check "refuses a branch dispatch" "$(is "$status" 1)"
+check "printing no output the build could run on" "$(is "$out" "")"
+check "naming main and the run's ref" \
+  "$(contains "$err" "is built and attested on refs/heads/main alone, and this run is on refs/heads/feature, so it builds, pushes and attests nothing")"
+build_out refs/pull/7/merge pull_request "$TAR_DOCKERFILE" .github/tar-build
+check "refuses a pull request's merge ref" "$(is "$status" 1)"
+build_out refs/tags/v1 workflow_dispatch "$TAR_DOCKERFILE" .github/tar-build
+check "refuses a tag" "$(is "$status" 1)"
+build_out refs/heads/main push "$TAR_DOCKERFILE" .github/tar-build
+check "a push to main with no image of this recipe reads the row" "$(contains "$out" "^digest=$TAR_BUILD$")"
+TAGS="$recipe_tag=$TAR_BUILD_NEXT" build_out refs/heads/main push "$TAR_DOCKERFILE" .github/tar-build
+check "and reuses the image main built of this recipe where the package holds one" \
+  "$(contains "$out" "^digest=$TAR_BUILD_NEXT$")"
+TAGS="$recipe_tag=$TAR_BUILD_NEXT" build_out refs/heads/main workflow_dispatch "$TAR_DOCKERFILE" .github/tar-build
+check "a dispatch of main publishes" "$(contains "$out" '^digest=$')"
+check "and says so" "$(contains "$err" "a dispatch on refs/heads/main publishes $TAR_DOCKERFILE's image whatever label")"
+build_out refs/heads/feature workflow_dispatch .github/docker/browser.Dockerfile .github/docker
+check "a branch dispatch still builds the browser image" "$(is "$status" 0)"
+check "and reads its row's digest" "$(contains "$out" "^digest=$BROWSER$")"
+build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD_NEXT"
+check "the image a run on main built takes the recipe tag" "$(is "$out" "$recipe_tag")"
+build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD"
+check "and the row's own image, which the run reused, takes none" "$(is "$out" "")"
 
 echo "case: rule 4 — a service or container image on the registry host ghcr.io"
 # Before it pulls an image whose registry host is exactly ghcr.io, a GitHub-hosted runner logs in

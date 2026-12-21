@@ -590,9 +590,6 @@ test("keys pressed through the build of a long document leave its text and caret
   }
 });
 
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap,
-// so the full lane runs it.
-// The fast unit regression still runs on pull requests.
 // SLOW(>=2s): a real sign-in and a 120-block document loaded through its first usable batch.
 test("the document editor is named and multiline from its first usable batch", async ({
   browser,

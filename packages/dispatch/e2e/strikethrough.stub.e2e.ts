@@ -40,7 +40,7 @@ const test = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("tilde runs of different lengths stay text in a past version of the spec, and a run after an escaped tilde strikes @pr", async ({
+test("tilde runs of different lengths stay text in a past version of the spec, and a run after an escaped tilde strikes", async ({
   page,
   scene,
 }) => {

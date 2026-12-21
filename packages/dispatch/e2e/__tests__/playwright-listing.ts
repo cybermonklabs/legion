@@ -29,8 +29,8 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
  *  line this run prints on its own stderr.
  *
  *  `from` is the caller's `import.meta.url`, which is the file that cost line names. It is
- *  needed because four callers start the same default listing with the same config path and the
- *  same empty environment, and nothing else in the command tells those four apart.
+ *  needed because several callers start the same default listing with the same config path and
+ *  the same empty environment, and nothing else in the command tells them apart.
  *
  *  `extra` is where a caller names the projects or the grep whose selection it is reading. It goes before
  *  `--list` because Playwright reads the `--list` of `--grep --list` as that option's value. */

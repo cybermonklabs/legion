@@ -214,7 +214,9 @@ export function duplicateRows<Row extends ListedRow>(
 }
 
 /** The projects of the stubbed layer, which run a real browser against a recording of the API
- *  (`e2e/stub/`). The config and harness selection read this shared list. */
+ *  (`e2e/stub/`). They are named here rather than in the config so that the config, the harness
+ *  and a tool all read one list: a project added to the layer and missed in one of them would
+ *  leave that one reading a layer the config does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
@@ -260,9 +262,9 @@ export const verifiedGithubSpecs = new RegExp(
   `/(${verifiedGithubSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
-/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`, `@pr`. The pattern is
+/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`. The pattern is
  *  anchored so a tag matches only as a whole whitespace-separated token, never inside a longer
- *  one such as `@phones`, `x@phone` or `@pr-only`. */
+ *  one such as `@phones`, `x@phone` or `@phone-only`. */
 export function tagged(tag: string): RegExp {
   return new RegExp(`(^|\\s)@${tag}(\\s|$)`);
 }
