@@ -8,7 +8,7 @@ import (
 
 func TestTheSiblingCloseMigrationRetiresOnlyBlindRows(t *testing.T) {
 	t.Parallel()
-	const version = 20261221021351
+	const version = 20261221111231
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
@@ -39,7 +39,7 @@ func TestTheSiblingCloseMigrationRetiresOnlyBlindRows(t *testing.T) {
 
 func TestTheSiblingCloseRollbackRefusesToDiscardRecovery(t *testing.T) {
 	t.Parallel()
-	const version = 20261221021351
+	const version = 20261221111231
 	st := emptyStore(t)
 	migrateThrough(t, st, version)
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values

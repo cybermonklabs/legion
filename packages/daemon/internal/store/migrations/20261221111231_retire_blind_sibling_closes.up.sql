@@ -15,7 +15,7 @@
 -- end $$;
 -- delete from outbox where kind = 'task_pull_requests_close' and (payload ? 'sibling_heads' or payload ? 'sibling_done');
 -- delete from outbox where kind = 'notice' and payload->>'kind' = 'close-unmerged-task-head';
--- delete from schema_version where version = 20261221021351;
+-- delete from schema_version where version = 20261221111231;
 -- commit;
 delete from outbox
  where kind = 'task_pull_requests_close'
