@@ -76,6 +76,7 @@ var requestHelpers = []helper{
 	// The role lane's forward: its publish and its reply wait.
 	{pkg: busPackage, recv: "Client", name: "StartRequestStoredTo", label: "Client.StartRequestStoredTo", place: true},
 	{pkg: busPackage, recv: "Client", name: "StartRequestStoredWithin", label: "Client.StartRequestStoredWithin", place: true},
+	{pkg: busPackage, recv: "Client", name: "StartRequestStoredWithinWithHeader", label: "Client.StartRequestStoredWithinWithHeader", place: true},
 	{pkg: busPackage, recv: "PendingForward", name: "Wait", label: "PendingForward.Wait", place: true},
 	// The KeyValue's open of its bucket.
 	{pkg: busPackage, name: "wrapKeyValue", label: "wrapKeyValue", place: true},

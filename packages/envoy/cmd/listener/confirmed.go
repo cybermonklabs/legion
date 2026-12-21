@@ -122,9 +122,11 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // forward did, and the kept lane's drain moves its cursor past the copy (walkKeptRole), where the
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
-// copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep, optedOut bool) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(subject, item, msgID, window, keep, optedOut)
+// copy from its session consumer (startRoleForward). The forward carries ctx's values, the kept
+// lane's mark of a call made under the role's guard among them (bus.WithLockHeld), and none of its
+// cancellation or deadline: window bounds it.
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep, optedOut bool) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep, optedOut)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
@@ -974,7 +976,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
 			attempt, msgID, optedOut := past.forward(forwarded, send.holder, subject, forwardOptedOut)
-			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keep, optedOut)
+			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, past.keep, optedOut)
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
