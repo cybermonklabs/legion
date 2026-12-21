@@ -285,8 +285,8 @@ export type RenderedMarkdownOptions = {
    *  (`keepTheReadersPlace`), as it does by default. False where the surface holds the reader's
    *  place across that paint, so its growth has one keeper (`ReasoningBody`). */
   keepsPlace?: boolean;
-  /** Called after each render lands; none by default. */
-  onRendered?: () => void;
+  /** Called after each paint lands, with whether it was for the latest committed render. */
+  onRendered?: (current: boolean) => void;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
    *  gathers its reads waits on it (`MarkdownBody`). */
@@ -699,7 +699,9 @@ export function useRenderedMarkdown(
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
-  onRenderedRef.current = onRendered;
+  useLayoutEffect(() => {
+    onRenderedRef.current = onRendered;
+  }, [onRendered]);
   const keepsTheirPlace = useRef(keepsPlace);
   keepsTheirPlace.current = keepsPlace;
   const tracksDrawn = useRef(tracksDrawnReferences);
@@ -847,7 +849,9 @@ export function useRenderedMarkdown(
             listener(element);
           }
         }
-        if (runner === undefined || preservingPaint.current === runner) onRenderedRef.current?.();
+        if (runner === undefined || preservingPaint.current === runner) {
+          onRenderedRef.current?.(!owed());
+        }
       };
       if (engine === undefined || parsed === undefined) {
         painted.current = undefined;

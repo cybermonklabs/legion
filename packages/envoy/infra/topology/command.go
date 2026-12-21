@@ -22,17 +22,21 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>] [--placement-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
     consumer Dispatch names afresh, and updates toward the declared settings without deleting
-    anything or lowering a limit. While a run's only failure is a create, or an update that
+    anything or lowering a limit. While every failure of a run is a create, or an update that
     raises a stream's replicas, answered "no suitable peers for placement, peer offline" (error
-    code 10005), as a hub answers for a moment after a member's route pool registers again, apply
-    runs again after each pause of 1 second, a chosen length, for up to 11 seconds: one STATSZ
-    interval of nats-server and one pause, a bound that holds for any pause longer than one run.
-    It logs each such answer with the time.
+    code 10005), as a hub answers after a member's route pool registers again until that
+    member's next statistics reach the meta leader and while a member is down; a request answered
+    "JetStream system temporarily unavailable" (error code 10008); or a read of a stream no member
+    answers within 5 seconds, the last two as a hub leaves them while it elects a leader, apply
+    runs again after each pause of 1 second, a chosen length, until a run is taken or fails
+    another way, --placement-wait passes, or the command is stopped. It logs each such answer
+    with the time. A create or an update answered 10008, which the hub may still have made, is
+    listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
@@ -46,6 +50,11 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     holds a static topology user's nkey seed. Exactly one credential file is required.
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
+  --placement-wait bounds apply's wait on those answers, from its first such answer; past it
+    apply exits 1 with the last answer. It defaults to 0, no bound of its own, unlike
+    --admit-wait's 0: a member that stays down, or a hub that stays without a leader, then holds
+    apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
+    it.
   --help prints this help.
   ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation of
     each consumer Dispatch names afresh to Dispatch. Any other value is a usage error.
@@ -90,6 +99,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
+	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
 	usage := func(problem string) int {
 		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
 		fmt.Fprint(stderr, usageText)
@@ -114,6 +124,16 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	if *admitWait < 0 {
 		return usage("--admit-wait must be 0 or greater")
+	}
+	if *placementWait < 0 {
+		return usage("--placement-wait must be 0 or greater")
+	}
+	if word == "check" {
+		set := false
+		flags.Visit(func(f *flag.Flag) { set = set || f.Name == "placement-wait" })
+		if set {
+			return usage("--placement-wait is a flag of apply alone")
+		}
 	}
 	value := getenv(core.EnvConsumerNames)
 	if err := core.CheckConsumerNames(core.EnvConsumerNames, value); err != nil {
@@ -140,7 +160,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := applyWhilePeerOffline(work, clock.Real(), stderr, func(ctx context.Context) ([]reconcile.Change, error) {
+		changes, err := applyWhileMomentary(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 			return reconcile.Apply(ctx, conn, topology.Declared(), names)
 		})
 		for _, change := range changes {
@@ -232,72 +252,92 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 	}
 }
 
-// statszInterval is nats-server v2.15.4's statsHBInterval (server/events.go:102), the cap of the
-// heartbeat at which each server sends its STATSZ, the statistics the meta leader places copies by:
-// the heartbeat starts at 250 ms and doubles up to it (startStatszTimer and heartbeatStatsz,
-// server/events.go:1152-1183). The server marks it "make configurable", and no option sets it.
-const statszInterval = 10 * time.Second
+// momentaryPause is the pause between two applies while a run's only error is
+// reconcile.IsMomentary. Its length is a choice: it only spaces the runs. The meta leader takes a
+// member back at that member's next STATSZ, which the topology user can neither read nor cause: its
+// grant names no $SYS subject, and no account but the system account imports nats-server's STATSZ
+// ping (addSystemAccountExports and the imports of registerSystemImports,
+// server/events.go:1702-1748 and :2512-2519 of v2.15.4). Nor can it read the hub's election. So a
+// request's own answer is the one fact of either that it can read, and applying again is the wait.
+const momentaryPause = time.Second
 
-// peerOfflinePause is the pause between two applies while a run's only error is
-// reconcile.IsPeerOffline. Its length is a choice: peerOfflineWait holds for any pause longer than
-// one run of apply, since the last apply then starts after the latest moment the peer's STATSZ can
-// come.
-const peerOfflinePause = time.Second
-
-// peerOfflineWait is how long after the first apply that ended on reconcile.IsPeerOffline the
-// command applies again. A server whose record the meta leader reset (reconcile.IsPeerOffline)
-// sends its next STATSZ within statszInterval of the reset, which came before that first answer,
-// so no later than one peerOfflinePause before the wait ends. The topology user holds no grant on
-// $SYS, so a request's own answer is the one fact of that record it can read, and applying again
-// is the wait.
-const peerOfflineWait = statszInterval + peerOfflinePause
-
-// waitClock is the part of clock.Clock that applyWhilePeerOffline reads.
+// waitClock is the part of clock.Clock that applyWhileMomentary reads.
 type waitClock interface {
 	Now() time.Time
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
-// applyWhilePeerOffline runs apply, and while a run ends on reconcile.IsPeerOffline it logs the
-// answer with the time on stderr and runs apply again after peerOfflinePause on c, until
-// peerOfflineWait has passed on c since the first such end, a last pause ending where that wait
-// does. It returns the changes of every run, each once, in the order they were first made, and the
-// last run's error, its refusals among them; a ctx that ends during a pause, or as it ends, adds
-// ctx's error to that one.
+// applyWhileMomentary runs apply, and while a run ends on reconcile.IsMomentary it logs the answer
+// with the time on stderr and runs apply again after momentaryPause on c, until a run ends
+// otherwise or ctx ends. A positive bound also ends it once bound has passed on c since the first
+// such end, a last pause ending where the bound does; 0 sets no bound, since a span of its own
+// would let a loaded machine, which delays a member's STATSZ, decide the result. It returns the
+// changes of every run, each once, in the order they were first made or tried, and the last run's
+// error, its refusals among them. A write the hub answered "temporarily unavailable"
+// (reconcile.UnansweredWrite) may have been made, so its changes count where a later run is taken,
+// which leaves each store as declared, and where the wait ends on an error only those a later run
+// made. A ctx that ends during a pause, or as it ends, adds ctx's error to that one; a ctx that
+// ends during a later run, which then fails, adds the last such answer to that run's error, so an
+// answer that lasts until the caller's signal is named either way.
 //
 // Running reconcile.Apply whole again is safe: it reads each declared store before it writes it,
 // so a store one run made the next compares as one the hub held, and sends it nothing where it
 // matches. A store that a lagging member still answers as missing it creates again, which
 // nats-server answers as made where the configuration is equal (jsClusteredStreamRequest,
 // server/jetstream_cluster.go:11589-11604), so a change two runs report is listed once.
-func applyWhilePeerOffline(ctx context.Context, c waitClock, stderr io.Writer, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
-	var changes []reconcile.Change
+func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bound time.Duration, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
+	var changes, tentative []reconcile.Change
+	finish := func(err error) ([]reconcile.Change, error) {
+		if err == nil {
+			return changes, nil
+		}
+		return slices.DeleteFunc(changes, func(change reconcile.Change) bool { return slices.Contains(tentative, change) }), err
+	}
 	var end time.Time
+	var momentary error
 	for {
 		made, err := apply(ctx)
 		for _, change := range made {
+			tentative = slices.DeleteFunc(tentative, func(held reconcile.Change) bool { return held == change })
 			if !slices.Contains(changes, change) {
 				changes = append(changes, change)
 			}
 		}
-		if !reconcile.IsPeerOffline(err) {
-			return changes, err
+		var unanswered *reconcile.UnansweredWrite
+		if errors.As(err, &unanswered) {
+			for _, change := range unanswered.Changes {
+				if !slices.Contains(changes, change) {
+					changes = append(changes, change)
+					tentative = append(tentative, change)
+				}
+			}
 		}
+		if !reconcile.IsMomentary(err) {
+			if err != nil && momentary != nil && ctx.Err() != nil {
+				return finish(errors.Join(momentary, err))
+			}
+			return finish(err)
+		}
+		momentary = err
 		now := c.Now()
-		if end.IsZero() {
-			end = now.Add(peerOfflineWait)
+		if bound > 0 && end.IsZero() {
+			end = now.Add(bound)
 		}
-		if !now.Before(end) {
-			return changes, err
+		pause, until := momentaryPause, "a run is taken or the command is stopped"
+		if !end.IsZero() {
+			if !now.Before(end) {
+				return finish(err)
+			}
+			pause, until = min(pause, end.Sub(now)), end.Format(time.RFC3339Nano)
 		}
-		fmt.Fprintf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, end.Format(time.RFC3339Nano))
-		ended := c.Sleep(ctx, min(peerOfflinePause, end.Sub(now)))
+		fmt.Fprintf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, until)
+		ended := c.Sleep(ctx, pause)
 		if ended == nil {
 			// Sleep can report its timer when ctx ended at the same moment.
 			ended = ctx.Err()
 		}
 		if ended != nil {
-			return changes, errors.Join(err, ended)
+			return finish(errors.Join(err, ended))
 		}
 	}
 }
