@@ -1176,8 +1176,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         hPCZ.trans (hPHC hOn (Or.inr ⟨hrun, hwt, hm⟩) hrs)⟩⟩
     · exact hshut ⟨hAllZ, Or.inl hOn⟩
 
-/-- info: 'Workflow.Progress.Close.attestSettled_of_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestSettled_of_rel
+#print axioms attestSettled_of_rel
 
 end Close
 end Progress

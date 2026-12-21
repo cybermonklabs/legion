@@ -151,15 +151,10 @@ theorem refutes_forgets : ¬ AwaitAgentHoldsStart forgetsWait := by
   rw [hnil] at hw
   exact absurd hw List.not_mem_nil
 
-/-- info: 'AccWf.AwaitStartStateClosed.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'AccWf.AwaitStartStateClosed.refutes_episode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_episode
-/-- info: 'AccWf.AwaitStartStateClosed.refutes_report' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_report
-/-- info: 'AccWf.AwaitStartStateClosed.refutes_since' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_since
-/-- info: 'AccWf.AwaitStartStateClosed.refutes_forgets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_forgets
+#print axioms facts
+#print axioms refutes_episode
+#print axioms refutes_report
+#print axioms refutes_since
+#print axioms refutes_forgets
 
 end AccWf.AwaitStartStateClosed

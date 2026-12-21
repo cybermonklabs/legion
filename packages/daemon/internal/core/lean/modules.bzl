@@ -622,6 +622,7 @@ MODULES = {
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.StartAgentExclusive",
+        "Cores.Workflow.StartAgentGroup",
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentRelease",
         "Cores.Workflow.StartAgentReport",
@@ -668,6 +669,8 @@ MODULES = {
         "Cores.Workflow.RoundRules",
     ],
     "Cores.Workflow.AwaitAgentRepeat": [
+        "Cores.Workflow.C5Queue",
+        "Cores.Workflow.HandGroupFacts",
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.C5": [
@@ -683,6 +686,7 @@ MODULES = {
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.ProofsAttest",
+        "Cores.Workflow.StartMemberNotLost",
     ],
     "Cores.Workflow.C5Frames": [
         "Cores.Workflow.ProofsBase",
@@ -1324,6 +1328,7 @@ MODULES = {
         "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.ProgressEventsWhole": [
+        "Cores.Workflow.DoneKept",
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressAvailable",
         "Cores.Workflow.ProgressEntryMoves",
@@ -1583,8 +1588,11 @@ MODULES = {
         "Cores.Workflow.HandGroupFacts",
         "Cores.Workflow.StartOneDecider",
     ],
+    "Cores.Workflow.StartAgentGroup": [
+        "Cores.Workflow.StartAgentRelease",
+    ],
     "Cores.Workflow.StartAgentMove": [
-        "Cores.Workflow.ProgressEntryMoves",
+        "Cores.Workflow.ProgressReportRound",
         "Cores.Workflow.StartAgentStep",
     ],
     "Cores.Workflow.StartAgentRelease": [
@@ -1602,8 +1610,8 @@ MODULES = {
         "Cores.Workflow.StartAgentExclusive",
     ],
     "Cores.Workflow.StartAgentWhole": [
-        "Cores.Workflow.StartAgentRelease",
-        "Cores.Workflow.StartAgentReport",
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.StartAgentGroup",
     ],
     "Cores.Workflow.StartHandedOff": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1920,6 +1928,7 @@ ENTRIES = {
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
+            "Cores.Workflow.StartAgentGroup",
             "Cores.Workflow.StartAgentRelease",
             "Cores.Workflow.StartAgentReport",
             "Cores.Workflow.StartAgentSettle",

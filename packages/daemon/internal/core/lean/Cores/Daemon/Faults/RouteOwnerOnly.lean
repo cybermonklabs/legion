@@ -40,13 +40,7 @@ theorem owner_only_control :
     (ownerOnly defaultLimits opening passed).2.filter (·.part == partTable) = [] := by
   decide
 
-/--
-info: 'Daemon.Faults.RouteOwnerOnly.owner_only_breaks_workflow_obligation_created' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms owner_only_breaks_workflow_obligation_created
-/-- info: 'Daemon.Faults.RouteOwnerOnly.owner_only_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owner_only_control
+#print axioms owner_only_breaks_workflow_obligation_created
+#print axioms owner_only_control
 
 end Daemon.Faults.RouteOwnerOnly

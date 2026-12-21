@@ -1,5 +1,6 @@
 import Cores.Workflow.LegacyWaits
 import Cores.Workflow.StartAgentRelease
+set_option maxErrors 100000
 
 /-!
 # A fact's close leaves no held start whose agent is free (INFRA-6532's held release)
@@ -100,8 +101,18 @@ def WaitersRunNothing (s : State) : Prop :=
 
 instance (s : State) : Decidable (WaitersRunNothing s) := by unfold WaitersRunNothing; infer_instance
 
+/-- At a joined member's place, the loader reads the logical agent of the same plan step for both the occupant and
+the task's line. The running steps read the member's own row (`pods/pods.go:460-475`, `record_running.go:168-176`);
+the line reads that generation's plan (`record/plan.go:1157-1171`, `workflowcore/line.go:193-200`). The loader maps
+the occupant by its own place (`workflowcore/load.go`, `occupantPlace`), not by the group's head. -/
+def MemberAgentsMatch (s : State) : Prop :=
+  ∀ o ∈ s.runningAgents, ∀ t ∈ (taskWithId s o.task).toList,
+    memberStanding t o.place = true → o.agent = (stepAt t o.place).1.agent
+
+instance (s : State) : Decidable (MemberAgentsMatch s) := by unfold MemberAgentsMatch; infer_instance
+
 /-- The loader's contracts the hand-on reads. -/
-def LoadContract (s : State) : Prop := WaitersRunNothing s ∧ HeldStartsOwned s
+def LoadContract (s : State) : Prop := WaitersRunNothing s ∧ HeldStartsOwned s ∧ MemberAgentsMatch s
 
 instance (s : State) : Decidable (LoadContract s) := by unfold LoadContract; infer_instance
 
@@ -198,8 +209,8 @@ theorem waitAgentOf_congr {s s' : State} {x : String} {w : AgentWaiter}
     have hid : t.id = w.task := taskWithId_id hw
     simp only
     unfold startIdentity
-    rw [hk, hR.find? (p := fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") (fun y hy => by
-      simp [hy, hid, Ne.symm hne])]
+    rw [hk, hR.find? (p := fun o => o.task == t.id && o.place == (waitView t w.place).«at» &&
+      o.claimAgent != "") (fun y hy => by simp [hy, hid, Ne.symm hne])]
 
 /-- A start adds a running step and frees none: every task another task runs under before it still runs under it. -/
 theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {ti : Nat} {X : Task}
@@ -547,7 +558,7 @@ holds while no earlier held start of the generation waits for it. -/
 theorem agent_available_none_ready (s : State) («at» : Core.Time) (hl : s.lingers = false) (hC : LoadContract s) :
     ∀ j, ¬ StartReady (step s (NewAgentAvailable «at» s.generation)).1 j := by
   have hp := (agent_available s (NewAgentAvailable «at» s.generation) rfl rfl).2 hl
-  obtain ⟨hW, hO⟩ := hC
+  obtain ⟨hW, hO, _⟩ := hC
   refine pass_none_ready _ 0 _ _ hp (by omega) (fun k hk => absurd hk (Nat.not_lt_zero k)) ?_ hW
   exact fun w hw => hO w (List.filter_sublist.subset hw)
 
@@ -641,6 +652,80 @@ theorem fixed_starts_a :
 /-- The same case by the theorem: no held start is left that may start. -/
 theorem fixed_releases : ∀ j, ¬ StartReady (closeFact before 300 startU [uStart]).1 j :=
   close_releases_held before 300 startU [uStart] (by decide +kernel) (by decide +kernel)
+
+namespace GroupOccupantReplaced
+
+def earlier : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place := 1, role := Implementer, claim := "ia", agent := "x", claimAgent := "ia",
+    episode := 1, start := startOf "a" "ia" }
+
+def later : AgentWaiter :=
+  { C5Witness.checkerWait "y" with task := "b", start := { (C5Witness.checkerWait "y").start with task := "b" } }
+
+def before : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, lastEffect := 5, runningAgentsKnown := true,
+    tasks := [{ xTask "a" "ia" TaskRunning 1 with wait := WaitAgent },
+      { (default : Task) with id := "b", line := C5Witness.turnLineY, «at» := 2, state := TaskRunning }],
+    runningAgents := [{ task := "b", place := 3, agent := "x", claimAgent := "c", childrenHeld := false }],
+    agentWaiters := [earlier, later] }
+
+theorem witness :
+    before.lingers = false ∧ WaitersRunNothing before ∧ HeldStartsOwned before ∧ ¬ LoadContract before ∧
+    ¬ StartReady before 0 ∧ StartReady before 1 ∧
+    ((step before (NewAgentAvailable 200 3)).1.agentWaiters.map (·.episode)) = [1] ∧
+    StartReady (step before (NewAgentAvailable 200 3)).1 0 := by
+  decide +kernel
+
+def solo : State :=
+  { before with
+    tasks := [before.tasks.getD 0 default,
+      { (default : Task) with id := "b", line := [(C5Witness.turnLineY.getD 2 default)], «at» := 1,
+        state := TaskRunning, wait := WaitAgent }],
+    runningAgents := [],
+    agentWaiters := [earlier, { later with place := 1, start := { later.start with place := 1 } }] }
+
+theorem control :
+    LoadContract solo ∧ grouped (solo.tasks.getD 1 default) = false ∧
+    (step solo (NewAgentAvailable 200 3)).1.agentWaiters.length = 0 := by
+  decide +kernel
+
+end GroupOccupantReplaced
+
+/-- info: 'Workflow.HeldRelease.GroupOccupantReplaced.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms GroupOccupantReplaced.witness
+/-- info: 'Workflow.HeldRelease.GroupOccupantReplaced.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms GroupOccupantReplaced.control
+
+namespace MemberOwedAndWaiting
+
+def member (role claim : String) (together : Bool) : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role, claim, together }
+
+def wait (role claim : String) (place episode : Int64) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place, role, claim, claimAgent := claim, episode,
+    start := { (default : Owe) with task := "a", place, role, claim, phase := StepPhase } }
+
+def before : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, lastEffect := 3, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with
+      id := "a", «at» := 1, state := TaskRunning, line := [member "first" "x" false, member "second" "y" true] }],
+    agentWaiters := [wait "first" "x" 1 1, wait "second" "y" 2 2],
+    owed := [{ (default : Owed) with task := "a", place := 2, role := "second", claim := "x", effect := 3, entry := 1 }] }
+
+theorem witness :
+    LoadContract before ∧ before.lingers = false ∧ ¬ StartReady before 0 ∧ StartReady before 1 ∧
+    (step before (NewAgentAvailable 200 3)).1.agentWaiters.map (·.episode) = [1] ∧
+    StartReady (step before (NewAgentAvailable 200 3)).1 0 := by
+  decide +kernel
+
+end MemberOwedAndWaiting
+
+/-- info: 'Workflow.HeldRelease.MemberOwedAndWaiting.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MemberOwedAndWaiting.witness
 
 /-! ## The axioms check -/
 

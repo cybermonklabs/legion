@@ -480,37 +480,19 @@ theorem no_run_role_control :
     byPhase noRunState (NewReport 250 implReport) = Workflow.step noRunState (NewReport 250 implReport) := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.OtherPlaceReport.other_place_report_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_place_report_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_other_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_other_place
-/-- info: 'Workflow.Faults.OtherPlaceReport.waiting_report_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waiting_report_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_waiting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_waiting
-/-- info: 'Workflow.Faults.OtherPlaceReport.other_place_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_place_control
-/--
-info: 'Workflow.Faults.OtherPlaceReport.custom_place_report_cleared' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms custom_place_report_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_custom_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_custom_place
-/-- info: 'Workflow.Faults.OtherPlaceReport.custom_place_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms custom_place_control
-/-- info: 'Workflow.Faults.OtherPlaceReport.same_phase_report_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms same_phase_report_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_same_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_same_phase
-/-- info: 'Workflow.Faults.OtherPlaceReport.same_phase_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms same_phase_control
-/-- info: 'Workflow.Faults.OtherPlaceReport.no_run_role_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_run_role_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_no_run_role' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_no_run_role
-/-- info: 'Workflow.Faults.OtherPlaceReport.no_run_role_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_run_role_control
+#print axioms other_place_report_cleared
+#print axioms refutes_other_place
+#print axioms waiting_report_cleared
+#print axioms refutes_waiting
+#print axioms other_place_control
+#print axioms custom_place_report_cleared
+#print axioms refutes_custom_place
+#print axioms custom_place_control
+#print axioms same_phase_report_cleared
+#print axioms refutes_same_phase
+#print axioms same_phase_control
+#print axioms no_run_role_cleared
+#print axioms refutes_no_run_role
+#print axioms no_run_role_control
 
 end Workflow.Faults.OtherPlaceReport

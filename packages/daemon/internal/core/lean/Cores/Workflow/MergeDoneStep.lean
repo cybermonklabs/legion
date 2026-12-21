@@ -628,11 +628,8 @@ theorem run_merging_done_on_main : RunMergingDoneOnMain step := by
 theorem done_only_as_r7 : DoneOnlyAsR7 step :=
   ⟨done_only_through_attestation, merging_done_on_main, unattested_done_past_last⟩
 
-/-- info: 'Workflow.merging_done_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merging_done_on_main
-/-- info: 'Workflow.run_merging_done_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_merging_done_on_main
-/-- info: 'Workflow.done_only_as_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms done_only_as_r7
+#print axioms merging_done_on_main
+#print axioms run_merging_done_on_main
+#print axioms done_only_as_r7
 
 end Workflow

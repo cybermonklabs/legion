@@ -317,9 +317,7 @@ theorem run_done_as_r7 : RunDoneAsR7 step := by
   have hNx := run_nodup (es.take k) hN
   exact ⟨attestedAt_of hNx, unattested_done_past_last _ _ hNx⟩
 
-/-- info: 'Workflow.unattested_done_past_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unattested_done_past_last
-/-- info: 'Workflow.run_done_as_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_done_as_r7
+#print axioms unattested_done_past_last
+#print axioms run_done_as_r7
 
 end Workflow

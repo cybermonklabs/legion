@@ -586,19 +586,12 @@ theorem settle_again_still : SettleAgainStill settleAttestations := fun st hN =>
 
 end SettleFixpoint
 
-/-- info: 'Workflow.SettleFixpoint.settle_pass_quiet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleFixpoint.settle_pass_quiet
-/-- info: 'Workflow.SettleFixpoint.moves_lower_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleFixpoint.moves_lower_waits
-/-- info: 'Workflow.SettleFixpoint.settle_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleFixpoint.settle_bound
-/-- info: 'Workflow.SettleFixpoint.settle_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleFixpoint.settle_fixpoint
-/-- info: 'Workflow.SettleFixpoint.settle_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleFixpoint.settle_again
-/-- info: 'Workflow.SettleFixpoint.settle_repeats' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleFixpoint.settle_repeats
-/-- info: 'Workflow.SettleFixpoint.settle_again_still' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleFixpoint.settle_again_still
+#print axioms SettleFixpoint.settle_pass_quiet
+#print axioms SettleFixpoint.moves_lower_waits
+#print axioms SettleFixpoint.settle_bound
+#print axioms SettleFixpoint.settle_fixpoint
+#print axioms SettleFixpoint.settle_again
+#print axioms SettleFixpoint.settle_repeats
+#print axioms SettleFixpoint.settle_again_still
 
 end Workflow

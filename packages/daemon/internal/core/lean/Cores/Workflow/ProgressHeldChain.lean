@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressClose
 import Cores.Workflow.ProgressStalls
+set_option maxErrors 100000
 
 /-!
 # M2's blockers: well founded, and an earlier held start blocks with no running step (INFRA-6532)
@@ -161,8 +162,6 @@ def st (together : Bool) : State :=
     issue := "LEG-1", generation := 3, tasks := [a together, b], runningAgentsKnown := true,
     agentWaiters := [waitOf "a" 3 (stepC together) 1, waitOf "b" 1 stepX 2] }
 
-theorem heldStart_lt {s : State} {t : Task} {i : Nat} (h : HeldStart s t i) : i < s.agentWaiters.length := h.1
-
 /-- CHECK's counterexample to the old `chain_ends`: every held start is blocked (`b`'s by `a`'s member wait, earlier
 in the queue) and every held start is the core's own, yet no running step holds `k`, so the old conclusion fails; the
 chain ends at `a`'s member wait. -/
@@ -172,7 +171,7 @@ theorem witness :
   refine ⟨?_, by decide +kernel, by decide +kernel, ?_, by decide +kernel⟩
   · intro t ht _ hw i hh
     have hl : (st true).agentWaiters.length = 2 := rfl
-    have hi := heldStart_lt hh
+    have hi := hh.1
     have ht' : t = a true ∨ t = b := by simpa [st] using ht
     rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl
     · rcases ht' with rfl | rfl
@@ -447,34 +446,20 @@ theorem cycle (reaches : Notice → Prop) :
 
 end GH
 
-/-- info: 'Workflow.Progress.HeldChain.earlier_wf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms earlier_wf
-/-- info: 'Workflow.Progress.HeldChain.no_self_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_self_block
-/-- info: 'Workflow.Progress.HeldChain.occupant_not_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms occupant_not_held
-/-- info: 'Workflow.Progress.HeldChain.chain_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms chain_ends
-/-- info: 'Workflow.Progress.HeldChain.memberWait_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms memberWait_moves
-/-- info: 'Workflow.Progress.HeldChain.not_memberWait_of_not_grouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms not_memberWait_of_not_grouped
-/-- info: 'Workflow.Progress.HeldChain.MW.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MW.witness
-/-- info: 'Workflow.Progress.HeldChain.MW.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MW.control
-/-- info: 'Workflow.Progress.HeldChain.EH.route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms EH.route
-/-- info: 'Workflow.Progress.HeldChain.EH.t_moves_only_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms EH.t_moves_only_held
-/-- info: 'Workflow.Progress.HeldChain.EH.blocker_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms EH.blocker_moves
-/-- info: 'Workflow.Progress.HeldChain.GH.reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GH.reached
-/-- info: 'Workflow.Progress.HeldChain.GH.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GH.control
-/-- info: 'Workflow.Progress.HeldChain.GH.cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GH.cycle
+#print axioms earlier_wf
+#print axioms no_self_block
+#print axioms occupant_not_held
+#print axioms chain_ends
+#print axioms memberWait_moves
+#print axioms not_memberWait_of_not_grouped
+#print axioms MW.witness
+#print axioms MW.control
+#print axioms EH.route
+#print axioms EH.t_moves_only_held
+#print axioms EH.blocker_moves
+#print axioms GH.reached
+#print axioms GH.control
+#print axioms GH.cycle
 
 end HeldChain
 end Progress

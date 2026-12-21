@@ -1,5 +1,6 @@
 import Cores.Workflow.StartAgentStep
-import Cores.Workflow.ProgressEntryMoves
+import Cores.Workflow.ProgressReportRound
+set_option maxErrors 100000
 
 /-!
 # At most one live start per agent through a move: `moveOn`, the returns and the review round
@@ -127,8 +128,8 @@ theorem calm_of_owe {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgents
     (hw : ∀ u ∈ X.tasks, WaitsAt X u → WaitsAt Y u)
     (ho : ∀ o ∈ Y.owed, o ∈ X.owed ∨ ∀ u ∈ X.tasks, u.id = o.task → u.wait = "" ∧ ¬ WaitsAt X u) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
-  obtain ⟨h1, h2, h3⟩ := hl
-  refine ⟨h1, h2, ?_⟩
+  obtain ⟨h1, h2, hTaken, h3⟩ := hl
+  refine ⟨h1, h2, hTaken, ?_⟩
   rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4⟩
   · exact Or.inl ⟨h3, fun hX => h4 (hw u (by rw [← ht]; exact hu) hX)⟩
   · rcases ho o hoY with hoX | hfree
@@ -164,26 +165,26 @@ theorem runsFree_wait {s : State} {id : String} {place : Int64} (hd : (s.tasks.m
 
 /-! ## Tasks alike -/
 
-/-- `v` is `u` as far as the invariant reads it: the same id, line, place and owner's retro, and where `v` runs, it
-runs as `u` did, with the same hold by its children and the same wait. -/
+/-- `v` keeps `u`'s place and identity, and when it runs it keeps the fields that say whether its start is live. -/
 def Alike (u v : Task) : Prop :=
   v.id = u.id ∧ v.line = u.line ∧ v.«at» = u.«at» ∧ v.ownersRetro = u.ownersRetro ∧
-    (v.state = TaskRunning → v.state = u.state ∧ v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait)
+    (v.state = TaskRunning → v.state = u.state ∧ v.agentHeldByChildren = u.agentHeldByChildren ∧
+      v.wait = u.wait ∧ v.groupTaken = u.groupTaken)
 
-theorem Alike.refl (u : Task) : Alike u u := ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+theorem Alike.refl (u : Task) : Alike u u := ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
 
 theorem Alike.trans {u v w : Task} (h1 : Alike u v) (h2 : Alike v w) : Alike u w := by
   obtain ⟨i1, l1, a1, o1, r1⟩ := h1
   obtain ⟨i2, l2, a2, o2, r2⟩ := h2
   refine ⟨i2.trans i1, l2.trans l1, a2.trans a1, o2.trans o1, fun hw => ?_⟩
-  obtain ⟨s2, c2, w2⟩ := r2 hw
-  obtain ⟨s1, c1, w1⟩ := r1 (by rw [← s2]; exact hw)
-  exact ⟨s2.trans s1, c2.trans c1, w2.trans w1⟩
+  obtain ⟨s2, c2, w2, g2⟩ := r2 hw
+  obtain ⟨s1, c1, w1, g1⟩ := r1 (by rw [← s2]; exact hw)
+  exact ⟨s2.trans s1, c2.trans c1, w2.trans w1, g2.trans g1⟩
 
 /-- `v` is `u` in every field the invariant reads. -/
 def Like (u v : Task) : Prop :=
   v.id = u.id ∧ v.line = u.line ∧ v.«at» = u.«at» ∧ v.ownersRetro = u.ownersRetro ∧ v.state = u.state ∧
-    v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait
+    v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait ∧ v.groupTaken = u.groupTaken
 
 theorem Like.alike {u v : Task} (h : Like u v) : Alike u v :=
   ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun _ => h.2.2.2.2⟩
@@ -362,12 +363,16 @@ theorem calmBut_of {X Y : State} {xs : List String} (hk : Y.runningAgentsKnown =
   have hxid : (X.tasks.getD i default).id ∉ xs := by rw [← hid i, hY]; exact hux
   obtain ⟨i0, l0, a0, o0, run⟩ := hal i hxid
   rw [hY] at i0 l0 a0 o0 run
-  obtain ⟨hl1, hl2, hl3⟩ := hl
-  obtain ⟨s0, c0, w0⟩ := run hl1
+  obtain ⟨hl1, hl2, hTaken, hl3⟩ := hl
+  obtain ⟨s0, c0, w0, g0⟩ := run hl1
   refine ⟨X.tasks.getD i default, by rw [hX]; exact List.getElem_mem hiX, i0.symm, l0.symm, a0.symm, o0.symm,
-    ?_, ?_, ?_⟩
+    ?_, ?_, ?_, ?_⟩
   · rw [← s0]; exact hl1
   · rw [← c0]; exact hl2
+  · rw [← grouped_congr l0 a0]
+    unfold tookReport at hTaken ⊢
+    rw [← a0, ← g0]
+    exact hTaken
   · rcases hl3 with ⟨hw, hnw⟩ | ⟨o, hoY, hot, hop, hor⟩
     · refine Or.inl ⟨by rw [← w0]; exact hw, ?_⟩
       rintro ⟨w, hwm, h1, h2, h3⟩
@@ -588,8 +593,8 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
 passed task, and the tasks alike to the input's but at its index, where its id stands. -/
@@ -1026,7 +1031,7 @@ theorem keeps_passedHead (M : Stepping) (ti : Nat) (head : String) (flag : Bool)
     rfl rfl rfl (fun _ ho => ho) rfl rfl ?_ h
   exact alikeAll_set M.s.tasks ti
     (x := { M.s.tasks.getD ti default with passedHead := head, passedHeadOnMain := flag })
-    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
 
 /-- The end of a hold as work on main keeps the invariant: a move on, then the moved task's passed head written
 (`applyOnMain`). -/
@@ -1095,6 +1100,84 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round
     | exact hO _ _ (fixed_tellStuckMergeState _ _ _ _)
     | exact hO _ _ (by exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
     | exact h
+
+namespace StartAgentMove
+
+theorem grows_settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) (at' : Core.Time)
+    (carried : Handoff) (ended : Notice) (worked : StepRecord) :
+    ProgressEntry.Grows st (settleRound st ti row before at' carried ended worked) := by
+  have hrej := ProgressReport.fr_evidenceOnly (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
+  have happ := ProgressReport.fr_evidenceOnly (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
+  unfold settleRound
+  dsimp only [Id.run, pure, bind]
+  split
+  · split
+    · exact (hrej.trans ((ProgressReport.fr_tellRejection _ _ _ _).trans (ProgressReport.fr_openRound _ _ _))).2
+    · exact hrej.2.trans (ProgressEntry.grows_returnWork _ _ _ _ _ _ _)
+  · split
+    · split
+      · exact (happ.trans (ProgressReport.fr_openRound _ _ _)).2
+      · exact happ.2.trans (ProgressEntry.grows_moveOn _ _ _ _ _)
+    · split
+      · split
+        · exact ((ProgressReport.fr_tellStuckMergeState _ _ _ _).trans (ProgressReport.fr_openRound _ _ _)).2
+        · exact ((ProgressReport.fr_stuckRound _ _ _ _ _).trans (ProgressReport.fr_openRound _ _ _)).2
+      · exact (ProgressReport.fr_openRound _ _ _).2
+
+private theorem grows_keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
+    ProgressEntry.Grows st (keepAttestations st ti r kept) := by
+  unfold keepAttestations
+  simp only [Id.run_bind]
+  generalize he : Id.run (forIn kept st fun a x =>
+    ForInStep.yield { x with s.evidence := putAttestation x.s.evidence a }) = q
+  have hg : ProgressEntry.Grows st q := by
+    rw [← he]
+    exact C5Reach.forIn_keep (fun x : Stepping => ProgressEntry.Grows st x) (ProgressEntry.Grows.refl _)
+      fun _ _ _ hx => hx.trans (ProgressEntry.grows_of_eq rfl rfl)
+  split
+  · exact hg
+  · exact hg.trans (ProgressEntry.grows_of_eq rfl rfl)
+
+private theorem grows_tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) :
+    ProgressEntry.Grows st (tellLateReview st ti entry c row) := by
+  unfold tellLateReview
+  simp only [Id.run_bind]
+  refine C5Reach.forIn_keep (fun x : Stepping => ProgressEntry.Grows st x) (ProgressEntry.Grows.refl _) ?_
+  intro _ _ x hx
+  repeat' split
+  all_goals first | exact hx | exact hx.trans (ProgressEntry.grows_emit _ _)
+
+theorem grows_pre {s : State} {t : Core.Time} {r : Report} {x : Stepping} (h : C5Reach.Pre s t r x) :
+    ProgressEntry.Grows { s, effects := [], «at» := t } x := by
+  induction h with
+  | base row g h =>
+    subst h
+    unfold takenWith
+    exact (ProgressEntry.grows_of_eq rfl rfl).trans (ProgressEntry.grows_closeOwed _ _ _)
+  | keep ti kept _ ih => exact ih.trans (grows_keepAttestations _ ti r kept)
+  | merger entry _ ih =>
+    exact (ih.trans (ProgressEntry.grows_of_eq rfl rfl)).trans (by
+      unfold mergerCompleted
+      exact (ProgressEntry.grows_of_eq rfl rfl).trans (ProgressEntry.grows_emit _ _))
+  | plain f _ _ ih => exact ih.trans (ProgressEntry.grows_emit _ f)
+  | rows rows _ ih => exact ih.trans (ProgressEntry.grows_of_eq rfl rfl)
+  | lateReview ti entry c row _ ih => exact ih.trans (grows_tellLateReview _ ti entry c row)
+  | pullRequest t commit pr _ ih =>
+    unfold tellPullRequestAtAnotherHead
+    exact ih.trans (ProgressEntry.grows_emit _ _)
+  | ite _ _ iha ihb => split <;> assumption
+
+theorem grows_reachAt {s : State} {t : Core.Time} {r : Report} {x : Stepping} (h : C5Reach.ReachAt s t r x) :
+    ProgressEntry.Grows { s, effects := [], «at» := t } x := by
+  induction h with
+  | pre hp => exact grows_pre hp
+  | moveOn c n w hp => exact (grows_pre hp).trans (ProgressEntry.grows_moveOn _ _ c n w)
+  | returnWork c reason n w hp => exact (grows_pre hp).trans (ProgressEntry.grows_returnWork _ _ _ c reason n w)
+  | settleRound row before at' c n w hp => exact (grows_pre hp).trans (grows_settleRound _ _ row before at' c n w)
+  | plain f _ _ ih => exact ih.trans (ProgressEntry.grows_emit _ f)
+  | ite _ _ iha ihb => split <;> assumption
+
+end StartAgentMove
 
 /-! ## The axioms check -/
 
