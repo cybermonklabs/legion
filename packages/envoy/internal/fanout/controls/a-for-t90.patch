@@ -5,18 +5,18 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its rows of a source at t=90
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -231,7 +231,9 @@
+@@ -269,7 +269,9 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
  		p.state.Applied = src.Position()
  		return result, nil
  	}
--	if p.state.LastPass == nil || !p.within(p.state.LastPass.At, src.StoredAt) {
+-	if last := p.state.LastPass; last == nil || !current(*last, src.StreamID, src.ControlStreamID) || !p.within(last.At, src.StoredAt) {
 +	// Control a-for-t90: no source waits for the first pass after it; each takes the authority in
 +	// force before it, whatever the age of its last pass.
-+	if p.state.LastPass == nil {
++	if last := p.state.LastPass; last == nil || !current(*last, src.StreamID, src.ControlStreamID) {
  		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{authorityKey(repository)}}
  		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
  		result.Pending = &pending
-@@ -239,7 +241,7 @@
+@@ -277,7 +279,7 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
  	}
  	fresh := func(project string) bool {
  		state, ok := p.state.Authority[project]

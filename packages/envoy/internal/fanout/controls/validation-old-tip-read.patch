@@ -1,25 +1,54 @@
-Control validation-old-tip-read of fanout-v-engine: partition 0's authority writer's tip read before
-a validation record takes the leader's "no message" answer as an empty subject, with no read of the
-subject in its stream leader's index, so over a record the leader lists and does not hand over the
-writer stores a validation record expecting 0, which the stream refuses at each attempt, and ends
-undecided.
-It must fail both rows of TestAValidationRecordOverAListedUnreadableTipAnswersUnavailable:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAValidationRecordOverAListedUnreadableTipAnswersUnavailable$' ./internal/fanout/store/
+Control validation-old-tip-read of fanout-v-engine: partition 0's authority writer's two tip reads
+before a validation record, the takeover's read of the pass subject and the read of a key subject
+before the term's first record there, take the leader's "no message" answer as an empty subject,
+with no read of the subject in its stream leader's index. Over a pass subject the leader lists and
+does not hand over, the takeover then finds ENVOY_CONTROL's pass copy leading an empty pass subject
+and stops the owner on the lead check; over such a key subject the writer stores a validation
+record expecting 0, which the stream refuses at each attempt, and the pass ends undecided.
+It must fail both rows of TestAValidationRecordOverAListedUnreadableTipAnswersUnavailable at their
+check that the pass answers store.ErrKeyUnavailable, each row run alone: in one run of both, the
+pass-subject row's stop also fails the authority-subject row after it, which hides that row's own
+failure.
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAValidationRecordOverAListedUnreadableTipAnswersUnavailable$/^the_pass_subject$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAValidationRecordOverAListedUnreadableTipAnswersUnavailable$/^an_authority_subject$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -741,7 +741,13 @@
- 	for range maxAttempts {
- 		var last *bus.SubjectMessage
- 		var expected uint64
--		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject)
-+		// Control validation-old-tip-read: a "no message" answer is an empty subject, with no read of
-+		// the subject in its stream leader's index.
-+		msg, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, subject)
-+		found := err == nil
-+		if errors.Is(err, bus.ErrNoMessage) {
-+			err = nil
+@@ -821,8 +821,17 @@ func (a *AuthorityWriter) validateFrom(ctx context.Context, subject string, firs
+ 		var err error
+ 		if first != nil {
+ 			msg, found, first = first.msg, first.found, nil
+-		} else if msg, found, err = readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject); err != nil {
+-			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
++		} else {
++			// Control validation-old-tip-read: a "no message" answer is an empty subject, with no read
++			// of the subject in its stream leader's index.
++			msg, err = a.owner.h.client.LastBySubject(ctx, bus.Stream, subject)
++			found = err == nil
++			if errors.Is(err, bus.ErrNoMessage) {
++				err = nil
++			}
++			if err != nil {
++				return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
++			}
+ 		}
+ 		if found && refused && validates(msg, refusedExpected) {
+ 			proved, err := a.proves(ctx, subject, msg.Sequence, refusedExpected)
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -492,7 +492,14 @@ func (a *AuthorityWriter) readNotificationsLead(ctx context.Context) (leadState,
+ 	var reads sync.WaitGroup
+ 	reads.Go(func() { s.notifications, errs[0] = StreamRecords(a.owner.h.client).Read(ctx, bus.Stream) })
+ 	reads.Go(func() {
+-		if r, found, errs[1] = readLast(ctx, a.owner.h, a.owner.log, bus.Stream, native.AuthorityPassSubject, native.AuthorityPassSubject); errs[1] != nil {
++		// Control validation-old-tip-read: a "no message" answer for the pass subject's tip is an
++		// empty subject, with no read of the subject in its stream leader's index.
++		r, errs[1] = a.owner.h.client.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
++		found = errs[1] == nil
++		if errors.Is(errs[1], bus.ErrNoMessage) {
++			errs[1] = nil
 +		}
- 		switch {
- 		case err != nil:
- 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
++		if errs[1] != nil {
+ 			errs[1] = fmt.Errorf("read the last message on %s for the takeover: %w", native.AuthorityPassSubject, errs[1])
+ 		}
+ 	})

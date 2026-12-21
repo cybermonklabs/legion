@@ -6,7 +6,7 @@ It must fail TestNoMessageForTheFirstMessageIsTheBackfillsErrorAndItsStepIsTaken
 
 --- a/packages/envoy/internal/fanout/store/backfill.go
 +++ b/packages/envoy/internal/fanout/store/backfill.go
-@@ -170,10 +170,15 @@
+@@ -171,10 +171,15 @@ func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending)
  	read := protocol.Read{FirstSeq: c.first, ReadAt: c.readAt}
  	if c.first > 0 {
  		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", c.first)
@@ -22,5 +22,5 @@ It must fail TestNoMessageForTheFirstMessageIsTheBackfillsErrorAndItsStepIsTaken
  		}
 -		read.FirstStoredAt = first.Time
  	}
- 	start, _, found, err := c.firstPassAfter(ctx, pending.Through)
- 	if err != nil {
+ 	from := max(pending.Through, pending.PassAfter)
+ 	start, _, found, err := c.firstPassAfter(ctx, from)

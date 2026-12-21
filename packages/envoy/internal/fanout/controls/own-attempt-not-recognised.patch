@@ -6,9 +6,49 @@ It must fail TestATermMarkerRefusedAsAWrongLastSequenceTakesItsOwnStoredMarker a
 TestAValidationRecordRefusedAsAWrongLastSequenceTakesItsOwnStoredRecord:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATermMarkerRefusedAsAWrongLastSequenceTakesItsOwnStoredMarker|TestAValidationRecordRefusedAsAWrongLastSequenceTakesItsOwnStoredRecord)$' ./internal/fanout/store/
 
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -812,9 +812,6 @@ func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.Su
+ // by the guard's reader rule just made answered it, nil for none, in place of a read of its own; a
+ // stale first is refused by the store's expectation, and the next attempt reads again.
+ func (a *AuthorityWriter) validateFrom(ctx context.Context, subject string, first *tipRead) (*bus.SubjectMessage, error) {
+-	var refused bool
+-	var refusedLast *bus.SubjectMessage
+-	var refusedExpected uint64
+ 	for range maxAttempts {
+ 		var msg bus.SubjectMessage
+ 		var found bool
+@@ -824,24 +821,15 @@ func (a *AuthorityWriter) validateFrom(ctx context.Context, subject string, firs
+ 		} else if msg, found, err = readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject); err != nil {
+ 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
+ 		}
+-		if found && refused && validates(msg, refusedExpected) {
+-			proved, err := a.proves(ctx, subject, msg.Sequence, refusedExpected)
+-			if err != nil {
+-				return nil, err
+-			}
+-			if proved {
+-				a.tips[subject] = msg.Sequence
+-				return refusedLast, nil
+-			}
+-		}
++		// Control own-attempt-not-recognised: a refused store is followed by another, with no check
++		// of whether the subject's last message is the validation record the refused store sent.
+ 		var last *bus.SubjectMessage
+ 		var expected uint64
+ 		if found {
+ 			last, expected = &msg, msg.Sequence
+ 		}
+ 		seq, err := a.owner.storeValidation(ctx, bus.Stream, subject, expected)
+-		if refused = errors.Is(err, errValidationRefused); refused {
+-			refusedLast, refusedExpected = last, expected
++		if errors.Is(err, errValidationRefused) {
+ 			continue
+ 		}
+ 		if err != nil {
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -618,13 +618,8 @@
+@@ -618,13 +618,8 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
  	var refused *jetstream.APIError
  	switch {
  	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
@@ -24,33 +64,3 @@ TestAValidationRecordRefusedAsAWrongLastSequenceTakesItsOwnStoredRecord:
  		return mailboxTip{}, fmt.Errorf("%w: %s's last sequence is no longer %d: %w", errTermMarkerRefused, mw.mailbox, expected.seq, err)
  	case err != nil:
  		return mailboxTip{}, fmt.Errorf("store: store the term marker on %s: %w", mw.mailbox, bus.Reconnecting(err))
---- a/packages/envoy/internal/fanout/store/authority.go
-+++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -735,9 +735,6 @@
- // tip was stale, and the writer stores again, maxAttempts times in all, then answers ErrUndecided,
- // which discards the pass.
- func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.SubjectMessage, error) {
--	var refused bool
--	var refusedLast *bus.SubjectMessage
--	var refusedExpected uint64
- 	for range maxAttempts {
- 		var last *bus.SubjectMessage
- 		var expected uint64
-@@ -745,15 +742,13 @@
- 		switch {
- 		case err != nil:
- 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
--		case found && refused && validates(msg, refusedExpected):
--			a.tips[subject] = msg.Sequence
--			return refusedLast, nil
-+		// Control own-attempt-not-recognised: a refused store is followed by another, with no check
-+		// of whether the subject's last message is the validation record the refused store sent.
- 		case found:
- 			last, expected = &msg, msg.Sequence
- 		}
- 		seq, err := a.owner.storeValidation(ctx, subject, expected)
- 		if errors.Is(err, errValidationRefused) {
--			refused, refusedLast, refusedExpected = true, last, expected
- 			continue
- 		}
- 		if err != nil {
