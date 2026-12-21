@@ -80,6 +80,9 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 				t.Fatalf("while m verifies, a = %s at %+v waiting for %q, pass %d, with %d implementer starts after %d; want it held passed, "+
 					"waiting for the verifying, with no start owed", a.State, a.Place, a.StepWait, a.Counts.Pass, starts, startsBefore)
 			}
+			if r := tasks["r"]; r.State != record.TaskRunning || r.StepWait != record.StepWaitVerifying {
+				t.Fatalf("after the request for changes r = %s waiting for %q, want running, waiting for the verifying that holds its input", r.State, r.StepWait)
+			}
 			if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
 				t.Fatalf("after the request for changes the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
 			}
@@ -87,12 +90,63 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 }
 
-// reviewerBesideA walks m into its merge beside a, passed at head-a with its pull request #44
+// The second route to an unheld reviewer while m verifies is a person's: the owner stops r, passed,
+// and a person's todo restarts it at its first step (releaseHeldRoot, startAtFirstStep). The restart
+// is the person's, so r runs its review again and returns nothing by itself; but its request for
+// changes at r's head must still return no input while m verifies: a stays passed, waiting for the
+// verifying, and the issue stands in verifying.
+func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
+	t.Parallel()
+	rig, _ := walkedReviewerBesideA(t, true)
+	mustTake(t, "the owner's stop of r", applyFactsRaw(t, rig.pool, rig.engine)("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
+	if issue := rig.issue(waitRoot); issue.Phase != phase.Held || issue.OwnState != record.IssueVerifying {
+		t.Fatalf("after the stop of r the issue stands in %s with own state %q, want held with own state verifying: m's merge still verifies",
+			issue.Phase, issue.OwnState)
+	}
+	issue := rig.issue(waitRoot)
+	todo := intake.DispatchIssue{Key: waitRoot, ResolvedRepo: "sjawhar/legion", Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
+		Status: "todo", Title: issue.Title, Rank: issue.Rank}
+	mustTake(t, "a person's todo on the stopped root", applyFactsRaw(t, rig.pool, rig.engine)("todo", todo))
+	if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
+		t.Fatalf("after the todo the issue stands in %s with own state %q, want own state verifying: a person's restart of r ends no verifying",
+			issue.Phase, issue.OwnState)
+	}
+	tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+	r := tasks["r"]
+	if r.State != record.TaskRunning || r.StepWait != record.StepWaitJoin || r.Place != stepPlace(1) {
+		t.Fatalf("after the todo r = %s at %+v waiting for %q, want running again at its review step, waiting for its join", r.State, r.Place, r.StepWait)
+	}
+	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+		t.Fatalf("after the todo a = %s, pass %d; want it passed: the restart of r returns nothing", a.State, a.Counts.Pass)
+	}
+	// r's join reads a at head-a again and r's own head at head-r.
+	joined := intake.TaskJoined{Issue: waitRoot, Generation: r.Generation, Task: "r", Branch: r.BranchOf(waitRoot), Needs: r.Needs,
+		Attempt: r.JoinAttempt, Head: "head-r", SourceHeads: map[string]string{"a": "head-a"}, Inputs: map[string]string{"a": "head-a"}}
+	mustTake(t, "r's join after the restart", applyFactsRaw(t, rig.pool, rig.engine)("r-rejoined", joined))
+	if r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]; r.State != record.TaskRunning || r.StepWait != record.StepWaitNone {
+		t.Fatalf("after r's join r = %s waiting for %q, want running at its review step with no wait", r.State, r.StepWait)
+	}
+	deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
+	startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+		Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
+	mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
+	a := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]
+	starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+	if a.State != record.TaskPassed || a.StepWait != record.StepWaitVerifying || a.Counts.Pass != 0 || starts != startsBefore {
+		t.Fatalf("while m verifies, a = %s at %+v waiting for %q, pass %d, with %d implementer starts after %d; want it held passed, "+
+			"waiting for the verifying, with no start owed", a.State, a.Place, a.StepWait, a.Counts.Pass, starts, startsBefore)
+	}
+	if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
+		t.Fatalf("after the request for changes the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
+	}
+}
+
+// walkedReviewerBesideA walks m into its merge beside a, passed at head-a with its pull request #44
 // open, and r, a reviewer of a with its own pull request #45 open at head-r, passed with its join
 // holding a at head-a and its pass of a at head-a (walkedMergeBesideTasks). Where merged, m's own
-// pull request merges and its retro reports, so m verifies. It then seeds the record main's
-// unguarded rejoin of r left: r running again at its review step, its start taken, no wait.
-func reviewerBesideA(t *testing.T, merged bool) *waitRig {
+// pull request merges and its retro reports, so m verifies.
+func walkedReviewerBesideA(t *testing.T, merged bool) (*waitRig, uint64) {
 	t.Helper()
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
@@ -117,6 +171,14 @@ func reviewerBesideA(t *testing.T, merged bool) *waitRig {
 			t.Fatalf("after m's merge and its retro the issue's own state is %q, want verifying", issue.OwnState)
 		}
 	}
+	return rig, gen
+}
+
+// reviewerBesideA is walkedReviewerBesideA with the record main's unguarded rejoin of r seeded:
+// r running again at its review step, its start taken, no wait.
+func reviewerBesideA(t *testing.T, merged bool) *waitRig {
+	t.Helper()
+	rig, gen := walkedReviewerBesideA(t, merged)
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `update plan_tasks set state = 'running', step_wait = '', step_wait_since = null
 			where issue = $1 and generation = $2 and task = 'r'`, waitRoot, int64(gen))
