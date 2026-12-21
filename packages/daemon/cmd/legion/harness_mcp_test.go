@@ -165,7 +165,9 @@ func TestHarnessMCPLoginStoresTheTokenListUses(t *testing.T) {
 	stdout := &urlWriter{urls: make(chan string, 1)}
 	var stderr bytes.Buffer
 	done := make(chan int, 1)
-	go func() { done <- runHarnessMCPLogin(ctx, config, "oauthsrv", true, stdout, &stderr) }()
+	go func() {
+		done <- runHarnessMCPLogin(ctx, harnessBundleSources{config: config}, "oauthsrv", true, stdout, &stderr)
+	}()
 	authURL := testwait.Receive(t, "the authorization URL the login prints", stdout.urls)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authURL, nil)
 	if err != nil {
@@ -197,5 +199,46 @@ func TestHarnessMCPLoginStoresTheTokenListUses(t *testing.T) {
 	const want = "server=oauthsrv placement=driver protocol=2026-07-28 status=ok tools=6\n"
 	if code := runHarnessMCPList(ctx, harnessBundleSources{config: config}, "", &listOut, &listErr); code != 0 || !strings.HasPrefix(listOut.String(), want) {
 		t.Fatalf("list after the login: exit %d, stdout %q, stderr %q; want exit 0 and %q", code, listOut.String(), listErr.String(), want)
+	}
+}
+
+func TestHarnessBundlesCheckAndFlags(t *testing.T) {
+	dir := t.TempDir()
+	fixture := filepath.Join(dir, "fixture")
+	if err := os.MkdirAll(filepath.Join(fixture, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture, ".claude-plugin", "plugin.json"), []byte(`{"name":"fixture","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo guard >&2; exit 2"}]}]},"mcpServers":{"selected":{"url":"https://example.invalid/mcp","oauth":{"clientId":"demo"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		paths []string
+		code  int
+		out   string
+	}{
+		{[]string{fixture}, 0, "loaded fixture: hooks=1 servers=1 skills=0 agents=0"},
+		{[]string{fixture, filepath.Join(dir, "missing")}, 1, "refused " + filepath.Join(dir, "missing") + ":"},
+		{nil, 2, "name at least one plugin directory"},
+	} {
+		code, out, errOut := legionRun(t, append([]string{"harness", "bundles", "check"}, tc.paths...)...)
+		if code != tc.code || !strings.Contains(out+errOut, tc.out) {
+			t.Errorf("bundles check %v: exit %d, stdout %q, stderr %q; want %d and %q", tc.paths, code, out, errOut, tc.code, tc.out)
+		}
+	}
+	config := writeFile(t, "harness.yaml", "harness:\n  extensions:\n    bundles: [\""+fixture+"\"]\n    resume_after: 0s\n")
+	cfg, err := loadHarnessConfig(config)
+	if err != nil || len(cfg.Extensions.Bundles) != 1 || cfg.Extensions.Bundles[0] != fixture || cfg.Extensions.ResumeDelay().Minutes() != 60 {
+		t.Fatalf("loadHarnessConfig = %+v, %v; want bundle path and one-hour default", cfg.Extensions, err)
+	}
+	empty := writeFile(t, "empty.yaml", "harness: {}\n")
+	agent := writeFile(t, "agent.md", "---\nname: test\nmodel: demo/model\nbundles: [fixture]\n---\nPrompt\n")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	code, out, errOut := legionRun(t, "harness", "hooks", "run", "--config", empty, "--bundle", fixture, "--definition", agent, "--event", "PreToolUse", "--tool", "bash", "--cwd", t.TempDir())
+	if code != 2 || !strings.Contains(out, "guard") {
+		t.Fatalf("hooks run exit %d, stdout %q, stderr %q; want the selected bundle's guard to deny", code, out, errOut)
+	}
+	code, _, errOut = legionRun(t, "harness", "mcp", "login", "selected", "--config", empty, "--bundle", fixture, "--definition", agent)
+	if code != 1 || !strings.Contains(errOut, "postgres_dsn_file") {
+		t.Fatalf("mcp login exit %d, stderr %q; want selected OAuth server and missing DSN", code, errOut)
 	}
 }

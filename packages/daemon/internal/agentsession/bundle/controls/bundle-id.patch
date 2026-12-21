@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -168,6 +168,7 @@
+ 		for i := range specs {
+ 			s := &specs[i]
+ 			s.Command = rep.Replace(s.Command)
++			s.ID += s.Command
+ 			for j := range s.Args {
+ 				s.Args[j] = rep.Replace(s.Args[j])
+ 			}

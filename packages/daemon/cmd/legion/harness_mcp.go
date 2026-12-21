@@ -56,12 +56,12 @@ func newHarnessMCPLoginCommand(stdout, stderr io.Writer) *cobra.Command {
 		Short: "authorize the harness at an MCP server of auth oauth: open its authorization page, wait for its redirect, and store the token in the harness database through the driver's login",
 		Args:  cobra.ExactArgs(1),
 	}
-	var config string
+	var sources harnessBundleSources
 	var noBrowser bool
-	cmd.Flags().StringVar(&config, "config", "", "the harness configuration file that names the server and harness.postgres_dsn_file")
+	sources.register(cmd)
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the authorization URL only, without opening a browser")
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
-		return runHarnessMCPLogin(ctx, config, args[0], noBrowser, stdout, stderr)
+		return runHarnessMCPLogin(ctx, sources, args[0], noBrowser, stdout, stderr)
 	})
 	return cmd
 }
@@ -141,12 +141,11 @@ func runHarnessMCPList(ctx context.Context, sources harnessBundleSources, worksp
 	return code
 }
 
-func runHarnessMCPLogin(ctx context.Context, configPath, server string, noBrowser bool, stdout, stderr io.Writer) int {
+func runHarnessMCPLogin(ctx context.Context, sources harnessBundleSources, server string, noBrowser bool, stdout, stderr io.Writer) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "legion harness mcp login: "+format+"\n", a...)
 		return 1
 	}
-	sources := harnessBundleSources{config: configPath}
 	cfg, err := sources.loadConfig("")
 	if err != nil {
 		return fail("%v", err)
@@ -163,7 +162,7 @@ func runHarnessMCPLogin(ctx context.Context, configPath, server string, noBrowse
 		}
 	}
 	if spec == nil {
-		return fail("%s names no MCP server %q", configPath, server)
+		return fail("no MCP server %q in the selected extensions", server)
 	}
 	if spec.Auth != mcpclient.AuthOAuth {
 		return fail("%s is not a server of auth oauth", server)

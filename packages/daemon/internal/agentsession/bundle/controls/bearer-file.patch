@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -296,9 +296,6 @@
+ 			fields = append(fields, "stdio type")
+ 		}
+ 	}
+-	if hasField(raw, "bearerTokenFile") {
+-		fields = append(fields, "bearerTokenFile")
+-	}
+ 	oauth, _ := fieldValue(raw, "oauth").(map[string]any)
+ 	if hasField(oauth, "clientSecretFile") {
+ 		fields = append(fields, "oauth.clientSecretFile")

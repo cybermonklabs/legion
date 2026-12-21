@@ -126,7 +126,9 @@ func TestRefusedHookParts(t *testing.T) {
 		t.Fatalf("error = %v, want LoadError", err)
 	}
 	for _, want := range []string{"if", "async", "asyncRewake", "type http", "type mcp_tool", "type prompt", "type agent", "shell powershell", "onFailure continue", "${user_config.*}", "event PermissionRequest"} {
-		if !slices.ContainsFunc(refusal.Parts, func(part string) bool { return strings.HasSuffix(part, ": "+want) }) {
+		if !slices.ContainsFunc(refusal.Parts, func(part string) bool {
+			return strings.HasPrefix(part, "hooks/hooks.json: ") && strings.HasSuffix(part, ": "+want)
+		}) {
 			t.Errorf("bundle refusal omitted %q: %v", want, refusal.Parts)
 		}
 	}
@@ -242,17 +244,13 @@ func TestClientDefinitionRefused(t *testing.T) {
 			}
 			ext, err := Resolve(def, true, Config{}, nil, "")
 			if tc.refused == "" {
-				if err != nil || len(ext.MCPServers) != 1 || ext.MCPServers[0].Type != "http" {
+				if err != nil || len(ext.MCPServers) != 1 || ext.MCPServers[0].Type != "http" || ext.MCPServers[0].Source.Kind != "client" {
 					t.Fatalf("got %+v, %v; want one HTTP server", ext, err)
 				}
 			} else if err == nil {
 				t.Fatal("invalid client definition loaded")
 			} else if !strings.Contains(err.Error(), tc.refused) {
 				t.Fatalf("client definition refused for the wrong reason: %v; want %q", err, tc.refused)
-			}
-			atAdmission := ValidateClientDefinition(def)
-			if (err == nil) != (atAdmission == nil) || (err != nil && atAdmission.Error() != err.Error()) {
-				t.Fatalf("gateway admission disagrees with Resolve: %v versus %v", atAdmission, err)
 			}
 		})
 	}
@@ -263,7 +261,10 @@ func TestResolveRefusesWorkspaceSources(t *testing.T) {
 	workspace := filepath.Join(base, "work")
 	inside := filepath.Join(workspace, "plugin")
 	write(t, inside, ".claude-plugin/plugin.json", `{"name":"in-workspace"}`)
-	config := write(t, workspace, "harness.yaml", "{}")
+	config, err := CheckSource(write(t, workspace, "harness.yaml", "{}"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defPath := write(t, workspace, "agent.md", "---\nname: lead\nmodel: demo/model\n---\nPrompt\n")
 	link := filepath.Join(base, "alias")
 	if err := os.Symlink(inside, link); err != nil {
@@ -345,18 +346,16 @@ func TestResolveKeepsLoadedSourceProvenance(t *testing.T) {
 func TestResolveMerge(t *testing.T) {
 	dataRoot := t.TempDir()
 	var c Config
-	if err := yaml.Unmarshal([]byte(`
+	if err := yaml.Unmarshal([]byte(fmt.Sprintf(`
 hooks: {PreToolUse: [{hooks: [{type: command, command: deployment}]}]}
 mcp_servers: {deployment: {url: "https://example.invalid/deployment"}}
 resume_after: 2m
-bash_interceptor: {rules: []}`), &c); err != nil {
+bundles: [%q, %q]
+bash_interceptor: {rules: []}`, copyFixture(t, "commands"), copyFixture(t, "full"))), &c); err != nil {
 		t.Fatal(err)
 	}
 	if c.ResumeDelay() != 2*time.Minute || (Config{}).ResumeDelay() != time.Hour || c.BashInterceptor.Kind == 0 {
 		t.Fatalf("extension settings not decoded: %+v", c)
-	}
-	for _, name := range []string{"commands", "full"} {
-		c.Bundles = append(c.Bundles, copyFixture(t, name))
 	}
 	h, servers, bundles, err := LoadConfig(c, dataRoot)
 	if err != nil || len(h) != 1 || len(servers) != 1 || len(bundles) != 2 {
@@ -467,4 +466,110 @@ func copyFixture(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestClientDefinitionBundles(t *testing.T) {
+	for _, selection := range []string{"[]", "[commands]"} {
+		def := definition(t, "bundles: "+selection)
+		if err := ValidateClientDefinition(def); err == nil || !strings.Contains(err.Error(), "bundles") {
+			t.Fatalf("client selected bundles through admission: %s: %v", selection, err)
+		}
+		if _, err := Resolve(def, true, Config{}, nil, ""); err == nil || !strings.Contains(err.Error(), "bundles") {
+			t.Fatalf("client selected bundles at resolution: %s: %v", selection, err)
+		}
+	}
+}
+
+func TestMCPConfigurationRefusals(t *testing.T) {
+	invalid := definition(t, `mcpServers: {server: {url: "https://example.invalid/mcp", auth: none, oauth: {clientId: x}}}`)
+	_, err := Resolve(invalid, false, Config{}, nil, "")
+	if err == nil || !strings.Contains(err.Error(), "auth none cannot be combined with oauth") {
+		t.Fatalf("conflicting OAuth settings loaded: %v", err)
+	}
+	def := definition(t, `mcpServers: {server: {url: "https://example.invalid/mcp", auth: session, bearerTokenFile: /key, oauth: {clientSecretFile: /other}}}`)
+	err = ValidateClientDefinition(def)
+	for _, field := range []string{"bearerTokenFile", "oauth.clientSecretFile", "auth"} {
+		if err == nil || !strings.Contains(err.Error(), "server: "+field+" is not allowed") {
+			t.Fatalf("missing client refusal for %s: %v", field, err)
+		}
+	}
+}
+
+func TestLoadConfigConflictingServerNames(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "alpha"), filepath.Join(dir, "beta")
+	for name, path := range map[string]string{"alpha": a, "beta": b} {
+		write(t, path, ".claude-plugin/plugin.json", fmt.Sprintf(`{"name":%q,"mcpServers":{"same":{"command":"true"}}}`, name))
+	}
+	for _, tc := range []struct {
+		config Config
+		want   string
+	}{
+		{Config{Bundles: []string{a, b}}, "bundle alpha and bundle beta"},
+		{Config{Bundles: []string{a}, MCPServers: map[string]any{"same": map[string]any{"command": "true"}}}, "deployment deployment and bundle alpha"},
+	} {
+		_, _, _, err := LoadConfig(tc.config, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("did not find conflicting server in %s: %v", tc.want, err)
+		}
+	}
+}
+
+func TestBundlePartsAreNamed(t *testing.T) {
+	for _, part := range []struct{ label, manifest string }{
+		{"agents", `,"agents":"./custom-agents"`},
+		{"skills", `,"skills":"./custom-skills"`},
+		{"workflows", `,"workflows":"./workflows"`},
+		{"experimental.monitors", `,"experimental":{"monitors":[]}`},
+		{"outputStyles", `,"outputStyles":[]`},
+		{"lspServers", `,"lspServers":{}`},
+		{"monitors", `,"monitors":[]`},
+	} {
+		t.Run(part.label, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, ".claude-plugin/plugin.json", `{"name":"fixture"`+part.manifest+`}`)
+			b, err := LoadBundle(dir, t.TempDir())
+			if err != nil || !slices.Contains(b.Skipped, part.label) {
+				t.Fatalf("want %s skipped; got %+v, %v", part.label, b.Skipped, err)
+			}
+		})
+	}
+	for _, field := range []string{"hooks", "mcpServers"} {
+		dir := t.TempDir()
+		write(t, dir, ".claude-plugin/plugin.json", fmt.Sprintf(`{"name":"fixture",%q:[]}`, field))
+		if _, err := LoadBundle(dir, t.TempDir()); err == nil || !strings.Contains(err.Error(), "plugin.json."+field) {
+			t.Errorf("array form of %s was not refused and named: %v", field, err)
+		}
+	}
+	dir := t.TempDir()
+	write(t, dir, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
+	write(t, dir, "hooks/hooks.json", `{"hooks":{},"PreToolUse":[]}`)
+	if _, err := LoadBundle(dir, t.TempDir()); err == nil || !strings.Contains(err.Error(), "hooks/hooks.json: event PreToolUse") {
+		t.Fatalf("unwrapped event was not refused and named: %v", err)
+	}
+}
+
+func TestBundleAgentMayInheritModels(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"true"}]}]},"mcpServers":{"srv":{"command":"true"}}}`)
+	write(t, dir, "agents/child.md", "---\nname: child\n---\nChild prompt.\n")
+	b, err := LoadBundle(dir, t.TempDir())
+	if err != nil || len(b.Hooks) != 1 || len(b.MCPServers) != 1 || len(b.Agents) != 1 || b.Agents[0].Name != "fixture:child" || len(b.Agents[0].Models) != 0 {
+		t.Fatalf("want a model-less agent alongside its bundle hooks and server: %+v, %v", b, err)
+	}
+}
+
+func TestUnscopedPluginVariables(t *testing.T) {
+	for _, prefix := range []string{"CLAUDE_PLUGIN_", "PLUGIN_"} {
+		for _, suffix := range []string{"ROOT", "DATA"} {
+			for _, variable := range []string{"$" + prefix + suffix, "${" + prefix + suffix + "}"} {
+				def := definition(t, fmt.Sprintf(`hooks: {PreToolUse: [{hooks: [{type: command, command: %q, args: [%q]}]}]}`, variable, variable))
+				_, err := Resolve(def, false, Config{}, nil, "")
+				if err == nil || !strings.Contains(err.Error(), "command: unsupported placeholder "+variable) ||
+					!strings.Contains(err.Error(), "args[0]: unsupported placeholder "+variable) {
+					t.Errorf("want both references to %s refused: %v", variable, err)
+				}
+			}
+		}
+	}
 }

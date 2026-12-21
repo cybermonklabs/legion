@@ -176,6 +176,12 @@ func parseServer(src hooks.Source, name string, raw json.RawMessage) (ServerSpec
 		Name: name, Type: o.Type, Command: o.Command, Args: o.Args, Env: o.Env, URL: o.URL, Headers: o.Headers,
 		Auth: o.Auth, BearerTokenFile: o.BearerTokenFile, Placement: hooks.Placement(o.Placement), Source: src,
 	}
+	if o.Auth == "none" {
+		s.Auth = AuthNone
+		if o.OAuth != nil {
+			return ServerSpec{}, []string{"auth none cannot be combined with oauth"}
+		}
+	}
 	if o.OAuth != nil {
 		s.OAuth = &OAuthSpec{ClientID: o.OAuth.ClientID, ClientSecretFile: o.OAuth.ClientSecretFile, Scopes: o.OAuth.Scopes,
 			Resource: o.OAuth.Resource, CallbackPort: o.OAuth.CallbackPort}

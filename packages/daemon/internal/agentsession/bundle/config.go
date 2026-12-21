@@ -26,8 +26,15 @@ type Config struct {
 	Bundles         []string       `yaml:"bundles"`
 	ResumeAfter     time.Duration  `yaml:"resume_after"`
 	BashInterceptor yaml.Node      `yaml:"bash_interceptor"`
+	prepared        *preparedDeployment
 }
 
+type preparedDeployment struct {
+	hooks   []hooks.Spec
+	servers []mcpclient.ServerSpec
+}
+
+// A zero resume_after uses the one-hour default.
 // ResumeDelay is the idle interval that makes the next turn run SessionStart's resume hooks.
 func (c Config) ResumeDelay() time.Duration {
 	if c.ResumeAfter == 0 {
@@ -39,30 +46,61 @@ func (c Config) ResumeDelay() time.Duration {
 // LoadConfig loads the extension sources the deployment names. Resolve checks them against each
 // session's workspace, then selects the bundles that its root definition permits.
 func LoadConfig(c Config, dataRoot string) ([]hooks.Spec, []mcpclient.ServerSpec, []Bundle, error) {
+	return loadConfig(c, dataRoot, "")
+}
+
+// Prepare loads a deployment once for callers that will resolve sessions from it.
+func Prepare(c Config, dataRoot, workspace string) (Config, []Bundle, error) {
+	h, servers, bundles, err := loadConfig(c, dataRoot, workspace)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	c.prepared = &preparedDeployment{hooks: h, servers: servers}
+	return c, bundles, nil
+}
+
+func loadConfig(c Config, dataRoot, workspace string) ([]hooks.Spec, []mcpclient.ServerSpec, []Bundle, error) {
 	h, s, problem := deployment(c)
+	bundles := loadBundles(c.Bundles, dataRoot, workspace, problem)
+	if _, err := indexBundleNames(bundles); err != nil {
+		problem.add("harness.extensions.bundles", err.Error())
+	}
+	servers := slices.Clone(s)
+	for _, b := range bundles {
+		servers = append(servers, b.MCPServers...)
+	}
+	if err := checkServerNames(servers); err != nil {
+		problem.add("harness.extensions.mcp_servers", err.Error())
+	}
+	if len(problem.Parts) != 0 {
+		return nil, nil, nil, problem
+	}
+	return h, s, bundles, nil
+}
+
+func loadBundles(paths []string, dataRoot, workspace string, problem *LoadError) []Bundle {
 	var bundles []Bundle
-	seen := make(map[string]bool, len(c.Bundles))
-	for _, dir := range c.Bundles {
+	for _, dir := range paths {
 		if !filepath.IsAbs(dir) {
 			problem.add("harness.extensions.bundles", fmt.Sprintf("%q is not an absolute path", dir))
 			continue
+		}
+		if workspace != "" {
+			path, err := CheckSource(dir, workspace)
+			if err != nil {
+				problem.add("harness.extensions.bundles", err.Error())
+				continue
+			}
+			dir = path
 		}
 		b, err := LoadBundle(dir, dataRoot)
 		if err != nil {
 			collectBundleError(problem, err)
 			continue
 		}
-		if seen[b.Name] {
-			problem.add(dir, "duplicate bundle "+b.Name)
-			continue
-		}
-		seen[b.Name] = true
 		bundles = append(bundles, b)
 	}
-	if len(problem.Parts) != 0 {
-		return nil, nil, nil, problem
-	}
-	return h, s, bundles, nil
+	return bundles
 }
 
 func deployment(c Config) ([]hooks.Spec, []mcpclient.ServerSpec, *LoadError) {
@@ -71,6 +109,9 @@ func deployment(c Config) ([]hooks.Spec, []mcpclient.ServerSpec, *LoadError) {
 		path = "deployment configuration"
 	}
 	problem := &LoadError{Path: path}
+	if p := c.prepared; p != nil {
+		return p.hooks[:len(p.hooks):len(p.hooks)], p.servers[:len(p.servers):len(p.servers)], problem
+	}
 	src := hooks.Source{Kind: hooks.SourceDeployment, Name: hooks.SourceDeployment}
 	h := parseHooks(src, "harness.extensions.hooks", jsonObject(c.Hooks, "harness.extensions.hooks", problem), problem)
 	s := parseServers(src, "harness.extensions.mcp_servers", jsonObject(c.MCPServers, "harness.extensions.mcp_servers", problem), false, problem)
@@ -143,11 +184,11 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
 	return specs
 }
 
+var hookPluginPlaceholder = regexp.MustCompile(`\$\{(?:CLAUDE_)?PLUGIN_(?:ROOT|DATA)\}|\$(?:CLAUDE_)?PLUGIN_(?:ROOT|DATA)\b`)
+
 func refuseHookPluginPath(s, field, where string, problem *LoadError) {
-	for _, key := range []string{"${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"} {
-		if strings.Contains(s, key) {
-			problem.add(where, fmt.Sprintf("%s: unsupported placeholder %s outside a bundle", field, key))
-		}
+	for _, key := range hookPluginPlaceholder.FindAllString(s, -1) {
+		problem.add(where, fmt.Sprintf("%s: unsupported placeholder %s outside a bundle", field, key))
 	}
 }
 
@@ -206,8 +247,10 @@ func parseServers(src hooks.Source, where string, raw json.RawMessage, clientSup
 			}
 		}
 		refusePlaceholders(name, server, where, problem)
-		if server["auth"] == "none" {
-			server["auth"] = mcpclient.AuthNone
+		if clientSupplied {
+			for _, field := range forbiddenClientFields(server) {
+				problem.add(where, name+": "+field+" is not allowed in a client definition")
+			}
 		}
 	}
 	specs, err := mcpclient.ParseServers(src, jsonObject(object, where, problem))
@@ -219,14 +262,6 @@ func parseServers(src hooks.Source, where string, raw json.RawMessage, clientSup
 		}
 	case err != nil:
 		problem.add(where, err.Error())
-	}
-	if clientSupplied {
-		for _, s := range specs {
-			server, _ := object[s.Name].(map[string]any)
-			if field := forbiddenClientField(s, server); field != "" {
-				problem.add(where, s.Name+": "+field+" is not allowed in a client definition")
-			}
-		}
 	}
 	return specs
 }
@@ -248,27 +283,42 @@ func refusePlaceholders(path string, value any, where string, problem *LoadError
 	}
 }
 
-func forbiddenClientField(s mcpclient.ServerSpec, raw map[string]any) string {
-	if s.Type == mcpclient.TypeStdio {
-		return "stdio"
-	}
-	// A credential file is more specific than the auth mode that consumes it. Otherwise
-	// check the parsed mode, which also catches OAuth inferred from an oauth object.
-	if hasField(raw, "bearerTokenFile") {
-		return "bearerTokenFile"
-	}
-	for key, value := range raw {
-		if strings.EqualFold(key, "oauth") {
-			oauth, _ := value.(map[string]any)
-			if hasField(oauth, "clientSecretFile") {
-				return "oauth.clientSecretFile"
-			}
+func forbiddenClientFields(raw map[string]any) []string {
+	var fields []string
+	auth, _ := fieldValue(raw, "auth").(string)
+	transport, _ := fieldValue(raw, "type").(string)
+	command, _ := fieldValue(raw, "command").(string)
+	if transport == mcpclient.TypeStdio || (transport == "" && command != "") {
+		if command != "" {
+			fields = append(fields, "stdio command")
+		}
+		if transport == mcpclient.TypeStdio {
+			fields = append(fields, "stdio type")
 		}
 	}
-	if s.Auth != mcpclient.AuthNone {
-		return "auth"
+	if hasField(raw, "bearerTokenFile") {
+		fields = append(fields, "bearerTokenFile")
 	}
-	return ""
+	oauth, _ := fieldValue(raw, "oauth").(map[string]any)
+	if hasField(oauth, "clientSecretFile") {
+		fields = append(fields, "oauth.clientSecretFile")
+	}
+	if (auth != "" && auth != "none") || (auth == "" && oauth != nil) {
+		fields = append(fields, "auth")
+	}
+	return fields
+}
+
+func fieldValue(m map[string]any, name string) any {
+	// encoding/json accepts case variants of a field. Object keys reaching it are
+	// sorted by jsonObject, so the last matching spelling supplies the value.
+	var key string
+	for k := range m {
+		if k > key && strings.EqualFold(k, name) {
+			key = k
+		}
+	}
+	return m[key]
 }
 
 func hasField(m map[string]any, name string) bool {

@@ -37,8 +37,12 @@ func newHarnessBundlesCommand(stdout, stderr io.Writer) *cobra.Command {
 			}
 			defer os.RemoveAll(dataRoot)
 			code := 0
+			var loaded []bundle.Bundle
 			for _, dir := range dirs {
 				b, err := bundle.LoadBundle(dir, dataRoot)
+				if err == nil {
+					err = bundle.CheckBundleSet(append(loaded, b))
+				}
 				if err != nil {
 					code = 1
 					fmt.Fprintf(stdout, "refused %s:\n", dir)
@@ -52,6 +56,7 @@ func newHarnessBundlesCommand(stdout, stderr io.Writer) *cobra.Command {
 					}
 					continue
 				}
+				loaded = append(loaded, b)
 				fmt.Fprintf(stdout, "loaded %s: hooks=%d servers=%d skills=%d agents=%d\n", b.Name, len(b.Hooks), len(b.MCPServers), len(b.Skills), len(b.Agents))
 				for _, part := range b.Skipped {
 					fmt.Fprintf(stdout, "skipped %s\n", part)
@@ -69,7 +74,7 @@ type harnessBundleSources struct {
 }
 
 func (s *harnessBundleSources) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&s.config, "config", "", "the harness configuration file (keys under harness:)")
+	cmd.Flags().StringVar(&s.config, "config", "", "the harness configuration file (keys under harness:; extensions.resume_after defaults to 1h when zero or omitted)")
 	cmd.Flags().StringVar(&s.definition, "definition", "", "a deployment-owned agent definition file")
 	cmd.Flags().StringArrayVar(&s.bundles, "bundle", nil, "an additional installed plugin directory; repeat for each bundle")
 }
@@ -104,26 +109,17 @@ func (s harnessBundleSources) resolve(cfg harnessConfig, workspace string) (bund
 		}
 		cfg.Extensions.Bundles = append(cfg.Extensions.Bundles, path)
 	}
-	for i, dir := range cfg.Extensions.Bundles {
-		if !filepath.IsAbs(dir) {
-			return bundle.Extensions{}, fmt.Errorf("harness.extensions.bundles: %q is not an absolute path", dir)
-		}
-		path, err := bundle.CheckSource(dir, workspace)
-		if err != nil {
-			return bundle.Extensions{}, err
-		}
-		cfg.Extensions.Bundles[i] = path
-	}
 	var bundles []bundle.Bundle
 	if len(cfg.Extensions.Bundles) != 0 {
 		state := xdgstate.StateHome(os.Getenv)
 		if state == "" {
 			return bundle.Extensions{}, errors.New("set HOME or an absolute XDG_STATE_HOME for bundle data")
 		}
-		_, _, loaded, err := bundle.LoadConfig(cfg.Extensions, filepath.Join(state, "legion", "harness", "bundles"))
+		prepared, loaded, err := bundle.Prepare(cfg.Extensions, filepath.Join(state, "legion", "harness", "bundles"), workspace)
 		if err != nil {
 			return bundle.Extensions{}, err
 		}
+		cfg.Extensions = prepared
 		bundles = loaded
 	}
 	return bundle.Resolve(root, false, cfg.Extensions, bundles, workspace)

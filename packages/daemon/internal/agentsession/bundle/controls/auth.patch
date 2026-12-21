@@ -1,0 +1,20 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -285,7 +285,6 @@
+ 
+ func forbiddenClientFields(raw map[string]any) []string {
+ 	var fields []string
+-	auth, _ := fieldValue(raw, "auth").(string)
+ 	transport, _ := fieldValue(raw, "type").(string)
+ 	command, _ := fieldValue(raw, "command").(string)
+ 	if transport == mcpclient.TypeStdio || (transport == "" && command != "") {
+@@ -303,9 +302,6 @@
+ 	if hasField(oauth, "clientSecretFile") {
+ 		fields = append(fields, "oauth.clientSecretFile")
+ 	}
+-	if (auth != "" && auth != "none") || (auth == "" && oauth != nil) {
+-		fields = append(fields, "auth")
+-	}
+ 	return fields
+ }
+ 

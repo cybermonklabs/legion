@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -141,11 +141,6 @@
+ 		return nil, &RefusedError{Parts: []string{"hooks: " + err.Error()}}
+ 	}
+ 	var refused []string
+-	for name := range byEvent {
+-		if !slices.Contains(Events, Event(name)) {
+-			refused = append(refused, "event "+name)
+-		}
+-	}
+ 	var specs []Spec
+ 	for _, ev := range Events {
+ 		index := 0
