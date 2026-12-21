@@ -118,7 +118,14 @@ each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any 
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
-`merge-window` or `Legion merge order`, and the bot's `merge-bot` check.
+`merge-window` or `Legion merge order`, and the bot's `merge-bot` check. Each check counts only
+from the App that the rules name for it (`integration_id` in `/rules/branches/{branch}`, as the
+window's last read recorded it): a commit status of that name, or a check run of it by another
+App, counts for nothing, as GitHub's ruleset counts it. A newer run of the name by another App
+does not hide the run of the App the rules name, since the CI record and the window's view keep
+the newest run of each check name per App. A check that no rule pins to an App counts from every
+producer of its name, the newest run of each App and each commit status, and each must succeed:
+an older run of another App that failed keeps the pull request out beside a newer run that passed.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
@@ -165,6 +172,15 @@ request with no Dispatch issue, has no acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
+
+One exception holds while no check of the issue names branches (`branches`): a `before_merge`
+check that names no branch keeps no pull request out where its answer at the head is no result,
+and either CI proves no part of it or the CI read of it at the head is the case `absent`. This is
+the owner's interim of INFRA-7964, until checks name their branches. A fail at the head, a pass
+and a fail at one commit, a read that failed, a CI run that has not finished, a run the window's
+snapshot cannot decide, and a head at which Dispatch read no run of the check still keep the pull
+request out. The interim ends for an issue once any of its checks names branches. The results
+routes still answer such a check.
 
 In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
 requires `Legion verification`: that check carries the gate once it is required, and the bot then

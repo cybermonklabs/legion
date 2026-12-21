@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The merge bot and the merge window take a required check that the base branch's rules pin to an
+  App (`integration_id`) only from a check run of that App, as GitHub's ruleset takes it: a commit
+  status of that name, or a check run of it by another App, no longer passes it, and a status no
+  longer fails it. A check no rule pins still counts from every producer of its name.
+time: 2026-12-20T16:16:09Z
+custom:
+    Issue: pr11225

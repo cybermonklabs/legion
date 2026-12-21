@@ -327,8 +327,11 @@ A code owner's approval counts for that owner's paths, those of the files the cu
 The window reads no identity, linked GitHub account, resolution or conflict-worker answer for an approval.
 
 With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
+A check that the rules pin to an App (`required_check_apps`) passes only by that App's check run, as GitHub's ruleset takes it: a commit status of that name, and a check run of it by another App, count for nothing.
+A newer run of the check's name by another App does not hide that App's run: the listener's CI record keeps the newest run of each check name per App, and the window reads them from a settlement's `check_runs_by_app` ([the settlement's contract](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/README.md#ci-check-settlement)) and from the record alike, each run failed or not by its own conclusion.
+A check that no rule pins to an App counts from every producer of its name, the newest run of each App and each commit status, and each must pass: an older run of another App that failed fails it beside a newer run that passed.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
-A required check that failed, that still runs, or that has no run at the head leaves the pull request not ready, and the verdict names the check and how it stands.
+A required check that failed, that still runs, that has no run at the head, or, where pinned, no run from its App leaves the pull request not ready, and the verdict names the check and how it stands.
 The window's and bot's own check runs do not hold readiness, as [`requiredChecksRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/ready.go) defines.
 No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
 A pull request in the merge queue stays ready by its place there, whatever its checks say.
@@ -336,7 +339,7 @@ A pull request in the merge queue stays ready by its place there, whatever its c
 In a repository in check mode, approval is only a run of the approval check by its App at the current head, concluded `success`, and the line's basis says `approval check <name> passed at <sha7>`.
 An approving review alone, a run of the same name by another App and a run at an older head supply no approval, and no approval check counts across a merge of the base: the check's writer posts the check at the resulting head.
 A run still in progress, one that concluded otherwise, or none at the head leaves the pull request not ready, and the verdict names the check and how it stands; an approval check that was not read leaves readiness unread.
-Its checks then count as in review mode, but for the approval check itself, which the window reads by its App rather than from the CI record, which keys runs by name alone.
+Its checks then count as in review mode, but for the approval check itself, which the window reads by its App from GitHub's check run rather than from the CI record.
 A pull request in the merge queue stays ready by its place there in both modes.
 
 The conflict worker returns both `forward_merge_only` and `base_merges_only` for each pair it is asked about; the window asks it about no approval, and the merge bot reads the answers for an owner's acceptance and for a person's order.
