@@ -29,6 +29,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -527,8 +529,32 @@ func PartyClause(partiesExpr, viewerParam string) string {
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
 func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
+	args, err := ResolveArgs(actor)
+	if err != nil {
+		return model.Viewer{}, err
+	}
+	var viewer model.Viewer
+	err = scanViewer(q.QueryRow(ctx, VisibleProjectsSQL, args[:]...), actor, &viewer)
+	return viewer, err
+}
+
+// QueueResolve is Resolve in the read's existing batch. The viewer is ready for the callbacks
+// of later statements in the same batch.
+func QueueResolve(batch *pgx.Batch, actor model.Actor, viewer *model.Viewer) error {
+	args, err := ResolveArgs(actor)
+	if err != nil {
+		return err
+	}
+	batch.Queue(VisibleProjectsSQL, args[:]...).QueryRow(func(row pgx.Row) error {
+		return scanViewer(row, actor, viewer)
+	})
+	return nil
+}
+
+// ResolveArgs binds a live caller to VisibleProjectsSQL, including when a read nests that query.
+func ResolveArgs(actor model.Actor) ([4]any, error) {
 	if actor.Credential == nil {
-		return model.Viewer{}, ErrUnresolvedActor
+		return [4]any{}, ErrUnresolvedActor
 	}
 	var person *string
 	login := ""
@@ -541,23 +567,27 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if login != "" {
 		person = &login
 	}
-	listed := actor.Credential.Projects
-	broker := actor.Credential.Session != ""
-	agent := actor.Kind != "user" || actor.Act != nil
-	viewer := model.Viewer{Person: login}
+	return [4]any{person, actor.Credential.Session != "", actor.Kind != "user" || actor.Act != nil, actor.Credential.Projects}, nil
+}
+
+func scanViewer(row pgx.Row, actor model.Actor, viewer *model.Viewer) error {
+	if actor.Kind == "user" {
+		viewer.Person = model.CanonicalLogin(actor.ID)
+	} else if actor.Owner != nil {
+		viewer.Person = model.CanonicalLogin(*actor.Owner)
+	}
 	if actor.Kind == "session" {
 		viewer.Session = actor.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
-		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
+	if err := row.Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+		return fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
-		viewer.Lists = listed
+		viewer.Lists = actor.Credential.Projects
 	}
 	viewer.Open = !viewer.Restricted
-	return viewer, nil
+	return nil
 }
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -591,6 +592,7 @@ func issueRowReadPath(key string) string {
 // thousands of bytes.
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
+		access.VisibleProjectsSQL:   "access.VisibleProjectsSQL",
 		issueRowStatement:           "issueRowStatement",
 		issueExternalLinksStatement: "issueExternalLinksStatement",
 		issueArtifactsStatement:     "issueArtifactsStatement",
@@ -617,7 +619,7 @@ func issueReadStatementNames(statements []string) []string {
 // The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
 // is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
 // comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
-// batch of the row's statement and its external links', whatever the issue holds: an issue with
+// batch of the caller's project access, the issue row and its external links. Even an issue with
 // two documents of two versions each, a file, three asks and a child with a grandchild runs no
 // statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
 // bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
@@ -638,7 +640,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if slices.Contains(batched, issueArtifactsStatement) {
 		t.Errorf("read %s ran the issue's artifact statement: %v", target, issueReadStatementNames(batched))
 	}
-	if want := []string{issueRowStatement, issueExternalLinksStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
+	if want := []string{access.VisibleProjectsSQL, issueRowStatement, issueExternalLinksStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
 		t.Errorf("read %s made the round trips %v, its batches holding %v; want one batch of %v",
 			target, trips, issueReadStatementNames(batched), issueReadStatementNames(want))
 	}
@@ -775,8 +777,9 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	deps.Store = storetest.SingleConnection(t, database)
 	served := directServer(deps)
 	ctx := context.Background()
+	who := model.BrowserActor("alice")
 
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
+	if _, err := served.readIssue(ctx, who, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
 	prepared := preparedStatementNames(t, deps.Store)
@@ -784,7 +787,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 		t.Fatal("the read prepared no statement, so a deallocation would not show here")
 	}
 
-	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false, true); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := served.readIssue(ctx, who, "NOPE-1", false, true); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a missing issue: %v, want pgx.ErrNoRows", err)
 	}
 	after := preparedStatementNames(t, deps.Store)
@@ -793,7 +796,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 			t.Fatalf("the missing key's read left %s deallocated: %v are prepared, %v were", name, after, prepared)
 		}
 	}
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
+	if _, err := served.readIssue(ctx, who, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue after the missing key: %v", err)
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {

@@ -31,6 +31,7 @@ func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
 		direct     bool
 	}{
 		{"v1 direct", "/api/v1/issues/" + issue.Key, true},
+		{"v1 summary", "/api/v1/issues/" + issue.Key + "/summary", true},
 		{"v2 direct", issuePath, true},
 		{"v2 direct without artifacts", issuePath + "?exclude=artifacts", true},
 		{"v2 issue list", "/api/v2/issues", false},
@@ -54,11 +55,22 @@ func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
 			if alice.Code != http.StatusOK || !aliceHasTitle {
 				t.Errorf("positive control did not read the issue title: %s", alice.Body.String())
 			}
+			if row.path == "/api/v2/issues" && !strings.Contains(bob.Body.String(), "Public parent") {
+				t.Errorf("nonmember list also dropped the public issue: %s", bob.Body.String())
+			}
 			if bobHasTitle || row.direct && bob.Code != http.StatusNotFound ||
 				!row.direct && bob.Code != http.StatusOK && bob.Code != http.StatusNotFound {
 				t.Errorf("nonmember response did not hide the private issue: HTTP %d, title=%t", bob.Code, bobHasTitle)
 			}
 			if row.direct {
+				if bob.Code == http.StatusNotFound {
+					missing := dispatchRequest(t, handler, http.MethodGet, strings.Replace(row.path, issue.Key, "VAULT-999", 1), nil, "bob")
+					code, _ := refusalOf(t, bob)
+					missingCode, _ := refusalOf(t, missing)
+					if missing.Code != bob.Code || missingCode != code {
+						t.Errorf("nonmember read answers %d %s; missing issue answers %d %s", bob.Code, code, missing.Code, missingCode)
+					}
+				}
 				anon := dispatchRequest(t, handler, http.MethodGet, row.path, nil, "")
 				anonHasTitle := strings.Contains(anon.Body.String(), title)
 				t.Logf("GET %s: anonymous HTTP %d title=%t", row.path, anon.Code, anonHasTitle)

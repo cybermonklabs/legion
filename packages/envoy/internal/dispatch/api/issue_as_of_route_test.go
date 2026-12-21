@@ -11,7 +11,7 @@ import (
 // TestTheIssueReadAtACutSendsTheCandidateForms reads an issue at a cut through the handler,
 // GET /api/v1/issues/{key}?as_of=, the one issue read that takes a cut, and holds that the
 // statements the read sends carry this change's three statements at the cut (issueRowWithProgressStatementAtCut
-// with issueProgressLateralAtCut, issueChildrenStatementAtCut and issueBlocksStatementAtCut, each
+// with issueProgressLateralAtCut, issueChildrenForViewerAtCut and issueBlocksStatementAtCut, each
 // bound to the cut) and none of main's. At a cut the store sends a batch one statement at a time
 // in its read-only transaction (store's cutBatchResults), so each is a statement the counter
 // counts on its own. ao-bounded and ao-same read the statements themselves, bound by hand: a read
@@ -39,6 +39,8 @@ func TestTheIssueReadAtACutSendsTheCandidateForms(t *testing.T) {
 	counter.takeBatched()
 
 	candidates, mains := candidateCutReads.at(t, cut), mainCutReads.at(t, cut)
+	scoped := candidateCutReads
+	scoped.children = issueChildrenForViewerAtCut
 	asOf := url.QueryEscape(cut.Time().Format(time.RFC3339Nano))
 	target := "/api/v1/issues/" + subject + "?as_of=" + asOf
 	response := countedGet(t, handler, target)
@@ -48,7 +50,7 @@ func TestTheIssueReadAtACutSendsTheCandidateForms(t *testing.T) {
 	}
 	for _, read := range []struct{ name, candidate, main string }{
 		{cutRowRead, candidates.row, mains.row},
-		{cutChildrenRead, candidates.children, mains.children},
+		{cutChildrenRead, scoped.at(t, cut).children, mains.children},
 		{cutBlockedRead, candidates.blocks, mains.blocks},
 	} {
 		if !slices.Contains(sent, read.candidate) {

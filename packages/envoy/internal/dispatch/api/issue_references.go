@@ -25,7 +25,7 @@ import (
 // artifact.versions holding only its latest version, under its own ETag; absent, empty or all is
 // the full answer. A repeated versions is refused rather than read by its first value.
 func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -45,6 +45,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	who.Viewer = &viewer
 	_, members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -88,6 +89,9 @@ func (s *server) issueReferenceMembers(
 	issue, err := s.loadIssue(ctx, s.deps.Store.Pool, key)
 	if err != nil {
 		return model.Issue{}, nil, refs.References{}, err
+	}
+	if who.Viewer != nil && !viewerReads(*who.Viewer, issue.Project) {
+		return model.Issue{}, nil, refs.References{}, errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	closure, err := s.issueClosure(ctx, who, issue.Key)
 	if err != nil {

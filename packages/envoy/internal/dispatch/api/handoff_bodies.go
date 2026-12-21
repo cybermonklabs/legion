@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies answers: the bodies of the
@@ -49,12 +52,13 @@ type handoffBody struct {
 // with its body and its trees, whatever their size, so the page always moves on and never reads a
 // text of its own; the entry after it is the first the limit can leave.
 //
-// The ids are held to their rules before anything is read (parseHandoffBodyIDs), and a key that
-// names no issue is 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it. The route writes
-// nothing: the trees are read where they stand (shapeBuilt), since they are values inside a
-// stored text, which no writer stores a tree of.
+// The ids are held to their rules before anything is read (parseHandoffBodyIDs). A key that
+// names no issue visible to the caller is 404 ISSUE_NOT_FOUND, as the issue read answers it.
+// The route writes nothing: the trees are read where they stand (shapeBuilt), since they are
+// values inside a stored text, which no writer stores a tree of.
 func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
@@ -62,7 +66,7 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
+	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -114,18 +118,19 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 	return ids, nil
 }
 
-// readHandoffBodies is the body of each of ids that is a handoff of the issue key names, by id, in
-// one read-only transaction that first reads the issue, so the two answer one moment. A key that
-// names no issue is pgx.ErrNoRows, which writeHandlerError answers 404 NOT_FOUND in the words GET
-// /api/v1/issues/{key} refuses it with.
-func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
+// readHandoffBodies reads the visible issue and its handoff bodies in the same snapshot.
+func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string, viewer model.Viewer) (map[string]string, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	var issue string
-	if err := tx.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&issue); err != nil {
+	if err := tx.QueryRow(ctx, `select key from issues where key = $1 and `+
+		access.ProjectClause("project_key", "$2"), key, access.VisibilityArgument(viewer)).Scan(&issue); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errorf(apicode.IssueNotFound, "no issue %s", key)
+		}
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select id::text, body from handoffs where issue_key = $1 and id = any($2::uuid[])`, key, ids)

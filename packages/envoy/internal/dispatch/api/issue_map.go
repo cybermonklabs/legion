@@ -7,7 +7,9 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -31,11 +33,15 @@ import (
 // Keep the recursive lookup correlated: flattening it can share one unconditioned index scan
 // across every work-table row instead of using issues_parent_key to find each parent's children.
 // OFFSET 0 prevents that flattening; a small table may still use a per-parent sequential scan.
-var issueMapWalkStatement = `
+var issueMapWalkStatement = issueMapWalkSQL()
+
+func issueMapWalkSQL() string {
+	visible := access.ProjectClause("i.project_key", "$3")
+	return `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 		       ` + issueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
-		from issues i where i.parent_key = $1 and i.key <> $1
+		from issues i where i.parent_key = $1 and i.key <> $1 and ` + visible + `
 		union all
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 		       ` + issueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
@@ -43,7 +49,7 @@ var issueMapWalkStatement = `
 		join lateral (
 			select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 			       ` + issueClaimColumns + `, i.updated_at
-			from issues i where i.parent_key = s.key
+			from issues i where i.parent_key = s.key and ` + visible + `
 			offset 0
 		) i on true
 		where s.depth < ` + parentDepthCapSQL + ` and not (i.key = any(s.path))
@@ -51,6 +57,7 @@ var issueMapWalkStatement = `
 	select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 	       ` + issueClaimColumns + `, i.updated_at, i.depth
 	from map_subtree i limit $2`
+}
 
 var issueMapPrioritiesStatement = `
 	with recursive subjects as (select unnest($1::text[]) as key),
@@ -73,11 +80,12 @@ type issueMapRows struct {
 }
 
 func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	rows, err := s.readIssueMap(ctx, key)
+	rows, err := s.readIssueMap(ctx, key, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -93,7 +101,7 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 }
 
 // Materialize the reads before returning so layout and response writes hold no connection.
-func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
+func (s *server) readIssueMap(ctx context.Context, key string, viewer model.Viewer) (issueMapRows, error) {
 	pool := s.deps.Store.Pool
 	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
 	// must not leave a card in its old lane with the priority or links of its new tree.
@@ -105,8 +113,10 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	nodes := []issueMapNode{}
 	indexes := map[string]int{}
 	var walked, drawn []string
+	visibility := access.VisibilityArgument(viewer)
 	first := &pgx.Batch{}
-	first.Queue(`select key from issues where key = $1`, key).QueryRow(func(row pgx.Row) error {
+	first.Queue(`select i.key from issues i where i.key = $1 and `+
+		access.ProjectClause("i.project_key", "$2"), key, visibility).QueryRow(func(row pgx.Row) error {
 		var found string
 		err := row.Scan(&found)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -114,7 +124,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return err
 	})
-	first.Queue(issueMapWalkStatement, key, s.issueMapWalkLimit+1).Query(func(rows pgx.Rows) error {
+	first.Queue(issueMapWalkStatement, key, s.issueMapWalkLimit+1, visibility).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var node issueMapNode
 			var claim claimScan
@@ -165,7 +175,8 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		return rows.Err()
 	})
 	second.Queue(`select issue_key, target_key from issue_links
-		where kind = 'blocked_by' and issue_key = any($1::text[])`, walked).Query(func(rows pgx.Rows) error {
+		where kind = 'blocked_by' and issue_key = any($1::text[]) and `+
+		access.IssueProjectClause("target_key", "$2"), walked, visibility).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var link issueMapLink
 			if err := rows.Scan(&link.Waiter, &link.Target); err != nil {
@@ -187,7 +198,8 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		for outsideKey := range outsideKeys {
 			keys = append(keys, outsideKey)
 		}
-		rows, err := tx.Query(ctx, `select key, title, status from issues where key = any($1::text[])`, keys)
+		rows, err := tx.Query(ctx, `select key, title, status from issues where key = any($1::text[]) and `+
+			access.ProjectClause("project_key", "$2"), keys, visibility)
 		if err != nil {
 			return issueMapRows{}, err
 		}

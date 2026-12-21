@@ -261,8 +261,8 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		const missing = "BODY-999"
 		issueRead := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+missing, nil, "alice")
 		want := decodeBody[refusalAnswer](t, issueRead)
-		if issueRead.Code != http.StatusNotFound || want.Code != "NOT_FOUND" {
-			t.Fatalf("GET /api/v1/issues/%s: status=%d body=%s, want 404 NOT_FOUND", missing, issueRead.Code, issueRead.Body.String())
+		if issueRead.Code != http.StatusNotFound || want.Code != "ISSUE_NOT_FOUND" {
+			t.Fatalf("GET /api/v1/issues/%s: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing, issueRead.Code, issueRead.Body.String())
 		}
 		routed := dispatchRequest(t, handler, http.MethodGet,
 			"/api/v1/issues/"+missing+"/handoffs/bodies?ids="+planned.ID, nil, "alice")

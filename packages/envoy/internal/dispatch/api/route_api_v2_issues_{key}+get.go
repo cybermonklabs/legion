@@ -35,10 +35,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
-			"that does not exist." +
+			"that does not exist or that the caller cannot see." +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
-			"handler batches two statements in one round trip: the issue row and its external links. This read " +
+			"handler reads the caller's project access, the issue row and its external links in one round trip. This read " +
 			"does not query documents, versions, asks, comments, events or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +
 			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +

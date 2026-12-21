@@ -661,6 +661,13 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	if err != nil {
 		return References{}, err
 	}
+	if viewer := who.Viewer; viewer != nil && !viewer.All {
+		for address, node := range nodes {
+			if node.Project != "" && !slices.Contains(viewer.Sees, node.Project) {
+				delete(nodes, address)
+			}
+		}
+	}
 	members := []Member{}
 	for _, row := range out {
 		node, found := nodes[[2]string{row.kind, row.id}]

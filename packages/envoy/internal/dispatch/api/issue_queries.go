@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -654,8 +655,12 @@ func issueCandidates(candidates string) string {
 // keeps the shadow's own parent_key = parent beside the key, and that test decides the answer.
 // issueChildrenStatementAtCut says why each read by a candidate is a fenced lateral.
 func issueCandidateChildren(parent, columns, alias string) string {
+	return issueCandidateChildrenWhere(parent, columns, alias, "")
+}
+
+func issueCandidateChildrenWhere(parent, columns, alias, where string) string {
 	return issueCandidates(asof.IssuesNamingParent(parent)) + `
-		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + ` offset 0) ` + alias
+		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + where + ` offset 0) ` + alias
 }
 
 // issueAdvancesColumns are the three values every issue read answers for its `advances`
@@ -2169,8 +2174,9 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // a statement of its own for the listener's stored answer (storedRouteRoster), and a shared listener
 // fetch only when that answer is stale, so a routed issue's read is one round trip more.
 func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
+	who, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	counted, err := issueReadCountsBacklinks(r.URL.Query()["referenced_by_count"])
@@ -2183,6 +2189,10 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, counted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key")))
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2394,12 +2404,9 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	return read, nil
 }
 
-// readIssueParts is the database work of an issue's read, both versions': its two batches, each
-// read as who may see it. The first queues the row, its external links and each part parts names
-// that the issue's key alone addresses; the second, what only the first's answers name. The
-// issue's artifacts are read only where parts names them, so a read that names neither the
-// artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
-// carries answers pgx.ErrNoRows.
+// readIssueParts reads the caller's current project access and the issue's first parts in the
+// same batch. A missing issue and one outside the caller's view both answer pgx.ErrNoRows,
+// before the second batch resolves any of the first batch's items.
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -2407,9 +2414,17 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
+	var viewer model.Viewer
+	if err := access.QueueResolve(first, who, &viewer); err != nil {
+		return issueRead{}, err
+	}
 	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
+			missing = true
+			return nil
+		}
+		if err == nil && !viewerReads(viewer, issue.Project) {
 			missing = true
 			return nil
 		}
@@ -2441,7 +2456,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.children {
-		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
+		args, err := access.ResolveArgs(who)
+		if err != nil {
+			return issueRead{}, err
+		}
+		first.Queue(issueChildrenForViewerAt(ctx), args[0], args[1], args[2], args[3], key).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueChildren(rows)
 			read.children = scanned
 			return err
@@ -2489,7 +2508,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		// per sort or hash operation, not a bound on the whole read.
 		queueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
 		queueLocalSetting(first, "work_mem", "8MB")
-		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+		if err := refs.QueueBacklinkCounts(ctx, first, who.Recorded(), "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
 	}
@@ -2502,7 +2521,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 
-	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts); err != nil {
+	if err := s.readIssueDetails(ctx, who.Recorded(), &read, parts.artifacts); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil
@@ -2940,7 +2959,7 @@ var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`,
 				from issues where parent_key = s.key
 				offset 0
 			) i on true`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, "")
 
 // issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof). At a cut
 // parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
@@ -2969,15 +2988,42 @@ var issueChildrenStatementAtCut = issueChildrenSelect(
 			cross join lateral `+issueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
 	`rollup r
 		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
-	``)
+	``, "")
 
-// issueChildrenStatementAt is the children's statement for a read under ctx:
-// issueChildrenStatementAtCut when ctx carries a cut, else issueChildrenStatement.
-func issueChildrenStatementAt(ctx context.Context) string {
+// The viewer's project keys come from the same access query as the issue's own gate. Keep the
+// predicate in both arms of the walk so titles and subtree counts do not include hidden rows.
+var issueChildrenViewerClause = access.ProjectClause("c.project_key", "(select viewer from read_projects)")
+
+var issueChildrenViewerCTE = `read_projects as materialized (
+	select jsonb_build_object('sees', sight.projects) as viewer
+	from (` + access.VisibleProjectsSQL + `) sight(projects)
+), `
+
+var issueChildrenForViewer = issueChildrenSelect(
+	`issues c where c.parent_key = $5 and `+issueChildrenViewerClause,
+	`subtree s cross join lateral (
+		select c.key, c.status, c.updated_at from issues c
+		where c.parent_key = s.key and `+issueChildrenViewerClause+` offset 0
+	) i`,
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $5 `, issueChildrenViewerCTE)
+
+var issueChildrenForViewerAtCut = issueChildrenSelect(
+	issueCandidateVisibleChildren(`$5`, `c`),
+	`subtree s cross join lateral `+issueCandidateVisibleChildren(`s.key`, `i`),
+	`rollup r cross join lateral (
+		select c.key, c.title, c.status, c.claimed_by, c.claimed_at
+		from issues c where c.key = r.root and c.parent_key = $5 offset 0
+	) i`, ``, issueChildrenViewerCTE)
+
+func issueCandidateVisibleChildren(parent, alias string) string {
+	return issueCandidateChildrenWhere(parent, `c.key, c.status, c.updated_at`, alias, ` and `+issueChildrenViewerClause)
+}
+
+func issueChildrenForViewerAt(ctx context.Context) string {
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return issueChildrenStatementAtCut
+		return issueChildrenForViewerAtCut
 	}
-	return issueChildrenStatement
+	return issueChildrenForViewer
 }
 
 // issueChildrenSelect is the text of issueChildrenStatement and of its form at a cut,
@@ -2987,9 +3033,9 @@ func issueChildrenStatementAt(ctx context.Context) string {
 // issue, aliased s, to its own children, aliased i; answers is the from list of the direct
 // children the statement answers, aliased i, each joined to its rollup, aliased r; and answered is
 // the statement's where clause with a space after it ("" for none).
-func issueChildrenSelect(children, step, answers, answered string) string {
+func issueChildrenSelect(children, step, answers, answered, viewerCTE string) string {
 	return `
-		with recursive subtree as (
+		with recursive ` + viewerCTE + `subtree as (
 			select key as root, key, 1 as depth, status, updated_at from ` + children + `
 			union
 			select s.root, i.key, s.depth + 1, i.status, i.updated_at

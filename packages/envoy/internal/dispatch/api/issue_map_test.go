@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -522,7 +523,7 @@ func TestIssueMapWalksThroughTheParentIndex(t *testing.T) {
 		t.Fatalf("index probe missed an unconditioned issues scan:\n%s", control)
 	}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, issueMapWalkStatement, issueMapWalkPlanSettings,
-		f.keys["R"], 10001)
+		f.keys["R"], 10001, access.VisibilityArgument(*model.ServerViewer))
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("map walk reads without an index condition: %v\n%s", unkeyed, plan)
 	}
@@ -572,7 +573,7 @@ func TestIssueMapWalkKeepsTheParentIndexWithPinnedStats(t *testing.T) {
 		t.Fatalf("index probe missed an unconditioned issues scan:\n%s", control)
 	}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, issueMapWalkStatement, issueMapWalkPlanSettings,
-		f.keys["R"], issueMapWalkBound+1)
+		f.keys["R"], issueMapWalkBound+1, access.VisibilityArgument(*model.ServerViewer))
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("map walk under pinned statistics reads without an index condition: %v\n%s", unkeyed, plan)
 	}

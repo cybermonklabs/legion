@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -600,6 +601,7 @@ type retractResultStateInput struct {
 // across the projects named, or every project, and the issues an issue reference names where ref=
 // gives one.
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -623,6 +625,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 // listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
 // /api/v2/issues?project={key} answers for the same filters, the project held to exist first.
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -676,6 +679,27 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return
+	}
+	// Restrict candidates before counting or cutting the page. In SQL an empty filter means
+	// every project, so answer an empty intersection here.
+	if !viewer.All && (!viewer.Open || viewer.AnyPrivate) {
+		if key := r.PathValue("key"); key != "" && !viewerReads(viewer, key) {
+			s.writeHandlerError(w, r, errProjectNotFound())
+			return
+		}
+		if len(projects) == 0 {
+			projects = viewer.Sees
+		} else {
+			projects = slices.DeleteFunc(projects, func(key string) bool { return !viewerReads(viewer, key) })
+		}
+		if len(projects) == 0 {
+			WriteJSON(w, http.StatusOK, newPage([]model.IssueSummary{}, 0, filters.pageQuery))
+			return
+		}
 	}
 	// A route matters only while there is work to reach, so route_status reads open issues
 	// alone, as GET /api/v1/issues reads them.
@@ -764,7 +788,9 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 // members (readShape), so the boot read, exclude=artifacts alone, is told apart from the other
 // reads of the route.
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
@@ -779,7 +805,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if readsArtifacts {
 		artifacts = issueArtifactsWithHeads
 	}
-	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
+	parts, err := s.readIssueParts(r.Context(), caller, key, issueReadParts{
 		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
@@ -1104,15 +1130,26 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 // relation names of the read GET /api/v1/issues/{key}/references makes (issueReferenceRowsV2),
 // each document of links carrying its row (referenceRowsV2), under a validator of its own.
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	var held bool
+	err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (
+		select from issues i where i.key = $1 and `+access.ProjectClause("i.project_key", "$2")+`)`,
+		key, access.VisibilityArgument(viewer)).Scan(&held)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !held {
+		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
 	query := v2Query[issueReferencesV2Query](r)
-	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
+	who.Viewer = &viewer
+	links, err := s.issueReferenceRowsV2(r.Context(), who, key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
