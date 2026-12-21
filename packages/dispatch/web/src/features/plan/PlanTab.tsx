@@ -16,10 +16,9 @@ import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
-import type { StepTaskRows } from "../steps/steps-model";
 import { AdditionalPlanWork, PlanItemDetails, PlanRunsStatus } from "./PlanItemDetails";
 import { PlanWorkHeader } from "./PlanWorkHeader";
-import { joinPlanWork, type PlanWorkRow, usePlanWork } from "./plan-work";
+import { joinPlanWork, type PlanStepTask, type PlanWorkRow, usePlanWork } from "./plan-work";
 
 /** The `block[]` attribute `name` of `block` as the pointers it holds; empty for a block that
  *  carries none and for a value the server would refuse, which no stored block holds. A pointer
@@ -95,7 +94,7 @@ function Tasks({
   artifact: Artifact | undefined;
   items: readonly PlanItem[] | undefined;
   markEmpty: boolean;
-  steps: readonly StepTaskRows[];
+  steps: readonly PlanStepTask[];
 }): ReactNode {
   // The same key the document's own block read uses, so a tab opened after the document is
   // already answered.

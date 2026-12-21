@@ -18,7 +18,7 @@ export type RunState = Exclude<AnsweredState, "not started">;
  *  the server's own word. */
 export type OtherState = { state: "other"; result: string };
 
-/** A state a run's result and a planned step both show (StepsTab's StateLabel). */
+/** A state shared by a recorded run and a planned step. */
 export type ShownState = { state: RunState } | OtherState;
 
 /** The states of a run that sent its task back. */
@@ -42,8 +42,8 @@ export interface StepCommits {
   end: string | null;
 }
 
-/** One run of one step, as the Steps tab draws it: the fields of its row, and nothing the row
- *  does not show (the task is the table's, `StepTaskRows`). `label` names the step: its place in
+/** One run of one step, with the fields of its row. The task belongs to `StepTaskRows`.
+ *  `label` names the step: its place in
  *  the task for a step of the plan, and `Retro` or `Merge` for the two runs that no plan names
  *  (step 0). `model` is the model that answered last, and `setModel` the model the run's role was
  *  set to. An empty `agent`, `model`, `setModel` or `type` is a field the record does not hold, as
@@ -115,7 +115,7 @@ function stepEnd(record: StepRecord): StepEnd {
   }
 }
 
-function stepRow(record: StepRecord): StepRow {
+export function stepRow(record: StepRecord): StepRow {
   // A record of an older Dispatch holds none of the three fields, and reads as one that holds
   // them null.
   const start = record.start_commit || null;
@@ -142,7 +142,7 @@ function stepRow(record: StepRecord): StepRow {
 
 /** A planned step as the server answers it, its state kept as answered: the client works out no
  *  state from the runs it lists, which hold every run of the issue. */
-function plannedStep(answered: AnsweredStep): PlannedStep {
+export function plannedStep(answered: AnsweredStep): PlannedStep {
   const { name, step } = answered;
   switch (answered.state) {
     case "not started":

@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useRef } from "react";
 
 import { legionIssueQuery } from "../../api/legion-issue";
 import { type PlanItem, planItemsKey, planItemsQuery } from "../../api/plan-items";
 import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import { useCatchUp } from "../steps/StepsTab";
-import { type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
+import type { IssueSteps, StepRecord } from "../../api/types";
+import { useRecordedStepRuns } from "../steps/StepRuns";
+import { plannedStep, type StepTaskRows, stepRow, stepVariant } from "../steps/steps-model";
 
 export interface PlanWorkRow {
   readonly item: PlanItem | undefined;
@@ -15,47 +16,85 @@ export interface PlanWorkRow {
 
 type ExtraRow = PlanWorkRow & { readonly key: string; readonly title: string };
 
+export interface UnmatchedPlanRuns extends StepTaskRows {
+  readonly key: string;
+  readonly document: StepRecord["plan_document"];
+}
+
+export type PlanStepTask = NonNullable<IssueSteps["tasks"]>[number];
+
 export interface JoinedPlanWork {
   readonly byBlock: ReadonlyMap<string, PlanWorkRow>;
   readonly extra: readonly ExtraRow[];
-  readonly unmatched: readonly StepTaskRows[];
+  readonly unmatched: readonly UnmatchedPlanRuns[];
 }
 
 export function joinPlanWork(
   blocks: ReadonlySet<string>,
   items: readonly PlanItem[] | undefined,
-  steps: readonly StepTaskRows[]
+  steps: readonly PlanStepTask[]
 ): JoinedPlanWork {
-  const runsByTask = new Map(steps.map((task) => [task.task, task]));
+  const selected = new Map<string, { document: StepRecord["plan_document"]; work: StepTaskRows }>();
+  const unmatched = new Map<string, UnmatchedPlanRuns>();
   const byBlock = new Map<string, PlanWorkRow>();
   const extra: ExtraRow[] = [];
   for (const item of items ?? []) {
     const removed = item.kind === "owner" && Boolean(item.removed_at);
     const block = item.block_id;
-    const runs =
-      item.kind === "legion"
-        ? runsByTask.get(item.item_id.slice(item.item_id.lastIndexOf("/") + 1))
-        : undefined;
-    if (runs !== undefined) runsByTask.delete(runs.task);
+    let runs: StepTaskRows | undefined;
+    if (item.kind === "legion") {
+      const task = item.item_id.slice(item.item_id.lastIndexOf("/") + 1);
+      runs = {
+        needs: null,
+        planned: (item.steps ?? []).map(plannedStep),
+        rows: [],
+        task,
+      };
+      if (item.plan_document || !item.block_id) {
+        selected.set(item.item_id, { document: item.plan_document ?? null, work: runs });
+      }
+      // C4 supplies planned roles and their states together with the item. The Steps read
+      // supplies attempts only: the two responses can name different plan versions.
+    }
     if (!removed && block && blocks.has(block)) byBlock.set(block, { item, runs });
     else extra.push({ item, key: item.item_id, runs, title: item.title });
   }
-  // A run of a task that left the plan is still a record, not a current task.
-  const unmatched: StepTaskRows[] = [];
-  for (const [task, runs] of runsByTask) {
-    if (blocks.has(task) && !byBlock.has(task)) byBlock.set(task, { item: undefined, runs });
-    else unmatched.push(runs);
+  for (const task of steps) {
+    for (const record of task.steps ?? []) {
+      const itemId = record.plan_id ? `${record.plan_id}/${task.task}` : undefined;
+      const match = itemId === undefined ? undefined : selected.get(itemId);
+      const document = record.plan_document ?? null;
+      const sameDocument =
+        match?.document?.artifact_id === document?.artifact_id &&
+        match?.document?.version === document?.version;
+      const row = stepRow(record);
+      if (match !== undefined && sameDocument) {
+        match.work.rows.push(row);
+        continue;
+      }
+      const key = JSON.stringify([
+        task.task,
+        record.plan_id,
+        document?.artifact_id,
+        document?.version,
+      ]);
+      let group = unmatched.get(key);
+      if (group === undefined) {
+        group = { document, key, needs: null, planned: [], rows: [], task: task.task };
+        unmatched.set(key, group);
+      }
+      group.rows.push(row);
+    }
   }
-  return { byBlock, extra, unmatched };
+  return { byBlock, extra, unmatched: [...unmatched.values()] };
 }
 
-const NO_STEPS: readonly StepTaskRows[] = [];
+const NO_STEPS: readonly PlanStepTask[] = [];
 
 export function usePlanWork(issue: string, active = true) {
   const items = useQuery({ ...planItemsQuery(issue), enabled: active });
-  const steps = useQuery({ ...issueStepsQuery(issue), enabled: false, retry: false });
+  const steps = useRecordedStepRuns(issue, active);
   const queryClient = useQueryClient();
-  useCatchUp(issue, active);
   const live = useQuery({ ...legionIssueQuery(issue), enabled: active }).data;
   const runsRevision = live?.runs_revision;
   const taskRevision = live?.task_state_revision;
@@ -93,7 +132,7 @@ export function usePlanWork(issue: string, active = true) {
   return {
     items,
     steps,
-    tasks: useMemo(() => (answer === undefined ? NO_STEPS : stepTasks(answer)), [answer]),
+    tasks: answer?.tasks ?? NO_STEPS,
     variant: answer === undefined ? null : stepVariant(answer),
   };
 }

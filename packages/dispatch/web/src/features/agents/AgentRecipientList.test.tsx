@@ -50,3 +50,43 @@ test("opening reads the registry again and keeps an unlisted pick under its last
     listAgents.mockRestore();
   }
 });
+
+test("a single pick excludes the current holder and closes the list", async () => {
+  const planner = plannerAgent();
+  const builder = plannerAgent({ session_id: "builder-session", title: "Builder" });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, builder]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+
+  function Host() {
+    const [value, setValue] = useState<string>();
+    return (
+      <AgentRecipientList
+        excludeSessionId={planner.session_id}
+        label="Goal session"
+        mode="single"
+        onPick={setValue}
+        value={value}
+      />
+    );
+  }
+
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <Host />
+    </QueryClientProvider>
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Goal session") });
+    await user.click(trigger);
+    const option = await screen.findByRole("option", { name: "Builder" });
+    expect(screen.getAllByRole("option")).toEqual([option]);
+    await user.click(option);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(trigger).toHaveTextContent("Builder");
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});

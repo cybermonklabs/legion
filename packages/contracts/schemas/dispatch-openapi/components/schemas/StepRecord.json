@@ -71,6 +71,10 @@
         }
       ]
     },
+    "plan_id": {
+      "format": "uuid",
+      "type": "string"
+    },
     "profile": {
       "type": [
         "null",

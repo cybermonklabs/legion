@@ -203,7 +203,7 @@ export interface QueryOwner {
   readonly read: () => void;
   /** Lets the query go, once: no listener call after it, and a read it asked for that is still
    *  waiting is dropped, unless another owner still holds the query or an enabled observer
-   *  renders it. Its holder calls `read` no more after it, as the Steps tab clears its timers in
+   *  renders it. Its holder calls `read` no more after it, as the run reader clears its timers in
    *  the same cleanup. */
   readonly stop: () => void;
 }
@@ -215,8 +215,8 @@ export interface QueryOwner {
  * query already marked stale takes the mark again with no change to announce. The refresh itself
  * fetches nothing for a query no enabled observer renders; the owner's `read` does, through the
  * same rules as every other fetch this scheduler starts, so its reads too never cancel a request
- * and come at most once a second. The Steps tab's catch-up is that owner
- * (`features/steps/StepsTab.tsx`).
+ * and come at most once a second. The recorded run reader uses this owner for catch-up
+ * (`features/steps/StepRuns.tsx`).
  */
 export function ownQuery(
   queryClient: QueryClient,

@@ -4705,12 +4705,14 @@ type HandoffRecordedEventPayload struct {
 // worked on, its repository as owner/name and its number, both null where the record holds none:
 // a run of a Legion daemon before the field, or one that named no pull request (PUT
 // /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
-// On a steps read PlanDocument is the document and version of the run's plan in force at its
-// start; null when its generation has no plan version made at or before its start, or that
-// version has no document. A run with no start takes the newest plan of its generation. A write
-// answers null because it does not read the plan.
+// On a steps read PlanID names the run's plan in force at its start, including a default plan.
+// PlanDocument names the document and version of that plan, or null if it has no document.
+// When no plan of the run's generation was made at or before its start, PlanID is omitted and
+// PlanDocument is null. A run with no start takes the newest plan of its generation.
+// A write does not read the plan, so its answer omits PlanID and gives a null PlanDocument.
 type StepRecord struct {
 	PlanDocument *StepPlanDocument `json:"plan_document"`
+	PlanID       string            `json:"plan_id,omitempty" format:"uuid"`
 	ID           string            `json:"id"`
 	Issue        string            `json:"issue"`
 	Task         string            `json:"task"`

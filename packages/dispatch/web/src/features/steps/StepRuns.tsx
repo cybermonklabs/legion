@@ -3,8 +3,6 @@ import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react
 
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
-import { EmptyState } from "../../components/EmptyState";
-import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
   TableCell,
@@ -20,21 +18,8 @@ import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import {
-  card,
-  dangerText,
-  textMutedOnSurface,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
-import {
-  type PlannedStep,
-  type ShownState,
-  type StepCommits,
-  type StepRow,
-  type StepTaskRows,
-  stepTasks,
-  stepVariant,
-} from "./steps-model";
+import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
 const COLUMNS = [
   "Step",
@@ -235,35 +220,6 @@ export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
-/** One task: the tasks of the plan it needs - nothing for a task that needs none or that the plan
- *  does not hold, and `Needs not recorded` where its plan node recorded none - each step the plan
- *  gives it with where it stands, then its runs, one row each, in the order the server read them.
- *  A task none of whose steps has run says so in place of the table. */
-function TaskSection({
-  first,
-  task: { needs, planned, rows, task },
-}: {
-  /** The tab's first task, whose heading's paint is the tab's first screen. */
-  first: boolean;
-  task: StepTaskRows;
-}): ReactNode {
-  const needsLine = taskNeedsLine({ needs, planned });
-  return (
-    <section aria-label={`Task ${task}`} className="min-w-0 space-y-2">
-      <h2
-        className={`text-sm font-semibold ${textSecondaryOnCanvas}`}
-        {...{ elementtiming: first ? "issue-panel-content" : undefined }}
-      >
-        Task {task}
-      </h2>
-      {needsLine === null ? null : (
-        <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
-      )}
-      <TaskRuns planned={planned} rows={rows} task={task} />
-    </section>
-  );
-}
-
 export function TaskRuns({
   planned,
   rows,
@@ -399,7 +355,7 @@ const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as co
  * `api/query-refresh.ts`): a read never cancels one already out, and the tab reads at most once a
  * second, however its starts and the feed's batches fall.
  */
-export function useCatchUp(issueKey: string, shown: boolean): void {
+function useCatchUp(issueKey: string, shown: boolean): void {
   const queryClient = useQueryClient();
   // Whether the page is shown, as TanStack reads `visibilitychange` for its own refetch on focus.
   const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
@@ -427,49 +383,8 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
   }, [issueKey, queryClient, shown, visible]);
 }
 
-/**
- * The steps of the issue (`GET /issues/{key}/steps`): one section per task, in the server's order
- * - the tasks of the issue's plan first, then each other task that ran - each with the tasks it
- * needs, each step the plan gives it and where that step stands, and one row per run of a step:
- * its role, type, agent, last model, attempt, start, end and result, the model its role was set
- * to and the models that answered. Where the records of the issue's newest run name an
- * experiment, the tab shows `Experiment <experiment>: variant <variant>` once above its tasks. The
- * records are the Legion daemon's; this tab only reads them, and only through its catch-up
- * (`useCatchUp`) and Retry, so the query fetches nothing on its own: it is never enabled, and a
- * read that failed is asked again by the catch-up's next read, not by the app's retry policy,
- * whose retries no cleanup of the tab could stop. A failed read shows alone only while the tab has
- * drawn nothing; after a read that answered, the failure and its Retry stand above the rows that
- * read drew, since nothing may read again until the next start or Retry.
- */
-export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
+export function useRecordedStepRuns(issueKey: string, active: boolean) {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useCatchUp(issueKey, active);
-  const failure = query.isError ? (
-    <QueryError
-      message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
-      onRetry={() => void query.refetch()}
-      retrying={query.isFetching}
-    />
-  ) : null;
-  if (query.data === undefined) {
-    return failure ?? <p className={textMutedOnCanvas}>Loading steps…</p>;
-  }
-  const tasks = stepTasks(query.data);
-  // The experiment a draw put the issue in, with the variant it drew, once above the tasks.
-  const variant = stepVariant(query.data);
-  return (
-    <div className="min-w-0 space-y-6">
-      {failure}
-      {variant === null ? null : <p className={`text-sm ${textSecondaryOnCanvas}`}>{variant}</p>}
-      {tasks.length === 0 ? (
-        <EmptyState
-          elementTiming="issue-panel-empty"
-          label="Steps empty state"
-          message="No step of this issue has run in Legion."
-        />
-      ) : (
-        tasks.map((task, index) => <TaskSection first={index === 0} key={task.task} task={task} />)
-      )}
-    </div>
-  );
+  return query;
 }

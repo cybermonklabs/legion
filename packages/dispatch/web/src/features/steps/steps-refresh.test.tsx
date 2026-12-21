@@ -9,8 +9,8 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, IssueSteps } from "../../api/types";
-import { StepsTab } from "./StepsTab";
 import { stepRecord } from "./step-record-fixture";
+import { ObservedStepRuns } from "./step-runs-fixture";
 
 // A step record leaves the daemon on a lane of its own, which neither waits for the issue's events
 // nor sends one, so the event that comes with a phase moving can reach the page before its
@@ -60,7 +60,7 @@ function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = tru
   });
   const tab = (active: boolean) => (
     <QueryClientProvider client={client}>
-      <StepsTab active={active} issueKey="CORE-1" />
+      <ObservedStepRuns active={active} issueKey="CORE-1" />
     </QueryClientProvider>
   );
   const view = render(tab(shown));
@@ -152,7 +152,7 @@ test("a record written 30 seconds after its event shows with no other event and 
       await tick(301_000, 1_000);
       tab.deliver();
       await tick(0);
-      expect(screen.getByRole("region", { name: "Steps empty state" })).toBeDefined();
+      expect(screen.queryByRole("table")).toBeNull();
 
       await tick(30_000, 1_000);
       answer = {
@@ -326,7 +326,7 @@ test("a read still out at the next deadline lands and is drawn, and the deadline
       tab.deliver();
       await tick(3_000, 100);
       expect(tab.fetchedAt.slice(before).map((at) => at - firstAt)).toEqual([0]);
-      expect(screen.getByRole("region", { name: "Steps empty state" })).toBeDefined();
+      expect(screen.queryByRole("table")).toBeNull();
 
       read = () => ({
         issue: "CORE-1",
@@ -470,7 +470,7 @@ test("a tab left after a failed read reads nothing more, and reads at once when 
       tab.show(true);
       await tick(0);
       expect(tab.listSteps).toHaveBeenCalledTimes(2);
-      expect(screen.getByRole("region", { name: "Steps empty state" })).toBeDefined();
+      expect(screen.queryByRole("alert")).toBeNull();
     } finally {
       tab.restore();
     }
@@ -504,9 +504,7 @@ test("a catch-up read that fails after one that answered keeps the rows, under t
     });
     const rowsUnderFailure = () => {
       const alert = screen.getByRole("alert");
-      expect(alert.textContent).toContain(
-        "Couldn't load the steps of CORE-1: the database is busy"
-      );
+      expect(alert.textContent).toContain("Could not load Legion runs: the database is busy");
       const table = screen.getByRole("table", { name: "Steps of task default" });
       expect(within(table).getByRole("cell", { name: "passed" })).toBeDefined();
       expect(alert.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

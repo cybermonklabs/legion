@@ -62,18 +62,6 @@ function describe(
   // reads as its type, as the server wrote it; the switch below answers every type this build
   // knows, and the compiler holds it to the union.
   const type: string = event.type;
-  switch (type) {
-    case "plan.updated":
-      return "checked in on the plan";
-    case "goal.started":
-      return "started the goal";
-    case "goal.moved":
-      return "moved the goal to another session";
-    case "goal.stopped":
-      return "stopped the goal";
-    case "goal.ended":
-      return "ended the goal";
-  }
   if (!isEventType(type)) {
     return `recorded event ${type}`;
   }
@@ -403,7 +391,6 @@ function describe(
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
   }
-  return `recorded event ${type}`;
 }
 
 /** One event of the issue's history as the Activity tab lists it, with the dividers that break

@@ -2472,6 +2472,10 @@ export class DispatchApiClient {
     );
   }
 
+  getAskV2(id: string) {
+    return this.read("/api/v2/asks/{id}", { id });
+  }
+
   /** `GET /api/v1/handoffs/{id}`: one handoff with the body its session wrote. */
   getHandoff(id: string) {
     return this.read("/api/v1/handoffs/{id}", { id });

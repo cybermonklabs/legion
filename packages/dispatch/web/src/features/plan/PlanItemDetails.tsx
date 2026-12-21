@@ -1,16 +1,25 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { type ReactNode, useId, useState } from "react";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-import type { OwnerState, PlanWait, TaskState } from "../../api/plan-items";
+import { api } from "../../api/client";
+import type { OwnerState, PlanItem, PlanWait, TaskState } from "../../api/plan-items";
+import { CONTROL } from "../../components/control-names";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
 import { safeExternalHref } from "../../lib/external-href";
 import { pageStateText, textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
-import { askQuery, EVENT_FRESH } from "../refs/reference-target";
 import { ReferenceLink } from "../refs/ReferenceLink";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
-import { TaskRuns, taskNeedsLine } from "../steps/StepsTab";
+import { TaskRuns } from "../steps/StepRuns";
 import type { StepTaskRows } from "../steps/steps-model";
 import type { JoinedPlanWork, PlanWorkRow } from "./plan-work";
 
@@ -48,14 +57,31 @@ export function PlanRecordLink({
   );
 }
 
-function AskWait({ id }: { id: string }): ReactNode {
-  const { data } = useQuery({ ...askQuery(id), ...EVENT_FRESH });
-  const ask = data?.ask;
-  return ask?.issue_key ? (
-    <ReferenceLink
-      label={`Ask: ${ask.question}`}
-      reference={`dispatch://${ask.issue_key}/ask/${id}`}
+export function PlanDropDecisionLink({
+  decision,
+}: {
+  decision: NonNullable<PlanItem["decided_by"]>;
+}): ReactNode {
+  return (
+    <PlanRecordLink
+      label={
+        decision.confirmed
+          ? `Decided by ${decision.person}`
+          : `Decision attributed to ${decision.person} (unconfirmed)`
+      }
+      reference={decision.link}
     />
+  );
+}
+
+function AskWait({ id }: { id: string }): ReactNode {
+  const { data: ask } = useQuery({
+    ...EVENT_FRESH,
+    queryKey: ["ask", id, "plan-wait"],
+    queryFn: () => api.getAskV2(id),
+  });
+  return ask?.ref ? (
+    <ReferenceLink label={`Ask: ${ask.question}`} reference={ask.ref} />
   ) : (
     `Ask ${id}`
   );
@@ -83,21 +109,51 @@ export function WaitValue({ wait }: { wait: PlanWait }): ReactNode {
   }
 }
 
+const RUNS_SCROLLER = `[data-control="${CONTROL.tableShell}"]`;
+
 function RecordedRuns({ runs }: { runs: StepTaskRows }): ReactNode {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!open || runs.rows.length === 0) return;
+    // A browser may make an overflowing table box a Tab stop without a tabindex attribute.
+    const box = panel.current?.querySelector<HTMLElement>(RUNS_SCROLLER);
+    if (box?.closest('[role="tree"]') != null) box.tabIndex = -1;
+  }, [open, runs.rows.length]);
+  const scrollRuns = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
+      !(event.target instanceof Element) ||
+      !event.target.matches('button[aria-expanded="true"]')
+    ) {
+      return;
+    }
+    const box = panel.current?.querySelector<HTMLElement>(RUNS_SCROLLER);
+    if (box == null || box.closest('[role="tree"]') === null) return;
+    const width = box.clientWidth;
+    if (box.scrollWidth <= width) return;
+    // The table is out of the tree's Tab order. Its open disclosure scrolls it horizontally.
+    event.preventDefault();
+    box.scrollLeft += (event.key === "ArrowLeft" ? -1 : 1) * width;
+  };
   return (
-    <>
+    // biome-ignore lint/a11y/noStaticElementInteractions: the open disclosure owns the horizontal keys.
+    <div onKeyDown={scrollRuns}>
       <DisclosureToggle
         controls={id}
         expanded={open}
         label={`Runs of ${runs.task} (${runs.rows.length})`}
         onToggle={() => setOpen(!open)}
       />
-      <div className="min-w-0 space-y-2" hidden={!open} id={id}>
-        {open ? <TaskRuns {...runs} /> : null}
+      <div className="min-w-0 space-y-2" hidden={!open} id={id} ref={panel}>
+        {open ? <TaskRuns planned={runs.planned} rows={runs.rows} task={runs.task} /> : null}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -138,12 +194,7 @@ export function PlanItemDetails({ row }: { row: PlanWorkRow }): ReactNode {
             <PlanRecordLink label="Evidence" reference={item.evidence_url} />
           ) : null}
           {item.reason ? <span>{item.reason}</span> : null}
-          {item.decided_by ? (
-            <PlanRecordLink
-              label={`Decided by ${item.decided_by.person}`}
-              reference={item.decided_by.link}
-            />
-          ) : null}
+          {item.decided_by ? <PlanDropDecisionLink decision={item.decided_by} /> : null}
           {item.requested_by ? (
             <PlanRecordLink
               label={`Requested by ${item.requested_by.person}`}
@@ -181,11 +232,19 @@ export function AdditionalPlanWork({
         </ul>
       )}
       {unmatched.length === 0 ? null : (
-        <section aria-label="Runs without a matching plan task" className="mt-4 min-w-0 space-y-2">
+        <section
+          aria-label="Runs without a matching plan task"
+          className="mt-4 min-w-0 space-y-2"
+          data-plan-unmatched-runs=""
+        >
           <h2 className="text-sm font-semibold">Runs without a matching plan task</h2>
           {unmatched.map((runs) => (
-            <div className="min-w-0" key={runs.task}>
-              {taskNeedsLine(runs) ? <p className="text-xs">{taskNeedsLine(runs)}</p> : null}
+            <div className="min-w-0" key={runs.key}>
+              <p className="text-xs">
+                {runs.document
+                  ? `Plan version ${runs.document.version}`
+                  : "No recorded plan document"}
+              </p>
               <RecordedRuns runs={runs} />
             </div>
           ))}

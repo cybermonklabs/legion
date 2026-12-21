@@ -8,7 +8,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
+import { handoffsQuery, issueResultsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -22,7 +22,7 @@ import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
-import { useCatchUp } from "../steps/StepsTab";
+import { useRecordedStepRuns } from "../steps/StepRuns";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
@@ -84,17 +84,13 @@ const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}
  * above the list stands one group for each task of the runs read that the plan says something of
  * or that has no run (`HistoryTasks`), in the server's order.
  *
- * `/activity`, `t v`, the address of a turn of such a thread, a handoff's page address and
- * `/steps` open Details here:
- * at `/activity` the heading is brought into Details' view once for each following of that
- * address (`useFollowing`), `t v` pressed there among them, except a reader's coming back to the
- * history they left drawn, who finds it where they left it;
+ * `/activity`, `t v`, the address of a turn of such a thread, and a handoff's page address open
+ * Details here. At `/activity` the heading is brought into Details' view once for each following
+ * of that address (`useFollowing`), including `t v`, except on return to history kept open.
  * `item` is the turn such an address names, which is marked, drawn with every entry above its
  * thread, and brought into view once for each following of its address;
- * `addressed` is the handoff or the newest run the other two name, whose entry is drawn however
- * old it is, with no page of the log read for it, and brought into view once for each following
- * of its address, the handoff's entry marked; a handoff the list does not hold is said to be
- * none, and an address that names no entry lands on the heading. It writes no read mark.
+ * `addressed` marks the handoff's entry and brings it into view without reading another page of
+ * the log. An address that names no entry lands on the heading. It writes no read mark.
  * The line that says what is new is drawn at `visitMark`,
  * where the reader's mark stood as the history first drew in this visit, which
  * `DetailsHistory` holds while Details is shut and this list is not drawn: so a later move of
@@ -198,14 +194,9 @@ export function IssueHistory({
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  // The runs of the issue's steps, each one entry, read as the Steps tab reads them: through its
-  // catch-up while Details is open (`useCatchUp`), and through Retry, never on their own - the
-  // query is never enabled and has no retry policy, so the catch-up's read is the one request
-  // an opening sends, and nothing reads after Details shuts. Each refresh the event feed sends
-  // the read, and each move of the runs' revision (`LegionRunsFollower`), starts the catch-up
-  // again. A write of a run appends no event, so a run arrives by those reads alone.
-  const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useCatchUp(issueKey, open);
+  // Plan and Details share the recorded runs read. After Details opens, the catch-up follows
+  // the run revision (`LegionRunsFollower`) and issue events until Details closes.
+  const runs = useRecordedStepRuns(issueKey, open);
   // The bodies of the handoffs it draws, read only while Details is open, for the entries within
   // one screen of its view, once the history has landed (`useHandoffBodies`).
   const bodies = useHandoffBodies(issueKey, open);

@@ -8832,7 +8832,7 @@ test("the Legion block and the history follow a change with no reload", async ({
     const page = await alice.newPage();
     const reads = watchStepsReads(page, issue.key);
     // The page's clock, which the row moves through the history's catch-up reads
-    // (`CATCH_UP_READS_MS`, `web/src/features/steps/StepsTab.tsx`) rather than wait them out.
+    // (`CATCH_UP_READS_MS`, `web/src/features/steps/StepRuns.tsx`) rather than wait them out.
     await page.clock.install();
     await gotoIssue(page, `/issues/${issue.key}/activity`);
     const phaseLine = marginShell(page)

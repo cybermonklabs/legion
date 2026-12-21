@@ -8,7 +8,7 @@ import returnAndNewAttempt from "./fixtures/return-and-new-attempt.json";
 import stoppedWhileOtherAdvances from "./fixtures/stopped-while-other-advances.json";
 import twoRunning from "./fixtures/two-running.json";
 import waitsForJoinAndForAgent from "./fixtures/waits-for-join-and-for-agent.json";
-import { taskNeedsLine } from "./StepsTab";
+import { taskNeedsLine } from "./StepRuns";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
 import { type AnsweredState, type StepTaskRows, stepTasks, stepVariant } from "./steps-model";
 

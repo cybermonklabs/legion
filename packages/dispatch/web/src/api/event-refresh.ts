@@ -1527,7 +1527,7 @@ function changesCollaborators(event: DispatchEvent): boolean {
 
 /**
  * Whether the event comes with the Legion daemon writing a step record of the issue. A step write
- * appends no event of its own (packages/envoy/internal/dispatch/api/steps.go), so the Steps tab
+ * appends no event of its own (packages/envoy/internal/dispatch/api/steps.go), so the runs read
  * is refreshed by what the daemon writes beside it as a phase moves: a claim or a release, as a
  * role's run starts or ends; a handoff, the report a role writes as its step ends; a close, which
  * ends the merge; and an issue write that moved the status or the route, or that does not say
@@ -1887,7 +1887,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "collaborators"] });
   }
   if (changesSteps(event)) {
-    // The Steps tab's read, named here for the same two reasons as the collaborators above.
+    // Plan and Details share the issue's runs read.
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
   if (event.type === "decision.kept") {

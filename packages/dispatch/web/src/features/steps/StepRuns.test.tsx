@@ -9,12 +9,12 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { IssueSteps } from "../../api/types";
 import { scrollFadeTrailing } from "../../theme/classes";
-import { StepsTab } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
+import { ObservedStepRuns } from "./step-runs-fixture";
 
 function renderTab(read: () => Promise<IssueSteps>) {
   const listSteps = spyOn(api, "listSteps").mockImplementation(read);
-  const view = renderWithQueries(<StepsTab active issueKey="CORE-1" />);
+  const view = renderWithQueries(<ObservedStepRuns active issueKey="CORE-1" />);
   return {
     listSteps,
     restore: () => {
@@ -60,7 +60,6 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
 
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
-    expect(screen.getByRole("heading", { name: "Task default" })).toBeDefined();
     expect(
       within(table)
         .getAllByRole("columnheader")
@@ -280,10 +279,6 @@ test("the Steps tab draws each of two tasks as its own table, with its own runs"
       "Steps of task docs",
       "Steps of task default",
     ]);
-    expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
-      "Task docs",
-      "Task default",
-    ]);
     // Each table's step, role, type, attempt and result, the table of docs first.
     expect(
       tables.map((table) =>
@@ -444,7 +439,7 @@ test("the Steps tab never leaves a number or a single letter of an id on a line 
 // task that needs none shows no needs, and one whose plan node recorded no needs says so. The
 // fault is a task of the plan, or a step or the needs of one, that a person cannot see; the control
 // is the tab that draws the runs alone, under which task b has no section and step 2 of a no line.
-test("the Steps tab draws each step of the plan with its state, and each task's needs", async () => {
+test("a recorded task's run details show every planned step, even before a run", async () => {
   const tab = renderTab(async () => ({
     issue: "CORE-1",
     tasks: [
@@ -485,19 +480,14 @@ test("the Steps tab draws each step of the plan with its state, and each task's 
       bodyRows(screen.getByRole("table", { name: "Steps of task a" })).map((row) => row[0])
     ).toEqual(["1"]);
 
-    const b = screen.getByRole("region", { name: "Task b" });
-    expect(within(b).getByText("Needs a")).toBeDefined();
     expect(
-      within(within(b).getByRole("list", { name: "Planned steps of task b" }))
+      within(screen.getByRole("list", { name: "Planned steps of task b" }))
         .getAllByRole("listitem")
         .map((item) => item.textContent)
     ).toEqual(["1 tester not started"]);
-    expect(within(b).queryByRole("table")).toBeNull();
-    expect(within(b).getByText("No step of task b has run yet.")).toBeDefined();
-    expect(within(screen.getByRole("region", { name: "Task a" })).queryByText(/^Needs/)).toBeNull();
-    expect(
-      within(screen.getByRole("region", { name: "Task c" })).getByText("Needs not recorded")
-    ).toBeDefined();
+    expect(screen.queryByRole("table", { name: "Steps of task b" })).toBeNull();
+    expect(screen.getByText("No step of task b has run yet.")).toBeDefined();
+    expect(screen.getByRole("list", { name: "Planned steps of task c" })).toBeDefined();
   } finally {
     tab.restore();
   }
@@ -549,19 +539,6 @@ test("a Steps table wider than its box wears the trailing fade, and one that fit
   }
 });
 
-// An issue with no plan and no run - or one that ran before the release that records steps - has
-// no task.
-test("the Steps tab says so when the issue has no plan and no step of it has run in Legion", async () => {
-  const tab = renderTab(async () => ({ issue: "CORE-1", tasks: [] }));
-  try {
-    const empty = await screen.findByRole("region", { name: "Steps empty state" });
-    expect(empty.textContent).toBe("No step of this issue has run in Legion.");
-    expect(screen.queryByRole("table")).toBeNull();
-  } finally {
-    tab.restore();
-  }
-});
-
 // A failed read names what it could not read and why, in the server's words, and offers the
 // read again; it never reads as an issue with no steps. The clock stands still, so the read after
 // the failed one is Retry's and not a later read of the tab's catch-up.
@@ -575,10 +552,7 @@ test("the Steps tab says what failed when the read fails, and reads again on Ret
     try {
       await tick(0);
       const alert = screen.getByRole("alert");
-      expect(alert.textContent).toContain(
-        "Couldn't load the steps of CORE-1: the database is busy"
-      );
-      expect(screen.queryByRole("region", { name: "Steps empty state" })).toBeNull();
+      expect(alert.textContent).toContain("Could not load Legion runs: the database is busy");
 
       answer = async () => ({
         issue: "CORE-1",

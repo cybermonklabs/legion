@@ -17,6 +17,7 @@ type stepsDocument struct {
 
 type stepsDocumentRun struct {
 	ID           string          `json:"id"`
+	PlanID       string          `json:"plan_id"`
 	PlanDocument json.RawMessage `json:"plan_document"`
 }
 
@@ -107,6 +108,9 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 			}
 			seen[run.ID] = true
 			requireStepsDocument(t, "run "+run.ID+" plan_document", run.PlanDocument, document)
+			if run.ID == early && run.PlanID != "" {
+				t.Errorf("run before the first plan has plan_id %q, want it omitted", run.PlanID)
+			}
 		}
 	}
 	if len(seenTasks) != 3 || !seenTasks["t1"] || !seenTasks["t2"] || !seenTasks["removed"] {
@@ -133,6 +137,9 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	}
 	requireStepsDocument(t, "default task document", defaultTasks[0].Document, nil)
 	requireStepsDocument(t, "default run plan_document", defaultTasks[0].Steps[0].PlanDocument, nil)
+	if got := defaultTasks[0].Steps[0].PlanID; got != defaultPlanID {
+		t.Errorf("default run plan_id = %q, want %q", got, defaultPlanID)
+	}
 
 	t.Run("default run after owner plan", func(t *testing.T) {
 		awaitDatabasePast(t, database, defaultAt)
@@ -150,6 +157,9 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 			t.Fatalf("runs after owner plan = %+v, want run %s", page.Items, defaultRun)
 		}
 		requireStepsDocument(t, "default run plan_document after owner plan", page.Items[0].PlanDocument, nil)
+		if got := page.Items[0].PlanID; got != defaultPlanID {
+			t.Errorf("default run plan_id after owner plan = %q, want %q", got, defaultPlanID)
+		}
 	})
 
 	// The v2 pages carry the same task and run values, not a second provenance read.

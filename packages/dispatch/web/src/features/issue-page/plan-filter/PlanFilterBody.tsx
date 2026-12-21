@@ -43,6 +43,7 @@ import { lineOrKindWord, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
+import { useOutOfTabOrder } from "../RowText";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import type { FailedRead } from "../tree-read-state";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
@@ -267,6 +268,10 @@ export function PlanFilterBody({
           },
     [leaves]
   );
+  const treeExtra = (node: TreeNode): ReactNode => {
+    const details = rowExtra?.(node);
+    return details == null ? null : <TreeRowExtra>{details}</TreeRowExtra>;
+  };
   const drawnBody = (
     <div
       className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
@@ -356,7 +361,7 @@ export function PlanFilterBody({
             focusReveal={tree.focusReveal && landing}
             published={published}
             root={ordered}
-            rowExtra={rowExtra}
+            rowExtra={rowExtra === undefined ? undefined : treeExtra}
           />
         </>
       ) : (
@@ -369,13 +374,24 @@ export function PlanFilterBody({
           onLanded={setTaken}
           readings={published.readings}
           reveal={revealed}
-          rowExtra={rowExtra}
+          rowExtra={rowExtra === undefined ? undefined : treeExtra}
         />
       )}
-      {additionalWork}
+      {additionalWork == null ? null : (
+        <div className="contents" data-plan-empty-work={empty && answered ? "" : undefined}>
+          {additionalWork}
+        </div>
+      )}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
+}
+
+/** `f` reaches a Plan row's controls in either drawing, including links that arrive after a read. */
+function TreeRowExtra({ children }: { children: ReactNode }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useOutOfTabOrder(box, true);
+  return <div ref={box}>{children}</div>;
 }
 
 /** What the body says of each read that failed before it first answered: the outline's own
@@ -533,14 +549,12 @@ interface DrawnPlace {
  *
  * It is the outline the page draws under this view, so it is one tree named as the outline is,
  * and its rows are its items: the outline's own keys work it, under the ids the outline
- * registers them with (`useTreeKeymap.ts`), so `?` names each once. Each takes the outline's
- * label but `tree-link` and `tree-edit`, whose labels say what they do here ("Move to the next
- * link on the focused row", "Go to the focused step in the conversation"). Tab from the page
- * itself enters the chart at its one tab stop, the arrows and `j`/`k` reach the bars in order
- * and pass over a cycle's row, Home and End the first and the last bar, `f` steps through the
- * focused row's links, Escape gives a row back from its link and leaves the chart from the row,
- * and Enter goes to the row's task in the conversation, where it is edited. The focus on a row
- * puts its task in Details. A focus anywhere inside a row - the row's own, or a link of it that
+ * registers them with (`useTreeKeymap.ts`), so `?` names each once. Tab from the page itself
+ * enters the chart at its one tab stop, the arrows and `j`/`k` reach the bars in order and pass
+ * over a cycle's row, and Home and End reach the first and the last bar. `f` steps through the
+ * focused row's links and controls. Escape gives a row back from its control and leaves the
+ * chart from the row. Enter on the row goes to its task in the conversation, where it is edited.
+ * The focus on a row puts its task in Details. A focus anywhere inside a row - the row's own, or a link
  * a pointer went down on - is the focus on that row, as it is on the outline's (`NodeRow.tsx`):
  * the row takes the mark, the heavier curves, Details and the Tab stop, and the keys, which find
  * the row that holds the focus (`at`), move from there. The focus leaving the chart lets go of
@@ -755,6 +769,13 @@ function PlanChart({
     const target = held[index];
     if (target !== undefined) moveToRow(target, { preventScroll: true });
   };
+  /** The row's links and controls, reached with `f` instead of Tab as in the ordered tree. */
+  const rowControls = (): NodeListOf<HTMLElement> | undefined => {
+    const held = items();
+    return held[at(held)]?.querySelectorAll<HTMLElement>(
+      'a[href], button[tabindex="-1"]:not(:disabled)'
+    );
+  };
   useKeymap("issue", [
     // The chart is one tab stop: Tab from the page itself enters it at that stop, the row the
     // reader last stood on, by the outline's own key (`useTreeKeymap.ts`'s `treeEnterKey`), so
@@ -811,25 +832,20 @@ function PlanChart({
       when: () => at(items()) !== -1,
     },
     {
-      // The statements a step serves and the tasks a cycle lists are links, and the chart is
-      // one tab stop, so a key reaches them; Enter on the link it left the focus on is the
-      // browser's own. The link is focused as the outline's f focuses one, letting the browser
-      // bring it on screen, so a row the reader scrolled away does not keep its link off screen.
+      // A row's statements, cycle tasks, and work details are outside the tab order.
+      // `f` lets the browser focus and show each control; Enter is the control's own.
       effect: "moves the reader",
       id: "tree-link",
       keys: "f",
-      label: "Move to the next link on the focused row",
+      label: "Move to the next link or control on the focused row",
       palette: false,
       run: () => {
-        const held = items();
-        const links = [...(held[at(held)]?.querySelectorAll<HTMLElement>("a[href]") ?? [])];
-        const on = links.indexOf(document.activeElement as HTMLElement);
-        links[(on + 1) % links.length]?.focus();
+        const controls = [...(rowControls() ?? [])];
+        if (controls.length === 0) return;
+        const on = controls.indexOf(document.activeElement as HTMLElement);
+        controls[(on + 1) % controls.length]?.focus();
       },
-      when: () => {
-        const held = items();
-        return (held[at(held)]?.querySelector("a[href]") ?? null) !== null;
-      },
+      when: () => (rowControls()?.length ?? 0) > 0,
     },
     {
       // Enter on a row goes to its task in the conversation, where it is edited: the chart

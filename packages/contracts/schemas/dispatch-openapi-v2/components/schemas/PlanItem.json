@@ -30,6 +30,9 @@
       ],
       "type": "string"
     },
+    "plan_document": {
+      "$ref": "#/components/schemas/StepPlanDocument"
+    },
     "reason": {
       "type": "string"
     },

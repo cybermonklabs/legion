@@ -16,7 +16,9 @@ import {
   userHeaders,
 } from "./api";
 import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
+import { usesFakeBroker } from "./harness-broker";
 import { planDocument, planTaskText, specDocument } from "./issue-layout-seed-text";
+import { expectIssuePageDrawn, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
@@ -83,6 +85,7 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   context,
   page,
 }, info) => {
+  test.skip(!usesFakeBroker, "this run's Dispatch does not read the fixture broker");
   await createProject({ key: PROJECT, name: "Goal fixture" });
   await setLiveSessions([
     { last_seen: Date.now(), session_id: FIRST, title: "Plan Architect" },
@@ -172,6 +175,7 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
     state: "open",
   });
   expect(seeded.items.find(({ block_id }) => block_id === "t1")).toMatchObject({
+    plan_document: { artifact_id: plan.id, version: 1 },
     task_state: "passed",
   });
 
@@ -180,24 +184,27 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   const body = page.locator("[data-plan-body]");
   const row = (id: string) => body.locator(`[data-node-id="${plan.slug}#b-${id}"]`);
   await expect(row("t1")).toContainText("Awaiting attestation");
-  await expect(row("t2")).toContainText("Waiting");
+  await expect(row("t2").locator("[data-plan-item-state]")).toHaveText("Waiting");
   await expect(row("t2")).toContainText("Plan Architect");
   await expect(row("t2").getByRole("link", { name: /Ask:/ })).toHaveAttribute(
     "href",
     `/issues/${issue.key}/asks/${ask.id}`
   );
-  await expect(row("t3")).toContainText("Done");
-  await expect(body.getByRole("list", { name: "Items without a plan block" })).toContainText(
-    planTaskText(4)
-  );
+  await expect(row("t3").locator("[data-plan-item-state]")).toHaveText("Done");
+  const removedRow = body.getByRole("list", { name: "Items without a plan block" });
+  await expect(removedRow).toContainText(planTaskText(4));
   await expect(body.getByText("Removed from plan")).toBeVisible();
+  expect(ownerItem(seeded, "t4").removed_at).toEqual(expect.any(String));
   await row("t1").getByRole("button", { name: "Runs of t1 (1)" }).click();
   await expect(row("t1").getByRole("table")).toContainText("implementer");
   await assertPageFits(page);
 
   if (process.env.DISPATCH_S5_NEGATIVE_CONTROL !== "task-state") await updateTaskState(2, "done");
-  await expect(row("t1")).toContainText("Done");
+  await expect(row("t1").locator("[data-plan-item-state]")).toHaveText("Done");
   await expect(row("t1")).not.toContainText("Awaiting attestation");
+  await body.getByRole("button", { name: "Check-in history" }).click();
+  const entries = body.getByRole("list", { name: "Check-in entries" });
+  await expect(entries.getByText("Waiting for the rollout window", { exact: true })).toBeVisible();
   const currentWait = ownerItem(seeded, "t2");
   const currentRemoved = ownerItem(seeded, "t4");
   await checkin("Rollout is confirmed; verify the retired task", [
@@ -216,25 +223,22 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
       waits_on: { kind: "ask", ref: askRef },
     },
   ]);
-  await expect(row("t2")).toContainText("Done");
-  const removedRow = body.getByRole("list", { name: "Items without a plan block" });
+  await expect(row("t2").locator("[data-plan-item-state]")).toHaveText("Done");
   await expect(removedRow).toContainText("Review Session");
-  await expect(removedRow).toContainText("Waiting");
-  await body.getByRole("button", { name: "Check-in history" }).click();
-  const entries = body.getByRole("list", { name: "Check-in entries" });
-  await expect(entries.getByText("State: Waiting → Done")).toBeVisible();
-  await expect(entries.getByText("State: Open → Waiting").first()).toBeVisible();
-  await expect(
-    entries.getByText("Rollout is confirmed; verify the retired task", { exact: true })
-  ).toBeVisible();
+  await expect(removedRow.locator("[data-plan-item-state]")).toHaveText("Waiting");
+  const updated = "Rollout is confirmed; verify the retired task";
+  const entry = entries.locator(":scope > li").filter({ hasText: updated });
+  await expect(body.getByText(/^Latest check-in:/)).toContainText(updated);
+  await expect(entry).toContainText("State: Waiting → Done");
+  await expect(entry).toContainText("State: Open → Waiting");
+  await expect(entry).toContainText("Review Session");
 
   const request = await createComment(issue.key, { body: "Please check the rollout links." });
-  const markdown = planDocument({ issueKey: issue.key, planTasks: 5, requirements: 3 });
   await owner("POST", `/api/v1/artifacts/${plan.id}/edits`, {
     ops: [
       {
         after: "end",
-        markdown: markdown.slice(markdown.indexOf(":::plan_task{#t5}")),
+        markdown: `:::plan_task{#t5}\n${planTaskText(5)}\n:::`,
         op: "insert",
       },
     ],
@@ -267,6 +271,8 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   });
 
   await page.goto(presetPath(issue.key, "conversation"));
+  await expectIssuePageDrawn(page);
+  await focusThePage(page);
   await page.keyboard.press("t");
   await page.keyboard.press("e");
   await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
@@ -285,20 +291,36 @@ test("a person restarts and stops a Legion goal without picking a session", asyn
   await withIssuePage(context, "alice");
   await page.goto(presetPath(issue.key, "plan"));
   const body = page.locator("[data-plan-body]");
+  const path = `/api/v2/issues/${issue.key}/goal`;
   await expect(body.getByText("Goal holder:")).toContainText("Plan Architect");
+  const prior = (await readItems(issue.key)).goal;
+  expect(prior?.goal_id).toEqual(expect.any(String));
+  const stopping = page.waitForRequest(
+    (request) => request.method() === "DELETE" && new URL(request.url()).pathname === path
+  );
   await body.getByRole("button", { name: "Stop goal" }).click();
+  expect(new URL((await stopping).url()).searchParams.get("goal_id")).toBe(prior?.goal_id ?? "");
   await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
-  await expect(body.getByLabel("Goal session")).toHaveCount(0);
+  await expect(body.getByRole("button", { name: /^Goal session/ })).toHaveCount(0);
+  const starting = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === path
+  );
   await body.getByRole("button", { name: "Start goal" }).click();
+  const start = await starting;
+  expect(start.postData()).toBeNull();
+  expect(await start.headerValue("content-type")).toBeNull();
   await expect(body.getByRole("button", { name: "Stop goal" })).toBeVisible();
   await body.getByRole("button", { name: "Stop goal" }).click();
   await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
 });
 
-// SLOW(>=2s): opens an empty Plan and makes both real person-authenticated goal writes.
-test("a person starts and stops a box goal on an empty Plan", async ({ context, page }) => {
+// SLOW(>=2s): opens an empty Plan and makes real person-authenticated goal writes.
+test("a person starts, moves and stops a box goal on an empty Plan", async ({ context, page }) => {
   await createProject({ key: PROJECT, name: "Goal fixture" });
-  await setLiveSessions([{ last_seen: Date.now(), session_id: FIRST, title: "Box Worker" }]);
+  await setLiveSessions([
+    { last_seen: Date.now(), session_id: FIRST, title: "Box Worker" },
+    { last_seen: Date.now(), session_id: NEXT, title: "Review Session" },
+  ]);
   const issue = await createIssue({ project: PROJECT, title: "No plan document" });
   await withIssuePage(context, "alice");
   await page.goto(presetPath(issue.key, "plan"));
@@ -307,10 +329,26 @@ test("a person starts and stops a box goal on an empty Plan", async ({ context, 
     "aria-disabled",
     "true"
   );
-  await body.getByLabel("Goal session").selectOption(FIRST);
+  await body.getByRole("button", { name: /^Goal session/ }).click();
+  await page.getByRole("option", { name: "Box Worker" }).click();
+  const path = `/api/v2/issues/${issue.key}/goal`;
+  const starting = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === path
+  );
   await body.getByRole("button", { name: "Start goal" }).click();
+  expect((await starting).postDataJSON()).toEqual({ session_id: FIRST });
   await expect(body.getByText("Goal holder:")).toContainText("Box Worker");
   expect((await readItems(issue.key)).goal?.holder.session_id).toBe(FIRST);
+  await body.getByRole("button", { name: /^Goal session/ }).click();
+  await expect(page.getByRole("option", { name: "Box Worker" })).toHaveCount(0);
+  await page.getByRole("option", { name: "Review Session" }).click();
+  const moving = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === path
+  );
+  await body.getByRole("button", { name: "Move goal" }).click();
+  expect((await moving).postDataJSON()).toEqual({ session_id: NEXT });
+  await expect(body.getByText("Goal holder:")).toContainText("Review Session");
+  expect((await readItems(issue.key)).goal?.holder.session_id).toBe(NEXT);
   await body.getByRole("button", { name: "Stop goal" }).click();
   await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
   const stopped = (await readItems(issue.key)).goal;

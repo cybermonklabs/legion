@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode, RefObject } from "react";
@@ -23,12 +23,17 @@ import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { answeredAsk } from "../../inbox/ask-card-fixture";
 import { MarginProvider } from "../../margin/margin-context";
+import { PlanItemDetails } from "../../plan/PlanItemDetails";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { parseIssuePath } from "../../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
 import { focusPageMain } from "../../shell/roving";
+import { stepRecord } from "../../steps/step-record-fixture";
+import { stepRow } from "../../steps/steps-model";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
@@ -50,12 +55,14 @@ import {
   publishedNames,
   publishingNames,
 } from "../projection-fixture";
+import { FollowingReaderActsProvider } from "../reader-acts";
 import { ProvidersSlot } from "../slots/providers";
-import { ViewStage } from "../slots/stage";
+import { StageSlot, VIEW_SLOTS, ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import { NO_FAILED_READS } from "../tree-read-state";
+import { useIssueKeymap } from "../useIssueKeymap";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 
 /**
@@ -312,6 +319,7 @@ function renderBody(
     published,
     reads = ANSWERED,
     reveal,
+    rowExtra,
     written,
   }: {
     addressActs?: RefObject<AbortController | undefined>;
@@ -321,6 +329,7 @@ function renderBody(
     published?: PublishedReferences;
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
+    rowExtra?: (node: TreeNode) => ReactNode;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -371,6 +380,7 @@ function renderBody(
                     reveal={reveal}
                     root={shown}
                     rootRow={false}
+                    rowExtra={rowExtra}
                   />
                 </ViewStage>
               </FocusedNodeProvider>
@@ -866,6 +876,175 @@ test("the control switches to the ordered steps, which are the outline's own row
   }
 });
 
+test("both Plan trees leave their run disclosure and links to the row's keyboard controls", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const view = renderBody(issue([task("t1"), task("t2")]), {
+    rowExtra: (node) =>
+      node.id === D("t1") ? (
+        <PlanItemDetails
+          row={{
+            item: undefined,
+            runs: {
+              needs: null,
+              planned: [],
+              rows: [stepRow(stepRecord({ id: "run-t1", task: "t1" }))],
+              task: "t1",
+            },
+          }}
+        />
+      ) : (
+        <PlanItemDetails
+          row={{
+            item: {
+              block_id: "t2",
+              evidence_url: "https://example.com/evidence",
+              issue: KEY,
+              item_id: "owner-t2",
+              kind: "owner",
+              state: "done",
+              title: "Task t2",
+            },
+            runs: undefined,
+          }}
+        />
+      ),
+  });
+  try {
+    for (const layout of ["chart", "steps"]) {
+      if (layout === "steps") {
+        await user.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+      }
+      const tree = view.getByRole("tree");
+      const toggle = within(tree).getByRole("button", { name: "Runs of t1 (1)" });
+      const evidence = within(tree).getByRole("link", { name: "Evidence" });
+      expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+      expect(toggle.tabIndex).toBe(-1);
+      expect(evidence.tabIndex).toBe(-1);
+      act(() => rowOf(view, "t1").focus());
+      await user.tab();
+      expect(tree.contains(document.activeElement)).toBe(false);
+      act(() => rowOf(view, "t1").focus());
+      await user.keyboard("f");
+      expect(document.activeElement).toBe(toggle);
+      await user.keyboard("{Enter}");
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      const table = within(tree).getByRole("table", { name: "Steps of task t1" });
+      const scroller = table.parentElement;
+      if (scroller === null) throw new Error("the runs table has no scroll box");
+      expect(scroller).toHaveAttribute("tabindex", "-1");
+      // The DOM test window does not lay out the table.
+      Object.defineProperties(scroller, {
+        clientWidth: { value: 120 },
+        scrollWidth: { value: 360 },
+      });
+      await user.keyboard("{ArrowRight}");
+      expect(scroller.scrollLeft).toBe(120);
+      await user.keyboard("{ArrowLeft}");
+      expect(scroller.scrollLeft).toBe(0);
+      await user.tab();
+      expect(tree.contains(document.activeElement)).toBe(false);
+      await user.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(within(tree).queryByRole("table")).toBeNull();
+      act(() => rowOf(view, "t2").focus());
+      await user.keyboard("f");
+      expect(document.activeElement).toBe(evidence);
+      expect(evidence).toHaveAttribute("href", "https://example.com/evidence");
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(rowOf(view, "t2"));
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a Plan wait uses the project document ask's canonical reference", async () => {
+  const askId = "cc7711f6-9afb-4a42-9669-65ecd8802554";
+  answerRequests(
+    http.get(`/api/v2/asks/${askId}`, () =>
+      Response.json({
+        ...answeredAsk({
+          answer: null,
+          artifact_id: "f8b2335d-7fd8-45b1-a433-0cbf0e61c6a6",
+          id: askId,
+          issue_key: null,
+          question: "Which release path?",
+          state: "open",
+        }),
+        document: { name: "Release guide", project: "CORE", slug: "release-guide" },
+        issue: null,
+        last_reply: null,
+        opened_event_id: 1,
+        priority: null,
+        ref: `dispatch://CORE/artifact/release-guide/ask/${askId}`,
+      })
+    )
+  );
+  const view = renderBody(issue([task("t1")]), {
+    rowExtra: () => (
+      <PlanItemDetails
+        row={{
+          item: {
+            block_id: "t1",
+            issue: KEY,
+            item_id: "owner-wait",
+            kind: "owner",
+            state: "waiting",
+            title: "Task t1",
+            waits_on: { kind: "ask", ref: askId },
+          },
+          runs: undefined,
+        }}
+      />
+    ),
+  });
+  try {
+    const link = await view.findByRole("link", { name: "Ask: Which release path?" });
+    expect(link).toHaveAttribute("href", `/projects/CORE/documents/release-guide?ask=${askId}`);
+    await waitFor(() => expect(link.tabIndex).toBe(-1));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("only a confirmed owner drop names the person as its decider", () => {
+  const view = renderBody(issue([task("t1"), task("t2")]), {
+    rowExtra: (node) => (
+      <PlanItemDetails
+        row={{
+          item: {
+            block_id: node.id,
+            decided_by: {
+              confirmed: node.id === D("t1"),
+              link: "https://example.com/decision",
+              person: "alice",
+            },
+            issue: KEY,
+            item_id: node.id,
+            kind: "owner",
+            state: "dropped",
+            title: node.text,
+          },
+          runs: undefined,
+        }}
+      />
+    ),
+  });
+  try {
+    expect(
+      within(rowOf(view, "t1")).getByRole("link", { name: "Decided by alice" })
+    ).toHaveAttribute("href", "https://example.com/decision");
+    const unconfirmed = within(rowOf(view, "t2"));
+    expect(unconfirmed.queryByRole("link", { name: "Decided by alice" })).toBeNull();
+    expect(
+      unconfirmed.getByRole("link", { name: "Decision attributed to alice (unconfirmed)" })
+    ).toHaveAttribute("href", "https://example.com/decision");
+  } finally {
+    view.unmount();
+  }
+});
+
 // A step's serves chips name each statement it serves as every chip of the page names a block
 // (`chipLine`, `chipName`), the statement its parent is (`parentLine`) as the statements it is
 // also under: by the line the names store projects from the reading the page published for it,
@@ -1107,24 +1286,52 @@ function slotClient({
 /** A slot `renderSlot` drew, with `redraw`, which draws it again for another read of the issue. */
 type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void };
 
+function RoutedPlanSlot({ issue }: { issue: IssueDetails }): ReactNode {
+  useIssueKeymap(KEY);
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) throw new Error(`The test path is not an issue address: ${pathname}`);
+  return (
+    <>
+      <Place />
+      <StageSlot
+        issue={issue}
+        route={route}
+        views={{
+          ...VIEW_SLOTS,
+          dashboard: () => <button type="button">Dashboard control</button>,
+        }}
+      />
+    </>
+  );
+}
+
 /** Draws the Plan view's slot (`slots/view-plan.tsx`) for `shown` over `client`, in the stage the
  *  page draws a view in (`slots/stage.tsx`), with the providers the page draws every slot under
  *  (`slots/providers.tsx`). */
-function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
+function renderSlot(client: QueryClient, shown: IssueDetails, initialPath?: string): DrawnSlot {
   answerRequests(
     http.get(`/api/v1/issues/${KEY}/steps`, () => Response.json({ issue: KEY, tasks: [] }))
   );
   const route = { key: KEY, kind: "issue" } as const;
   const draw = (issue: IssueDetails): ReactNode => (
-    <MemoryRouter>
+    <MemoryRouter {...(initialPath === undefined ? {} : { initialEntries: [initialPath] })}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
             <ProvidersSlot issue={issue} route={route}>
-              <IssueScope />
-              <ViewStage>
-                <ViewPlanSlot issue={issue} route={route} />
-              </ViewStage>
+              {initialPath === undefined ? (
+                <>
+                  <IssueScope />
+                  <ViewStage>
+                    <ViewPlanSlot issue={issue} route={route} />
+                  </ViewStage>
+                </>
+              ) : (
+                <FollowingReaderActsProvider>
+                  <RoutedPlanSlot issue={issue} />
+                </FollowingReaderActsProvider>
+              )}
             </ProvidersSlot>
           </MarginProvider>
         </KeymapProvider>
@@ -1134,6 +1341,50 @@ function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
   const view = render(draw(shown));
   return { ...view, redraw: (issue) => view.rerender(draw(issue)) };
 }
+
+test("the saved Steps address and t e focus the first unmatched run control in Plan", async () => {
+  setViewport(1440);
+  const client = slotClient();
+  client.setQueryData(artifactBlocksQuery(PLAN_ARTIFACT).queryKey, []);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const steps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: KEY,
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [stepRecord({ id: "run-unmatched" })],
+        task: "default",
+      },
+    ],
+  });
+  const view = renderSlot(client, issueRead(), `/issues/${KEY}/steps`);
+  try {
+    const user = userEvent.setup();
+    const name = "Runs of default (1)";
+    const direct = await view.findByRole("button", { name });
+    expect(rowIds(view.container)).toEqual([]);
+    expect(view.getByText("No recorded plan document")).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(direct));
+    await user.keyboard("tw");
+    const other = await view.findByRole("button", { name: "Dashboard control" });
+    act(() => other.focus());
+    await user.keyboard("te");
+    const reached = await view.findByRole("button", { name });
+    await aFrame();
+    await waitFor(() => expect(document.activeElement).toBe(reached));
+    expect(view.container.querySelector("[data-place]")).toHaveAttribute(
+      "data-path",
+      `/issues/${KEY}/plan`
+    );
+    await user.keyboard("{Enter}");
+    expect(view.getByRole("table", { name: "Steps of task default" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    names.mockRestore();
+    steps.mockRestore();
+  }
+});
 
 test("Plan draws the recorded task state in both layouts and retains a removed item", async () => {
   setViewport(1440);
@@ -1199,6 +1450,23 @@ test("Plan draws the recorded task state in both layouts and retains a removed i
         "done"
       )
     );
+    read.mockResolvedValue({
+      ...items,
+      items: [
+        { block_id: "t1", issue: KEY, item_id: "plan/t1", kind: "legion", title: "Task t1" },
+        ...items.items.slice(1),
+      ],
+    });
+    act(() => {
+      client.setQueryData(legionIssueQuery(KEY).queryKey, (old) =>
+        old === undefined ? old : { ...old, task_state_revision: 2 }
+      );
+    });
+    await waitFor(() =>
+      expect(rowOf(view, "t1").querySelector("[data-plan-item-state]")).toBeNull()
+    );
+    await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.chart }));
+    expect(rowOf(view, "t1").querySelector("[data-plan-item-state]")).toBeNull();
   } finally {
     view.unmount();
     names.mockRestore();

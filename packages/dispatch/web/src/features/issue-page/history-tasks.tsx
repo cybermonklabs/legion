@@ -9,7 +9,7 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
-import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
+import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepRuns";
 import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { StateWords } from "./history-entries";

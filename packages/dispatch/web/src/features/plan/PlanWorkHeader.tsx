@@ -5,9 +5,9 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
-import { api, isNotOfferedYet } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import {
   type GoalAct,
   goalRequest,
@@ -18,82 +18,103 @@ import {
   planUpdatesKey,
 } from "../../api/plan-items";
 import { whoAmIQuery } from "../../api/queries";
-import type { Agent } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { AgentName, useCachedAgentText } from "../refs/AgentName";
-import { type AgentList, useAgentRows } from "../refs/agent-registry";
+import { AgentRecipientList } from "../agents/AgentRecipientList";
+import { AgentName } from "../refs/AgentName";
+import { registeredAgent, useAgentRows } from "../refs/agent-registry";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { ownerStateWords, PlanRecordLink, WaitValue } from "./PlanItemDetails";
-
-function SessionPicker({
-  picked,
-  onPick,
-  registry,
-}: {
-  picked: string;
-  onPick: (id: string) => void;
-  registry: Pick<AgentList<Agent>, "agents" | "isError" | "isPending"> & {
-    refetch: () => Promise<unknown>;
-  };
-}): ReactNode {
-  const { agents, isError, isPending, refetch } = registry;
-  const text = useCachedAgentText();
-  return (
-    <label className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-sm">
-      Goal session
-      <select
-        className="min-w-0 max-w-full rounded-md border border-page-line bg-page-paper px-2 py-1"
-        onChange={(event) => onPick(event.currentTarget.value)}
-        onFocus={() => void refetch()}
-        value={picked}
-      >
-        <option value="">{isPending ? "Loading sessions…" : "Choose a session"}</option>
-        {agents.map((agent) => (
-          <option key={agent.session_id} value={agent.session_id}>
-            {text.sessionText(agent.session_id, agent.title)}
-          </option>
-        ))}
-      </select>
-      {isError ? <span role="alert">Could not load sessions.</span> : null}
-      {!isPending && !isError && agents.length === 0 ? <span>No sessions connected.</span> : null}
-    </label>
-  );
-}
+import { isLive, useWrites } from "../writes/write-store";
+import {
+  ownerStateWords,
+  PlanDropDecisionLink,
+  PlanRecordLink,
+  WaitValue,
+} from "./PlanItemDetails";
 
 function GoalControls({
   data,
   issue,
   closed,
+  refreshing,
 }: {
   data: PlanItems;
   issue: string;
   closed: boolean;
+  refreshing: boolean;
 }): ReactNode {
   const person = useQuery(whoAmIQuery()).data;
   const client = useQueryClient();
-  const [session, setSession] = useState("");
-  const goal = data.goal;
-  const active = goal != null && !goal.ended_at;
-  const choose = !active && !data.legion_managed;
-  const canAct = person?.kind === "user" && (!closed || active);
-  const registry = useAgentRows(canAct && choose);
-  const picked = registry.agents.some(({ session_id }) => session_id === session) ? session : "";
+  const writes = useWrites();
+  const [session, setSession] = useState<string>();
+  const [conflict, setConflict] = useState<ApiError | null>(null);
+  const goal = data.goal && !data.goal.ended_at ? data.goal : null;
+  const canAct = person?.kind === "user";
+  const canPick = canAct && !closed && !data.legion_managed;
+  const moving = canPick && goal?.holder?.kind === "session";
+  const choosing = canPick && (goal === null || moving);
+  const holder = goal?.holder;
+  const holderSession = holder?.session_id ?? undefined;
+  // The picker fetches the registry. Read the same rows to hold the action if a pick disappears.
+  const { agents } = useAgentRows(false);
+  const picked =
+    choosing &&
+    session !== undefined &&
+    session !== holderSession &&
+    registeredAgent(agents, session)
+      ? session
+      : undefined;
+  const subject = `goal:${issue}`;
   const write = useKeyedWrite<unknown, GoalAct>({
+    drawnFor: subject,
     inline: true,
-    label: (act) => (act.kind === "stop" ? "Stop goal" : "Start goal"),
+    label: (act) => {
+      switch (act.kind) {
+        case "move":
+          return "Move goal";
+        case "start":
+          return "Start goal";
+        case "stop":
+          return "Stop goal";
+      }
+    },
     onSuccess: async () => {
       await client.invalidateQueries({ exact: true, queryKey: planItemsKey(issue) });
-      setSession("");
+      setSession(undefined);
     },
     request: (act) => goalRequest(issue, act),
-    target: () => `goal:${issue}`,
+    subject: () => subject,
+    target: () => subject,
   });
-  const holder = active ? goal?.holder : undefined;
+  useEffect(
+    () =>
+      writes.onOutcome((outcome) => {
+        if (
+          outcome.write.subject !== subject ||
+          outcome.kind !== "refused" ||
+          !(outcome.refusal instanceof ApiError) ||
+          outcome.refusal.status !== 409
+        ) {
+          return;
+        }
+        setConflict(outcome.refusal);
+        setSession(undefined);
+        void client.invalidateQueries({ exact: true, queryKey: planItemsKey(issue) });
+      }),
+    [client, issue, subject, writes]
+  );
+  const pending = write.isPending || write.keptPending || (conflict !== null && refreshing);
+  const error = conflict ?? write.error;
+  const goalId = goal?.goal_id;
+  const send = (act: GoalAct) => {
+    if (writes.picked({ subject }).some(isLive)) return;
+    setConflict(null);
+    write.mutate(act);
+  };
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-sm">
       {holder ? (
@@ -106,27 +127,46 @@ function GoalControls({
           )}
         </span>
       ) : null}
-      {canAct && choose ? (
-        <SessionPicker onPick={setSession} picked={picked} registry={registry} />
+      {choosing ? (
+        <AgentRecipientList
+          ariaDisabled={pending}
+          excludeSessionId={holderSession}
+          label="Goal session"
+          mode="single"
+          onPick={setSession}
+          value={picked}
+        />
       ) : null}
-      {canAct ? (
+      {canAct && goal === null && !closed ? (
         <Chip
-          {...heldPress(write.isPending || (choose && !picked), () =>
-            write.mutate(
-              active
-                ? { kind: "stop" }
-                : choose
-                  ? { kind: "start", session: picked }
-                  : { kind: "start" }
-            )
+          {...heldPress(pending || (choosing && picked === undefined), () =>
+            send(picked === undefined ? { kind: "start" } : { kind: "start", session: picked })
           )}
         >
-          {active ? "Stop goal" : "Start goal"}
+          Start goal
         </Chip>
       ) : null}
-      {write.error ? (
+      {moving ? (
+        <Chip
+          {...heldPress(pending || picked === undefined, () => {
+            if (picked !== undefined) send({ kind: "move", session: picked });
+          })}
+        >
+          Move goal
+        </Chip>
+      ) : null}
+      {canAct && goal !== null ? (
+        <Chip
+          {...heldPress(pending || !goalId, () => {
+            if (goalId) send({ kind: "stop", goalId });
+          })}
+        >
+          Stop goal
+        </Chip>
+      ) : null}
+      {error ? (
         <p className={dangerText} role="alert">
-          {write.error.message}
+          {error.message}
         </p>
       ) : null}
     </div>
@@ -181,21 +221,25 @@ function ChangedItem({
             )}
           </li>
         )}
-        {from?.reason === to.reason || !to.reason ? null : <li>{to.reason}</li>}
-        {from?.requested_by?.link === to.requested_by?.link || !to.requested_by ? null : (
+        {from?.reason === to.reason ? null : <li>{to.reason || "Reason cleared"}</li>}
+        {from?.requested_by?.link === to.requested_by?.link &&
+        from?.requested_by?.person === to.requested_by?.person ? null : (
           <li>
-            <PlanRecordLink
-              label={`Requested by ${to.requested_by.person}`}
-              reference={to.requested_by.link}
-            />
+            {to.requested_by ? (
+              <PlanRecordLink
+                label={`Requested by ${to.requested_by.person}`}
+                reference={to.requested_by.link}
+              />
+            ) : (
+              "Requester cleared"
+            )}
           </li>
         )}
-        {from?.decided_by?.link === to.decided_by?.link || !to.decided_by ? null : (
+        {from?.decided_by?.link === to.decided_by?.link &&
+        from?.decided_by?.person === to.decided_by?.person &&
+        from?.decided_by?.confirmed === to.decided_by?.confirmed ? null : (
           <li>
-            <PlanRecordLink
-              label={`Decided by ${to.decided_by.person}`}
-              reference={to.decided_by.link}
-            />
+            {to.decided_by ? <PlanDropDecisionLink decision={to.decided_by} /> : "Decision cleared"}
           </li>
         )}
       </ul>
@@ -230,7 +274,14 @@ function CheckInHistory({ data, issue }: { data: PlanItems; issue: string }): Re
           {history.isError ? (
             <QueryError
               message={history.error.message}
-              onRetry={() => void history.refetch()}
+              onRetry={
+                history.isFetchNextPageError
+                  ? () => void history.fetchNextPage({ cancelRefetch: false })
+                  : () => void history.refetch({ cancelRefetch: false })
+              }
+              retryLabel={
+                history.isFetchNextPageError ? "Retry older check-ins" : "Retry check-in history"
+              }
               retrying={history.isFetching}
             />
           ) : null}
@@ -257,7 +308,12 @@ function CheckInHistory({ data, issue }: { data: PlanItems; issue: string }): Re
             )}
           </ol>
           {history.hasNextPage ? (
-            <Chip {...heldPress(history.isFetchingNextPage, () => void history.fetchNextPage())}>
+            <Chip
+              {...heldPress(
+                history.isFetching,
+                () => void history.fetchNextPage({ cancelRefetch: false })
+              )}
+            >
               Older check-ins
             </Chip>
           ) : null}
@@ -277,19 +333,18 @@ export function PlanWorkHeader({
   items: UseQueryResult<PlanItems>;
 }): ReactNode {
   const data = items.data;
-  const failure =
-    items.isError && !isNotOfferedYet(items.error) ? (
-      <QueryError
-        message={`Could not load Plan state: ${items.error.message}`}
-        onRetry={() => void items.refetch()}
-        retrying={items.isFetching}
-      />
-    ) : null;
+  const failure = items.isError ? (
+    <QueryError
+      message={`Could not load Plan state: ${items.error.message}`}
+      onRetry={() => void items.refetch({ cancelRefetch: false })}
+      retrying={items.isFetching}
+    />
+  ) : null;
   if (data === undefined) return failure;
   return (
     <section aria-label="Plan goal and check-ins" className="mb-2.5 min-w-0 space-y-2" key={issue}>
       {failure}
-      <GoalControls closed={closed} data={data} issue={issue} />
+      <GoalControls closed={closed} data={data} issue={issue} refreshing={items.isFetching} />
       <CheckInHistory data={data} issue={issue} />
     </section>
   );

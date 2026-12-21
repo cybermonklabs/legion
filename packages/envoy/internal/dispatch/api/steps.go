@@ -657,7 +657,10 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
 		}
 		record := step.Record()
-		record.PlanDocument = stepPlanDocument(planInForce(plans, step))
+		if runPlan := planInForce(plans, step); runPlan != nil {
+			record.PlanID = runPlan.ID
+			record.PlanDocument = stepPlanDocument(runPlan.Document)
+		}
 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)
 	}
 	return read
@@ -666,23 +669,18 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 // planInForce finds the newest version of a run's generation that was made by its start. A run
 // without a start takes the newest version of its generation. A matching plan with no document
 // does not fall back to an older plan.
-func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {
+func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.Plan {
 	for index := len(plans) - 1; index >= 0; index-- {
 		plan := &plans[index]
 		if plan.Plan.Generation == step.Generation && (step.StartedAt == nil || !plan.Made.After(*step.StartedAt)) {
-			document := plan.Plan.Document
-			// Version 0 is the default plan's version.
-			if document == nil || document.Version == 0 {
-				return nil
-			}
-			return document
+			return &plan.Plan
 		}
 	}
 	return nil
 }
 
 func stepPlanDocument(document *workflowstore.PlanDocument) *model.StepPlanDocument {
-	if document == nil {
+	if document == nil || document.Version == 0 {
 		return nil
 	}
 	return &model.StepPlanDocument{ArtifactID: document.ArtifactID, Version: document.Version}

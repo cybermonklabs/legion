@@ -127,9 +127,9 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     });
 
     for (const [key, tab] of [
+      ["e", "Plan"],
       ["k", "Verification"],
       ["p", "Plan"],
-      ["e", "Steps"],
       ["h", "Children"],
       ["a", "Artifacts"],
       ["v", "Activity"],
