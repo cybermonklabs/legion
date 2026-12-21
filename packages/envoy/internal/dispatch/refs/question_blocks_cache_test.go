@@ -404,34 +404,30 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 
 	// 15. After reads of 10,000 other documents' maps, the first document's version is not evicted.
 	const otherDocs = 10_000
-	rows, err := pool.Query(ctx, `
-		with ins as (
-			insert into artifacts (project_key, slug, name, kind, created_by)
-			select 'CACHE', 'bulk-' || g, 'bulk-' || g || '.md', 'doc', '{"kind":"user","id":"alice"}'
-			from generate_series(1, $1) g
-			returning id
-		), vers as (
-			insert into artifact_versions (artifact_id, number, markdown)
-			select id, 1, '# Bulk' from ins
-			returning artifact_id
-		)
-		select artifact_id::text from vers
-	`, otherDocs)
-	if err != nil {
-		t.Fatalf("seed %d other documents: %v", otherDocs, err)
-	}
-	bulkIDs := make([]string, 0, otherDocs)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			t.Fatalf("scan bulk id: %v", err)
+	// A seed of a size no production statement writes, which the role's default can cut on a busy
+	// machine (storetest.WithoutStatementTimeout); the reads below keep it.
+	var bulkIDs []string
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			with ins as (
+				insert into artifacts (project_key, slug, name, kind, created_by)
+				select 'CACHE', 'bulk-' || g, 'bulk-' || g || '.md', 'doc', '{"kind":"user","id":"alice"}'
+				from generate_series(1, $1) g
+				returning id
+			), vers as (
+				insert into artifact_versions (artifact_id, number, markdown)
+				select id, 1, '# Bulk' from ins
+				returning artifact_id
+			)
+			select artifact_id::text from vers
+		`, otherDocs)
+		if err != nil {
+			return err
 		}
-		bulkIDs = append(bulkIDs, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate bulk ids: %v", err)
+		bulkIDs, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("seed %d other documents: %v", otherDocs, err)
 	}
 	if len(bulkIDs) != otherDocs {
 		t.Fatalf("seeded %d bulk docs, want %d", len(bulkIDs), otherDocs)
