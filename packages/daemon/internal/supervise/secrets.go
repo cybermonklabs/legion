@@ -31,8 +31,7 @@ type Enrollment struct {
 // one pod: the slot its claim's process runs in (Claim.Slot), so several claims of one role in one
 // pod each hold a slot of their own, and the claim's generation; tmux leaves Slot empty. Claim is
 // what the broker files the process's requests under, so the next process of the claim, in this
-// pod or a replacement, can read them and take what this one leaves. The broker's
-// requests.Machine.Cancel checks whether the caller is the requesting session. Claim names no
+// pod or a replacement, reads and cancels them and takes what this one leaves. It names no
 // approver: each secret's owner and tier tags pick a request's approver at request time, never at
 // enrollment.
 type PodEnrollment struct {

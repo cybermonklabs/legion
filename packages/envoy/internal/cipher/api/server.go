@@ -214,10 +214,8 @@ type Deps struct {
 	ProjectRepositories ProjectRepositoriesReader
 	// SessionTitle answers the title Envoy holds for an agent session id, "" where Envoy holds
 	// none or could not be asked (wake.Envoy.Title, which cmd/cipherd wires where BROKER_ENVOY_URL
-	// is set). A refusal that says whose request it names, 409 REQUEST_PENDING and 403
-	// NOT_THIS_SESSION, names the session by it beside its id, waiting on it at most
-	// sessionTitleWait (server.sessionTitle). Nil is a broker that asks Envoy nothing, whose
-	// refusals name the session by its id alone.
+	// is set). REQUEST_PENDING adds that title beside the session id, waiting at most
+	// sessionTitleWait (server.sessionTitle). If nil, the refusal names the session by id alone.
 	SessionTitle func(ctx context.Context, sessionID string) string
 	// AppOperations makes the GitHub App operations POST /v1/github/app-operations asks for, each
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no

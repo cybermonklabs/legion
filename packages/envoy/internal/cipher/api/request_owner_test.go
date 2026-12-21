@@ -2,11 +2,8 @@ package api_test
 
 // request_owner_test.go drives who may read and cancel a request over the routes a session calls:
 // any enrollment of the principal that made it — the same person, the same Legion claim within
-// the launcher's service, the same machine — reads it, and, for an enrollment that records no
-// owner, that enrollment alone; of those, only the session that made it cancels it
-// (request_session_test.go). It also drives what the claim rule hands the next pod of a claim over
-// HTTP: the value a person approved for the pod before it, and the one pending request an equal ask
-// joins.
+// the launcher's service, or the same machine — may read and cancel it. With no recorded owner,
+// only the enrollment that made the request may do either. These tests also drive adoption.
 
 import (
 	"context"
@@ -155,18 +152,6 @@ func (ts *testServer) wantNotYours(t *testing.T, e enrolled, request string) {
 	}
 }
 
-// wantNotThisSession fails t unless e, of the owner that made request but not its session, is
-// refused cancelling it 403 NOT_THIS_SESSION naming session, and the request is still pending.
-func (ts *testServer) wantNotThisSession(t *testing.T, e enrolled, request, session string) {
-	t.Helper()
-	status, body := ts.cancelAs(t, e, request)
-	refusal := decode[wireSessionRefusal](t, body)
-	if status != http.StatusForbidden || refusal.Code != "NOT_THIS_SESSION" || refusal.SessionID == nil || *refusal.SessionID != session {
-		t.Fatalf("POST /v1/requests/%s/cancel as %s = %d %s, want 403 NOT_THIS_SESSION naming session %s", request, e.id, status, body, session)
-	}
-	ts.wantState(t, e, request, "pending")
-}
-
 // wantCancelled fails t unless e cancels request.
 func (ts *testServer) wantCancelled(t *testing.T, e enrolled, request string) {
 	t.Helper()
@@ -185,11 +170,8 @@ func (ts *testServer) serviceLogin(t *testing.T) launcherLogin {
 	return launcherLogin{id: id, key: key}
 }
 
-// TestALaterEnrollmentOfTheSameClaimReadsButCannotCancel: a request a pod of a claim made is the
-// claim's, so another pod of the claim, under a session of its own, reads it while the first pod
-// is still running and holds it; but only the first pod's session cancels it: the other pod is
-// refused NOT_THIS_SESSION naming that session, and the first pod's own cancel ends it.
-func TestALaterEnrollmentOfTheSameClaimReadsButCannotCancel(t *testing.T) {
+// A later pod of the same claim may read and cancel a request the first pod still holds.
+func TestALaterEnrollmentOfTheSameClaimReadsAndCancels(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	daemon := ts.serviceLogin(t)
@@ -198,8 +180,7 @@ func TestALaterEnrollmentOfTheSameClaimReadsButCannotCancel(t *testing.T) {
 
 	next := ts.enrolPod(t, daemon, plannerClaim, "planner-session-2")
 	ts.wantState(t, next, created.RequestID, "pending")
-	ts.wantNotThisSession(t, next, created.RequestID, "planner-session-1")
-	ts.wantCancelled(t, first, created.RequestID)
+	ts.wantCancelled(t, next, created.RequestID)
 	ts.wantState(t, next, created.RequestID, "cancelled")
 }
 
@@ -218,12 +199,8 @@ func TestAnotherClaimOfTheSameServiceCannotCancel(t *testing.T) {
 	ts.wantState(t, planner, created.RequestID, "pending")
 }
 
-// TestAPersonReadsTheirRequestFromAnotherBox: a request a person's session made is the person's,
-// so their session on another box, under a machine login of its own, reads it, and another
-// person's session is refused. Only the session that made it cancels it: the other session of the
-// person is refused NOT_THIS_SESSION, and the same session, registered again on the other box as
-// a session that resumed there is, cancels it.
-func TestAPersonReadsTheirRequestFromAnotherBox(t *testing.T) {
+// A different session of the same person can cancel from another box; another person cannot.
+func TestAPersonReadsAndCancelsTheirRequestFromAnotherBox(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	boxOne, keyOne := ts.mintLauncherCredential(t, testApprover, "example-host-one")
@@ -235,9 +212,7 @@ func TestAPersonReadsTheirRequestFromAnotherBox(t *testing.T) {
 	ts.wantNotYours(t, ts.enrolSession(t, launcherLogin{id: elsewhere, key: keyElsewhere}, "bob-session-1"), created.RequestID)
 	other := ts.enrolSession(t, launcherLogin{id: boxTwo, key: keyTwo}, "person-session-2")
 	ts.wantState(t, other, created.RequestID, "pending")
-	ts.wantNotThisSession(t, other, created.RequestID, "person-session-1")
-	resumed := ts.enrolSession(t, launcherLogin{id: boxTwo, key: keyTwo}, "person-session-1")
-	ts.wantCancelled(t, resumed, created.RequestID)
+	ts.wantCancelled(t, other, created.RequestID)
 	ts.wantState(t, asker, created.RequestID, "cancelled")
 }
 

@@ -937,10 +937,9 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 //
 // Every enrollment also records whose its requests are (ownerKey): the person its credential
 // carries, the claim its launcher stated for a pod, or the machine. Any enrollment of the same
-// owner reads a request of another (requests.Machine.OwnerAndState); only the session that made it
-// cancels it (requests.Machine.Cancel); and the next pod of a claim takes what a dormant pod of
-// that claim left (adopt). A claim is only for a pod a launcher enrols, in the shape a claim token
-// takes (ErrInvalidClaim).
+// owner reads and cancels a request of another (requests.Machine.OwnerAndState), and the next pod of a
+// claim takes what a dormant pod of that claim left (adopt). A claim is only for a pod a launcher
+// enrols, in the shape a claim token takes (ErrInvalidClaim).
 func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
 	if in.Slot != "" && (in.Kind != "pod" || !record.ValidSlot(in.Slot)) {
 		return Enrollment{}, ErrInvalidSlot
@@ -1352,10 +1351,9 @@ var claimPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
 const claimOwnerPrefix = "claim:"
 
 // ownerKey is whose the requests an enrollment makes are, which the insert writes into
-// enrollments.owner: any enrollment with the same owner reads them
-// (requests.Machine.OwnerAndState), the session that made one cancels it (requests.Machine.Cancel),
-// and the next pod of a claim takes what a dormant pod of that claim left (adopt). It is read from
-// what the caller has already proved and from the claim a launcher
+// enrollments.owner: any enrollment with the same owner reads and cancels them
+// (requests.Machine.OwnerAndState), and the next pod of a claim takes what a dormant pod of that claim
+// left (adopt). It is read from what the caller has already proved and from the claim a launcher
 // stated, which is the launcher's word as the session name it gives each pod is
 // (podUnderTokenLogin), and from nothing else:
 //
@@ -1381,11 +1379,10 @@ const claimOwnerPrefix = "claim:"
 //   - a pod that states no claim is its own pod's, machine:<service>/<pod uid>, and a slot of it
 //     is that slot's, machine:<service>/<pod uid>/<slot>. Every claim's process of an issue pod
 //     enrols under the pod's one uid in a slot of its own (<agent>-g<generation>, so two claims
-//     of one role are two slots), so without the slot one claim would read another's requests.
-//     Cancellation also checks the session (requests.Machine.Cancel). A slot holds no slash
-//     (record.ValidSlot), and a machine's subject holds a '#' before its key's thumbprint (the
-//     Google provider's MachineSubject), which neither a pod uid nor a slot holds. No two of
-//     these spell one owner.
+//     of one role are two slots), so without the slot one claim would read and cancel another's
+//     requests, which each slot holds alone. A slot holds no slash (record.ValidSlot), and a
+//     machine's subject holds a '#' before its key's thumbprint (the google provider's
+//     MachineSubject), which neither a pod uid nor a slot holds, so no two of these spell one owner.
 //
 // Anything else, and every row from before migration 0035, records none, and a request of an
 // enrollment with no owner is that enrollment's alone. Unlike carryPrincipal, an owner needs no
@@ -1523,7 +1520,7 @@ const carriesForItsSession = `(e.revoked_at is null or e.dormant_since is not nu
 // it holds, as a live predecessor of the session rule's would not: it is a process of the role
 // still running, and this is no end of it. A person's and a machine's grants move by the session
 // rule alone, so a session that resumes gets its own grant back even after another session of
-// the same person enrolled first, and that other session, which reads the request
+// the same person enrolled first, and that other session, which reads and cancels the request
 // (requests.Machine.OwnerAndState), never takes the grant. A pair changes nothing of the claim
 // rule, which reads the owner alone, and a row both rules find, a paired account's included, is
 // the session rule's.

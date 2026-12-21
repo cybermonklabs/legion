@@ -430,8 +430,8 @@ type RequestResult struct {
 }
 
 // createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
-// request object plus one optional, unsigned field, session_id: the session the broker notifies,
-// names in REQUEST_PENDING and lets alone cancel the request. The v8 top-level
+// request object plus one optional, unsigned field, session_id, used for wake and diagnostics.
+// The v8 top-level
 // "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object instead,
 // as does a run's target (its one detail's locations).
 type createRequestBody struct {
@@ -508,9 +508,9 @@ type requestDecision struct {
 
 // RequestStatus is GET /v1/requests/{id}'s exact response shape. ApproveURL is as RequestResult's,
 // and so is Detail: the broker's own sentence about the refusal, nil when it recorded none.
-// SessionID is the session that made the request, nil where it named none, which alone may cancel
-// it; Reason, Secrets and CreatedAt are what it asked for, why and when. A broker from before
-// those fields sends none of them, and they decode as nil, "", nil and the zero time.
+// SessionID is the session that made the request, nil where neither the enrollment nor the body
+// named one. Reason, Secrets and CreatedAt say what it asked for, why and when.
+// Older brokers omit those fields.
 type RequestStatus struct {
 	State         string           `json:"state"`
 	GrantID       *string          `json:"grant_id"`
@@ -569,28 +569,11 @@ func (c *client) GetRequest(ctx context.Context, signer Signer, id string, waitS
 	return status, raw, nil
 }
 
-// cancelRequestBody is POST /v1/requests/{id}/cancel's body: the session that cancels, which the
-// broker compares with the session that made the request (cancel refuses another session's
-// request NOT_THIS_SESSION). It is sent only where this process names a session; a broker from
-// before the field reads no body on this route.
-type cancelRequestBody struct {
-	SessionID string `json:"session_id"`
-}
-
-// CancelRequest cancels request id as the session sessionID names (requestSessionID), sending no
-// body for "": the broker then takes the session its enrollment records.
-func (c *client) CancelRequest(ctx context.Context, signer Signer, id, sessionID string) error {
+func (c *client) CancelRequest(ctx context.Context, signer Signer, id string) error {
 	if err := pathID("a request id", id); err != nil {
 		return err
 	}
-	var body []byte
-	if sessionID != "" {
-		var err error
-		if body, err = json.Marshal(cancelRequestBody{SessionID: sessionID}); err != nil {
-			return err
-		}
-	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", body)
+	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", nil)
 	return withoutTypedID(err, "/v1/requests/(the request id, not printed)/cancel")
 }
 

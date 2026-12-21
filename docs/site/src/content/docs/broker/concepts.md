@@ -1863,8 +1863,7 @@ The broker evaluates every name
   overlaps on any name but differs in its names, target or lifetime is refused `REQUEST_PENDING`.
   The refusal names the pending request, the session that made it (including its Envoy title
   when available), its reason, and whether it is the asking session's own (`this_session`).
-  Only the session that made the request may cancel it (`agent-secrets cancel`) and ask again.
-  Any other session waits for the decision. Before asking, the use form
+  The diagnostic does not change who may cancel the request. Before asking, the use form
   (`agent-secrets NAME -- <command>`) checks this machine's notes for pending requests under
   the same sign-in. If the broker instead refuses the ask with `REQUEST_PENDING`, the use form
   reads the request named in the refusal. In either case, it sends no new ask while it waits.
@@ -2102,32 +2101,19 @@ session that made it, its reason, its names and when it was made, and every othe
 `Machine.owner`): a person reads their request from another box, the next pod of a claim reads
 what the pod before it asked for, and a second machine of the same fleet, or another claim of the
 same issue, reads neither.
-Only the session that made a request cancels it (`agent-secrets cancel`; `machine_state.go`,
-`Machine.Cancel`). The broker compares the session id the request was made under, else the one
-its enrollment records, with the session id the cancel names, else the one the caller's
-enrollment records, and where neither of the two names one, the enrollment stands for the
-session. A request that is no longer pending answers `REQUEST_TERMINAL` to every enrollment of its
-owner. Any other session of the same owner is refused `NOT_THIS_SESSION`, naming the session that
-made the request. Every session that signs as one person's sign-in shares one enrollment and one
-key, so the session id is all that tells them apart. The session id is unsigned, as the request's
-own is, so the rule stops one session from cancelling another's request by mistake, not a process
-that sends another session's id. The same session cancels its request from another box once it
-resumed there, and the next pod of a claim cancels a request it took from the claim's dormant pod,
-whose session the move rewrote to its own, but not one that a pod of the claim that still runs
-holds. A person's pod reads its person's requests and cancels only those made under its own
-session, and where neither the request nor the cancel names a session id, only the enrollment
-that made the request cancels it: a machine's own session whose helper restarted under a new
-enrollment cancels nothing the old one made.
+Any enrollment of the same owner may also cancel the pending request (`agent-secrets cancel`).
+For example, a later pod of the same claim may cancel while the first pod is still running.
+A request that is no longer pending answers `REQUEST_TERMINAL` to its owner. For diagnostics,
+the broker uses the enrollment's session id, or the id the request body supplied if the
+enrollment has none. The session id does not authorize cancellation.
 A request touches a private Dispatch project if a secret's tag, a credential the request has had,
 or an issue key in its reason names the project. For an enrollment other than the one holding
-the request, the broker checks project visibility before checking its owner or session. The
-caller's credential must name that project for a person still on its list; otherwise the broker
-answers `404 NOT_FOUND`, as for an unknown id (`hide.go`, `HideRequestFromSession`). Seeing the
-project does not let another session cancel the request. A person reads such a request from
-another box only when that box's session named the project, and the next pod of a claim reads it
-only when its account maps to the project.
-If the request's enrollment records no owner, another enrollment fails the owner check. A
-different session of the same enrollment can read the request but cannot cancel it.
+the request, the broker checks project visibility before ownership. The caller's credential must
+name that project for a person still on its list; otherwise the broker answers `404 NOT_FOUND`,
+as for an unknown id (`hide.go`, `HideRequestFromSession`). A person may act on such a request from
+another box only when that box's session names the project. The next pod of a claim may act on
+it only when its account maps to the project.
+If the request's enrollment records no owner, only that enrollment may read or cancel it.
 [A person's pod](#a-persons-pod) records its person as its owner, as the person's box does.
 The broker asks each time it compares owners whether the pod still acts for that person: whether
 `BROKER_POD_OPERATORS` still maps its account to them or, for a pod of a role namespace, whether the
@@ -2135,8 +2121,8 @@ namespace's roster group lists them.
 Once it does not, the pod reads and cancels its own requests alone, and the person's sessions read
 and cancel none of them.
 
-A person or machine's other session can read the request, but the grant still follows the session
-that asked. A session that resumes on another box gets its own grant back even after another
+A person or machine's other session can read and cancel a pending request, but a grant still
+follows the session that asked. A session that resumes on another box gets its own grant back even after another
 session of that person enrolled first.
 A claim is the one owner a grant follows.
 A role's next pod resumes the claim's session, and the carry follows it there.

@@ -1499,29 +1499,22 @@ func (m *Machine) JudgeRequestState(ctx context.Context, recordID string) (strin
 // which it reads by request_id through grants_request. A request has at most one grant (insertGrant
 // writes one, once, for the request it decides), so `limit 1` picks among at most that one.
 const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
-		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
-		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
-
-// requesterQuery is Get's read of who made request $1, why and when: the session id its create's
-// body sent, else the one of the enrollment it hangs off now; its reason; and when it was written.
-const requesterQuery = `select coalesce(r.session_id, e.session_id), coalesce(r.reason, ''), r.created_at
-		from requests r left join enrollments e on e.id = r.enrollment_id where r.id=$1`
+		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false),
+		coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), coalesce(r.reason, ''), r.created_at
+		from requests r left join credential_requests cr on cr.id = r.record_id
+		left join enrollments e on e.id = r.enrollment_id where r.id=$1`
 
 // Get reads one request by id. Its Approver is the approver column of its credential-request
 // record, the column PendingForApprover lists the record by, so the request names exactly the
 // person whose list shows it; a request with no record has none. JudgeDeciding is whether the
 // judge holds it now: pending, with its judge_until ahead. Its GrantID is the request's unrevoked
-// grant (getRequestQuery), and its SessionID, Reason and CreatedAt who made it, why and when
-// (requesterQuery).
+// grant, and its SessionID, Reason and CreatedAt say who made it, why and when.
 func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var enrollmentID string
 	err := m.Store.Pool.QueryRow(ctx, getRequestQuery, id).
-		Scan(&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID, &r.Approver, &r.GrantID, &r.JudgeDeciding)
-	if err != nil {
-		return Request{}, err
-	}
-	err = m.Store.Pool.QueryRow(ctx, requesterQuery, id).Scan(&r.SessionID, &r.Reason, &r.CreatedAt)
+		Scan(&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID,
+			&r.Approver, &r.GrantID, &r.JudgeDeciding, &r.SessionID, &r.Reason, &r.CreatedAt)
 	if err != nil {
 		return Request{}, err
 	}
@@ -1542,9 +1535,8 @@ func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 
 // OwnerAndState reads whose request requestID is, its state, and whether the model judge holds it
 // (pending with judge_until ahead), in one statement. The owner is the owner of the enrollment
-// the request hangs off now (Machine.owner). A caller whose enrollment has the same owner
-// (EnrollmentOwner) may read the request. Machine.Cancel also checks which session made it.
-// An enrollment with no owner does not share its requests with other enrollments.
+// the request hangs off now (Machine.owner). An enrollment of the same owner (EnrollmentOwner)
+// may read and cancel the request. An enrollment with no owner does not share its requests.
 // A person's pod shares its person's owner only while it acts for that person (unmappedPersonPod):
 // while BROKER_POD_OPERATORS maps its account to them, or its role namespace's roster group admits
 // them. It reads the request's enrollment as it stands, which an adoption rewrites, so a

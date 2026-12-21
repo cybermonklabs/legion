@@ -6,20 +6,16 @@ import (
 	"testing"
 )
 
-// TestStatusSaysWhoseRequestItIs: status prints the session that made the request, saying whether
-// that is the session this process names, and, while the request is pending, that only that
-// session can cancel it; for a process that names no session it says so, since the broker then
-// compares the session its enrollment records, which this process does not know. It prints the
-// request's reason and names too. A broker from before those fields sends none of them, and status
-// prints none of their lines (main_test.go's status rows pin its whole output).
+// TestStatusSaysWhoseRequestItIs checks the requester details printed by status. Older brokers
+// omit the fields and print none of these lines (as covered by the status rows in main_test.go).
 func TestStatusSaysWhoseRequestItIs(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (forgedBroker and the
 	// session variables below, t.Setenv).
 	for _, c := range []struct{ name, session, state, want string }{
 		{"this session's", "session-a", "pending", "session: session-a (this session)\n"},
-		{"another session's, pending", "session-b", "pending", "session: session-a (another session; only it can cancel this request)\n"},
-		{"another session's, decided", "session-b", "granted", "session: session-a (another session)\n"},
-		{"a process that names no session", "", "pending", "session: session-a (this process names no session id; the broker compares the one its enrollment records)\n"},
+		{"a different process id, pending", "session-b", "pending", "session: session-a (differs from this process's session id)\n"},
+		{"a different process id, decided", "session-b", "granted", "session: session-a (differs from this process's session id)\n"},
+		{"a process that names no session", "", "pending", "session: session-a (this process names no session id)\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			forgedBroker(t, map[string]any{"GET /v1/requests/": map[string]any{

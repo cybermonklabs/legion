@@ -187,10 +187,6 @@ var (
 	// as every session of one person's sign-in does. Create returns it as a *SessionRefusal naming
 	// that pending request and whose it is.
 	ErrRequestPending = errors.New("a request for one or more of these secrets is already pending")
-	// ErrNotThisSession is Cancel's refusal of a request that another session of the caller's
-	// owner made (sessionKey). Cancel returns it as a *SessionRefusal naming the session that made
-	// the request.
-	ErrNotThisSession = errors.New("this request was made by another session")
 	// ErrTargetRefused is the refusal of the target a request's signed locations name
 	// (record.AuthorizationDetail.Target) that its profile cannot serve: one outside its profile,
 	// one on a name with no github block, or none on a value-token profile that names more than
@@ -232,30 +228,21 @@ func (e *LifetimeBoundError) Error() string { return e.err.Error() }
 
 func (e *LifetimeBoundError) Unwrap() error { return e.err }
 
-// SessionRefusal is ErrRequestPending or ErrNotThisSession for one request: the request it names,
-// the session that made it and that request's reason. Each goes only to a caller allowed to read
-// the request: ErrRequestPending to a session of the request's own enrollment, ErrNotThisSession
-// to a session of the request's owner. Error is its sentence naming the session by id; Words names
-// it by title too, which the broker's API asks Envoy for.
+// SessionRefusal names a pending request of the asking enrollment, its session and its reason.
+// Error names the session by id; Words also uses the title the broker's API asks Envoy for.
 type SessionRefusal struct {
-	// RequestID is the request the refusal names, and SessionID the session that made it: the
-	// session id its create's body sent, else the one its enrollment records, "" where neither
-	// names one.
+	// RequestID is the pending request. SessionID is its enrollment's session id, or the id
+	// the request body sent if the enrollment names none.
 	RequestID, SessionID string
 	// Reason is the reason the request's signed request object gave.
 	Reason string
-	// ThisSession is whether the asking session made the request (sessionKeyOf): false for every
-	// ErrNotThisSession.
+	// ThisSession reports a known match. If neither side names a session, the broker cannot tell.
 	ThisSession bool
-	// callerNamedNone is whether the cancel ErrNotThisSession refuses named no session, neither in
-	// its body nor by its enrollment, as an agent-secrets of a release before its cancel named one.
-	callerNamedNone bool
-	err             error
 }
 
 func (e *SessionRefusal) Error() string { return e.Words("") }
 
-func (e *SessionRefusal) Unwrap() error { return e.err }
+func (e *SessionRefusal) Unwrap() error { return ErrRequestPending }
 
 // Words is the refusal's sentence, naming the session by title beside its id where title is not
 // "". It says the request is this session's only when it is.
@@ -267,35 +254,14 @@ func (e *SessionRefusal) Words(title string) string {
 			who += fmt.Sprintf(" (%q)", title)
 		}
 	}
-	if errors.Is(e.err, ErrNotThisSession) {
-		words := fmt.Sprintf("request %s was made by %s for %q, not by this session, so it was not cancelled: a session cancels only its own requests, and this one waits for its approver, for its own session's cancel or for its deadline", e.RequestID, who, e.Reason)
-		if e.callerNamedNone {
-			words += "; this cancel named no session id, as an agent-secrets of a release before session ids on cancel sends none"
-		}
-		return words
-	}
 	words := fmt.Sprintf("%s: request %s is still pending", ErrRequestPending, e.RequestID)
 	if e.ThisSession {
-		return words + fmt.Sprintf("; it is this session's request, for %q: ask again once it is decided, or cancel it and ask again", e.Reason)
+		return words + fmt.Sprintf("; it is this session's request, made by %s for %q: ask again once it is decided", who, e.Reason)
 	}
-	return words + fmt.Sprintf("; it was made by %s for %q, and it is not this session's: do not cancel it, and ask again once it is decided", who, e.Reason)
-}
-
-// sessionKey is the session a request or a caller stands for, which Cancel compares and Create's
-// one-pending-request rule names: its session id where it names one, else its enrollment, since
-// every session of an enrollment that names none signs with the enrollment's one key and nothing
-// tells those sessions apart. It is a struct, not a string, so no session id can spell an
-// enrollment's key.
-type sessionKey struct{ session, enrollment string }
-
-// sessionKeyOf is the sessionKey of a request or a caller of enrollmentID whose session is
-// session: the session id its request's or its cancel's body sent, else the one its enrollment
-// records, "" where neither names one.
-func sessionKeyOf(session, enrollmentID string) sessionKey {
-	if session != "" {
-		return sessionKey{session: session}
+	if e.SessionID == "" {
+		return words + fmt.Sprintf("; it was made by %s for %q: ask again once it is decided", who, e.Reason)
 	}
-	return sessionKey{enrollment: enrollmentID}
+	return words + fmt.Sprintf("; it was made by %s for %q, and it is not this session's: ask again once it is decided", who, e.Reason)
 }
 
 // notOwnerError is ErrNotOwner: its own words, and ErrNotYours to errors.Is.
@@ -311,7 +277,7 @@ func (notOwnerError) Is(target error) bool { return target == ErrNotYours }
 var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
-	ErrRequestPending, ErrNotThisSession, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -408,10 +374,9 @@ type Request struct {
 	// judge_until lies ahead. The broker's answer then names no approval page, since no person
 	// may decide it until the judge has given it up.
 	JudgeDeciding bool `json:"-"`
-	// SessionID is the session that made the request: the session id its create's body sent, else
-	// the one the enrollment it hangs off records, nil where neither names one. Reason is the
-	// reason its signed request object gave, and CreatedAt when the broker wrote it. Get reads all
-	// three; a request Create has just written carries none of them.
+	// SessionID is the session of the enrollment holding the request, or its body's session id
+	// if the enrollment names none. Reason comes from the signed request; CreatedAt is when the
+	// broker wrote it. Get reads all three.
 	SessionID *string   `json:"-"`
 	Reason    string    `json:"-"`
 	CreatedAt time.Time `json:"-"`
@@ -553,13 +518,11 @@ type Machine struct {
 	// person's pod of a role namespace (enrolled under podperson.LoginService), the person the
 	// enrollment records while that namespace's roster group lists them. A pod enrollment's
 	// operator is the person its pod acts for only while that answer still names that person
-	// (unmappedPersonPod). While it does, the pod asks as that person (requester), and the person
-	// may read its requests (owner). Cancellation also checks the requesting session (Machine.Cancel).
-	// The mapping is read on every request, decision, release, request read and cancel, as
-	// ServicesByAccount is. An enrolled pod proves its key, not its login, so a change to the
-	// settings or roster reaches it at its next call. If it no longer acts for its person, it acts as its
-	// account's own, and from then on its requests are its own enrollment's alone. Nil maps no pod
-	// to a person.
+	// (unmappedPersonPod). While it does, the pod asks as that person (requester), and its
+	// requests are that person's to read and cancel (owner). The broker checks this mapping
+	// on every request, decision, release, read and cancel. An enrolled pod proves its key,
+	// not its login, so changes to the settings or roster take effect on its next call.
+	// Nil maps no pod to a person.
 	Persons *enroll.Service
 	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
 	// and each profile's, needs a person's approval (release), since its minter releases the
@@ -1390,12 +1353,11 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			existing.Coalesced = true
 			return existing, err
 		}
-		// The kept request is the enrollment's, as every request pendingRequests reads is, so
-		// the session that made it and the asking one each fall back to the enrollment's own.
-		owning := cmp.Or(kept.SessionID, enr.SessionID)
+		// The enrollment's session id takes precedence over an id sent in the request body.
+		owning := cmp.Or(enr.SessionID, kept.SessionID)
 		refused := &SessionRefusal{
-			RequestID: kept.ID, SessionID: owning, Reason: kept.Reason, err: ErrRequestPending,
-			ThisSession: sessionKeyOf(owning, enrollmentID) == sessionKeyOf(cmp.Or(sessionID, enr.SessionID), enrollmentID),
+			RequestID: kept.ID, SessionID: owning, Reason: kept.Reason,
+			ThisSession: owning != "" && owning == cmp.Or(enr.SessionID, sessionID),
 		}
 		if len(ended) == 0 {
 			return Request{}, refused
@@ -2039,50 +2001,18 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 	return nil
 }
 
-// Cancel ends a still-pending request the session that made it no longer wants, writing the
-// transition, its audit row, and — when the request has a credential-request record — the
-// record's cancelled event, all in one transaction (endPendingRequests).
-//
-// Two checks decide whether the caller may. The owner check compares the caller's owner with the
-// owner of the enrollment the request hangs off now (Machine.owner, as OwnerAndState reads it),
-// which an adoption rewrites: an enrollment of another person, Legion claim or machine is
-// ErrNotOwner, as is a caller on another enrollment if either has no recorded owner. A person's
-// pod shares its person's owner while BROKER_POD_OPERATORS maps its account to that person or,
-// for a role namespace, while a read of the namespace's roster group at most two hours old lists
-// the person (unmappedPersonPod).
-//
-// A request no longer pending is then ErrTerminal for every caller of its owner: nobody waits on
-// it any more. For a pending one the session check compares the session that made the request
-// with the caller's (sessionKeyOf): the request's session is the session id its create's body
-// sent, else the one of the enrollment it hangs off now; the caller's is sessionID, the session id
-// the cancel's body sent, else the one of the caller's enrollment; and where neither of a pair
-// names one, the enrollment stands for the session. Any other session of the owner is refused
-// ErrNotThisSession, as a *SessionRefusal naming the session that made the request and its reason.
-// Every session that signs as one person's sign-in shares one enrollment, so the session id is all
-// that tells one of them from another: without this check any of them cancelled another's request.
-// The session id is unsigned, as the create's is, so the check stops one session from cancelling
-// another's request by mistake, not a process that sends another session's id. The same session
-// on another enrollment of its owner, one that resumed on another box, cancels its own request; a
-// session that moved takes its requests with it, so it cancels the request that moved with it, and
-// the next pod of a Legion claim cancels a request the claim's dormant pod left, whose session the
-// move rewrote to its own (enroll.go, adopt), but not one a pod of the claim that still runs
-// holds. A sessionID that validSessionID refuses is ErrSessionIDInvalid, checked before anything
-// is read.
-//
-// The audit row endPendingRequests writes names the enrollment the request hangs off, and the
-// grant-log line names it too, since the line carries the ids its row names; the actor on both is
-// the caller's enrollment. The request's detail says whether that session cancelled it from the
-// enrollment the request hangs off or from another enrollment of its owner.
+// Cancel ends a pending request for a caller with the same owner, writing its state, audit row
+// and cancelled event in one transaction (endPendingRequests). The owner is read from the
+// enrollment that now holds the request, so an adoption followed by a cancellation uses the
+// current holder. An enrollment that records no owner can cancel only its own requests.
+// The audit row and grant log name that enrollment; their actor is the caller's enrollment.
 //
 // Before the owner check, on the pool and since it may ask Dispatch, a session that does not hold
 // the request is answered as for an id no request has, pgx.ErrNoRows, when the request touches a
 // private project it cannot see, whoever owns it, and ErrProjectAccessUnavailable when Dispatch
 // could not say (HideRequestFromSession): so ErrNotOwner says only that a request exists in a
 // project the caller sees.
-func (m *Machine) Cancel(ctx context.Context, id, enrollmentID, sessionID string) error {
-	if !validSessionID(sessionID) {
-		return ErrSessionIDInvalid
-	}
+func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string) error {
 	if err := m.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
 		return err
 	}
@@ -2091,16 +2021,13 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID, sessionID string
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var state, requestEnrollment, requestSession, reason string
-	owner, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, r.enrollment_id::text,
-			coalesce(r.session_id, e.session_id, ''), coalesce(r.reason, '')
-		from requests r join enrollments e on e.id = r.enrollment_id
-		where r.id=$1 for update of r`, id), &state, &requestEnrollment, &requestSession, &reason)
+	var state, requestEnrollment string
+	owner, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, r.enrollment_id::text from requests r join enrollments e on e.id = r.enrollment_id
+		where r.id=$1 for update of r`, id), &state, &requestEnrollment)
 	if err != nil {
 		return err
 	}
-	var callerSession string
-	caller, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+`, coalesce(e.session_id, '') from enrollments e where e.id=$1`, enrollmentID), &callerSession)
+	caller, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+` from enrollments e where e.id=$1`, enrollmentID))
 	if err != nil {
 		return err
 	}
@@ -2110,14 +2037,10 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID, sessionID string
 	if state != "pending" {
 		return ErrTerminal
 	}
-	callerSession = cmp.Or(sessionID, callerSession)
-	if sessionKeyOf(requestSession, requestEnrollment) != sessionKeyOf(callerSession, enrollmentID) {
-		return &SessionRefusal{RequestID: id, SessionID: requestSession, Reason: reason, callerNamedNone: callerSession == "", err: ErrNotThisSession}
-	}
 	actor := "session:" + enrollmentID
 	detail := "cancelled by the requesting session"
 	if requestEnrollment != enrollmentID {
-		detail = "cancelled by the requesting session from another enrollment of its owner"
+		detail = "cancelled by another session of the owner that made it"
 	}
 	end := requestEnd{State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: detail}
 	if _, err := endPendingRequests(ctx, tx, requestByID, id, end); err != nil {
@@ -3969,7 +3892,7 @@ func (m *Machine) rosterOf(e enrollmentRow) (podperson.RosterSnapshot, bool) {
 // that same person, both compared through record.CanonicalLogin; BROKER_POD_OPERATORS' accounts
 // are read there and ask no roster. Otherwise the pod acts for no person. It is false for every
 // other enrollment. requester and owner both read this one test, so the person a pod asks as and
-// the person whose requests it reads cannot differ. Machine.Cancel also checks the session.
+// the person whose requests it may read or cancel cannot differ.
 func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	if !personPodGrant(enr) {
 		return false

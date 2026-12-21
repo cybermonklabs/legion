@@ -3,10 +3,8 @@ package api_test
 // request_session_test.go drives which session a request belongs to over the routes a session
 // calls. Every session that signs as one person's sign-in signs with that sign-in's one key, so the
 // broker holds one enrollment for all of them, and the session id each sends in a request's body is
-// what tells them apart. Only the session that made a request cancels it; the one-pending-request
-// rule, which spans the enrollment, names whose request is waiting and calls it this session's only
-// when it is; and the request's read names the session that made it, its reason, its names and when
-// it was made.
+// what tells them apart in the diagnostics. A pending refusal and a status read name the
+// requesting session and its reason.
 
 import (
 	"context"
@@ -26,8 +24,7 @@ type signInSession struct {
 	session string
 }
 
-// wireSessionRefusal is the body of a refusal that says whose request it is: 409 REQUEST_PENDING
-// and 403 NOT_THIS_SESSION.
+// wireSessionRefusal is the body of a 409 REQUEST_PENDING refusal.
 type wireSessionRefusal struct {
 	Code         string  `json:"code"`
 	Error        string  `json:"error"`
@@ -47,17 +44,6 @@ func (ts *testServer) askFor(t *testing.T, s signInSession, lifetime int, reason
 		body["session_id"] = s.session
 	}
 	return ts.session(t, s.key, s.id, http.MethodPost, "/v1/requests", body)
-}
-
-// cancelFor is POST /v1/requests/{id}/cancel as s, naming its session in the body, and with no body
-// at all for a session that names none.
-func (ts *testServer) cancelFor(t *testing.T, s signInSession, request string) (int, []byte) {
-	t.Helper()
-	var body any
-	if s.session != "" {
-		body = map[string]any{"session_id": s.session}
-	}
-	return ts.session(t, s.key, s.id, http.MethodPost, "/v1/requests/"+request+"/cancel", body)
 }
 
 // ownerProxyReason is the reason session A's request signs.
@@ -85,59 +71,6 @@ func twoSessionsOfOneSignIn(t *testing.T) (ts *testServer, a, b signInSession, r
 		t.Fatalf("session A's request = %d %s, want it pending on a record", status, body)
 	}
 	return ts, a, b, created.RequestID
-}
-
-// TestASessionCannotCancelAnotherSessionsRequestOfOneSignIn: session B of a person's sign-in is
-// refused 403 NOT_THIS_SESSION, naming session A, when it cancels A's request, whether it names its
-// own session or none, and A's request stays pending; A's own cancel ends it. Once it is decided,
-// B's cancel is answered 409 REQUEST_TERMINAL, as A's is: a decided request waits on nobody.
-func TestASessionCannotCancelAnotherSessionsRequestOfOneSignIn(t *testing.T) {
-	t.Parallel()
-	ts, a, b, requestID := twoSessionsOfOneSignIn(t)
-
-	for _, caller := range []signInSession{b, {b.enrolled, ""}} {
-		status, body := ts.cancelFor(t, caller, requestID)
-		refusal := decode[wireSessionRefusal](t, body)
-		if status != http.StatusForbidden || refusal.Code != "NOT_THIS_SESSION" || refusal.RequestID != requestID ||
-			refusal.SessionID == nil || *refusal.SessionID != "session-a" || refusal.SessionTitle != "the owner proxy" ||
-			!strings.Contains(refusal.Error, "session-a") || !strings.Contains(refusal.Error, "the owner proxy") {
-			t.Fatalf("session %q cancelling session A's request %s = %d %s, want 403 NOT_THIS_SESSION naming session-a and its title", caller.session, requestID, status, body)
-		}
-		ts.wantState(t, a.enrolled, requestID, "pending")
-	}
-
-	if status, body := ts.cancelFor(t, a, requestID); status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
-		t.Fatalf("session A cancelling its own request %s = %d %s, want 200 cancelled", requestID, status, body)
-	}
-	ts.wantState(t, b.enrolled, requestID, "cancelled")
-	if status, body := ts.cancelFor(t, b, requestID); status != http.StatusConflict || decode[wireError](t, body).Code != "REQUEST_TERMINAL" {
-		t.Fatalf("session B cancelling session A's cancelled request %s = %d %s, want 409 REQUEST_TERMINAL", requestID, status, body)
-	}
-}
-
-func TestCancelRejectsInvalidBodiesWithoutEndingTheRequest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		body any
-		code string
-	}{
-		{"whitespace in session id", map[string]string{"session_id": "session a"}, "SESSION_ID_INPUT"},
-		{"control character in session id", map[string]string{"session_id": "session\x00a"}, "SESSION_ID_INPUT"},
-		{"129 runes in session id", map[string]string{"session_id": strings.Repeat("é", 129)}, "SESSION_ID_INPUT"},
-		{"body is not an object", []string{"session-a"}, "INVALID_CANCEL"},
-		{"unknown field", map[string]any{"session_id": "session-a", "unknown": true}, "INVALID_CANCEL"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ts, a, _, requestID := twoSessionsOfOneSignIn(t)
-			status, body := ts.session(t, a.key, a.id, http.MethodPost, "/v1/requests/"+requestID+"/cancel", tc.body)
-			if status != http.StatusBadRequest || decode[wireError](t, body).Code != tc.code {
-				t.Errorf("cancel = %d %s, want 400 %s", status, body, tc.code)
-			}
-			ts.wantState(t, a.enrolled, requestID, "pending")
-		})
-	}
 }
 
 // TestRequestPendingNamesWhoseRequestIsWaiting: session B asking for the name of session A's
@@ -183,7 +116,7 @@ type wireRequestRead struct {
 
 // TestARequestsReadNamesTheSessionThatMadeIt: every session of the sign-in reads, on GET
 // /v1/requests/{id}, the session that made the request, its reason, its names and when it was made.
-// A request whose body named no session reads the session its enrollment records.
+// An enrollment's registered session id takes precedence over an id in the request body.
 func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	t.Parallel()
 	ts, _, b, requestID := twoSessionsOfOneSignIn(t)
@@ -198,8 +131,8 @@ func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	}
 
 	box, key := ts.mintLauncherCredential(t, testApprover, "example-host-two")
-	registered := signInSession{ts.enrolSession(t, launcherLogin{id: box, key: key}, "registered-session"), ""}
-	status, body = ts.askFor(t, registered, 600, "a request whose body names no session", "SHARED_KEY")
+	registered := signInSession{ts.enrolSession(t, launcherLogin{id: box, key: key}, "registered-session"), "body-session"}
+	status, body = ts.askFor(t, registered, 600, "a request with a different body session", "SHARED_KEY")
 	created := decode[wireCreateRequestResponse](t, body)
 	if status != http.StatusOK {
 		t.Fatalf("the registered session's request = %d %s, want 200", status, body)
@@ -208,6 +141,13 @@ func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	if got := decode[struct {
 		SessionID *string `json:"session_id"`
 	}](t, body).SessionID; status != http.StatusOK || got == nil || *got != "registered-session" {
-		t.Fatalf("reading request %s, whose body named no session = %d %s, want the enrollment's session registered-session", created.RequestID, status, body)
+		t.Fatalf("reading request %s = %d %s, want the enrollment's session registered-session", created.RequestID, status, body)
+	}
+	registered.session = "another-body-session"
+	status, body = ts.askFor(t, registered, 900, "a different lifetime", "SHARED_KEY")
+	refusal := decode[wireSessionRefusal](t, body)
+	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != created.RequestID ||
+		refusal.SessionID == nil || *refusal.SessionID != "registered-session" || !refusal.ThisSession {
+		t.Fatalf("request under registered session = %d %s, want 409 REQUEST_PENDING naming registered-session as this session", status, body)
 	}
 }

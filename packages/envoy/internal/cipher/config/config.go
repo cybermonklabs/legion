@@ -1024,8 +1024,7 @@ type Config struct {
 	// or blank, no project is private.
 	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
-	// pending request expires undecided, and asks for a session's title, which a refusal naming
-	// whose request it is (REQUEST_PENDING, NOT_THIS_SESSION) repeats beside the session's id.
+	// pending request expires undecided, and reads the title REQUEST_PENDING adds to the session id.
 	// Unset, the broker sends nothing and names sessions by id alone. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
 	EnvoyURL string

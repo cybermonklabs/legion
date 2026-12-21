@@ -504,12 +504,8 @@ func routes() []apiRoute {
 		// see (one its own credential does not name, or whose list no longer holds its person),
 		// whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
-		// Cancel a pending request the calling session made, the session its body's session_id
-		// names, else the one its enrollment records. Another session of the same owner, such as
-		// another session of one person's sign-in, is 403 NOT_THIS_SESSION, naming the session that
-		// made it; every other caller is answered as the read answers it, its 404 NOT_FOUND for a
-		// request of a private project the session cannot see and its 503
-		// PROJECT_ACCESS_UNAVAILABLE included; none of them cancels anything.
+		// Cancel a pending request the calling session's owner made. Authorization is the same
+		// as for a read, including its private-project visibility check.
 		{http.MethodPost, "/v1/requests/{id}/cancel", sessionEndAuth((*server).cancelRequest)},
 		// Release a live grant's values to the session that holds it. Every other session is 403
 		// NOT_YOURS, but one the grant's private project hides it from, as the read's rule says, is

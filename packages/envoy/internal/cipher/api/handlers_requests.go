@@ -134,10 +134,8 @@ type createRequestBody struct {
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
 	// reason.
 	Request string `json:"request"`
-	// Optional: the agent session that asks: the session the broker notifies if this request
-	// expires undecided, the only session whose cancel the broker takes for it (NOT_THIS_SESSION
-	// for any other), and the one REQUEST_PENDING names for it. Without it the request stands for
-	// the session its enrollment records.
+	// Optional: the agent session to notify if the request expires. The broker uses it to
+	// identify the requester if the enrollment does not record a session id.
 	SessionID *string `json:"session_id"`
 	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
 	// --target sends. The request is served as a profile of that secret the profiles file grants
@@ -196,27 +194,23 @@ func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, 
 	writeJSON(w, status, successorRefusal{Code: code, Error: msg, ReplacedExpiresAt: end})
 }
 
-// sessionRefusal is the body of a refusal that says whose request it names, beside the code and
-// error every refusal carries: POST /v1/requests's 409 REQUEST_PENDING and POST
-// /v1/requests/{id}/cancel's 403 NOT_THIS_SESSION (requests.SessionRefusal).
+// sessionRefusal adds pending request details to the usual 409 REQUEST_PENDING response.
 type sessionRefusal struct {
-	// The refusal's code, REQUEST_PENDING or NOT_THIS_SESSION.
+	// The refusal's code, REQUEST_PENDING.
 	Code string `json:"code"`
 	// The refusal's sentence: the request, the session that made it, by its title too where Envoy
 	// knows it, and the request's reason; for REQUEST_PENDING, whether it is this session's.
 	Error string `json:"error"`
-	// The request the refusal names: the pending request, or the one the cancel named.
+	// RequestID is the pending request's id.
 	RequestID string `json:"request_id"`
-	// The session that made it: the session id its create's body sent, else the one its
-	// enrollment records; null where neither names one.
+	// SessionID names the enrollment's session or, if unset, the session the request body named.
 	SessionID *string `json:"session_id"`
 	// That session's title as Envoy holds it; absent where Envoy holds none, could not be asked
 	// within a second, or the broker asks no Envoy.
 	SessionTitle string `json:"session_title,omitempty"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
-	// Whether the asking session made the request: true only for a REQUEST_PENDING naming a
-	// request of the session that asks again, which it may cancel.
+	// Whether the request belongs to the asking session.
 	ThisSession bool `json:"this_session"`
 }
 
@@ -364,8 +358,8 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	case errors.As(err, &pending):
 		// The one-pending-request rule: the enrollment's pending request for one of the names,
 		// which every session signing with the enrollment's key shares. The answer names it, the
-		// session that made it, by Envoy's title too, and its reason, and says whether it is the
-		// asking session's own, which only then may cancel it.
+		// session that made it, by Envoy's title too, its reason, and whether it is the
+		// asking session's own.
 		title := s.sessionTitle(r.Context(), pending.SessionID)
 		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Words(title), pending, title)
 		return
@@ -477,9 +471,7 @@ type requestStatusResponse struct {
 	// True while the model judge holds the request, as POST /v1/requests answers it; absent for
 	// every other request.
 	JudgeDeciding bool `json:"judge_deciding,omitempty"`
-	// The session that made the request: the session id its create's body sent, else the one the
-	// enrollment it hangs off records; null where neither names one. Only that session cancels
-	// it.
+	// The enrollment's session id, or the request body's id if the enrollment names none.
 	SessionID *string `json:"session_id"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
@@ -688,51 +680,19 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 	}
 }
 
-// cancelBody is POST /v1/requests/{id}/cancel's optional body. No body at all is a cancel that
-// names no session, as an agent-secrets of a release before the field sends; one the route cannot
-// read is refused 400 INVALID_CANCEL, cancelling nothing.
-type cancelBody struct {
-	// Optional: the agent session that cancels, as the session_id of POST /v1/requests names the
-	// session that asks: unsigned, and at most 128 characters with no whitespace or control
-	// character, else 400 SESSION_ID_INPUT. Without it the cancel stands for the session its
-	// enrollment records.
-	SessionID *string `json:"session_id"`
-}
-
-// cancelRequest ends a pending request for the session that made it (requests.Machine.Cancel):
-// 403 NOT_YOURS for an enrollment of another owner, by the read route's rule, and 403
-// NOT_THIS_SESSION, naming the session that made it, for any other session of the same owner. A
-// session's id is the one its body names, else the one its enrollment records, so the sessions
-// that sign as one person's sign-in, which share one enrollment, are told apart only by the ids
-// they send. Before the owner check a session other than the one that holds the request is
-// answered 404 exactly as for an id no request has when the request touches a private project the
-// session cannot see, and 503 PROJECT_ACCESS_UNAVAILABLE, cancelling nothing, when Dispatch could
-// not say.
+// cancelRequest ends a pending request for an enrollment of the same owner
+// (requests.Machine.Cancel), subject to the same private-project and roster checks as a read.
 func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	id, ok := pathUUID(w, r, "id", "REQUEST_ID_INPUT", "request")
 	if !ok {
 		return
 	}
-	var body cancelBody
-	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_CANCEL") {
-		return
-	}
-	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID, derefOr(body.SessionID, ""))
-	var otherSession *requests.SessionRefusal
+	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID)
 	switch {
-	case errors.Is(err, requests.ErrSessionIDInvalid):
-		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
-		return
 	case rosterUnavailable(w, "cancel request", err):
 		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
-		return
-	case errors.As(err, &otherSession):
-		// Another session of the caller's owner made the request: the answer names it, by
-		// Envoy's title too, and the request's reason, and the request stays as it was.
-		title := s.sessionTitle(r.Context(), otherSession.SessionID)
-		writeSessionRefusal(w, http.StatusForbidden, "NOT_THIS_SESSION", otherSession.Words(title), otherSession, title)
 		return
 	case errors.Is(err, requests.ErrTerminal):
 		writeError(w, http.StatusConflict, "REQUEST_TERMINAL", err.Error())
