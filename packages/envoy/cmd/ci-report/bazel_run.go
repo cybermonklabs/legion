@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 // bazelReport is one Bazel-mode run: the invocation directories of --bazel-results, each
@@ -230,13 +231,8 @@ type reportSender struct {
 	deadline time.Time
 }
 
-// newReportSender is the sender of one run's reports. Its client is client following no
-// redirect: http.Client sends a POST a 301, 302 or 303 answers on as a GET with no body, so a
-// redirect is an answer of its own, which fails.
 func newReportSender(endpoint *url.URL, project string, client *http.Client, deadline time.Time) reportSender {
-	noRedirect := *client
-	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return reportSender{endpoint: endpoint, project: project, client: &noRedirect, deadline: deadline}
+	return reportSender{endpoint: endpoint, project: project, client: redirects.Refused(client), deadline: deadline}
 }
 
 // send POSTs p's body to ${DISPATCH_URL%/}/api/v2/projects/<project>/<route>, with bearer as its
@@ -344,11 +340,9 @@ func classifyAnswer(route string, status int, header http.Header, body []byte) (
 	return "failed", "", fmt.Sprintf("%s answered %s to %s: %s", who, answered, route, words)
 }
 
-// bazelModes are the flags each Bazel mode takes, by the flag that names the mode, and the ones
-// of them it requires, in the order the action gives them.
-var bazelModes = map[string]struct{ takes, required []string }{
-	"bazel-results":   {takes: []string{"bazel-results", "unit", "commit", "project", "deadline"}, required: []string{"bazel-results", "unit", "commit", "project"}},
-	"bazel-selection": {takes: []string{"bazel-selection", "commit", "project", "deadline"}, required: []string{"bazel-selection", "commit", "project"}},
+var bazelRequiredFlags = map[string][]string{
+	"bazel-results":   {"bazel-results", "unit", "commit", "project"},
+	"bazel-selection": {"bazel-selection", "commit", "project"},
 }
 
 // bazelDirs is the value of --bazel-results: the invocation directories, in the order the flags
@@ -380,16 +374,17 @@ func bazelArgs(flags *flag.FlagSet, given map[string]bool, stderr io.Writer) (ba
 	if given["bazel-results"] {
 		mode = "bazel-results"
 	}
+	required := bazelRequiredFlags[mode]
 	var foreign string
 	flags.Visit(func(f *flag.Flag) {
-		if foreign == "" && !slices.Contains(bazelModes[mode].takes, f.Name) {
+		if foreign == "" && f.Name != "deadline" && !slices.Contains(required, f.Name) {
 			foreign = f.Name
 		}
 	})
 	if foreign != "" {
 		return refuse("--%s does not go with --%s", foreign, mode)
 	}
-	if !requireFlags(flags, stderr, bazelModes[mode].required...) {
+	if !requireFlags(flags, stderr, required...) {
 		return bazelReport{}, false
 	}
 	value := func(name string) string { return flags.Lookup(name).Value.String() }

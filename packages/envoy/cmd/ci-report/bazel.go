@@ -66,18 +66,8 @@ type configuredTarget struct {
 	tags []string
 }
 
-// errNoBuildEvents is readBazelResults' error for an invocation directory that holds no
-// bep.json: the invocation wrote no build event, so nothing of it can be reported.
 var errNoBuildEvents = errors.New("holds no build events")
 
-// readBazelResults reads the captured invocation in directory (bep.json, test-results.jsonl,
-// configs.json, testlogs/, and go-cases.jsonl with cases/) into bounded report batches for
-// unit at commit, and the label of each test result Bazel aborted, which no batch holds. A
-// directory with no bep.json is errNoBuildEvents. A stream with no last message, or with an
-// event after it, is partial, and a malformed or partial event, a capture that disagrees with
-// BEP, a summary of a label and configuration no record has, or a batch citarget refuses is an
-// error too: the invocation reports nothing then, never a part of it. A readable invocation with
-// no result and no summary is no batch and no error.
 func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportInput, []string, error) {
 	bep, err := os.Open(filepath.Join(directory, "bep.json"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -145,7 +135,7 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 	}
 	defer recordFile.Close()
 	var records []citarget.Record
-	seen := map[citarget.ResultID]bool{}
+	resultCount := len(results)
 	recordsDecoder := json.NewDecoder(recordFile)
 	cases := bazelCases{directory: directory}
 	for {
@@ -171,10 +161,10 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 			continue
 		}
 		event, present := results[record.ID]
-		if !present || seen[record.ID] {
+		if !present {
 			return nil, nil, fmt.Errorf("per-result identity %+v is absent from BEP or repeated", record.ID)
 		}
-		seen[record.ID] = true
+		delete(results, record.ID)
 		record.Execution = "executed"
 		if event.Result.Local {
 			record.Execution = "reused-local"
@@ -194,12 +184,10 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s run %d shard %d attempt %d: %w", record.ID.Label, record.ID.Run, record.ID.Shard, record.ID.Attempt, err)
 		}
-		// The canonical spelling writes a target with no tag, or a result with no case, as an
-		// empty list and never null, as Dispatch stores and compares it.
 		records = append(records, record.Canonical())
 	}
-	if len(seen) != len(results) {
-		return nil, nil, fmt.Errorf("per-result capture holds %d identities, but BEP holds %d; incomplete capture", len(seen), len(results))
+	if len(results) != 0 {
+		return nil, nil, fmt.Errorf("per-result capture holds %d identities, but BEP holds %d; incomplete capture", len(records), resultCount)
 	}
 	recorded := map[[2]string]bool{}
 	for _, record := range records {
@@ -342,15 +330,15 @@ func (c *bazelCases) read(kind string, event bazelEvent) ([]citarget.Case, error
 	// The capture's converter records a Go test2json stream beside each Go result it converts,
 	// a wrapper's inner go test's among them, whatever the result's target kind: that stream
 	// keeps nested Test identities and terminal Actions, so it gives the cases where it exists.
-	events, associated, err := c.goEvents(*event.ID.Result)
+	caseFile, associated, err := c.associatedGoCaseFile(*event.ID.Result)
 	if err != nil {
 		return nil, err
 	}
 	if associated {
-		if events != filepath.Base(events) {
+		if caseFile != filepath.Base(caseFile) {
 			return nil, fmt.Errorf("Go case association names no local file")
 		}
-		data, err := os.ReadFile(filepath.Join(directory, "cases", events))
+		data, err := os.ReadFile(filepath.Join(directory, "cases", caseFile))
 		if err != nil {
 			return nil, err
 		}
@@ -390,9 +378,7 @@ type bazelCases struct {
 	events    map[citarget.ResultID]string
 }
 
-// goEvents is the name of the case stream go-cases.jsonl associates with id, and whether it
-// associates one.
-func (c *bazelCases) goEvents(id citarget.ResultID) (string, bool, error) {
+func (c *bazelCases) associatedGoCaseFile(id citarget.ResultID) (string, bool, error) {
 	if c.events == nil {
 		events, err := readGoAssociations(filepath.Join(c.directory, "go-cases.jsonl"))
 		if err != nil {
@@ -460,22 +446,24 @@ func goCases(data []byte, qualify bool) ([]citarget.Case, error) {
 		if event.Test == "" {
 			continue
 		}
-		name := event.Test
-		if qualify {
-			if event.Package == "" {
-				return nil, fmt.Errorf("Go harness event for %s has no package", name)
-			}
-			name = event.Package + " / " + name
+		if qualify && event.Package == "" {
+			return nil, fmt.Errorf("Go harness event for %s has no package", event.Test)
 		}
-		switch event.Action {
+		status := event.Action
+		switch status {
 		case "run":
-			states[name] = "unfinished"
+			status = "unfinished"
 		case "pass", "fail", "skip":
-			states[name] = event.Action
 		case "output", "pause", "cont", "bench", "attr", "artifacts":
+			continue
 		default:
 			return nil, fmt.Errorf("unknown Go test action %q", event.Action)
 		}
+		name := event.Test
+		if qualify {
+			name = event.Package + " / " + name
+		}
+		states[name] = status
 	}
 	cases := make([]citarget.Case, 0, len(states))
 	for name, status := range states {

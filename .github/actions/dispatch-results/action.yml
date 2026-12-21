@@ -167,8 +167,8 @@ runs:
         # This step's start, from which ci-report's total deadline is counted (step report).
         started=$(date +%s)
         command_text() { local s=$1; s=${s//'%'/%25}; s=${s//$'\r'/%0D}; printf '%s' "${s//$'\n'/%0A}"; }
-        stop() { printf '::notice title=No Dispatch results::%s\n' "$(command_text "$1")"; exit 0; }
         notice() { printf '::notice title=No Dispatch results::%s\n' "$(command_text "$1")"; }
+        stop() { notice "$1"; exit 0; }
         fail() { printf '::error title=Dispatch results not written::%s\n' "$(command_text "$1")"; exit 1; }
         # repo_file prints the workflow ref $1, <repository>/<path>@<ref>, without its repository
         # and its ref, and fails where $1 holds neither.

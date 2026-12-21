@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/internal/dispatch/citarget",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/runnerlog",
     ],
 )
