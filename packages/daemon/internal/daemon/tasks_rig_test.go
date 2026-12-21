@@ -283,6 +283,7 @@ func (r *tasksRig) boot() {
 	o.clock = nil
 	o.outboxSweep = time.Second
 	o.podLoadSettle = tasksRigLoadSettle
+	o.holdOutbox = r.heldOutbox.holds
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
