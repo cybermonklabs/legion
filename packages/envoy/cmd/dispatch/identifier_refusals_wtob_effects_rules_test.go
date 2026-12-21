@@ -1668,6 +1668,27 @@ func wtobFxTestWB14c(t *testing.T) {
 		onIssue(issueEvent(issue, doc, "artifact.removed"), actor, false), wtobWB14cAnswer))
 	wtobFxExpect(t, "an issue's document's mark naming an actor other than its event's", false, wtobFxEffects(compareWToB,
 		onIssue(issueEvent(issue, doc, "artifact.removed"), map[string]any{"kind": "session", "id": "sess-b"}, true), wtobWB14cAnswer))
+	// A B at afce0e52 removes the document as W does and writes no mark (a1356b078d), as the pairing
+	// census's r01-other-1 shard recorded refusal-build's r01-delete-api-v{1,2}-artifacts-id-actor-id:
+	// nothing is taken out, and the two sides' deleted rows compare row for row.
+	removal := func(bDeleted map[string][]r4TableRow) identifierWToBCase {
+		b := wtobFxClonedTables(wRows)
+		b["question_document_revisions"] = []r4TableRow{}
+		maps.Copy(b, bDeleted)
+		c := build(nil, nil, b)
+		delete(c.B.RequestEffects.Tables, "artifact_deletions")
+		return c
+	}
+	wtobFxExpect(t, "B's removal of the same rows, with no mark", true, wtobFxEffects(compareWToB, removal(nil), wtobWB14cAnswer))
+	if rules, errs := wtobFxRules(removal(nil), wtobWB14cAnswer); len(errs) > 0 || len(rules.TakeOuts) > 0 {
+		t.Errorf("a delete with no mark must take nothing out: take-outs %+v errors %v", rules.TakeOuts, errs)
+	}
+	kept := build(nil, nil, map[string][]r4TableRow{"question_document_revisions": {}})
+	delete(kept.B.RequestEffects.Tables, "artifact_deletions")
+	wtobFxExpect(t, "a take-out with no mark: W's removed rows beside a B that removed none", false, wtobFxEffects(compareWToB, kept, wtobWB14cAnswer))
+	wtobFxExpect(t, "a deleted row that differs", false, wtobFxEffects(compareWToB, removal(map[string][]r4TableRow{
+		"doc_updates": {wtobFxRow("artifact_id="+wDoc+",version=1", "deleted", map[string]any{"artifact_id": wDoc, "version": wtobFxNum(2)}, nil)},
+	}), wtobWB14cAnswer))
 }
 
 func wtobFxTestWB15(t *testing.T) {
