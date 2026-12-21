@@ -171,7 +171,7 @@ import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { LoggableError, reachedNothing } from "./errors";
+import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
@@ -2104,13 +2104,17 @@ export class DispatchClient {
           // (`redirect`, write-outcome.ts).
           return await fetchImpl(input, { ...init, redirect: "manual" });
         } catch (error) {
-          // Bun's and undici's fetch reject a request that reached no server with a TypeError; a
-          // deadline or a caller's stop is a DOMException, which passes on unchanged. The error
-          // keeps whether the failure reached nothing at all (`reachedNothing`), which the write
-          // loop reads before the runtime's error is dropped.
+          // A request that got no answer is rejected with the runtime's own error (`fetchFailed`:
+          // a TypeError from Bun 1.4 and undici, a plain Error with a code from Bun 1.3); a deadline
+          // or a caller's stop is a DOMException, which passes on unchanged. The error keeps
+          // whether the failure reached nothing at all (`reachedNothing`), which the write loop
+          // reads before the runtime's error is dropped.
           const tunnel = tunnelRefusal(error);
           if (tunnel !== undefined) throw tunnel;
-          if (error instanceof TypeError) {
+          // A request its own signal stopped rejects with the signal's reason, whatever that is
+          // (a code a caller chose among them), and passes on unchanged: it is no fetch failure.
+          if (init?.signal?.aborted === true) throw error;
+          if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
               reachedNothing(error),
@@ -2982,7 +2986,8 @@ export class DispatchClient {
    * actor names the caller's session; the credential still decides the person. `version` is
    * the version the caller read, sent as the path's `{number}` rather than as a member of the
    * body: a Dispatch route ignores a member it does not declare (`decodeJSON`;
-   * packages/envoy/cmd/dispatch/README.md, "Two builds at once"), so a build without this route
+   * see the request bodies and routes rules under "Two builds at once" in
+   * `docs/site/src/content/docs/dispatch/server/processes.md`). A build without this route
    * answers that it has no route for it rather than recording the review at a version it picks
    * itself.
    *
@@ -3100,7 +3105,7 @@ export class DispatchClient {
    *  it names one: a pass must stand at every such open head, or with none open at the final head
    *  of the pull request that merged last. A branch result must hold its work's merge. The newest
    *  such result decides, unless a pass and a fail both count at that commit. A live check reads
-   *  its program's current deploy. `at` names one 40-hex commit and leaves today's deploy out. At
+   *  its program's current deploy. `at` names one whole commit and leaves today's deploy out. At
    *  a cut (`read`) the checks and results recorded by then, and whether a pass stands left out. */
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
     return this.#read(

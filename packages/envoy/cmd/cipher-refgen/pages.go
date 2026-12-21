@@ -105,7 +105,10 @@ func writeRefusals(w io.Writer, a *api) error {
 	for code, fields := range fieldsByCode {
 		bodies[code] = sortedKeys(fields)
 	}
-	return json.NewEncoder(w).Encode(struct {
+	// Indented, so each refusal is one line of testdata/refusals.json and a change diffs by line.
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(struct {
 		Routes map[string][]string `json:"routes"`
 		Bodies map[string][]string `json:"bodies"`
 	}{Routes: routes, Bodies: bodies})
@@ -285,7 +288,7 @@ func configPage(root string) (string, error) {
 	var rows []*row
 	byDoc := map[string]*row{}
 	for _, v := range vars {
-		if v.Removed {
+		if v.Removed || v.Ignored {
 			continue
 		}
 		r, ok := byDoc[v.Group]
@@ -317,6 +320,12 @@ func configPage(root string) (string, error) {
 	b.WriteString("\n## Variables the broker refuses\n\nThe broker no longer reads these, and refuses to start while one is set, so a deployment that still sets one fails loudly instead of running on configuration that means nothing.\n\n| Variable | Why |\n| --- | --- |\n")
 	for _, v := range vars {
 		if v.Removed {
+			fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
+		}
+	}
+	b.WriteString("\n## Variables the broker ignores\n\nThe broker no longer reads these, and starts while one is set, logging a WARN line that names it, because a deployment may still set one while the release that stopped reading it rolls out. A later release refuses each.\n\n| Variable | Why |\n| --- | --- |\n")
+	for _, v := range vars {
+		if v.Ignored {
 			fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
 		}
 	}

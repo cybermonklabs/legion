@@ -78,7 +78,7 @@ func newRoleHoldersRig(t *testing.T) *roleHoldersRig {
 	pool := isolatedOutboxPool(t)
 	rig := &roleHoldersRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), client: &roleHoldersDispatch{}}
 	rig.runner = &outbox{pool: pool, records: rig.records, dispatch: rig.client, dispatchProject: gatePublishProject,
-		now: rig.clock, log: quietLogger()}
+		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock}
 	return rig
 }
 
@@ -742,7 +742,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 			rig.st.PublishRoleHolders(nil)
 			client := &roleHoldersDispatch{}
 			lane := &outbox{pool: rig.pool, records: record.NewStore(), dispatch: client, dispatchProject: gatePublishProject,
-				now: func() time.Time { return time.Now().UTC() }, log: quietLogger()}
+				now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 			published := func() []roleHoldersPublished {
 				t.Helper()
 				if drained, _ := lane.drain(rig.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {

@@ -32,7 +32,7 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)
 	store := record.NewStore()
-	engine := New(store, Config{Project: "LEGION"}, nil)
+	engine := New(store, Config{Project: "LEGION"}, nil, testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U", LastDispatchSeq: 1}
 	const keyed, fresh claim.Token = "legion-legion-legion-208-implementer", "legion-legion-legion-208-tester"
@@ -127,7 +127,7 @@ func TestEveryClaimNamesTheWorkerOfARoleThatNoStoredClaimIs(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)
 	store := record.NewStore()
-	engine := New(store, Config{Project: "LEGION"}, nil)
+	engine := New(store, Config{Project: "LEGION"}, nil, testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}
 	const agent claim.Token = "legion-legion-legion-208-a"

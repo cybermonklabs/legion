@@ -101,7 +101,7 @@ func TestAPersonOnTheMachineIsAdmittedUnderItsNameAndTheMachineKeepsIt(t *testin
 		{name: "the person signed in on the machine", principal: personPrincipal},
 		{name: "another person signed in on a machine of the same account", principal: strangerPrincipal},
 	} {
-		take, err := s.BindExchangeSession(ctx, session, c.principal, "", boxMachinePrincipal, false, later)
+		take, err := s.BindExchangeSession(ctx, oauthstore.ExchangeClaim{Session: session, Principal: c.principal, Expires: later, Actor: boxMachinePrincipal})
 		if err != nil || take != (oauthstore.SessionTake{}) {
 			t.Fatalf("%s: the claim = %+v, %v, want it admitted, taking nothing", c.name, take, err)
 		}
@@ -161,7 +161,7 @@ func TestAnActingMachineAdmitsOnlyUnderItsOwnLiveName(t *testing.T) {
 			if c.enrolment {
 				_, err = s.BindSession(ctx, c.session, personPrincipal, false, hour)
 			} else {
-				_, err = s.BindExchangeSession(ctx, c.session, personPrincipal, "", c.actor, false, hour)
+				_, err = s.BindExchangeSession(ctx, oauthstore.ExchangeClaim{Session: c.session, Principal: personPrincipal, Expires: hour, Actor: c.actor})
 			}
 			refusedNaming(t, err, c.session, c.holder, c.fixed)
 			if holder, after, _ := heldBy(t, pool, c.session); holder != c.holder || !after.Equal(before) {

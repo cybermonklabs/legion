@@ -1,0 +1,5 @@
+kind: Changed
+body: The listener's `github ci lane stored`, `duplicate` and `marker` lines now name the App whose webhook delivered the `workflow_job` or `workflow_run`, as `target_id="<App id>"` after `delivery`, as a `github published` line does. The GitHub lane publishes no `workflow_job`, and no `workflow_run` that names a pull request outside the CI results workflows, so for those deliveries this line is the only publish line that can tell two Apps' copies apart.
+time: 2026-12-19T18:57:26.713439109Z
+custom:
+    Issue: pr10936

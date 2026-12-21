@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -177,7 +178,7 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	// the run open and opens nothing.
 	apply := applyFacts(t, pool, engine)
 	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: reviewBody("the review", headOne)})
+		Body: "the review", Submitted: reviewerSubmitted(headOne)})
 	if got := issueAt(t, pool, "LEGION-208"); got != phase.Accepting {
 		t.Fatalf("LEGION-208 stands at %s after the approval, want accepting", got)
 	}
@@ -192,7 +193,7 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	execSQL(t, pool, `update phases set entry = entry + 1 where issue = 'LEGION-208' and role = 'implementer'`)
 	rollForwardStepRecords(t, pool)
 	before := len(stepWrites(t, pool, "LEGION-208"))
-	if result := apply("reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
+	if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 		Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
 		t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
 	}
@@ -230,6 +231,16 @@ const stepRunsMigration = 20261207052831
 // rows the step runs make, which stands above the step runs.
 const legacyReviewerRunsMigration = 20261210084214
 
+// signOffTimeMigration is the version of the migration that keeps the moment of each sign-off on
+// step_sign_offs (20261217084900_step_sign_off_time.up.sql), a table the step runs make, which
+// stands above the step runs.
+const signOffTimeMigration = 20261217084900
+
+// noRoundCountMigration is the version of the migration that drops the round counts of phases and
+// plan_tasks (20261217084908_no_round_count.up.sql), columns the step runs copy, which stands above
+// the sign-off moment.
+const noRoundCountMigration = 20261217084908
+
 // generationBoundsMigration is the version of the migration that bounds the generation of a run
 // and of a plan (20261215102522_plan_run_generation_bounds.up.sql). It replaces the check the step
 // runs write on step_starts.generation, so a rollback runs its way back before theirs, and the roll
@@ -237,13 +248,13 @@ const legacyReviewerRunsMigration = 20261210084214
 const generationBoundsMigration = 20261215102522
 
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped. The generation bounds',
-// legacy reviewer runs' and step runs' ways back run first, newest first, folding step_starts to
-// its latest run of each place in the shape the earlier release reads
-// (docs/rollbacks/20261207052831_step_runs.md).
+// (migrations.WayBack), as an operator runs it with the daemon stopped. The round counts', the
+// sign-off moment's, the generation bounds', the legacy reviewer runs' and the step runs' ways
+// back run first, newest first, folding step_starts to its latest run of each place in the shape
+// the earlier release reads (docs/rollbacks/20261207052831_step_runs.md).
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for _, version := range []int{generationBoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
+	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
 		block, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatalf("read the way back of migration %d: %v", version, err)
@@ -253,9 +264,9 @@ func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // rollForwardStepRecords is the newer image's boot over the store the earlier release left: its
-// Migrate, which applies the four migrations the ways back re-armed, the roll forward, the step
-// runs, the legacy reviewer runs and the generation bounds, in that order, and those alone, and the
-// boot that follows it (rebooted).
+// Migrate, which applies the six migrations the ways back re-armed, the roll forward, the step
+// runs, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts'
+// drop, in that order, and those alone, and the boot that follows it (rebooted).
 func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	st, err := store.Open(t.Context(), pool.Config().ConnString())
@@ -263,8 +274,8 @@ func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 4 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the ways back re-armed", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 6 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the ways back re-armed", applied, err)
 	}
 	rebooted(t, pool)
 }

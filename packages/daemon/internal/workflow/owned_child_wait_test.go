@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -68,16 +69,20 @@ func sameOwnedWait(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Owner == b.Owner && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
 }
 
-// returnRefused runs ReturnFromChildren on key in a fact's transaction and answers its error,
-// which the transaction rolls back with everything it wrote.
+// returnRefused runs ReturnFromChildren on key in a fact's transaction, settled as a fact's
+// application settles it (Engine.SettleFact: the starts it hands the workflow core are decided
+// there), and answers its error, which the transaction rolls back with everything it wrote.
 func returnRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) error {
 	t.Helper()
-	return store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v", key, err)
 		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
+		if err := engine.ReturnFromChildren(ctx, tx, *issue); err != nil {
+			return err
+		}
+		return engine.SettleFact(ctx, tx)
 	})
 }
 
@@ -806,7 +811,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			if before.ChildrenWait == nil || before.ChildrenWait.Owner.String() != "default" {
 				t.Fatalf("premise: %s holds the wait %+v, want one of its one task, default", cwParent, before.ChildrenWait)
 			}
-			err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+			err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := engine.store.Issue(ctx, tx, waiting.Key)
 				if err != nil || issue == nil {
 					return fmt.Errorf("read %s: %v", waiting.Key, err)

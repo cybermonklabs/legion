@@ -227,6 +227,9 @@ type CIObservation struct {
 	// ObservedAt orders observations of one run: completed_at, else started_at
 	// (check runs) or updated_at (suites).
 	ObservedAt string
+	// StartedAt is a check run's started_at, "" for a suite and for a run GitHub gave none: when
+	// the run began, which decides whether a run of ci-ok's proves a check (CIOKRunProves).
+	StartedAt string
 }
 
 // GithubCIObservations extracts one CI observation per associated PR. Both
@@ -367,6 +370,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		obs.CheckName = stringValue(object["name"])
 		obs.URL = stringValue(object["html_url"])
 		obs.ObservedAt = cmp.Or(stringValue(object["completed_at"]), stringValue(object["started_at"]))
+		obs.StartedAt = stringValue(object["started_at"])
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
 		if listed, ok := object["pull_requests"].([]any); ok {
@@ -388,6 +392,7 @@ func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	obs.Conclusion = truncateWithEllipsis(obs.Conclusion, maxEnvelopeTextRunes)
 	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
 	obs.ObservedAt = truncateWithEllipsis(obs.ObservedAt, maxEnvelopeTextRunes)
+	obs.StartedAt = truncateWithEllipsis(obs.StartedAt, maxEnvelopeTextRunes)
 	return obs, true
 }
 
@@ -791,6 +796,19 @@ func githubTopicKinds() []string {
 	}
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
+}
+
+// GithubFiltersWithoutCI is a consumer's filters for every GitHub kind except ci: each kind
+// and the subtree under it, after prefix, the subject up to the kind token without its
+// trailing dot (GithubTopicPrefix+"*.*" for every repository).
+func GithubFiltersWithoutCI(prefix string) []string {
+	filters := make([]string, 0, 2*len(GithubTopicKinds))
+	for _, kind := range GithubTopicKinds {
+		if kind != "ci" {
+			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
+		}
+	}
+	return filters
 }
 
 // GithubPRNumber returns a non-negative integer encoded as a JSON number or decimal-digit string.

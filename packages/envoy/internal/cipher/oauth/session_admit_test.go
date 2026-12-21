@@ -100,9 +100,9 @@ func TestASessionThatTradedAsItsMachineKeepsItsNameOnceItsPersonSignsIn(t *testi
 
 	status, body = personTrade(t, f, person, signInMachine, session)
 	token := accessTokenOf(t, status, body)
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
-		t.Fatalf("Introspect: %v", err)
+		t.Fatalf("IntrospectAs: %v", err)
 	}
 	if !answer.Active || answer.Session != session || answer.Person != person || answer.Machine != signInMachine {
 		t.Fatalf("the person's token introspects as active=%t session=%q person=%q machine=%q, want a live token of %s for %s on %s",
@@ -263,7 +263,7 @@ func newEntryPersonMachine(t *testing.T, session string, adjust func(*oauth.Conf
 // expiresWithin fails t unless token introspects live and expires no later than bound from now.
 func expiresWithin(t *testing.T, f *signInFixture, what, token string, bound time.Duration) {
 	t.Helper()
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil || !answer.Active {
 		t.Fatalf("%s introspects %+v, %v, want a live token", what, answer, err)
 	}
@@ -286,7 +286,7 @@ func TestAnAdmittedTokenLivesNoLongerThanItsMachinesAuthorizationIsRead(t *testi
 	expiresWithin(t, f, "the admitted token", accessTokenOf(t, status, body), 5*time.Minute)
 
 	status, body = personTrade(t, f, person, signInMachine, "persons-own-session")
-	own, err := f.provider.Introspect(context.Background(), accessTokenOf(t, status, body))
+	own, err := f.provider.IntrospectAs(context.Background(), accessTokenOf(t, status, body), testReader)
 	if err != nil || time.Until(time.Unix(own.ExpiresAt, 0)) <= 5*time.Minute {
 		t.Errorf("the person's token under a name of their own introspects %+v, %v, want the ordinary lifetime, past five minutes", own, err)
 	}
@@ -326,7 +326,7 @@ func TestAnAdmittedTokensDeadlineIsFixedAtTheGateAndNotCountedAgain(t *testing.T
 	d.pastCache()
 	armed.Store(true)
 	status, body := personTrade(t, f, person, signInMachine, session)
-	answer, err := f.provider.Introspect(context.Background(), accessTokenOf(t, status, body))
+	answer, err := f.provider.IntrospectAs(context.Background(), accessTokenOf(t, status, body), testReader)
 	if err != nil || !answer.Active || answer.ExpiresAt > served.Unix() {
 		t.Errorf("the admitted token introspects %+v, %v, want live and expiring by %s, the deadline its machine's person is served until", answer, err, served.UTC())
 	}

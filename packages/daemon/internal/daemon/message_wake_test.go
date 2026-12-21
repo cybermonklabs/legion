@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
@@ -71,7 +72,7 @@ func (r *priorityWakeRig) open() {
 	r.sup = sup
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
-		project: "legion", dispatchProject: "LEGION", now: r.clock.Now}
+		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
 		r.t.Fatal("the fresh bucket did not let its burst out")
 	}
@@ -99,7 +100,7 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
 		c.Locator = nil
 	}
-	if _, _, err := r.sup.Create(r.t.Context(), c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c, ""); err != nil {
 		r.t.Fatal(err)
 	}
 	return c
@@ -154,7 +155,7 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	}
 	w := &workflowRuntime{}
 	w.outboxWake.Store(r.runner)
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 	session, role, topic := "", string(c.Token), ""
 	switch kind {
 	case intake.ListenerWakeAgent:
@@ -382,7 +383,7 @@ func TestARetriedMessageStartAfterATurnMarksNothingThatStands(t *testing.T) {
 	if err := r.runner.execute(t.Context(), row); err != nil {
 		t.Fatalf("run the start row again: %v", err)
 	}
-	claims, err := r.st.EveryClaimOfProject(t.Context(), "legion")
+	claims, err := snapshotClaims(t.Context(), r.st, "legion")
 	if err != nil {
 		t.Fatal(err)
 	}

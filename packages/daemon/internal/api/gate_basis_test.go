@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The issues of every basis case (dispatch://INFRA-3320, k2): R is the tree root that registers,
@@ -203,15 +204,15 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt),
-// at generation 1, the generation admission records an issue at,
-// and deletes, when the test ends, its issue row, its plan versions with their tasks and steps (on
-// delete cascade) and its runs (step_starts). A branch name its seed assigned (plan_branches) stays.
+// putBasisRecord records P as the daemon would record a tree root in phase at, at treeGeneration
+// (recordtest.SeedAt), and deletes, when the test ends, its issue row, its plan versions with their
+// tasks and steps (on delete cascade) and its runs (step_starts). A branch name its seed assigned
+// (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
-		Title: basisP, Generation: 1, Status: "in_progress",
+		Title: basisP, Generation: treeGeneration, Status: "in_progress",
 	}, at)
 	t.Cleanup(func() {
 		for _, statement := range []string{
@@ -497,7 +498,8 @@ func setStatus(world *statusRecorder, key, status string) {
 // records one registration fact naming the basis it rests on, the requirement references R's
 // checks serve, the reason and the registering session, and the view fact naming the ancestor.
 func TestBasisGateOpenings(t *testing.T) {
-	h, facts, statuses, architect := basisHarness(t, nil)
+	// A deployment that gates no step reads nothing of the root's older reviews (olderReview).
+	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepSpec})
 	served := func(refs ...string) []string { return refs }
 	for index, tc := range []struct {
 		name   string
@@ -537,14 +539,32 @@ func TestBasisGateOpenings(t *testing.T) {
 		{name: "R holding the person's approval of an older version of its own document", change: func(world *statusRecorder, _ map[string]any) {
 			world.approvals[rSpec] = dispatch.Approval{State: "stale", LatestVersion: 4, Version: new(2), By: basisAlice, Seq: 5, At: basisApprovedAt}
 			world.reviews[rSpec] = []dispatch.Review{{Version: 2, State: "approved", Actor: basisAlice}}
-		}, want: func(seq int64) intake.GateRegistered { return basisFact(seq, architect) }},
+		}, want: func(seq int64) intake.GateRegistered {
+			fact := basisFact(seq, architect)
+			fact.OlderApproval = &record.PersonApproval{Version: 2, Mark: record.EventMark{Seq: 5, At: basisApprovedAt}}
+			return fact
+		}},
 		{name: "a changes request on R's v2 followed by the person's approval of R's v3, with R at v4", change: func(world *statusRecorder, _ map[string]any) {
 			world.approvals[rSpec] = dispatch.Approval{State: "stale", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 6, At: basisApprovedAt}
 			world.reviews[rSpec] = []dispatch.Review{
 				{Version: 3, State: "approved", Actor: basisAlice},
 				{Version: 2, State: "changes_requested", Actor: basisAlice, Reason: "name the rollback path"},
 			}
-		}, want: func(seq int64) intake.GateRegistered { return basisFact(seq, architect) }},
+		}, want: func(seq int64) intake.GateRegistered {
+			fact := basisFact(seq, architect)
+			fact.OlderApproval = &record.PersonApproval{Version: 3, Mark: record.EventMark{Seq: 6, At: basisApprovedAt}}
+			return fact
+		}},
+		{name: "the person's approval of R's v3, with R at v4 and its approval request open", change: func(world *statusRecorder, _ map[string]any) {
+			world.approvals[rSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 6, At: basisApprovedAt,
+				AskID: "ask-r4", WaitingOn: "human"}
+			world.reviews[rSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: basisAlice}}
+		}, want: func(seq int64) intake.GateRegistered {
+			fact := basisFact(seq, architect)
+			fact.RequestAsk = "ask-r4"
+			fact.OlderApproval = &record.PersonApproval{Version: 3, Mark: record.EventMark{Seq: 6, At: basisApprovedAt}}
+			return fact
+		}},
 		// P's live text past the version the person approved drops p2: the view is judged at the
 		// approved version 3, which marks p2, so R's one check of p2 opens the step on it.
 		{name: "P's live text past its approved version: a check serving P2, which the live text drops", change: func(world *statusRecorder, _ map[string]any) {
@@ -616,10 +636,10 @@ func TestBasisGateOpenings(t *testing.T) {
 }
 
 // basisFact is the registration the world every basis case starts from records, read at R's event
-// sequence seq by `by`, the architect's live claim: R's document at version 4 on P's approved
-// version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by alice; R's one
-// check serves P2; the view fact names P; and the fact carries the claim that made the call
-// (api's gateRegister) and R's generation, treeGeneration.
+// sequence seq by `by`, the architect's live claim, of R at treeGeneration: R's document at version
+// 4 on P's approved version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by
+// alice; R's one check serves P2; the view fact names P; and the fact carries the claim that made
+// the call (api's gateRegister).
 func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 	return intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
 		Since: record.EventMark{Seq: seq}, By: by.token, Generation: treeGeneration,
@@ -789,7 +809,7 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 	h := newHarness(t)
 	steps := config.DesignGateRootIssues.Steps()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: steps, Repositories: testRepositories},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	facts := &factRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,

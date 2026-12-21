@@ -20,6 +20,8 @@ import {
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { hostTool } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
@@ -46,6 +48,9 @@ const {
   PATH = "",
 } = process.env
 const packageRoot = source ?? resolve(import.meta.dir, "..")
+// Each Codex home's tmux runs under that home's HOME, where a version manager's shim of tmux
+// exits 1, so tmux goes by its own path.
+const tmux = hostTool("tmux") ?? "tmux"
 const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
@@ -679,6 +684,26 @@ function noPluginServer(started: readonly ServerStart[]): string | undefined {
   return `no plugin server started, so no process of ${codexVersion} is known to have served the case`
 }
 
+/** When live process `pid` started: field 22 of `/proc/<pid>/stat`, the only file it reads.
+ *  Undefined once no process has that pid (ENOENT, ESRCH) or the process has exited (state Z or
+ *  X); any other failed read throws, a refused read of a live process among them. */
+function liveProcessStart(pid: number): string | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid PID ${pid}`)
+  let stat: string
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ESRCH") return undefined
+    throw error
+  }
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+  if (fields[0] === "Z" || fields[0] === "X") return undefined
+  const started = fields[19]
+  if (!started) throw new Error(`missing start time for PID ${pid}`)
+  return started
+}
+
 interface TeardownProcess {
   readonly pid: number
   readonly started: string
@@ -688,14 +713,16 @@ interface TeardownProcess {
 }
 
 // Cleanup cannot use until(): a failed model request must not prevent stopping owned processes.
+/** Live process `pid` with its start time, argv and CODEX_HOME, or undefined once it is not live.
+ *  Once an exiting process has dropped its memory, its environ is root's with mode 0400, so a
+ *  cmdline or environ read can fail after the stat read found it live. A failed read is read again
+ *  by stat alone: a process that has since exited, is gone or has another start time is not live;
+ *  for a process still live with that start, the failure throws. A wait for an exit reads
+ *  liveProcessStart() alone for the same reason. */
 function teardownProcess(pid: number): TeardownProcess | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid cleanup PID ${pid}`)
+  const started = liveProcessStart(pid)
+  if (started === undefined) return undefined
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
-    if (fields[0] === "Z" || fields[0] === "X") return undefined
-    const started = fields[19]
-    if (!started) throw new Error(`missing start time for cleanup PID ${pid}`)
     const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
     return {
       pid,
@@ -708,8 +735,7 @@ function teardownProcess(pid: number): TeardownProcess | undefined {
         ?.slice("CODEX_HOME=".length),
     }
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === "ENOENT" || code === "ESRCH") return undefined
+    if (liveProcessStart(pid) !== started) return undefined
     throw error
   }
 }
@@ -726,7 +752,7 @@ async function teardownFinished(promise: Promise<unknown>, milliseconds: number)
 }
 
 async function stopTeardownProcess(known: TeardownProcess) {
-  if (teardownProcess(known.pid)?.started !== known.started) return
+  if (liveProcessStart(known.pid) !== known.started) return
   console.error(`native cleanup: SIGKILL PID ${known.pid}: ${known.command}`)
   try {
     process.kill(known.pid, "SIGKILL")
@@ -734,7 +760,7 @@ async function stopTeardownProcess(known: TeardownProcess) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
   }
   const deadline = Date.now() + 5_000
-  while (teardownProcess(known.pid)?.started === known.started) {
+  while (liveProcessStart(known.pid) === known.started) {
     if (Date.now() >= deadline)
       throw new Error(`cleanup PID ${known.pid} did not exit after SIGKILL`)
     await Bun.sleep(20)
@@ -782,13 +808,13 @@ async function stopDaemon(home: Home) {
     // A successful stop command is not proof that its managed server has exited.
     while (
       managed !== undefined &&
-      teardownProcess(managed.pid)?.started === managed.started &&
+      liveProcessStart(managed.pid) === managed.started &&
       Date.now() < deadline
     ) {
       await Bun.sleep(20)
     }
     const managedRunning =
-      managed !== undefined && teardownProcess(managed.pid)?.started === managed.started
+      managed !== undefined && liveProcessStart(managed.pid) === managed.started
     if (!commandFinished || managedRunning) {
       fallback = true
       const plugins = [...launches(), ...launches(true)].flatMap((launch) => {
@@ -864,7 +890,7 @@ async function stopAppServer(home: Home, appServer: number) {
   children.add(child)
   void child.exited.then(() => children.delete(child))
   // The managed server is no child of this process: /proc is its only exit signal.
-  while (teardownProcess(appServer)?.started === known.started) {
+  while (liveProcessStart(appServer) === known.started) {
     if (Date.now() >= startedAt + bound) {
       console.error(
         `CODEX_SHARED_STOP_HANG: shared app server ${appServer} still running ` +
@@ -1179,6 +1205,9 @@ async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
 }
 
 async function setup() {
+  // The hook's Bun timeout is setupBound (`beforeAll(setup, setupBound)`), and the stacks' starts
+  // wait through the shared wait, which ends by the same guard.
+  useRowGuard(setupBound)
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   codexVersion = (await checked([codex, "--version"])).trim()
   // The check names the old binary as the empty string in every case but `own-process`.
@@ -2032,12 +2061,12 @@ function serverEntries(
       continue
     }
     const started = typeof fields.started === "string" ? fields.started : null
-    const running = teardownProcess(pid)
+    const runningStart = liveProcessStart(pid)
     entries.push({
       seq: Number(seq),
       pid,
       started,
-      live: started === null ? running !== undefined : running?.started === started,
+      live: started === null ? runningStart !== undefined : runningStart === started,
       standby: launched.some((launch) => launch.standby && launch.pid === pid),
       pluginServer: launched.some(
         (launch) => !launch.standby && launch.pid === pid && launch.parent === appServer,
@@ -2239,7 +2268,7 @@ scenario("stopped-together-held", () => viaDaemon(stoppedTogether))
 
 async function screen(home: Home, target: string) {
   const result = await command(
-    ["tmux", "-S", home.tmux, "capture-pane", "-p", "-J", "-t", target],
+    [tmux, "-S", home.tmux, "capture-pane", "-p", "-J", "-t", target],
     home,
   )
   if (result.code !== 0) throw new Error(`Codex terminal ${target} closed: ${result.stderr}`)
@@ -2247,22 +2276,13 @@ async function screen(home: Home, target: string) {
 }
 
 async function keys(home: Home, target: string, ...key: string[]) {
-  await checked(["tmux", "-S", home.tmux, "send-keys", "-t", target, ...key], home)
+  await checked([tmux, "-S", home.tmux, "send-keys", "-t", target, ...key], home)
 }
 
 async function composer(home: Home, target: string) {
   const [cursor, row] = (
     await checked(
-      [
-        "tmux",
-        "-S",
-        home.tmux,
-        "display-message",
-        "-p",
-        "-t",
-        target,
-        "#{cursor_flag} #{cursor_y}",
-      ],
+      [tmux, "-S", home.tmux, "display-message", "-p", "-t", target, "#{cursor_flag} #{cursor_y}"],
       home,
     )
   )
@@ -2270,7 +2290,7 @@ async function composer(home: Home, target: string) {
     .split(" ")
   if (cursor !== "1" || row === undefined) return undefined
   const line = await checked(
-    ["tmux", "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
+    [tmux, "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
     home,
   )
   // The split Command Center of 0.174.0 draws the composer right of a `│` divider.
@@ -2309,10 +2329,10 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
   const beforeHooks = hookCalls().length
   const target = `codex:${label}`
   const newServer =
-    (await command(["tmux", "-S", home.tmux, "has-session", "-t", "codex"], home)).code !== 0
+    (await command([tmux, "-S", home.tmux, "has-session", "-t", "codex"], home)).code !== 0
   await checked(
     [
-      "tmux",
+      tmux,
       "-S",
       home.tmux,
       "-f",
@@ -2371,7 +2391,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
         // Paste one input event only after the conversation composer owns the visible cursor.
         await checked(
           [
-            "tmux",
+            tmux,
             "-S",
             home.tmux,
             "set-buffer",
@@ -2529,7 +2549,7 @@ scenario("own-process", async () => {
     if (process !== undefined) {
       expect(await process.exited).toBe(0)
     } else if (opened !== undefined) {
-      await checked(["tmux", "-S", home.tmux, "kill-window", "-t", opened.target], home)
+      await checked([tmux, "-S", home.tmux, "kill-window", "-t", opened.target], home)
     }
     await absent(record.session_id, Date.now())
     console.log(`${label} ran under "${commandLine}" as thread ${record.session_id}`)
@@ -2554,7 +2574,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
       }
       for (const home of homes) {
         try {
-          if (existsSync(home.tmux)) await command(["tmux", "-S", home.tmux, "kill-server"], home)
+          if (existsSync(home.tmux)) await command([tmux, "-S", home.tmux, "kill-server"], home)
           if (existsSync(join(home.codexHome, "app-server-control"))) await stopDaemon(home)
         } catch (error) {
           failures.push(error)
