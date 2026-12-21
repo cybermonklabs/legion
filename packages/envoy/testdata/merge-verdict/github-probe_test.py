@@ -262,7 +262,7 @@ class GithubProbe(unittest.TestCase):
             ('queue', ('first', 'checks', -1, 'conclusion'), 'success'),
             ('queue', ('winner', 'operation', 'body'), {'errors': [{'type': 'FORBIDDEN'}]}),
             ('queue', ('second', 'decision', 'slot'), True),
-            ('two_member', ('members', 1, 'decision', 'base'), BASE),
+            ('two_member', ('members', 1, 'decision', 'base'), FIRST),
             ('two_member', ('staging', 'passed'), 312),
             ('stack', ('terminal', 'body', 'status'), 'pending'),
             ('stack', ('members', 1, 'decision', 'base'), BASE),
