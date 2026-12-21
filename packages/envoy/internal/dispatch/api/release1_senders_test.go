@@ -3,19 +3,15 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestTheSweepLeavesARelease1PostAlone: while this build serves one database beside a later
@@ -40,7 +36,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	statements := &laterStatements{}
+	statements := &storetest.StatementArgsRecorder{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clocktest.Held(), tracer: statements,
 	})
@@ -54,8 +50,9 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	gone := rig.strandMentions(issue, 1, "9 minutes", false)[0]
 	mirrored := rig.laterMirroredMessage(issue, "8 minutes")
 	laterPosts := append(slices.Clone(directs), carried)
-	before := laterReleaseRows(t, database, laterPosts, laterReleaseReads...)
-	mirroredBefore := laterReleaseRows(t, database, []string{mirrored}, laterReleaseCommentSide...)
+	laterReleaseReads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
+	before := storetest.LaterReleaseRows(t, database, laterPosts, laterReleaseReads...)
+	mirroredBefore := storetest.LaterReleaseRows(t, database, []string{mirrored}, storetest.PostCommentSideReads...)
 
 	for pass := range 3 {
 		if err := served.settleOwedDeliveries(ctx); err != nil {
@@ -74,32 +71,23 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		t.Errorf("the attempt of this build behind the direct posts reads %s with error %v, want failed with %q: "+
 			"a batch of the later release's attempts held it back", state, failure, undeliverableMentionGone)
 	}
-	if after := laterReleaseRows(t, database, laterPosts, laterReleaseReads...); !maps.Equal(after, before) {
-		t.Errorf("the later release's rows changed:\n%s", laterReleaseDiff(before, after))
+	if after := storetest.LaterReleaseRows(t, database, laterPosts, laterReleaseReads...); !maps.Equal(after, before) {
+		t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
 	}
-	if after := laterReleaseRows(t, database, []string{mirrored}, laterReleaseCommentSide...); !maps.Equal(after, mirroredBefore) {
+	if after := storetest.LaterReleaseRows(t, database, []string{mirrored}, storetest.PostCommentSideReads...); !maps.Equal(after, mirroredBefore) {
 		t.Errorf("the comment side the later release mirrored of this build's message changed:\n%s",
-			laterReleaseDiff(mirroredBefore, after))
+			storetest.LaterReleaseDiff(mirroredBefore, after))
 	}
 	if keys := keysOf(sends); len(keys) > 0 {
 		t.Errorf("the sweep sent %v, want nothing", keys)
 	}
 
-	reads := statements.matching("from comment_deliveries d", "order by d.created_at")
+	reads := statements.Matching("from comment_deliveries d", "order by d.created_at")
 	if len(reads) < 2 {
 		t.Fatalf("the sweep ran %d reads of comment_deliveries, want the undeliverable pass's and the superseded pass's", len(reads))
 	}
 	for _, read := range reads {
-		plan := planWithoutSeqScans(t, database, read.sql, read.args...)
-		for _, relation := range []string{"comments", "messages", "events"} {
-			if explaintest.SeqScansRelation(t, plan, relation) {
-				t.Errorf("the sweep's read scans %s whole:\n%s\n%s", relation, read.sql, explaintest.Outline(t, plan))
-			}
-			if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, relation); len(unkeyed) > 0 {
-				t.Errorf("the sweep's read reads %s by no index condition (%v):\n%s\n%s",
-					relation, unkeyed, read.sql, explaintest.Outline(t, plan))
-			}
-		}
+		storetest.RequireNoScanOfPosts(t, "the sweep's read", planWithoutSeqScans(t, database, read.SQL, read.Args...), read.SQL)
 	}
 }
 
@@ -211,90 +199,4 @@ func (rig sweepRig) laterMirroredMessage(issue, ago string) string {
 	}
 	insertEventRow(rig.t, rig.database, issue, "comment.created", `{"kind":"user","id":"alice"}`, string(payload), time.Now())
 	return message
-}
-
-// laterReleaseCommentSide are the reads of the comment side of a post, by table, and
-// laterReleaseReads those of every row of a post the later release wrote. Each answers its rows as
-// JSON in a fixed order, or a count, with $1 the posts' ids.
-var (
-	laterReleaseCommentSide = []string{
-		`select 'comments', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.id), '') from comments r
-		 where r.id = any($1::uuid[])`,
-		`select 'comment_mentions', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id, r.target), '')
-		 from comment_mentions r where r.comment_id = any($1::uuid[])`,
-		`select 'comment_deliveries', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id, r.target, r.attempt), '')
-		 from comment_deliveries r where r.comment_id = any($1::uuid[])`,
-		`select 'comment receipts', count(*)::text from events
-		 where type = 'comment.delivery' and payload ->> 'comment_id' = any($1::text[])`,
-	}
-	laterReleaseReads = append(slices.Clone(laterReleaseCommentSide),
-		`select 'messages', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.id), '') from messages r
-		 where r.id = any($1::uuid[])`,
-		`select 'message_deliveries', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.message_id, r.attempt), '')
-		 from message_deliveries r where r.message_id = any($1::uuid[])`,
-		`select 'delivery_intents', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.post_id, r.target, r.attempt), '')
-		 from delivery_intents r where r.post_id = any($1::uuid[])`,
-		`select 'message receipts', count(*)::text from events
-		 where type = 'message.delivery' and payload ->> 'message_id' = any($1::text[])`,
-	)
-)
-
-// laterReleaseRows is what each of reads answers of posts, by the name it answers first.
-func laterReleaseRows(t *testing.T, database *store.Store, posts []string, reads ...string) map[string]string {
-	t.Helper()
-	rows := map[string]string{}
-	for _, read := range reads {
-		var name, held string
-		if err := database.Pool.QueryRow(context.Background(), read, posts).Scan(&name, &held); err != nil {
-			t.Fatalf("read the later release's rows: %v\n%s", err, read)
-		}
-		rows[name] = held
-	}
-	return rows
-}
-
-// laterReleaseDiff names each table whose rows differ between before and after, with both
-// readings.
-func laterReleaseDiff(before, after map[string]string) string {
-	var diff []string
-	for _, name := range slices.Sorted(maps.Keys(before)) {
-		if before[name] != after[name] {
-			diff = append(diff, fmt.Sprintf("%s before:\n%s\n%s after:\n%s", name, before[name], name, after[name]))
-		}
-	}
-	return strings.Join(diff, "\n")
-}
-
-// laterStatements records every statement the server's pool runs, with its arguments, so a test
-// reads the plan of exactly what the code under test ran.
-type laterStatements struct {
-	mu         sync.Mutex
-	statements []laterStatement
-}
-
-type laterStatement struct {
-	sql  string
-	args []any
-}
-
-func (s *laterStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.statements = append(s.statements, laterStatement{sql: data.SQL, args: slices.Clone(data.Args)})
-	return ctx
-}
-
-func (s *laterStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// matching is every statement recorded so far whose SQL holds each of fragments.
-func (s *laterStatements) matching(fragments ...string) []laterStatement {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var found []laterStatement
-	for _, statement := range s.statements {
-		if !slices.ContainsFunc(fragments, func(fragment string) bool { return !strings.Contains(statement.sql, fragment) }) {
-			found = append(found, statement)
-		}
-	}
-	return found
 }

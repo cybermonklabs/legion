@@ -226,7 +226,7 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.runRelayOn(t, deps, nil)
@@ -235,7 +235,7 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 		return publishedAt(t, rig.database, created) != nil
 	})
 
-	asked := tracer.matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id")
+	asked := tracer.Matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id")
 	if len(asked) != 1 {
 		t.Fatalf("the batch ran %d copy-decision reads (%+v), want the one for %s: no mention of this comment can "+
 			"name %s, so its copy asks the attempts nothing", len(asked), asked, mentioned, claimant)

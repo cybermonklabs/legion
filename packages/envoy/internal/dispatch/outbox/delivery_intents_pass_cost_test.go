@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // What one pass of the holder's intent pass costs, and when it runs again. Each statement is
-// named by a fragment of its own SQL, read off the pool the pass runs on (statementTracer,
-// Deps.IntentStore).
+// named by a fragment of its own SQL, read off the pool the pass runs on
+// (storetest.StatementArgsRecorder, Deps.IntentStore).
 const (
 	// adoptionRead is readOwedAttempts, the adoption's read of the attempts an older build left:
 	// its union of both attempt tables, ordered by the created_at the union selects eleventh.
@@ -39,7 +40,7 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	const session = "s-pass-cost"
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 	rig := newRelayRig(t, listener)
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
 	// The pass's own statements run on this pool (Deps.IntentStore), the API's in cmd/dispatch;
 	// here it is a traced pool of the rig's own database, so the tracer sees the pass's reads and
@@ -47,12 +48,12 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	deps.IntentStore = tracedStore(t, rig.database, tracer)
 	_, atRest := rig.runRelayOn(t, deps, clocktest.New(time.Time{}))
 	atRest("the holder resting after the pass of its first hold")
-	waitFor(t, "the first pass's adoption read", func() bool { return len(tracer.matching(adoptionRead)) > 0 })
-	adoptions := len(tracer.matching(adoptionRead))
+	waitFor(t, "the first pass's adoption read", func() bool { return len(tracer.Matching(adoptionRead)) > 0 })
+	adoptions := len(tracer.Matching(adoptionRead))
 	if adoptions != 1 {
 		t.Fatalf("the hold's first pass ran the adoption's read %d times, want the one it owes", adoptions)
 	}
-	passes := len(tracer.matching(passRead))
+	passes := len(tracer.Matching(passRead))
 
 	// A write of this build: the comment commits its mention's intent, the batch publishes the
 	// event and the pass is woken by both.
@@ -66,11 +67,11 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	awaitIntentSettled(t, rig.database, intents[0].ID)
 	atRest("the holder resting once the mention had been sent")
 
-	if ran := len(tracer.matching(passRead)); ran <= passes {
+	if ran := len(tracer.Matching(passRead)); ran <= passes {
 		t.Fatalf("the pass read the intents due %d times after the mention and %d before it, want more: "+
 			"no ordinary pass ran, so this case measures nothing", ran, passes)
 	}
-	if ran := len(tracer.matching(adoptionRead)); ran != adoptions {
+	if ran := len(tracer.Matching(adoptionRead)); ran != adoptions {
 		t.Fatalf("the passes a write of this build woke ran the adoption's read %d times, want the %d of the "+
 			"hold's first pass alone: the adoption is what every pass under load would pay for", ran, adoptions)
 	}

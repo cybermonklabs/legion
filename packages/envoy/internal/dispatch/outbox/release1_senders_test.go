@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -188,10 +189,10 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
 
 	laterPosts := []string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, owedCopy}
-	before := laterRows(t, db, laterPosts, laterRowReads...)
-	mirroredBefore := laterRows(t, db, []string{reply}, laterMirroredReads...)
+	before := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...)
+	mirroredBefore := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...)
 
-	statements := &statementTracer{}
+	statements := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
 	traced := tracedStore(t, db, statements)
 	deps.Store, deps.IntentStore = traced, traced
@@ -209,7 +210,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	t.Cleanup(runOn(t, outbox))
 
 	waitFor(t, "the outbox's first intent pass to end", func() bool {
-		return len(statements.matching(laterPassRead...)) > 1 || arms.Load() > 0
+		return len(statements.Matching(laterPassRead...)) > 1 || arms.Load() > 0
 	})
 	for _, name := range slices.Sorted(maps.Keys(behind)) {
 		intent := behind[name]
@@ -338,11 +339,11 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 
 	for pass := range 3 {
-		ran := len(statements.matching(laterPassRead...))
+		ran := len(statements.Matching(laterPassRead...))
 		outbox.signalIntents()
 		outbox.signal()
 		waitFor(t, fmt.Sprintf("intent pass %d after the rest", pass+1), func() bool {
-			return len(statements.matching(laterPassRead...)) > ran
+			return len(statements.Matching(laterPassRead...)) > ran
 		})
 		if err := outbox.renewPendingIntentClaims(ctx, outbox.instance); err != nil {
 			t.Fatalf("renew the pending intents' claims: %v", err)
@@ -394,12 +395,12 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		t.Fatalf("settle the carried post's abandoned attempt: %v", err)
 	}
 
-	if after := laterRows(t, db, laterPosts, laterRowReads...); !maps.Equal(after, before) {
-		t.Errorf("the later release's rows changed:\n%s", laterRowsDiff(before, after))
+	if after := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...); !maps.Equal(after, before) {
+		t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
 	}
-	if after := laterRows(t, db, []string{reply}, laterMirroredReads...); !maps.Equal(after, mirroredBefore) {
+	if after := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...); !maps.Equal(after, mirroredBefore) {
 		t.Errorf("the comment attempt the later release mirrored of this build's Retry changed:\n%s",
-			laterRowsDiff(mirroredBefore, after))
+			storetest.LaterReleaseDiff(mirroredBefore, after))
 	}
 
 	reads := []struct{ name, fragment string }{
@@ -408,9 +409,9 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		{"the batch's read of its events' intents", "waiting_on_newer"},
 		{"the read of when the intent pass is next due", "min(d.next_attempt_at)"},
 	}
-	ran := map[string]tracedStatement{}
+	ran := map[string]storetest.RecordedStatement{}
 	for _, read := range reads {
-		matched := statements.matching(read.fragment)
+		matched := statements.Matching(read.fragment)
 		if len(matched) == 0 {
 			t.Errorf("the outbox ran no statement holding %q (%s)", read.fragment, read.name)
 			continue
@@ -421,7 +422,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		laterPostsAtSize(t, db, size)
 		for _, read := range reads {
 			if statement, ok := ran[read.name]; ok {
-				requireNoScanOfPosts(t, db, fmt.Sprintf("%s, at %d rows of each", read.name, size), statement)
+				name := fmt.Sprintf("%s, at %d rows of each", read.name, size)
+				storetest.RequireNoScanOfPosts(t, name, laterPlan(t, db, name, statement))
 			}
 		}
 	}
@@ -459,7 +461,7 @@ type laterRelay struct {
 type laterRelays struct {
 	t          *testing.T
 	listener   *standInListener
-	statements *statementTracer
+	statements *storetest.StatementArgsRecorder
 	database   *store.Store
 	parked     string
 
@@ -470,7 +472,7 @@ type laterRelays struct {
 // wrap is relay, each of its calls recorded.
 func (r *laterRelays) wrap(relay model.RelayFunc) model.RelayFunc {
 	return func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
-		made := laterRelay{pass: len(r.statements.matching(laterPassRead...)), pastBound: intent.GivesUp()}
+		made := laterRelay{pass: len(r.statements.Matching(laterPassRead...)), pastBound: intent.GivesUp()}
 		sendsBefore := len(r.listener.sendsUnder(intent.DedupeID))
 		outcome, err := relay(ctx, intent, turn, fence)
 		made.sends = len(r.listener.sendsUnder(intent.DedupeID)) - sendsBefore
@@ -504,391 +506,12 @@ func (r *laterRelays) passesOf(id string) []int {
 	return passes
 }
 
-// laterDirectPost is the later release's direct post on agent:s-direct and the direct post whose
-// first attempt a second one overtook.
-type laterDirectPost struct {
-	post, abandonedPost string
-}
-
-// seedLaterDirectPost writes a direct post to s-direct as the later release writes one: the
-// comment with no issue and no document, its mention, its pending attempt, opened ten minutes ago
-// with no claim, its comment.created published, and its intent on agent:s-direct, first tried a
-// minute after the attempt opened and backed off an hour. Beside it goes a second direct post whose
-// first attempt, with no claim, a second one overtook, with that second attempt's intent due.
-func seedLaterDirectPost(t *testing.T, db *store.Store) laterDirectPost {
-	t.Helper()
-	author := laterJSON(t, laterAuthor)
-	target := "session:" + laterDirect
-	post := laterString(t, db, "the direct post", `
-		insert into comments (issue_key, artifact_id, author, body) values (null, null, $1, 'A direct post to s-direct.')
-		returning id::text
-	`, author)
-	laterExec(t, db, "the direct post's mention", `
-		insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
-	`, post, target)
-	laterExec(t, db, "the direct post's attempt", `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-		values ($1, $2, 1, 'steer', $3, 'pending', null, now() - interval '10 minutes')
-	`, post, target, laterDirect)
-	var event int64
-	if err := db.Pool.QueryRow(context.Background(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		values (0, 'comment.created', $1, jsonb_build_object('id', $2::text, 'mentions', jsonb_build_array(
-			jsonb_build_object('target', $3::text, 'delivery', 'steer'))), true, now())
-		returning id
-	`, author, post, target).Scan(&event); err != nil {
-		t.Fatalf("seed the direct post's event: %v", err)
-	}
-	laterExec(t, db, "the direct post's intent, backed off", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, addressee, reason,
-		                              delivery, dedupe_id, claimed_at, attempt_count, next_attempt_at, first_tried_at,
-		                              last_error, created_at)
-		select 'comment', $1, $2, 1, $3, 'agent:' || $4, $4, 'mention', 'steer', $5, d.claimed_at, 1,
-		       now() + interval '1 hour', d.created_at + interval '1 minute', 'the listener was not up', d.created_at
-		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, post, target, event, laterDirect, model.CommentMentionIdempotencyKey(post, target, "steer"))
-
-	abandoned := laterString(t, db, "the direct post with an overtaken attempt", `
-		insert into comments (issue_key, artifact_id, author, body) values (null, null, $1, 'A direct post retried.')
-		returning id::text
-	`, author)
-	laterExec(t, db, "the retried direct post's mention and attempts", `
-		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer'))
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-		values ($1, $2, 1, 'steer', $3, 'pending', null, now() - interval '20 minutes'),
-		       ($1, $2, 2, 'steer', $3, 'pending', now(), now() - interval '5 minutes')
-	`, abandoned, target, laterDirect)
-	laterExec(t, db, "the retried direct post's intent, due", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at, created_at)
-		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, d.claimed_at, d.created_at
-		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
-	`, abandoned, target, laterDirect, model.CommentMentionIdempotencyKey(abandoned, target, "steer"))
-	return laterDirectPost{post: post, abandonedPost: abandoned}
-}
-
-// seedLaterDirectPostPastItsDay writes a direct post to s-past whose intent on agent:s-past, first
-// tried a minute after its commit 30 hours ago, is past the day of an intent tried inside it and
-// waits out a back-off, its attempt under the later release's claim, written now. It answers the
-// post.
-func seedLaterDirectPostPastItsDay(t *testing.T, db *store.Store) string {
-	t.Helper()
-	target := "session:" + laterPast
-	post := laterString(t, db, "the direct post past its day", `
-		insert into comments (issue_key, artifact_id, author, body) values (null, null, $1, 'A direct post to s-past.')
-		returning id::text
-	`, laterJSON(t, laterAuthor))
-	laterExec(t, db, "the direct post's mention and its attempt", `
-		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer'))
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-		values ($1, $2, 1, 'steer', $3, 'pending', now(), now() - interval '30 hours')
-	`, post, target, laterPast)
-	laterExec(t, db, "the direct post's intent, past its day", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at, attempt_count, next_attempt_at, first_tried_at, last_error,
-		                              created_at)
-		select 'comment', $1, $2, 1, 'agent:' || $3, $3, 'mention', 'steer', $4, d.claimed_at, 1,
-		       now() + interval '1 hour', d.created_at + interval '1 minute', 'the listener was not up', d.created_at
-		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, post, target, laterPast, model.CommentMentionIdempotencyKey(post, target, "steer"))
-	return post
-}
-
-// seedLaterCarriedPost writes a post the later release carried from messages into comments on
-// T-1, to s-carried: the comment and the message of one id, with no comment.created, its mention,
-// the message's two attempts and their copies on the comment side - the first pending under a
-// claim that lapsed, the second the later release's new attempt, pending under a claim that
-// lapsed later - and the new attempt's comment intent, due, on T-1's lane to s-carried.
-func seedLaterCarriedPost(t *testing.T, db *store.Store) string {
-	t.Helper()
-	target := "session:" + laterCarried
-	post := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried into comments.", laterCarried)
-	laterExec(t, db, "the carried post's attempts", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		values ($1, 1, 'steer', $2, 'pending', now() - interval '20 minutes', now() - interval '20 minutes', $3),
-		       ($1, 2, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', $3)
-	`, post, laterCarried, laterJSON(t, laterAuthor))
-	laterCopyAttempts(t, db, post, target)
-	laterExec(t, db, "the carried post's new attempt's intent", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at)
-		select 'comment', $1, $2, 2, 'issue:' || $3, $4, 'mention', 'steer', $5, d.claimed_at
-		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
-	`, post, target, relayIssue, laterCarried, model.CommentMentionIdempotencyKey(post, target, "steer"))
-	return post
-}
-
-// seedLaterCarriedPostClaimFree writes another post the later release carried into comments on
-// T-1, to s-carried, whose message attempt 1, pending with no claim and opened ten minutes ago, is
-// copied to the comment side and named by its comment intent, due with no claim, on T-1's lane to
-// s-carried: but for that intent the adoption's message arm would owe the attempt. It answers the
-// post.
-func seedLaterCarriedPostClaimFree(t *testing.T, db *store.Store) string {
-	t.Helper()
-	target := "session:" + laterCarried
-	post := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, its attempt claim-free.", laterCarried)
-	laterExec(t, db, "the claim-free carried post's attempt", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		values ($1, 1, 'steer', $2, 'pending', null, now() - interval '10 minutes', $3)
-	`, post, laterCarried, laterJSON(t, laterAuthor))
-	laterCopyAttempts(t, db, post, target)
-	laterExec(t, db, "the claim-free carried post's comment intent", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at, created_at)
-		select 'comment', $1, $2, 1, 'issue:' || $3, $4, 'mention', 'steer', $5, d.claimed_at, d.created_at
-		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, post, target, relayIssue, laterCarried, model.CommentMentionIdempotencyKey(post, target, "steer"))
-	return post
-}
-
-// seedLaterMovedRetry writes a direct message to session that the later release carried into
-// comments - the comment with no issue and no document and the message of one id, with no
-// comment.created, and a broadcast's copy where kind is broadcast - whose attempt 1 failed and
-// whose new attempt 2 the later release opened with its comment intent and mirrored on the message
-// side, and the Retry of this build in the same mode that took that pending attempt over on the
-// message side: its claim, written now, and its intent of kind, due, on agent:<session>. It
-// answers the post.
-func seedLaterMovedRetry(t *testing.T, db *store.Store, session, kind string) string {
-	t.Helper()
-	target := "session:" + session
-	author := laterJSON(t, laterAuthor)
-	body := session + ", a direct message the later release carried and retried."
-	post := laterString(t, db, "the carried direct message", `
-		insert into comments (issue_key, artifact_id, author, body) values (null, null, $1, $2) returning id::text
-	`, author, body)
-	var broadcast *string
-	reason := "direct"
-	if kind == model.IntentPostBroadcast {
-		broadcast = new(laterString(t, db, "the broadcast", `
-			insert into broadcasts (author, body, delivery) values ($1, $2, 'steer') returning id::text
-		`, author, body))
-		reason = model.IntentReasonBroadcast
-	}
-	laterExec(t, db, "the carried direct message's message and mention", `
-		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer'))
-		insert into messages (id, author, body, target, broadcast_id) select id, author, body, $2, $3 from comments where id = $1
-	`, post, target, broadcast)
-	laterExec(t, db, "the carried direct message's attempts", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, claimed_at, created_at, requested_by)
-		values ($1, 1, 'steer', $2, 'failed', 'not sent: the listener refused it', now() - interval '30 minutes',
-		        now() - interval '30 minutes', $3),
-		       ($1, 2, 'steer', $2, 'pending', null, now() - interval '10 minutes', now() - interval '10 minutes', $3)
-	`, post, session, author)
-	laterCopyAttempts(t, db, post, target)
-	laterExec(t, db, "the carried direct message's new attempt's comment intent", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at)
-		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, d.claimed_at
-		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
-	`, post, target, session, model.CommentMentionIdempotencyKey(post, target, "steer"))
-	laterExec(t, db, "the Retry's claim of the message attempt and its intent", `
-		with claimed as (
-			update message_deliveries set claimed_at = now() where message_id = $1 and attempt = 2
-			returning message_id, attempt, delivery, claimed_at
-		)
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at)
-		select $4, message_id, $2, attempt, 'agent:' || $3, $3, $5, delivery, $6, claimed_at from claimed
-	`, post, target, session, kind, reason, model.MessageIdempotencyKey(post, "steer"))
-	return post
-}
-
-// seedLaterCarriedMessageOwed writes a post the later release carried into comments on T-1, to
-// s-moved, whose message attempt 1 is pending under a claim that lapsed, with no intent and no copy
-// on the comment side: no comment intent names it, so the adoption's message arm owes it.
-func seedLaterCarriedMessageOwed(t *testing.T, db *store.Store) string {
-	t.Helper()
-	post := seedLaterCarriedRows(t, db, "s-moved, a message the later release carried, its attempt owed.", laterMoved)
-	laterExec(t, db, "the carried message's owed attempt", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		values ($1, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', $3)
-	`, post, laterMoved, laterJSON(t, laterAuthor))
-	return post
-}
-
-// seedLaterCopyTheCommentArmOwes writes another carried post to s-carried whose first attempt is
-// pending under a lapsed claim and whose second failed, on both sides: the comment side's first
-// attempt stands and is owed, with no intent of its own, while the message side's is not its
-// message's latest.
-func seedLaterCopyTheCommentArmOwes(t *testing.T, db *store.Store) string {
-	t.Helper()
-	post := seedLaterCarriedRows(t, db, "s-carried, a second message the later release carried.", laterCarried)
-	laterExec(t, db, "the second carried post's attempts", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, claimed_at, created_at, requested_by)
-		values ($1, 1, 'steer', $2, 'pending', null, now() - interval '10 minutes', now() - interval '10 minutes', $3),
-		       ($1, 2, 'steer', $2, 'failed', 'not sent: the listener refused it', now() - interval '9 minutes',
-		        now() - interval '9 minutes', $3)
-	`, post, laterCarried, laterJSON(t, laterAuthor))
-	laterCopyAttempts(t, db, post, "session:"+laterCarried)
-	return post
-}
-
-// seedLaterCarriedRows writes the comment on T-1 and the message of the same id, targeted at
-// session, with the comment's mention of session, and answers their id.
-func seedLaterCarriedRows(t *testing.T, db *store.Store, body, session string) string {
-	t.Helper()
-	post := seedComment(t, db, relayIssue, laterAuthor, body, nil)
-	laterExec(t, db, "the carried post's message", `
-		insert into messages (id, issue_key, author, body, target) select id, issue_key, author, body, $2 from comments where id = $1
-	`, post, "session:"+session)
-	laterExec(t, db, "the carried post's mention", `
-		insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
-	`, post, "session:"+session)
-	return post
-}
-
-// laterCopyAttempts copies every attempt of message post to the comment side under target, every
-// column as the message side holds it.
-func laterCopyAttempts(t *testing.T, db *store.Store, post, target string) {
-	t.Helper()
-	laterExec(t, db, "the comment side's copies of the message's attempts", `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, envelope_id,
-		                                claimed_at, created_at, requested_by)
-		select message_id, $2, attempt, delivery, session_id, state, error, envelope_id, claimed_at, created_at, requested_by
-		from message_deliveries where message_id = $1
-	`, post, target)
-}
-
-// seedLaterEdit writes the later release's edit of the carried post adding a mention of s-edited:
-// the mention, its pending attempt, the comment.edited on T-1, still to be published, and the
-// attempt's intent naming that event. It answers the event.
-func seedLaterEdit(t *testing.T, db *store.Store, rig *relayRig, post string) int64 {
-	t.Helper()
-	target := "session:" + laterEdited
-	laterExec(t, db, "the edit's mention and its attempt", `
-		with mentioned as (insert into comment_mentions (comment_id, target, delivery, added_at) values ($1, $2, 'steer', now()))
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
-		values ($1, $2, 1, 'steer', 'pending', now())
-	`, post, target)
-	edit := appendEvent(t, db, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "comment.edited", Actor: laterAuthor,
-		Payload: model.CommentEventPayload{Comment: model.Comment{
-			ID: post, IssueKey: new(relayIssue), Author: laterAuthor, Body: "s-carried and s-edited, a carried message edited.",
-			Mentions: []model.Mention{
-				{Target: "session:" + laterCarried, Delivery: "steer", SessionID: new(laterCarried)},
-				{Target: target, Delivery: "steer", SessionID: new(laterEdited)},
-			},
-		}},
-	})
-	laterExec(t, db, "the edit's intent", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
-		                              reason, delivery, dedupe_id, claimed_at)
-		select 'comment', $1, $2, 1, $3, 'issue:' || $4, $5, $6, 'mention', 'steer', $7, d.claimed_at
-		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, post, target, edit.ID, relayIssue, edit.Seq, laterEdited, model.CommentMentionIdempotencyKey(post, target, "steer"))
-	return edit.ID
-}
-
-// seedLaterReply writes the later release's reply in the carried thread, to s-replied: the
-// comment on T-1 and the message of one id, its mention, its pending attempt, its comment.created,
-// published, and its intent, due. It answers the reply and the key its intent sends under.
-func seedLaterReply(t *testing.T, db *store.Store, rig *relayRig, thread string) (string, string) {
-	t.Helper()
-	target := "session:" + laterReplied
-	body := "s-replied, a reply in the carried thread."
-	reply := seedComment(t, db, relayIssue, laterAuthor, body, &thread)
-	laterExec(t, db, "the reply's message", `
-		insert into messages (id, issue_key, author, body, target, in_reply_to)
-		select id, issue_key, author, body, $2, $3 from comments where id = $1
-	`, reply, target, thread)
-	laterExec(t, db, "the reply's mention and its attempt", `
-		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer'))
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
-		values ($1, $2, 1, 'steer', 'pending', now())
-	`, reply, target)
-	event := appendEvent(t, db, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "comment.created", Actor: laterAuthor,
-		Payload: model.CommentEventPayload{Comment: model.Comment{
-			ID: reply, IssueKey: new(relayIssue), Author: laterAuthor, Body: body, ReplyTo: &thread,
-			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(laterReplied)}},
-		}},
-	})
-	laterExec(t, db, "the reply's event, published", `update events set published_at = now() where id = $1`, event.ID)
-	key := model.CommentMentionIdempotencyKey(reply, target, "steer")
-	laterExec(t, db, "the reply's intent", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
-		                              reason, delivery, dedupe_id, claimed_at)
-		select 'comment', $1, $2, 1, $3, 'issue:' || $4, $5, $6, 'mention', 'steer', $7, d.claimed_at
-		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, reply, target, event.ID, relayIssue, event.Seq, laterReplied, key)
-	return reply, key
-}
-
-// seedLaterReplyRetry writes a Retry of this build of the reply as a message to s-replied, and the
-// later release's mirror of its attempt: the message's attempt 2, pending, its message intent,
-// due, and the comment side's copy of that attempt, every column as the message side holds it,
-// both claims lapsed. It answers the intent.
-func seedLaterReplyRetry(t *testing.T, db *store.Store, reply string) string {
-	t.Helper()
-	target := "session:" + laterReplied
-	laterExec(t, db, "the Retry's message attempt", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		values ($1, 2, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', $3)
-	`, reply, laterReplied, laterJSON(t, laterAuthor))
-	intent := laterString(t, db, "the Retry's message intent", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at, created_at)
-		select 'message', d.message_id, $2, d.attempt, 'issue:' || $3, $4, 'direct', d.delivery, $5, d.claimed_at, d.created_at
-		from message_deliveries d where d.message_id = $1 and d.attempt = 2
-		returning id::text
-	`, reply, target, relayIssue, laterReplied, model.MessageIdempotencyKey(reply, "steer"))
-	laterExec(t, db, "the later release's mirror of the Retry's attempt", `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at,
-		                                requested_by)
-		select message_id, $2, attempt, delivery, session_id, state, claimed_at, created_at, requested_by
-		from message_deliveries where message_id = $1 and attempt = 2
-	`, reply, target)
-	return intent
-}
-
-// seedOldBuildMessage writes a message to s-adopted on T-1 as a build before the delivery intents
-// left it: the message, its event, published, and attempt 1, pending, opened 60 hours ago under a
-// claim that lapsed then, with no intent, which the outbox's first pass adopts. It answers the
-// message.
-func seedOldBuildMessage(t *testing.T, db *store.Store, rig *relayRig) string {
-	t.Helper()
-	target := "session:" + laterAdopted
-	body := "s-adopted, a message an older build left pending."
-	message := laterString(t, db, "the older build's message", `
-		insert into messages (issue_key, author, body, target) values ($1, $2, $3, $4) returning id::text
-	`, relayIssue, laterJSON(t, laterAuthor), body, target)
-	laterExec(t, db, "the older build's attempt", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		values ($1, 1, 'steer', $2, 'pending', now() - interval '60 hours', now() - interval '60 hours', $3)
-	`, message, laterAdopted, laterJSON(t, laterAuthor))
-	event := appendEvent(t, db, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "message.created", Actor: laterAuthor,
-		Payload: model.MessageEventPayload{Message: model.Message{
-			ID: message, IssueKey: new(relayIssue), Author: laterAuthor, Body: body, Target: &target,
-		}},
-	})
-	laterExec(t, db, "the older build's event, published", `update events set published_at = now() where id = $1`, event.ID)
-	return message
-}
-
 // laterRowReads are the reads of every row of a post the later release wrote, by table, and
 // laterMirroredReads those of the comment attempt 2 it mirrored of the reply's Retry. Each answers
 // its rows as JSON in a fixed order, or a count, with $1 the posts' ids.
 var (
-	laterRowReads = []string{
-		`select 'comments', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.id), '') from comments r
-		 where r.id = any($1::uuid[])`,
-		`select 'comment_mentions', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id, r.target), '')
-		 from comment_mentions r where r.comment_id = any($1::uuid[])`,
-		`select 'comment_deliveries', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id, r.target, r.attempt), '')
-		 from comment_deliveries r where r.comment_id = any($1::uuid[])`,
-		`select 'comment receipts', count(*)::text from events
-		 where type = 'comment.delivery' and payload ->> 'comment_id' = any($1::text[])`,
-		`select 'fallback copies', count(*)::text from comment_fallback_copies where comment_id = any($1::uuid[])`,
-		`select 'messages', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.id), '') from messages r
-		 where r.id = any($1::uuid[])`,
-		`select 'message_deliveries', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.message_id, r.attempt), '')
-		 from message_deliveries r where r.message_id = any($1::uuid[])`,
-		`select 'delivery_intents', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.post_kind, r.post_id, r.target, r.attempt), '')
-		 from delivery_intents r where r.post_id = any($1::uuid[])`,
-		`select 'message receipts', count(*)::text from events
-		 where type = 'message.delivery' and payload ->> 'message_id' = any($1::text[])`,
-	}
+	laterRowReads = slices.Concat(storetest.PostCommentSideReads, []string{storetest.PostFallbackCopiesRead},
+		storetest.PostMessageSideReads)
 	laterMirroredReads = []string{
 		`select 'mirrored comment attempt', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id), '')
 		 from comment_deliveries r where r.comment_id = any($1::uuid[]) and r.attempt = 2`,
@@ -899,105 +522,15 @@ var (
 	}
 )
 
-// laterRows is what each of reads answers of posts, by the name it answers first.
-func laterRows(t *testing.T, db *store.Store, posts []string, reads ...string) map[string]string {
-	t.Helper()
-	rows := map[string]string{}
-	for _, read := range reads {
-		var name, held string
-		if err := db.Pool.QueryRow(context.Background(), read, posts).Scan(&name, &held); err != nil {
-			t.Fatalf("read the later release's rows: %v\n%s", err, read)
-		}
-		rows[name] = held
-	}
-	return rows
-}
-
-// laterRowsDiff names each table whose rows differ between before and after, with both readings.
-func laterRowsDiff(before, after map[string]string) string {
-	var diff []string
-	for _, name := range slices.Sorted(maps.Keys(before)) {
-		if before[name] != after[name] {
-			diff = append(diff, fmt.Sprintf("%s before:\n%s\n%s after:\n%s", name, before[name], name, after[name]))
-		}
-	}
-	return strings.Join(diff, "\n")
-}
-
-// requireNoScanOfPosts fails t where the plan of what ran reads comments, messages or events whole,
-// or by no index condition, as the planner plans it over the rows the database holds: the caller
-// brings those tables to a plan test's size first (laterPostsAtSize), since over a handful of rows
-// a scan is the cheapest read of each, however the statement is written.
-func requireNoScanOfPosts(t *testing.T, db *store.Store, name string, ran tracedStatement) {
+// laterPlan is the plan of ran, the read name, as the planner plans it over the rows the database
+// holds: the caller brings comments, messages and events to a plan test's size first
+// (laterPostsAtSize), since over a handful of rows a scan is the cheapest read of each, however the
+// statement is written.
+func laterPlan(t *testing.T, db *store.Store, name string, ran storetest.RecordedStatement) json.RawMessage {
 	t.Helper()
 	var raw []byte
-	if err := db.Pool.QueryRow(context.Background(), "explain (format json) "+ran.sql, ran.args...).Scan(&raw); err != nil {
-		t.Fatalf("explain %s: %v\n%s", name, err, ran.sql)
+	if err := db.Pool.QueryRow(context.Background(), "explain (format json) "+ran.SQL, ran.Args...).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v\n%s", name, err, ran.SQL)
 	}
-	plan := explaintest.OnePlan(t, raw)
-	for _, relation := range []string{"comments", "messages", "events"} {
-		if explaintest.SeqScansRelation(t, plan, relation) {
-			t.Errorf("%s scans %s whole:\n%s", name, relation, explaintest.Outline(t, plan))
-		}
-		if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, relation); len(unkeyed) > 0 {
-			t.Errorf("%s reads %s by no index condition (%v):\n%s", name, relation, unkeyed, explaintest.Outline(t, plan))
-		}
-	}
-}
-
-// laterPostsAtSize brings comments, messages and events up to size rows each with posts on T-1
-// that nothing delivers - comments and messages with no mention, no target and no attempt, and the
-// comments' comment.created events, published - and analyzes the three tables, so a plan read next
-// is the one the planner makes at that size.
-func laterPostsAtSize(t *testing.T, db *store.Store, size int) {
-	t.Helper()
-	author := laterJSON(t, laterAuthor)
-	laterExec(t, db, fmt.Sprintf("comments up to %d rows", size), `
-		insert into comments (issue_key, author, body)
-		select $1, $2, 'A comment the plan is read beside, ' || n
-		from generate_series(1, $3::int - (select count(*) from comments)::int) n
-	`, relayIssue, author, size)
-	laterExec(t, db, fmt.Sprintf("messages up to %d rows", size), `
-		insert into messages (issue_key, author, body)
-		select $1, $2, 'A message the plan is read beside, ' || n
-		from generate_series(1, $3::int - (select count(*) from messages)::int) n
-	`, relayIssue, author, size)
-	laterExec(t, db, fmt.Sprintf("events up to %d rows", size), `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select $1, 1000000 + (select count(*) from events) + row_number() over (order by c.id), 'comment.created', $2,
-		       jsonb_build_object('id', c.id::text), false, now()
-		from comments c
-		where c.body like 'A comment the plan is read beside, %'
-		  and not exists (select 1 from events e where e.type = 'comment.created' and e.payload ->> 'id' = c.id::text)
-		limit greatest($3::int - (select count(*) from events)::int, 0)
-	`, relayIssue, author, size)
-	laterExec(t, db, "the statistics of comments, messages and events", `analyze comments, messages, events`)
-}
-
-// laterExec runs one statement of the test's seed.
-func laterExec(t *testing.T, db *store.Store, what, statement string, args ...any) {
-	t.Helper()
-	if _, err := db.Pool.Exec(context.Background(), statement, args...); err != nil {
-		t.Fatalf("seed %s: %v", what, err)
-	}
-}
-
-// laterString runs one statement of the test's seed and answers the one text it returns.
-func laterString(t *testing.T, db *store.Store, what, statement string, args ...any) string {
-	t.Helper()
-	var value string
-	if err := db.Pool.QueryRow(context.Background(), statement, args...).Scan(&value); err != nil {
-		t.Fatalf("seed %s: %v", what, err)
-	}
-	return value
-}
-
-// laterJSON is value as the JSON a jsonb column takes.
-func laterJSON(t *testing.T, value any) []byte {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encode %v: %v", value, err)
-	}
-	return encoded
+	return explaintest.OnePlan(t, raw)
 }

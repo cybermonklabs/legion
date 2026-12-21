@@ -168,6 +168,44 @@ func (r *StatementRecorder) Statements() []string {
 	return append([]string(nil), r.sql...)
 }
 
+// StatementArgsRecorder records every statement run on the pool it traces (Traced), with the
+// arguments bound to it, where StatementRecorder keeps the SQL alone: a test finds the statements
+// the code under test ran by fragments of their SQL (Matching), and explains one with the
+// arguments it ran with, so the plan it reads is the one the code got.
+type StatementArgsRecorder struct {
+	mu         sync.Mutex
+	statements []RecordedStatement
+}
+
+// RecordedStatement is one statement a StatementArgsRecorder recorded.
+type RecordedStatement struct {
+	SQL  string
+	Args []any
+}
+
+func (r *StatementArgsRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statements = append(r.statements, RecordedStatement{SQL: data.SQL, Args: slices.Clone(data.Args)})
+	return ctx
+}
+
+func (r *StatementArgsRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Matching is every statement r has recorded whose SQL holds each of fragments, in the order they
+// started.
+func (r *StatementArgsRecorder) Matching(fragments ...string) []RecordedStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var found []RecordedStatement
+	for _, statement := range r.statements {
+		if !slices.ContainsFunc(fragments, func(fragment string) bool { return !strings.Contains(statement.SQL, fragment) }) {
+			found = append(found, statement)
+		}
+	}
+	return found
+}
+
 // CommitBetweenReads runs the commit it was armed with, once, the moment the first statement
 // naming one of its tables ends on the pool it traces (Traced), and holds every other statement
 // naming one of them from starting until that commit has returned: a commit landing between a
