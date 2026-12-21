@@ -89,6 +89,7 @@ with_tools_test(
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
+        "jq",
         "source_tree",
     ],
 )

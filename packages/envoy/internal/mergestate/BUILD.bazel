@@ -106,6 +106,7 @@ with_tools_test(
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
+        "jq",
         "model_tools",
         "pyyaml",
         "source_tree",
@@ -140,6 +141,7 @@ with_tools_test(
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
+        "jq",
         "model_tools",
         "pyyaml",
         "source_tree",
