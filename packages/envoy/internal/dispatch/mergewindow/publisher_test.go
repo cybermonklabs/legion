@@ -494,3 +494,52 @@ func TestPublisherObservationKeepsTheReadAllowance(t *testing.T) {
 		t.Fatalf("observation read %d times for 61 unresolved heads, want 1..60 and an incomplete call: %+v", reads, out)
 	}
 }
+
+func TestTheHourCountsBothPublicationJournals(t *testing.T) {
+	f := newPublisher(t)
+	old := f.Clock.Now().Add(-30 * time.Minute).Truncate(time.Microsecond)
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1, $2)`,
+		old, mergewindow.CapWaitPostsPerHour-1)
+	f.Exec(`insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:1', $1, $2)`,
+		old, publisherCheck)
+	if out := f.publish(f.post("failure")); out.Created != 0 || !out.RetryAt.Equal(old.Add(time.Hour)) || f.Attempts() != 0 {
+		t.Fatalf("the combined hourly budget did not stop an ordinary first run: %+v, writes=%d", out, f.Attempts())
+	}
+	f.Exec(`insert into check_run_post_attempts (installation, attempted_at, check_name) select 'installation:1', $1, $2 from generate_series(1, $3)`,
+		old, publisherCheck, mergewindow.PostsPerHour-mergewindow.CapWaitPostsPerHour)
+	id, due, err := mergewindow.ReserveCheckWrite(t.Context(), f.Store.Pool, "installation:1")
+	if id != 0 || err != nil || !due.Equal(old.Add(time.Hour)) {
+		t.Fatalf("the full combined hourly budget did not hold the window: id=%d due=%v err=%v", id, due, err)
+	}
+}
+
+func TestThePublisherReusesItsChecksToken(t *testing.T) {
+	f := newPublisher(t)
+	first := f.post("failure")
+	second := first
+	second.Head = "6666666666666666666666666666666666666666"
+	f.publish(first)
+	f.publish(second)
+	if n := f.CheckMints(mergewindowtest.Repo); n != 1 || len(f.Posted()) != 2 {
+		t.Fatalf("two calls minted %d checks tokens (want 1) for %d writes", n, len(f.Posted()))
+	}
+}
+
+func TestThePublisherChecksASuccessUpdateAfterJournaling(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.publish(post)
+	post.Conclusion, post.Revision = "success", 18
+	post.Current = func(ctx context.Context, q store.Queryer) (bool, error) {
+		var journaled bool
+		err := q.QueryRow(ctx, `select exists (select 1 from check_run_post_attempts
+			where head_sha=$1 and unresolved and not creates_run)`, post.Head).Scan(&journaled)
+		return journaled, err
+	}
+	out := f.publish(post)
+	writes := f.Posted()
+	if out.Updated != 1 || out.Superseded != 0 || len(writes) != 2 ||
+		writes[1].Method != http.MethodPatch || writes[1].ID != writes[0].ID || writes[1].Conclusion != "success" {
+		t.Fatalf("the success update did not patch the original run after journaling: %+v, writes=%+v", out, writes)
+	}
+}
