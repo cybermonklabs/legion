@@ -22,7 +22,7 @@ import {
 } from "./dispatch-api-documents";
 import { type IssueRouteReach, issueFields } from "./dispatch-api-issues";
 import { referenceChangesFields, threadLoginsFields } from "./dispatch-api-refs";
-import { ASK_URGENCIES } from "./dispatch-tools";
+import { ASK_URGENCIES } from "./dispatch-tools-constants";
 
 /**
  * The ask: the row every ask read answers with, the lists it appears in, and the payloads of

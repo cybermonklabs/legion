@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  New microVM issue and controller pods no longer set `virtio_net.gso=0` in the guest kernel parameters.
+  Pods recreated from an existing template keep its kernel parameters until the daemon renders a new template for them.
+time: 2026-12-20T16:08:50Z
+custom:
+  Issue: INFRA-9265
