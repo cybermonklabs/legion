@@ -119,25 +119,36 @@ func (p searchParameters) namesProjects() bool {
 
 // projectArgument is what $2 binds: the list of projects a search of several names, and
 // otherwise the one project, empty for every project. A list is cut to the projects the caller may
-// read (viewer.Sees, which names every project a viewer that does not see every project may read),
-// where any of them is one: a project the caller may not read answers no row of any arm (the arms'
-// own access tests), so its rows are not read at all - a walk the readable projects alone fill
-// does not come back short and sort them all again. A list naming no project the caller may read
-// is kept as it is, and the arms answer nothing.
+// read (readableProjects), where any of them is one: a project the caller may not read answers no
+// row of any arm (the arms' own access tests), so its rows are not read at all - a walk the
+// readable projects alone fill does not come back short and sort them all again. A list naming no
+// project the caller may read is kept as it is, and the arms answer nothing.
 func (p searchParameters) projectArgument() any {
 	if p.projectScope() == searchSeveralProjects {
-		if p.viewer.All {
-			return p.projects
+		if readable := p.readableProjects(); len(readable) > 0 {
+			return readable
 		}
-		readable := slices.DeleteFunc(slices.Clone(p.projects), func(project string) bool {
-			return !slices.Contains(p.viewer.Sees, project)
-		})
-		if len(readable) == 0 {
-			return p.projects
-		}
-		return readable
+		return p.projects
 	}
 	return p.project
+}
+
+// readableProjects is the projects the search names that its caller may read (viewerReads): the
+// list a search of several names, or the one project, cut to those. It is empty for a search of
+// every project, and where the caller may read none of the projects the search names. The server's
+// viewer reads every project, so its list is the named one, uncopied; no caller changes it.
+func (p searchParameters) readableProjects() []string {
+	named := p.projects
+	if p.projectScope() == searchOneProject {
+		if p.project == "" {
+			return nil
+		}
+		named = []string{p.project}
+	}
+	if p.viewer.All {
+		return named
+	}
+	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !viewerReads(p.viewer, project) })
 }
 
 // numberScope is the project a bare issue number names: the project filter when the request
