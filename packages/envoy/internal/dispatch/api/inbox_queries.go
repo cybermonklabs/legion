@@ -124,7 +124,7 @@ type askThreadParts struct {
 // open ask and can have none, so a caller that does want them (an issue's ask list asked for a
 // thread) merges loadAskAnswersByAsk over the same ask ids itself rather than making every
 // Inbox load scan `events` for answers that cannot exist. The replies' blocks are read for who.
-func (s *server) readAskThreadParts(ctx context.Context, who model.Actor, askIDs []string) (map[string]askThreadParts, error) {
+func (s *server) readAskThreadParts(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string]askThreadParts, error) {
 	parts := make(map[string]askThreadParts, len(askIDs))
 	for _, askID := range askIDs {
 		parts[askID] = askThreadParts{replies: []model.Comment{}, edits: []model.AskEdit{}, followers: []model.AskFollower{}}
@@ -132,7 +132,7 @@ func (s *server) readAskThreadParts(ctx context.Context, who model.Actor, askIDs
 	if len(askIDs) == 0 {
 		return parts, nil
 	}
-	q := s.deps.Store.Pool
+
 	replies, err := s.loadInboxAskReplyChains(ctx, q, who, askIDs)
 	if err != nil {
 		return nil, err
@@ -155,88 +155,77 @@ func (s *server) readAskThreadParts(ctx context.Context, who model.Actor, askIDs
 	return parts, nil
 }
 
-// askReachRoster is the listener's roster the reach of the asks' routes is read off: one listener
-// read for the whole page (routeRosterOrUnknown), made only when some ask has a route, which
-// routed says, and only after the reads that held a pooled connection, so the listener call never
-// runs inside a transaction or with a connection held. A listener that is unconfigured or does not
-// answer, or a failed read of the stored answer, marks every route's status unknown with a null
-// holder and never fails the read, since the ask itself was read. A route whose holder has missed
-// its heartbeats reads holder_unresponsive, naming that holder: the ask still reaches it, since
-// what is sent to it waits for it.
-//
-// A read at a cut, which ctx carries, reads the claimant and the route at the cut and no roster,
-// which keeps no past state: it answers nil, so each reach holds no status and no holder, and the
-// answer leaves both out where the ask has a route (leaveOutRouteReach).
-func (s *server) askReachRoster(ctx context.Context, routed bool) *routeRoster {
-	if _, atCut := asof.CutFrom(ctx); atCut || !routed {
-		return nil
-	}
-	roster := s.routeRosterOrUnknown(ctx)
-	return &roster
-}
-
 // shapeAskThread is an ask card's thread from its parts: the replies and the rewordings shaped over
 // the request's reader, so their texts ride in that one read of the table, no answers (an Inbox row
-// is an open ask), the followers, and the claimant and route with the route's reach read off roster,
-// none where roster is nil (askReachRoster).
-func shapeAskThread(parts askThreadParts, roster *routeRoster, reader *displayTreeReader) askThread {
-	thread := askThread{
+// is an open ask), the followers, and the claimant and route with no live reach yet.
+func shapeAskThread(parts askThreadParts, reader *displayTreeReader) askThread {
+	return askThread{
 		Replies:   shapedComments(parts.replies, reader),
 		Edits:     askEditReads(parts.edits, reader),
 		Answers:   []displaymodel.AskAnswerWithTree{},
 		Followers: parts.followers,
 		askReach:  parts.reach,
 	}
-	if roster != nil {
-		thread.IssueRouteReach = roster.reach(thread.Route)
-	}
-	return thread
 }
 
-// loadAskThreads batches the initial data each ask card renders, for an issue's ask list
-// (readAskThreadParts, then shapeAskThread). It reads on the pool, never inside a transaction,
-// because the reach read ends with a listener call (askReachRoster).
-func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
-	parts, err := s.readAskThreadParts(ctx, who, askIDs)
+// readAskThreads batches the data each ask card renders. It does not consult the live roster.
+func (s *server) readAskThreads(ctx context.Context, q queryer, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
+	parts, err := s.readAskThreadParts(ctx, q, who, askIDs)
 	if err != nil {
 		return nil, err
 	}
-	roster := s.askReachRoster(ctx, askThreadsRouted(parts))
 	threads := make(map[string]askThread, len(parts))
 	for askID, part := range parts {
-		threads[askID] = shapeAskThread(part, roster, reader)
+		threads[askID] = shapeAskThread(part, reader)
 	}
 	return threads, nil
 }
 
-// askThreadsRouted says whether some ask of parts has a route, whose reach needs the roster.
-func askThreadsRouted(parts map[string]askThreadParts) bool {
-	for _, part := range parts {
-		if part.reach.Route != nil {
-			return true
-		}
+// loadAskThreads also fills live route reach for callers that read outside a transaction.
+func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
+	threads, err := s.readAskThreads(ctx, s.deps.Store.Pool, who, askIDs, reader)
+	if err != nil {
+		return nil, err
 	}
-	return false
+	resolveRoute := s.askRouteReachReader(ctx)
+	for askID, thread := range threads {
+		resolveRoute(&thread.askReach)
+		threads[askID] = thread
+	}
+	return threads, nil
 }
 
 // loadAskReaches reads every listed ask's askReach (scanAskReaches) with its route's reach read
-// off the roster (askReachRoster), for the single-ask read.
+// off the roster, for the single-ask read.
 func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[string]askReach, error) {
 	reaches, err := scanAskReaches(ctx, s.deps.Store.Pool, askIDs)
 	if err != nil {
 		return nil, err
 	}
-	routed := false
-	for _, reach := range reaches {
-		routed = routed || reach.Route != nil
-	}
-	if roster := s.askReachRoster(ctx, routed); roster != nil {
-		for askID, reach := range reaches {
-			reach.IssueRouteReach = roster.reach(reach.Route)
-			reaches[askID] = reach
-		}
+	resolveRoute := s.askRouteReachReader(ctx)
+	for askID, reach := range reaches {
+		resolveRoute(&reach)
+		reaches[askID] = reach
 	}
 	return reaches, nil
+}
+
+// Ask readers call this only after releasing their database connection. The first routed ask
+// needs a live roster; the rest of the response can reuse it.
+func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
+	_, atCut := asof.CutFrom(ctx)
+	var roster routeRoster
+	loaded := false
+	return func(reach *askReach) {
+		if reach.Route == nil || atCut {
+			return
+		}
+		if !loaded {
+			roster = s.routeRosterOrUnknown(ctx)
+			loaded = true
+		}
+		reach.IssueRouteReach = roster.reach(reach.Route)
+	}
 }
 
 // scanAskReaches reads every listed ask's claimant and route in one query and returns with the

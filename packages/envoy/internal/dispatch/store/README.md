@@ -157,6 +157,9 @@ The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
 
+[`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
+Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build; retire them in a later release through [Retired indexes](#retired-indexes), once all serving builds have the covering indexes.
+
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
 Beyond what any build can fail on, a unique build checks the rows against its key: where two rows share a key, Postgres fails the build with a unique violation (SQLSTATE 23505, `could not create unique index` where the rows were there before the build), the runner's error adds the key from Postgres's detail, the migration's version is not recorded, and the boot fails.
@@ -619,6 +622,13 @@ The fill sleeps between batches under `DISPATCH_MEANING_FILL_DUTY` (default `0.2
 WAL is measured for the whole cluster, including other writers.
 A fresh database without existing vectors starts done.
 A database with existing vectors starts paused.
+
+`meaning_vectors_fill.progress_at` is the database's time of the fill's last change.
+The trigger `meaning_vectors_fill_progress` sets it to `clock_timestamp()` before each update that changes the cursor (`kind`, `id`), `done` or `paused`, whatever writes the row: a batch, an operator's update or a command.
+An update that changes none of the four, such as one of `backup_ref` alone or a pause of a paused fill, leaves it as it was (`TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill`).
+Until the fill's first change after the column was added, `progress_at` holds the time the column was added, which is no earlier than the fill's last change; an insert of the row takes the time of the insert.
+So `select progress_at from meaning_vectors_fill;` answers when the fill last moved: a resume that measures the database's load over a past hour reads it to tell whether that hour holds the fill's own batches.
+It records changes of the row alone, not the partitions' first graph builds that run once the fill is done, or that a pause lets finish.
 
 A fill batch planned against the old partition map can meet an attach of its destination partition and fail with SQLSTATE `23514`, naming the default partition's constraint.
 The batch rolls back without advancing its cursor; the fill logs `dispatch: meaning vector fill failed` and retries after a jittered 60–66 seconds.

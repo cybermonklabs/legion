@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -116,13 +115,13 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.callerViewer(r)
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	request := inbox.Request{
-		Reader: model.CanonicalLogin(caller.ID), Who: caller, Viewer: access.VisibilityArgument(viewer), State: query.State,
+		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
 		Types: query.Type, Issue: issue,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: wantsDisplayTrees(r), RewriteBound: askRewriteBound(),
 	}
@@ -307,7 +306,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.primeDisplayTrees(stored)
 		}
-		asks, askRanks = shapeInboxAsks(reads, s.askReachRoster(groupCtx, inboxAsksRouted(reads)), reader), ranks
+		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.resolve()
 		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})

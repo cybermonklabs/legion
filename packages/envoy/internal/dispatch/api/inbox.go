@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -100,6 +99,8 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	}
 }
 
+const inboxViewer = "(select arg from ask_visibility)"
+
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -111,12 +112,12 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.callerViewer(r)
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reads, err := s.readInboxAsks(r.Context(), caller, viewer, project, assigneeMode, assigneeLogin)
+	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assigneeMode, assigneeLogin)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -125,7 +126,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// registers its texts with this reader, and one query answers the page.
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	asks := shapeInboxAsks(reads, s.askReachRoster(r.Context(), inboxAsksRouted(reads)), reader)
+	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
 	reader.resolve()
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -151,26 +152,17 @@ type inboxAskRead struct {
 	thread askThreadParts
 }
 
-// inboxAsksRouted says whether some ask of reads has a route, whose reach needs the roster.
-func inboxAsksRouted(reads []inboxAskRead) bool {
-	for index := range reads {
-		if reads[index].thread.reach.Route != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // shapeInboxAsks is listInbox's shape half, which GET /api/v2/me/inbox's ask entries share
 // (listMyInboxV2): each ask's card thread from its parts (shapeAskThread), then each row's shape
 // over the request's reader, which the caller resolves. It sends no statement. The row's shape is
 // taken once the ask is final: the read half has written the part ids of its options and of its
 // answer into the row these fields stand in front of.
-func shapeInboxAsks(reads []inboxAskRead, roster *routeRoster, reader *displayTreeReader) []inboxAsk {
+func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
 	asks := make([]inboxAsk, len(reads))
 	for index := range reads {
 		asks[index] = reads[index].ask
-		asks[index].Thread = shapeAskThread(reads[index].thread, roster, reader)
+		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
+		resolveRoute(&asks[index].Thread.askReach)
 	}
 	for index := range asks {
 		asks[index].shape(reader)
@@ -181,7 +173,7 @@ func shapeInboxAsks(reads []inboxAskRead, roster *routeRoster, reader *displayTr
 // readInboxAsks is listInbox's read half: the asks the Inbox lists for project (every project
 // where it is empty) under the assignee filter inboxAssigneeFilter read, in the Inbox's order, each
 // with its details, its approval gate and its card thread's parts.
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, viewer model.Viewer, project, assigneeMode, assigneeLogin string) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string) ([]inboxAskRead, error) {
 	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
 	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
@@ -213,23 +205,23 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, viewer m
 	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.
-	//
-	// The caller's login is bound only where the snooze join that reads it is added, and the join
-	// names it by the place it is appended at, so no other argument moves it. The request's viewer
-	// (callerViewer, which the handler reads) is bound last: an ask of a project it does not see is
-	// in no answer (inboxsql.InboxListedAsks).
+	// Bind no snooze login for an as-of read, because it has no snooze join.
 	_, atCut := asof.CutFrom(ctx)
-	args := []any{project, assigneeMode, assigneeLogin}
+	args := []any{project, assigneeMode, assigneeLogin, credential}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
-		args = append(args, model.CanonicalLogin(caller.ID))
+		args = append(args, caller.ID)
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
-	args = append(args, access.VisibilityArgument(viewer))
-	listed := inboxsql.InboxListedAsks("$1", "$"+strconv.Itoa(len(args)))
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		with recursive subjects as (
+	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `
+		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
@@ -281,15 +273,18 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, viewer m
 	applyAskDetails := queueAskReadDetails(ctx, batch, caller, askPointers)
 	gates := queueApprovalGates(ctx, batch, issueKeys)
 	if batch.Len() != 0 {
-		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return nil, err
 		}
 	}
 	if err := applyAskDetails(); err != nil {
 		return nil, err
 	}
-	parts, err := s.readAskThreadParts(ctx, caller, askIDs)
+	parts, err := s.readAskThreadParts(ctx, tx, caller, askIDs)
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	reads := make([]inboxAskRead, len(asks))

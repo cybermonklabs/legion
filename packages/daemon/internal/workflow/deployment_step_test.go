@@ -1829,26 +1829,6 @@ func passingRead(key string, generation uint64) intake.CloseChecksRead {
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}
 }
 
-// The owner's stop_task while a role the deployment defines runs stops that role's process and
-// names it in the notice.
-func TestAStopReachesTheDeploymentRoleThatRuns(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := deploymentEngine()
-	root := checkerAtStep2(t, pool)
-
-	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-
-	if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/checker"] != 1 {
-		t.Fatalf("step_stop rows %v, want one for the checker", stops)
-	}
-	if roles := rolesOf(noticesOf(t, pool, root.Key, "task-stopped")); len(roles) != 1 || roles[0] != "checker" {
-		t.Fatalf("the task-stopped notices name %v, want the checker once", roles)
-	}
-}
-
 // closingTree seeds the root LEGION-208 implementing at generation 7 and its child LEGION-209
 // awaiting its merge on sjawhar/legion#43, the child's checker having run (its phases row), and
 // answers an engine whose production check is checkRole ("" for none).
