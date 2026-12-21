@@ -90,10 +90,7 @@ type famReplayCase struct {
 	RunHeader    string
 	Tokens       []identifierSideTokenPair
 	SlotValues   []string
-	// UnprotectedLoneCR is why the case's lone-CR value carries no side token, with where the
-	// family proves it (identifierBuiltRequest.UnprotectedLoneCR); "" where Tokens hold it.
-	UnprotectedLoneCR string
-	SeedErr           string
+	SeedErr      string
 	// WReplay is W's repeat of the key, sent once W stored the refusal and before any build migrated
 	// the database (famReplayRig.replay), which B's repeat is compared with (famReplayCompareWToB);
 	// nil where the seed failed before it.
@@ -110,14 +107,13 @@ type famReplayExchange struct {
 }
 
 type famReplayOpts struct {
-	slotLoneCR  bool
-	early       *famReplayField
-	question    bool
-	specForm    bool
-	tokens      []identifierSideTokenPair
-	slotValues  []string
-	stored      bool
-	unprotected string
+	slotLoneCR bool
+	early      *famReplayField
+	question   bool
+	specForm   bool
+	tokens     []identifierSideTokenPair
+	slotValues []string
+	stored     bool
 }
 
 var (
@@ -389,23 +385,22 @@ func (r *famReplayRig) store(name, template, wantCode string, ex famReplayExchan
 	key := fmt.Sprintf("fam-replay-%s-%d", strings.ToLower(strings.NewReplacer("/", "-", "_", "-").Replace(name)), r.counter)
 	ans, headers := r.send(ex, key, runHeader)
 	c := famReplayCase{
-		Name:              name,
-		Template:          template,
-		Method:            ex.method,
-		Path:              ex.path,
-		Body:              string(ex.body),
-		Headers:           headers,
-		Key:               key,
-		StoredStatus:      ans.status,
-		StoredBody:        ans.body,
-		SlotLoneCR:        opts.slotLoneCR,
-		Early:             opts.early,
-		Question:          opts.question,
-		SpecForm:          opts.specForm,
-		RunHeader:         runHeader,
-		Tokens:            opts.tokens,
-		SlotValues:        opts.slotValues,
-		UnprotectedLoneCR: opts.unprotected,
+		Name:         name,
+		Template:     template,
+		Method:       ex.method,
+		Path:         ex.path,
+		Body:         string(ex.body),
+		Headers:      headers,
+		Key:          key,
+		StoredStatus: ans.status,
+		StoredBody:   ans.body,
+		SlotLoneCR:   opts.slotLoneCR,
+		Early:        opts.early,
+		Question:     opts.question,
+		SpecForm:     opts.specForm,
+		RunHeader:    runHeader,
+		Tokens:       opts.tokens,
+		SlotValues:   opts.slotValues,
 	}
 	switch {
 	case ans.status < 400 || ans.code() != wantCode:
@@ -659,34 +654,21 @@ func famReplaySeedUploads(r *famReplayRig) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			value := "decisions" + form.insert + ".md"
 			return r.uploadJSON(owner, map[string]any{"name": value, "content": "# Decisions\n", "actor": actor}),
-				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), slotValues: []string{value}, unprotected: famReplayRoleNameLoneCR(form.loneCR())}
+				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), slotValues: []string{value}}
 		})
 		r.keyed("T10", "r1-name-"+form.name, "ARTIFACT_ROLE_NAME", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			value := "Plan" + form.insert + ".md"
 			return r.uploadJSON(owner, map[string]any{"name": value, "actor": actor}),
-				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), slotValues: []string{value}, unprotected: famReplayRoleNameLoneCR(form.loneCR())}
+				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), slotValues: []string{value}}
 		})
 		r.keyed("T11", "r1-name-"+form.name, "ARTIFACT_ROLE_NAME", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			value := "Plan" + form.insert + ".md"
 			return r.uploadImageExchange(owner, map[string]string{"name": value}),
-				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, formName), slotValues: []string{value}, unprotected: famReplayRoleNameLoneCR(form.loneCR())}
+				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, formName), slotValues: []string{value}}
 		})
 	}
-}
-
-// famReplayRoleNameLoneCR is why a role name's lone-CR form, decisions.md or plan.md with a lone CR
-// inside (T7, T10, T11, T13), carries no side token, or "" for a form with no lone CR.
-func famReplayRoleNameLoneCR(loneCR bool) string {
-	if !loneCR {
-		return ""
-	}
-	return "the value is a role name Dispatch reserves, decisions.md or plan.md, with a lone CR inside, " +
-		"so its sides are the role name's own words, which every build logs in lines of its own " +
-		`(such as "dispatch: decisions step counted what it owes"), and no side token of it can be protected: ` +
-		"identifier_refusals_replay_e2e_test.go:411 (famReplayRig.store) fails the case unless W refuses the value " +
-		"with that role name's code, DECISIONS_ARE_NODES or ARTIFACT_ROLE_NAME"
 }
 
 func famReplaySeedRenames(r *famReplayRig) {
@@ -725,7 +707,7 @@ func famReplaySeedRenames(r *famReplayRig) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			doc := r.document(owner, "fam-replay-t13.md", "# T13\n")
 			value := "Plan" + form.insert + ".md"
-			opts := famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{value}, unprotected: famReplayRoleNameLoneCR(form.loneCR())}
+			opts := famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{value}}
 			if form.loneCR() {
 				opts.early = r.field(renameEntry)
 			}
