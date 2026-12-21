@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,7 +51,7 @@ func vectorPartsTx(t *testing.T, db *store.Store) pgx.Tx {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	if _, err := tx.Exec(t.Context(), `set local plan_cache_mode = force_custom_plan`); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ func TestVectorLockKeepsOnlyTheRequestedPartitionAndGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(conn.Release)
+	testcleanup.Add(t, conn.Release)
 	workerPID := conn.Conn().PgConn().PID()
 	workCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -95,7 +96,7 @@ func TestVectorLockKeepsOnlyTheRequestedPartitionAndGraph(t *testing.T) {
 		_, err := conn.Exec(workCtx, `reindex index public.meaning_vectors_p_vlka_hnsw`)
 		done <- err
 	}()
-	t.Cleanup(func() { cancel(); testwait.Receive(t, "the cancelled REINDEX to end at cleanup", done) })
+	testcleanup.Add(t, func() { cancel(); testwait.Receive(t, "the cancelled REINDEX to end at cleanup", done) })
 	testwait.Until(t, "REINDEX to wait for the search", func() (bool, bool) {
 		select {
 		case err := <-done:
@@ -155,14 +156,14 @@ func TestVectorGraphGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(conn.Release)
+	testcleanup.Add(t, conn.Release)
 	workCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		_, err := conn.Exec(workCtx, `reindex index concurrently public.meaning_vectors_p_vlka_hnsw`)
 		done <- err
 	}()
-	t.Cleanup(func() { cancel(); testwait.Receive(t, "the cancelled concurrent REINDEX to end at cleanup", done) })
+	testcleanup.Add(t, func() { cancel(); testwait.Receive(t, "the cancelled concurrent REINDEX to end at cleanup", done) })
 	testwait.Until(t, "concurrent REINDEX to wait for the older snapshot", func() (string, bool) {
 		select {
 		case err := <-done:
@@ -254,7 +255,7 @@ func TestCachedVectorWalkDoesNotReadANewGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(conn.Release)
+	testcleanup.Add(t, conn.Release)
 	pid := conn.Conn().PgConn().PID()
 	locked := func(oid uint32) bool {
 		t.Helper()
@@ -278,7 +279,7 @@ select ` + meaningVectorGraphsGate + `, array(select id from probe_walk)`
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 		if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_custom_plan; set local enable_seqscan = off; set local enable_sort = off`); err != nil {
 			t.Fatal(err)
 		}
@@ -327,14 +328,14 @@ select ` + meaningVectorGraphsGate + `, array(select id from probe_walk)`
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(rebuild.Release)
+	testcleanup.Add(t, rebuild.Release)
 	workCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		_, err := rebuild.Exec(workCtx, `reindex index concurrently public.meaning_vectors_p_vlka_hnsw`)
 		done <- err
 	}()
-	t.Cleanup(func() { cancel(); testwait.Receive(t, "the cancelled concurrent REINDEX to end at cleanup", done) })
+	testcleanup.Add(t, func() { cancel(); testwait.Receive(t, "the cancelled concurrent REINDEX to end at cleanup", done) })
 	testwait.Until(t, "concurrent REINDEX to finish validation", func() (string, bool) {
 		select {
 		case err := <-done:
@@ -430,7 +431,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	other := &meaningVectorArmKind{name: "other", kind: "issue"}
 	saved := meaningVectorArmKinds
 	meaningVectorArmKinds = []*meaningVectorArmKind{arm, other}
-	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
 	params := meaningVectorParams{first: 12}
 	statement := func() string {
 		return `with q as materialized (select $1::text, $2::text, $3::text, $4::text,
@@ -465,7 +466,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	// vector, and not wide, the nearer by the prefix the walk orders by.
 	limit := searchWindowLimit
 	searchWindowLimit = "limit 1"
-	t.Cleanup(func() { searchWindowLimit = limit })
+	testcleanup.Add(t, func() { searchWindowLimit = limit })
 	query = statement()
 	arguments[11], arguments[12] = []string{"VLKB"}, []string{}
 	if got := run(); !slices.Equal(got, []string{"narrow"}) {
@@ -487,7 +488,7 @@ func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt(t *testing.
 	other := &meaningVectorArmKind{name: "other", kind: "issue"}
 	saved := meaningVectorArmKinds
 	meaningVectorArmKinds = []*meaningVectorArmKind{arm, other}
-	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
 	p := meaningVectorParams{first: 1}
 	query := `with ` + meaningVectorGraphs(p) + `candidates(project) as (values ('VLKA'::text), ('VLKB'), ('OTHER'), (null))
 select coalesce(project, '(none)'), ` + meaningVectorReached(arm, "project", p) + `, ` + meaningVectorNoProjectReached("project", p) + `
@@ -552,7 +553,7 @@ func TestVectorReachChoosesWhereEachArmWalksReadsExactlyOrSkips(t *testing.T) {
 	comments := &meaningVectorArmKind{name: "probe_comment", kind: "comment_block", search: searchCommentKind, none: &meaningVectorNoProjectRead{}}
 	saved := meaningVectorArmKinds
 	meaningVectorArmKinds = []*meaningVectorArmKind{issues, comments}
-	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
 	search := func(change func(*searchParameters)) searchParameters {
 		parameters := searchParameters{viewer: model.Viewer{Sees: []string{"VLKA", "VLKB"}}}
 		if change != nil {
@@ -702,7 +703,7 @@ func TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks(t *testing.T) {
 	comments := &meaningVectorArmKind{name: "probe_comment", kind: "comment_block", search: searchCommentKind, none: &meaningVectorNoProjectRead{}}
 	saved := meaningVectorArmKinds
 	meaningVectorArmKinds = []*meaningVectorArmKind{issues, comments}
-	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
 	for name, request := range map[string]SearchPlanRequest{"documents by meaning": meaning("document"), "issues by keywords": keywords} {
 		if plan, err := ExplainSearch(ctx, database.Pool, request); err != nil || !reflect.DeepEqual(plan.Arguments, bound[name]) {
 			t.Errorf("the explain of %s, a set that ranks no arm or no meaning, bound %#v and answered %v, want what it bound with no arm and no error",
@@ -775,7 +776,7 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 	}
 	saved := meaningVectorArmKinds
 	meaningVectorArmKinds = []*meaningVectorArmKind{arm}
-	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
 	parameters := searchParameters{viewer: model.Viewer{Sees: []string{"VLKA"}}}
 	statement := func(beforeFill bool, reach meaningVectorReach) (string, []any) {
 		p := meaningVectorParams{first: 12, beforeFill: beforeFill}
@@ -871,7 +872,7 @@ func TestAnArmThatAsksReadsAnUnwalkableProjectExactly(t *testing.T) {
 	skips := &meaningVectorArmKind{name: "probe_skip", kind: "issue", search: searchIssueKind}
 	reads := &meaningVectorArmKind{name: "probe_exact", kind: "issue", search: searchAskKind, exactWhenUnwalkable: true}
 	saved := meaningVectorArmKinds
-	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
 	parameters := searchParameters{viewer: model.Viewer{Sees: []string{"VLKB"}}}
 	reachOf := func(arms []*meaningVectorArmKind, walkable bool) meaningVectorReach {
 		t.Helper()
