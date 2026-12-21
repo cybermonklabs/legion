@@ -415,10 +415,11 @@ func famReplayRunCase(t *testing.T, h *identifierRefusalsHarness, upgraded *iden
 }
 
 // famReplaySend sends c's repeat to stack as W sent the stored request, W's credential and key
-// included, with c's side tokens, which the send protects, in a request capture of its own, and
-// holds the repeat to no effect; an enforcement build's answer and lines are held to holding no
-// token and no lone CR the request sent (identifierLeakScan), which holds a role-name value whose
-// sides no token can name (T7, T10, T11, T13). The capture
+// included, in a request capture of its own, and holds the repeat to no effect. A repeat whose slot
+// holds a lone CR carries c's side tokens, which the send protects, and an enforcement build's
+// answer and lines are held to holding no token and no lone CR the request sent
+// (identifierLeakScan), which holds a role-name value whose sides no token can name (T7, T10, T11,
+// T13). The capture
 // compares the default tables and the table guard holds every other one unchanged, since a repeat
 // changes no row: a table a list builder reads after the request (identifierWToBAfterTables) would
 // be kept whole on W's repeat until its case runs. It answers what stack answered, the observation
@@ -430,13 +431,19 @@ func famReplaySend(t *testing.T, stack *identifierRoleStack, c famReplayCase, us
 	if err != nil {
 		t.Fatalf("keyed/legacy-refusal-replay/%s: %v", c.Name, err)
 	}
+	// A form whose slot holds no lone CR (SlotLoneCR) has its stored refusal, which names the value
+	// it was sent, replayed as stored, so its sides are no protected identifier.
+	var tokens []identifierSideTokenPair
+	if c.SlotLoneCR {
+		tokens = c.Tokens
+	}
 	req := identifierBuiltRequest{
 		Method: c.Method, Path: c.Path, Body: c.Body, Headers: famKeyedCloneHeaders(c.Headers), Credential: credential,
-		UserAgent: userAgent, SideTokens: c.Tokens, inventoryEffects: &identifierRequestEffectDelta{},
+		UserAgent: userAgent, SideTokens: tokens, inventoryEffects: &identifierRequestEffectDelta{},
 	}
 	ans, te, win, logLines, clocks := stack.sendBuiltWitnessed(t, req)
 	if identifierEnforcingRole(stack.Input.Role) {
-		identifierLeakScan(t, "keyed/legacy-refusal-replay/"+c.Name, req, ans, logLines, c.Tokens)
+		identifierLeakScan(t, "keyed/legacy-refusal-replay/"+c.Name, req, ans, logLines, tokens)
 	}
 	for _, problem := range famReplayEffectProblems(req.inventoryEffects) {
 		t.Errorf("keyed/legacy-refusal-replay/%s: %s's repeat %s", c.Name, stack.Role, problem)
