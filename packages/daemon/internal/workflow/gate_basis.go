@@ -19,8 +19,8 @@ import (
 
 // What a registration on an ancestor's approval does beyond a person's approval of the root's own
 // document (dispatch://INFRA-3320, R1, R2 and R8): the record of the basis on the root's issue, the
-// design-approved notice that names it, the pending wait's seed, and the resting-root notice to the
-// ancestor's architect. gateRegistered writes the row; this file says what the row tells.
+// design-approved notice that names it and the pending wait's seed. gateRegistered writes the row;
+// this file says what the row tells.
 
 // basisOpenedLine is the first line of the message posted on a root's issue for each step an
 // ancestor's approval opens (R2), by which a reader counts such messages.

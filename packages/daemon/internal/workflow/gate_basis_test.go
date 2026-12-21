@@ -116,10 +116,9 @@ const basisOpenedBody = "Design gate opened on an ancestor's approval.\n" +
 // the version registered, as a person's approval of that version would, and records the basis:
 // the row stands open on it, rests on the ancestor, and gives the waiting line the daemon's own time
 // of the registration. The root's issue gets one message that names the approval, its architect a
-// design-approved notice that names the ancestor's document and version as the basis, the
-// ancestor's architect one resting-root notice, and the gate seed is queued. The view fact is
-// written, and admission's pass starts the tree. A second registration of the same reads tells
-// nobody anything again.
+// design-approved notice that names the ancestor's document and version as the basis, and the gate
+// seed is queued. The view fact is written, and admission's pass starts the tree. A second
+// registration of the same reads tells nobody anything again.
 func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -287,8 +286,8 @@ func TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused(t *testing.T) {
 
 // A registration on the ancestor's open approval request leaves the step closed and pending on that
 // request, declares no hand-back although the root's own request is open on the person, and keeps
-// the root at admitted in its slot. It queues the pending-basis seed and the resting-root notice of
-// the pending registration, and tells the root's architect nothing and posts nothing.
+// the root at admitted in its slot. It queues the pending-basis seed of the pending registration,
+// and tells the root's architect nothing and posts nothing.
 func TestARegistrationOnAPendingBasisLeavesTheStepClosed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
