@@ -8389,11 +8389,12 @@ func TestIdentifierInventoryListsEachCompatRuleFailureWithItsText(t *testing.T) 
 
 // TestIdentifierInventoryNamesAnUnpairedNotification holds the difference records of a
 // notification one side's window alone published, from W-to-B and B-to-H comparison facts to
-// differences.jsonl: the side that holds it names its subject, stream, sequence, Nats-Msg-Id and
-// envelope event_id and dedupe_key; a name holding a protected value keeps only its length and
-// digest, and the file holds no protected value. B-to-H records leave every W-to-B count and group
-// unchanged. Checks fail on a record copy whose subject is dropped, or a record list whose B-to-H
-// notification record is dropped.
+// differences.jsonl, and the B-to-H record of a notification of no source's form both sides
+// published: the side that holds it names its subject, stream, sequence, Nats-Msg-Id and envelope
+// event_id and dedupe_key; a name holding a protected value keeps only its length and digest, and
+// the file holds no protected value. B-to-H records leave every W-to-B count and group unchanged.
+// Checks fail on a record copy whose subject is dropped, or a record list whose B-to-H unpaired or
+// paired notification record is dropped.
 func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 	t.Parallel()
 	const (
@@ -8441,13 +8442,20 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 		answer(rWin, 40, notification(41, wake, wakeKey), notification(42, created, "dispatch-3"), notification(43, secret, "dispatch-5")),
 		identifierComparisonConfig{Mode: compareBToH})
 	inv.recordComparison(inv.bind(f, "compare"), "r4-observations", "message_create", false, &bh)
+	// Both sides publish the same notification of no source's form, so the two calls pair and only
+	// the stream-source facts name it.
+	paired := compareIdentifierAnswersUnrecorded(
+		answer(lWin, 10, notification(11, wake, wakeKey)),
+		answer(rWin, 40, notification(41, wake, wakeKey)),
+		identifierComparisonConfig{Mode: compareBToH})
+	inv.recordComparison(inv.bind(f, "compare"), "r4-observations", "message_create", false, &paired)
 	f.end()
 	sum, err := inv.writeSummary(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Comparisons != 1 || sum.Differences != len(res.Differences) ||
-		sum.Modes[compareBToH].Comparisons != 1 || sum.Modes[compareBToH].Differences != len(bh.Differences) {
+	if sum.Comparisons != 1 || sum.Differences != len(res.Differences) || sum.Modes[compareBToH].Comparisons != 2 ||
+		sum.Modes[compareBToH].Differences != len(bh.Differences)+len(paired.Differences) {
 		t.Errorf("B-to-H diagnostic records must preserve each mode's counts: W-to-B=%d/%d B-to-H=%+v",
 			sum.Comparisons, sum.Differences, sum.Modes[compareBToH])
 	}
@@ -8514,7 +8522,7 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 		t.Errorf("a subject holding a protected value must keep only its length and digest: %+v", n)
 	}
 	source := slices.IndexFunc(recs, func(rec identifierDifferenceRecord) bool {
-		return rec.Kind == "stream-source" && strings.HasSuffix(rec.Location, "effect:nats-calls-right[0]")
+		return rec.Mode == compareWToB && rec.Kind == "stream-source" && strings.HasSuffix(rec.Location, "effect:nats-calls-right[0]")
 	})
 	if source < 0 {
 		t.Fatal("the wake of no source's form must be recorded as such")
@@ -8546,6 +8554,31 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 	withoutBH := slices.DeleteFunc(slices.Clone(recs), func(rec identifierDifferenceRecord) bool { return rec.Mode == compareBToH })
 	if err := bhNamed(withoutBH); err == nil || !strings.Contains(err.Error(), "no B-to-H unpaired notification record") {
 		t.Errorf("a copy that drops the B-to-H record must fail naming it, got %v", err)
+	}
+	// pairedNamed reads the B-to-H record of the notification of no source's form both sides
+	// published, which pairs and so has no unpaired-call record.
+	pairedNamed := func(records []identifierDifferenceRecord) error {
+		for _, rec := range records {
+			if rec.Mode != compareBToH || rec.Comparison != 2 {
+				continue
+			}
+			if rec.Kind == "effect-call" {
+				return fmt.Errorf("the paired notification has an unpaired-call record at %s", rec.Location)
+			}
+			if rec.Kind == "stream-source" && strings.HasSuffix(rec.Location, "effect:nats-calls-right[0]") {
+				return named(rec, "right", wake, wakeKey, "41")
+			}
+		}
+		return errors.New("no B-to-H record of a paired notification of no source's form")
+	}
+	if err := pairedNamed(recs); err != nil {
+		t.Error(err)
+	}
+	withoutPaired := slices.DeleteFunc(slices.Clone(recs), func(rec identifierDifferenceRecord) bool {
+		return rec.Mode == compareBToH && rec.Comparison == 2
+	})
+	if err := pairedNamed(withoutPaired); err == nil || !strings.Contains(err.Error(), "no B-to-H record of a paired notification") {
+		t.Errorf("a copy that drops the paired notification's B-to-H record must fail naming it, got %v", err)
 	}
 }
 
@@ -10326,7 +10359,8 @@ type identifierInventoryCaseRecord struct {
 
 // identifierInventoryModeRecord is a case's comparisons of one mode other than W-to-B, which the
 // case record holds apart from its W-to-B fields. Differences are counted alone: only a B-to-H
-// unpaired NATS call is recorded in differences.jsonl, and the inventory changes no verdict of theirs.
+// notification difference (identifierInventoryNATS) is recorded in differences.jsonl, and the
+// inventory changes no verdict of theirs.
 type identifierInventoryModeRecord struct {
 	Comparisons     int                              `json:"comparisons"`
 	Differences     int                              `json:"differences"`
@@ -11535,7 +11569,8 @@ func (inv *identifierDifferenceInventory) writeLineLocked(f *os.File, v any) {
 
 // recordComparison takes res into c's tally of its mode and writes its comparison record; a W-to-B
 // comparison also keeps its private request effects and records each of its differences. A B-to-H
-// comparison records its unpaired NATS calls without adding to any W-to-B count or group. A
+// comparison records each NATS call that pairs with no call of the other side or is of no source's
+// form, without adding to any W-to-B count or group. A
 // comparator control is written with "control" set and numbered among the case's controls of its
 // mode: it is no comparison of the mode, so it adds to no tally, count or difference.
 func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventoryCase, comparator, label string, control bool, res *identifierComparisonResult) {
@@ -11603,7 +11638,8 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 		}
 		if res.Mode == compareBToH {
 			for _, fact := range res.facts {
-				if fact.Kind != "effect-call" || fact.Detail != "call pairs with no call of the other side" || !idRefInventoryNATSCallRe.MatchString(fact.Location) {
+				unpaired := fact.Kind == "effect-call" && fact.Detail == "call pairs with no call of the other side"
+				if !unpaired && fact.Kind != "stream-source" || !idRefInventoryNATSCallRe.MatchString(fact.Location) {
 					continue
 				}
 				loc, group := inv.locationLocked(fact.Location)
