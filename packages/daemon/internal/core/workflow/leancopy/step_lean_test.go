@@ -5,7 +5,6 @@ package leancopy_test
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -5772,71 +5771,18 @@ func TestStepAgreesWithLean(t *testing.T) {
 	})
 }
 
-// s4Seeds are seeds the time-seeded comparison found on the TREE lane's stack (RunningParentLander), each INFRA-3570 S4
-// parity: 1797853764, where the settle's round runs the owner's sign-off pass first, so s's retro is owed and d waits
-// for its agent; and 1797854307, where the entry into an acceptance clears the completion of an earlier visit (enter's
-// visit guard). That lane's generator is not this tree's, so each seed is held as its recorded step,
-// testdata/s4_seed_<seed>.json: the state before it and its event as that lane recorded them, and Go's answer to them on
-// this tree, the state after and the effects, each as encoding/json wrote it. Go must still give that answer
-// (recordedS4Seed), and the copy must agree with Go on the step.
-var s4Seeds = []uint64{1797853764, 1797854307}
-
-// s4SeedStep is a recorded step of s4Seeds, its answer kept as the encoding the record holds.
-type s4SeedStep struct {
-	Before  workflow.State
-	Event   workflow.Event
-	After   json.RawMessage
-	Effects json.RawMessage
-}
-
-// recordedS4Seed reads seed's recorded step and holds Go's Step to its answer: Step's state after the event and its
-// effects, as encoding/json encodes them, are the recorded after and effects, compacted, byte for byte. So a change
-// of Go's answer on the seed fails here, whether or not the copy changes with it; where the change is meant, the
-// fixture's after and effects are rewritten as Step's encodings, its before and event kept.
-func recordedS4Seed(t *testing.T, seed uint64) s4SeedStep {
-	t.Helper()
-	raw, err := os.ReadFile(fmt.Sprintf("testdata/s4_seed_%d.json", seed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var recorded s4SeedStep
-	if err := json.Unmarshal(raw, &recorded); err != nil {
-		t.Fatalf("seed %d: decode the recorded step: %v", seed, err)
-	}
-	if len(recorded.Before.Tasks) == 0 || recorded.Event.Kind == "" {
-		t.Fatalf("seed %d: the recorded step holds no task or no event: this case proves nothing", seed)
-	}
-	after, effects := workflow.Step(recorded.Before, recorded.Event)
-	for _, answer := range []struct {
-		name     string
-		got      any
-		recorded json.RawMessage
-	}{{"after", after, recorded.After}, {"effects", effects, recorded.Effects}} {
-		got, err := json.Marshal(answer.got)
-		if err != nil {
-			t.Fatalf("seed %d: encode Go's %s: %v", seed, answer.name, err)
-		}
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, answer.recorded); err != nil {
-			t.Fatalf("seed %d: the recorded step's %s: %v", seed, answer.name, err)
-		}
-		if want := compact.Bytes(); !bytes.Equal(got, want) {
-			at := 0
-			for at < len(got) && at < len(want) && got[at] == want[at] {
-				at++
-			}
-			t.Errorf("seed %d: Go's %s differs from the recorded one from byte %d: Go has …%s…, the record …%s…", seed,
-				answer.name, at, got[max(at-60, 0):min(at+60, len(got))], want[max(at-60, 0):min(at+60, len(want))])
-		}
-	}
-	return recorded
-}
-
+// TestS4SeedsAgreeWithLean compares Go and the copy on each seed's recorded step (s4Seeds, s4_seeds_test.go). It reads
+// each record, and holds Go to its recorded answer, before it asks for the copy, so a build with no copy linked still
+// checks Go; TestS4SeedsKeepTheirRecordedAnswer does that in builds without the tag.
 func TestS4SeedsAgreeWithLean(t *testing.T) {
 	t.Parallel()
+	recorded := make([]s4SeedStep, len(s4Seeds))
+	for i, seed := range s4Seeds {
+		recorded[i] = recordedS4Seed(t, seed)
+	}
 	requireLean(t)
-	for _, seed := range s4Seeds {
-		recorded := recordedS4Seed(t, seed)
+	for i, seed := range s4Seeds {
+		recorded := recorded[i]
 		d, err := compareWithLean(leancopy.Copy, goWorkflow, recorded.Before, []workflow.Event{recorded.Event}, nil)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
