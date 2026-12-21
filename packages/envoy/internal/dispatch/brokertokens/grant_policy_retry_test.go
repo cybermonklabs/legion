@@ -1,7 +1,9 @@
 package brokertokens
 
 import (
+	"crypto/x509"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,10 +35,10 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 			var staleAt time.Time
 			var firstConnection string
 			const payload = `{"state":"success"}`
-			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tlsProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer r.Body.Close()
-				if r.Method != http.MethodPost || r.URL.Host != "api.example.test" {
-					t.Errorf("proxy got %s %s, want the original POST to api.example.test", r.Method, r.URL.Host)
+				if r.Method != http.MethodPost || r.URL.Path != "/status" {
+					t.Errorf("proxy got %s %s, want the original POST to /status", r.Method, r.URL.Path)
 				}
 				body, err := io.ReadAll(r.Body)
 				if err != nil || string(body) != payload {
@@ -58,13 +60,14 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 				}
 				w.WriteHeader(http.StatusOK)
 			}))
-			t.Cleanup(proxy.Close)
-			proxyURL, err := url.Parse(proxy.URL)
-			require.NoError(t, err)
-			client := (&Client{}).HTTPClient()
+			t.Cleanup(tlsProxy.Close)
+			proxyURL := testConnectProxy(t, tlsProxy.Listener.Addr().String())
+			roots := x509.NewCertPool()
+			roots.AddCert(tlsProxy.Certificate())
+			client := (&Client{roots: roots}).HTTPClient()
 			t.Cleanup(client.CloseIdleConnections)
 			ctx := WithGrant(t.Context(), Grant{proxy: proxyURL})
-			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://api.example.test/status", strings.NewReader(payload))
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, tlsProxy.URL+"/status", strings.NewReader(payload))
 			require.NoError(t, err)
 			if !row.bodyReplayable {
 				request.GetBody = nil
@@ -84,6 +87,71 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 			}
 		})
 	}
+}
+
+// testConnectProxy opens a tunnel to the fixture that presents the airlock's certificate.
+func testConnectProxy(t *testing.T, address string) *url.URL {
+	t.Helper()
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != address {
+			t.Errorf("proxy got %s %s, want CONNECT to the TLS fixture", r.Method, r.Host)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		upstream, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer upstream.Close()
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if _, err := buf.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || buf.Flush() != nil {
+			t.Error("could not acknowledge CONNECT")
+			return
+		}
+		go func() {
+			_, _ = io.Copy(upstream, buf)
+			_ = upstream.Close()
+		}()
+		_, _ = io.Copy(conn, upstream)
+	}))
+	t.Cleanup(front.Close)
+	u, err := url.Parse(front.URL)
+	require.NoError(t, err)
+	return u
+}
+
+func TestPolicyStaleProxyDoesNotRetryPlainHTTP(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) > 1 {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Cipher-Proxy-Code", "POLICY_STALE")
+		w.Header().Set("Cipher-Proxy-Forwarded", "false")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(proxy.Close)
+	proxyURL, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+	client := (&Client{}).HTTPClient()
+	t.Cleanup(client.CloseIdleConnections)
+	ctx := WithGrant(t.Context(), Grant{proxy: proxyURL})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://api.example.test/status", strings.NewReader("request"))
+	require.NoError(t, err)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	require.EqualValues(t, 1, calls.Load())
 }
 
 func TestPolicyStaleProxyRetriesTunnelRefusal(t *testing.T) {
