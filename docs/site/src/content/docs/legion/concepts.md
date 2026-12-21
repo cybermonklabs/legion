@@ -52,37 +52,19 @@ section can use the words without stopping to explain them.
 
 One Legion deployment can work issues across several GitHub repositories, under several owners.
 An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, opened from a branch of that repository, never from a fork, and linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`).
-A worker's GitHub token reaches only its claim's repositories (below), so a worker pushes such a branch only to a repository its claim names: in another repository, someone who can push there opens the pull request, or the work there is a child issue on that repository.
 The issue's work ends when none of its pull requests is open.
 A change that spans repositories can also use child issues, each in one repository.
 Several children may share a repository, and each child's record follows the repository Dispatch resolves for it.
 An issue may name any `owner/name`.
-A role's GitHub token names its claim's repositories alone: the issue's repository and the repository
-of each of the issue's pull requests, and for an architect those of every live issue of its tree.
-The account that installs a role's GitHub App decides which of those the App can act on.
-Each role's gh bundle of its GitHub App holds at most one token for each owner of a claim's
-repository that App is installed on, and a worker in an issue pod sees the directories of its own
-bundle (below).
-Each token is minted on that owner's installation, naming the claim's repositories of that owner, with the role's own permissions cut to what the
-installation is granted: the implement App's write set for the implementer, the merger, each
-role of `roles` whose `github_app` is `implement` where the issue's plan defines no role of its
-name, and each role of the issue's plan of the type implementation, the review App's review set
-for every other role.
-The bundle holds one directory per owner of a claim's repository that the App is installed on, one
-more per owner a configured rename moved a repository away from while the project serves the name it
-moved to, where a repository of the claim is of the owner it moved to, and one for the issue's
-recorded owner, less each, save `GH_CONFIG_DIR`'s, whose lease GitHub definitively refuses.
-An owner that no repository of the claim is of gets no directory.
-In an issue pod each role sees the directories of its own bundle.
-The role's whole bundle reaches the claim's repositories, whichever owner holds them, but none of
-an owner whose directory is left out once any token it held has expired, and writes in each as far
-as that owner's installation grants: a token is read-only where it grants reads alone.
-GitHub refuses a role's token a write to any other repository and a read of another private one;
-public data stays readable.
-The repository an issue names decides only which directory `GH_CONFIG_DIR` names: its owner's,
-or, for a repository a configured rename moved, the directory of the owner it moved to.
-The controller's bundle is the one bundle of read-only tokens.
-Each of its tokens names the repositories of the project's live issues of its owner.
+A role's GitHub token reaches every repository its App's installation holds, at the role's
+permissions. The account installing the App chooses those repositories.
+The bundle holds a token for each owner the App is installed on, plus any configured rename
+aliases, except an owner whose mint GitHub definitively refuses.
+Each token is minted with the role's own permissions, cut to what the installation grants:
+the implement App's write set for implementers, mergers and implementation roles, and the
+review App's set for the other roles. Each issue-pod role sees its own bundle.
+The issue's repository chooses the default directory, including rename routing.
+The controller's bundle holds read-only tokens for the review App's installations.
 `legion gh`, the `gh` wrapper every pane and pod runs, reads the directory of the owner of the
 repository a command names, and `git` reaches the same bundle through a credential helper that
 picks a directory the same way, so a command naming an owner the bundle holds no directory for is
