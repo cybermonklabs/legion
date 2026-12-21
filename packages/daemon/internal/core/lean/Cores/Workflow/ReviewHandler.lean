@@ -81,7 +81,8 @@ wait is written, and the reviewer is told once (`engineTellOwnOnMain`; Go `tellO
 core's words (`failureOnMainWords`) under the core's told record (`tellReviewerOnce`). The engine reads on main both
 ways R7 names, as the core's `onMain` does (INFRA-6532 t-g1-f3): the round's own pull request merged (Go
 `record.IssueMerged` of `own`; the copy's `onMainByOwnPullRequest`), or the base of the task's branch holds its passed
-head (Go `passedHeadOnBase`, the record's `passed_head_on_base`; the copy's `passedHeadOnMain`), Go's `ownWorkOnMain`
+head (Go `record.PassedHeadHeldOnBase`, the record's `passed_head_on_base` while it is of the task's base now; the copy's
+`passedHeadOnMain`), Go's `ownWorkOnMain`
 and `onMain`. The defect of the issue the spec has Legion record from such a fail is written by no write of this path;
 the reviewer is told to complete the step with its failure, whose report records it, and plan task t-g1-wom records it
 from this path.
@@ -240,7 +241,7 @@ def recordDone (t : Task) : Bool := t.state == TaskDone || t.state == TaskVerify
 
 /-- The engine's `inputDone` (`attestation.go:420-428`): `need` is record-done, or its steps passed and its work is on
 main (`onMain` `:411-415`): its own pull request merged as the issue's work (`ownPullRequestMerged`,
-`record.IssueMerged`), or the base of its branch holds its passed head (`passedHeadOnBase`, the copy's
+`record.IssueMerged`), or the base of its branch holds its passed head (`record.PassedHeadHeldOnBase`, the copy's
 `passedHeadOnMain`), as the copy's `onMain` reads it. -/
 def engineInputDone (need : Task) : Bool :=
   recordDone need || stepsPassed need && onMain need
@@ -385,7 +386,7 @@ def engineTellOwnOnMain (st : Stepping) (t : Task) (row : Row) (other : Nat) : B
 applied and its reviewer is told once (`engineTellOwnOnMain`), as the core's `rejectedAttestation` refuses a task on
 main (`Review.lean`), on any plan (`engineSettleReview`). The engine reads on main both ways R7 names, as the core's
 `onMain` does: the round's own pull request merged (`record.IssueMerged` of `own`, `:490`, the one `settleReview`'s
-guard reads), or the base of the task's branch holds its passed head (`passedHeadOnBase`, the copy's
+guard reads), or the base of the task's branch holds its passed head (`record.PassedHeadHeldOnBase`, the copy's
 `passedHeadOnMain`). A task that implements is failed by its own review, and a rejection of a linked pull request is of
 other work: both are applied (`:493-495`). A task that implements nothing fails its inputs: no attested input, applied;
 the inputs this entry and join attempt failed, applied where each failed at the decision's head and the input's passed

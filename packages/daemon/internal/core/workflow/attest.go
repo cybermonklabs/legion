@@ -195,9 +195,9 @@ func onMainByOwnPullRequest(t Task) bool {
 
 // onMain says whether t's work is already on main, by either way R7 names ("it merged by itself, or
 // a person merged it outside Legion's merge"): its own pull request merged to main
-// (onMainByOwnPullRequest), or its last passed head is an ancestor of the head of its base, the
-// branch its own pull request targets (PassedHeadOnMain, the fact the loader reads with each task;
-// record.StoredPlan.BaseOf). Every rule of merged work
+// (onMainByOwnPullRequest), or its last passed head is an ancestor of the head of its base: the
+// branch its own pull request records as its base, else the plan's (PassedHeadOnMain, the fact the
+// loader reads with each task; record.StoredPlan.TaskBase, record.PlanTask.HeldOnBase). Every rule of merged work
 // reads this one fact (LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z,
 // INFRA-3570).
 func onMain(t Task) bool {
