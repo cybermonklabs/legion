@@ -142,3 +142,17 @@ def typesafe_jev(trace, model=JEV):
             raise SourceError('Jev returned an answer of the wrong type')
         return reply['model'], {name: answer['noul'] for name, answer in answers.items()}
     return jev
+
+
+def gateway_opus_classifier(gateway):
+    read = gateway.reader('anthropic', OPUS)
+
+    def classify(state, questions):
+        answer = read('fallback frozen codebook',
+                      'For each question, estimate the probability that the human message corrects the '
+                      'specific failure the question defines. The question identifiers are the keys. '
+                      'Return {"probabilities": {"kind_id": 0.0}} with one number in [0, 1] per key.',
+                      {'episode': state, 'questions': questions})
+        return answer['_model'], answer['probabilities']
+
+    return classify

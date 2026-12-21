@@ -26,7 +26,7 @@ Supply these inputs in the run environment:
 | `ANALYSIS_LEGION_PG_SERVICES_FILE`, `PGSERVICEFILE` | A private JSON object from transcript host to PostgreSQL service name, and the libpq file that defines those read-only services. The command uses `psql` on `PATH`. |
 | `ANALYSIS_GATEWAY_URL`, `ANALYSIS_GATEWAY_TOKEN_FILE` | The model gateway origin and credential file. For workload identity, set `ANALYSIS_GATEWAY_IDENTITY_URL` to the metadata endpoint for a token with the gateway audience instead. |
 | `ANALYSIS_ADJUDICATOR_MODEL`, `ANALYSIS_AUDIT_MODEL` | Two distinct `provider/model` names. Neither may be a discovery reader. |
-| `TYPESAFE_API_KEY` (or `TYPESAFE_API_KEY_FILE`) | The Jev credential from the broker. |
+| `TYPESAFE_API_KEY` (or `TYPESAFE_API_KEY_FILE`) | The Jev credential from the broker, needed only on the worker that calls Jev. |
 | `ANALYSIS_LINK_BASE` | HTTPS URL of the published private result directory. Omit for local links. |
 | `ANALYSIS_PAGE_LABELS`, `ANALYSIS_LABEL_IDENTITY` | Optional label store and the signed-in reviewer whose labels count. Other reviewers do not count as the owner. |
 
@@ -35,6 +35,12 @@ Stage its protected output for the Jev worker, run `--phase jev` there with the 
 Run `--phase finish` there with the same window.
 The key does not move between workers.
 Repeat `jev` or `finish` with the same inputs to reuse completed judgments and retry unknown ones.
+
+If the Jev worker cannot be used, run `diagnose --phase finish --classifier gateway-opus`
+with the same window and prepared output directory. This uses Claude Opus 5.5 through the
+gateway and still uses the configured independent audit reader. It needs neither a Jev
+credential nor Jev result files. The report identifies the substitute; its probabilities
+are model estimates, not Jev probabilities.
 
 The output records the authorship exclusions, raw episodes, versioned codebook, classifier probabilities, reader reasons, held-out judgments, and `diagnosis-v0.md`.
 Dispatch direct deliveries stay Dispatch messages even when the session represents them as user turns.

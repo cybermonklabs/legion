@@ -129,6 +129,12 @@ class ReportTest(unittest.TestCase):
                 repeated = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
                 self.assertEqual((path / 'model-calls.jsonl').read_bytes(), before)
                 self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                (path / 'run-receipt.json').unlink()
+                changed = subprocess.run([*command, '--classifier', 'gateway-opus'], env=environment,
+                                         capture_output=True, text=True, timeout=60)
+                self.assertEqual(changed.returncode, 2, changed.stdout)
+                self.assertIn('cannot resume a diagnosis using another classifier', changed.stderr)
+                self.assertEqual((path / 'model-calls.jsonl').read_bytes(), before)
             finally:
                 gateway.shutdown()
                 worker.join()
@@ -139,3 +145,108 @@ class ReportTest(unittest.TestCase):
             self.assertIn('| `failed_check` | 3 | 3 |', report)
             self.assertIn('https://results.example.com/fixture/episodes/000001.json', report)
             self.assertIn('| `failed_check` | 97 | 100 | unreliable |', report)
+
+    def test_finish_can_use_gateway_opus_instead_of_jev(self):
+        from report import write_cases
+        seen = []
+        aliased_audit = True
+
+        class GatewayFixture(BaseHTTPRequestHandler):
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                model = request['model']
+                seen.append(model)
+                if self.path == '/v1/messages' and model == 'claude-opus-5-5':
+                    case = json.loads(request['messages'][0]['content'].split('Case data in JSON:\n', 1)[1])
+                    text = case['episode']['human_message']['text']
+                    question = case['questions']['failed_check']
+                    if not text.startswith('Example message ') or question['type'] != 'noul' or question['criteria'] != {
+                        'true': 'Nonzero exit', 'false': 'Successful check',
+                    }:
+                        self.send_error(400, 'episode or frozen criteria missing')
+                        return
+                    probability = 0.96 if text == 'Example message 0.' else 0.91
+                    reply = {'id': 'answer', 'model': 'served-opus-fixture', 'stop_reason': 'end_turn',
+                             'content': [{'type': 'text', 'text': json.dumps(
+                                 {'probabilities': {'failed_check': probability}})}]}
+                elif self.path == '/v1/responses' and request['store'] is False:
+                    case = json.loads(request['input'].split('Case data in JSON:\n', 1)[1])
+                    served = model
+                    if model == 'audit-fixture':
+                        text = case['episode']['human_message']['text']
+                        if aliased_audit and text == 'Example message 0.':
+                            served = 'served-opus-fixture'
+                        answer = {'kinds': [] if text == 'Example message 0.' else ['failed_check']}
+                    else:
+                        answer = {'judgments': {'failed_check': {'reason': 'The message corrected the result.',
+                                                                'lines': [2]}}}
+                    reply = {'id': 'answer', 'model': served, 'status': 'completed',
+                             'output': [{'type': 'message', 'content': [
+                                 {'type': 'output_text', 'text': json.dumps(answer)}]}]}
+                else:
+                    self.send_error(400, 'unexpected request')
+                    return
+                body = json.dumps(reply).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with TemporaryDirectory() as d, ThreadingHTTPServer(('127.0.0.1', 0), GatewayFixture) as gateway:
+            path = Path(d)
+            records = [episode(i) for i in range(101)]
+            book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Nonzero exit',
+                                                 'Successful check', ()),))
+            write_rows(path / 'episodes.jsonl', records)
+            write_cases(path, records)
+            write_json(path / 'held-out.json', [e['id'] for e in records[:100]])
+            write_json(path / 'codebook.json', asdict(book))
+            write_json(path / 'run-inputs.json', {'start': START, 'end': END, 'commit': 'fixture',
+                                                'started_at': START, 'exclusions': {}})
+            worker = Thread(target=gateway.serve_forever, daemon=True)
+            worker.start()
+            environment = {**os.environ, 'ANALYSIS_GATEWAY_URL': f'http://127.0.0.1:{gateway.server_port}',
+                           'ANALYSIS_GATEWAY_IDENTITY_URL': '', 'ANALYSIS_GATEWAY_TOKEN_FILE': '',
+                           'ANALYSIS_GATEWAY_TOKEN': 'fixture', 'ANALYSIS_PAGE_LABELS': '',
+                           'ANALYSIS_ADJUDICATOR_MODEL': 'openai/review-fixture',
+                           'TYPESAFE_API_KEY': '', 'TYPESAFE_API_KEY_FILE': '',
+                           'TYPESAFE_BASE_URL': f'http://127.0.0.1:{gateway.server_port}',
+                           'ANALYSIS_AUDIT_MODEL': 'openai/audit-fixture', 'NO_PROXY': '127.0.0.1'}
+            command = [sys.executable, '-B', str(Path(__file__).with_name('instruction_analysis.py')),
+                       'diagnose', '--phase', 'finish', '--start', START, '--end', END,
+                       '--output', str(path), '--classifier', 'gateway-opus']
+            try:
+                aliased = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=90)
+                self.assertEqual(aliased.returncode, 2, aliased.stdout)
+                self.assertIn('some model judgments are UNKNOWN', aliased.stderr)
+                refused = [json.loads(line) for line in (path / 'audit.jsonl').read_text().splitlines()]
+                self.assertEqual([row['error'] for row in refused if row['status'] == 'audit_unknown'],
+                                 ['audit model was used to build the labels'])
+                aliased_audit = False
+                result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=90)
+            finally:
+                gateway.shutdown()
+                worker.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(seen.count('claude-opus-5-5'), 101)
+            self.assertEqual(seen.count('audit-fixture'), 101)
+            results = [json.loads(line) for line in (path / 'labels.jsonl').read_text().splitlines()]
+            self.assertEqual(len(results), 101)
+            self.assertEqual(results[0]['probabilities'], {'failed_check': 0.96})
+            self.assertEqual(results[0]['labels'][0]['judge'], 'served-opus-fixture')
+            self.assertEqual(results[-1]['probabilities'], {'failed_check': 0.91})
+            self.assertEqual(results[0]['classifier_model'], 'served-opus-fixture')
+            self.assertEqual(results[0]['labels'][0]['classifier_model'], 'served-opus-fixture')
+            audited = [json.loads(line) for line in (path / 'audit.jsonl').read_text().splitlines()]
+            self.assertEqual({row['episode_id'] for row in audited}, {e['id'] for e in records[:100]})
+            self.assertEqual(audited[0]['served_model'], 'audit-fixture')
+            receipt = json.loads((path / 'run-receipt.json').read_text())
+            self.assertEqual(receipt['classifier'], 'gateway-opus')
+            self.assertIn('served-opus-fixture', receipt['models'])
+            text = (path / 'diagnosis-v0.md').read_text()
+            self.assertIn('Classifier: Claude Opus 5.5 (gateway fallback; model-estimated probabilities).', text)
+            self.assertIn('Exact kind-set agreement: 99 of 100 comparable messages', text)
+            self.assertNotIn('jev-1.14.0', text)

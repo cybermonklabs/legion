@@ -14,7 +14,7 @@ from classify import classify_all, jev_key, questions_for, replay_jev, solve_req
 from episodes import build_episodes
 from kinds import Codebook, Kind, closed_read, episode_state, freeze_codebook
 from labels import owner_labels, read_labels
-from models import Gateway, JEV, OPUS, SOL, typesafe_jev
+from models import Gateway, JEV, OPUS, SOL, gateway_opus_classifier, typesafe_jev
 from pull import Word, pull_words
 from sources import SourceError, artifact_writer, instant, read_rows, utc, write_json, write_rows
 
@@ -22,6 +22,7 @@ AUDIT_SIZE = 100
 AUDIT_SEED = 60417
 PHASES = ('full', 'prepare', 'jev', 'finish')
 CASE_LINK = re.compile(r'\[episode\]\(([^()\s]+)\)')
+CLASSIFIERS = {'jev': 'Jev', 'gateway-opus': 'Claude Opus 5.5 (gateway fallback; model-estimated probabilities)'}
 
 
 def write_cases(output, episodes):
@@ -81,6 +82,8 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
             f'Owner messages: {len(episodes)}. Classified: {sum(r["status"] == "classified" for r in results)}.',
             'Counts describe the messages read in this window, not a causal comparison.', '',
             '## Exclusions and gaps', '', '| Reason | Count |', '| --- | ---: |']
+    if 'classifier' in metadata:
+        text.insert(6, f'Classifier: {CLASSIFIERS[metadata["classifier"]]}.')
     text.extend(f'| {_cell(key.replace("_", " "))} | {value} |' for key, value in sorted(exclusions.items()))
     header = ['', '| Kind | Corrections | Sessions | Examples | Evidence | Definition |',
               '| --- | ---: | ---: | --- | --- | --- |']
@@ -191,6 +194,8 @@ def configure(parser):
     parser.add_argument('--phase', choices=('full', 'prepare', 'jev', 'finish'),
                         default=os.environ.get('ANALYSIS_DIAGNOSE_PHASE', 'full'))
     parser.add_argument('--workers', type=int, default=4)
+    parser.add_argument('--classifier', choices=tuple(CLASSIFIERS), default='jev',
+                        help='Use Jev or, when unavailable, gateway Claude Opus 5.5')
     parser.add_argument('--page-labels', default=os.environ.get('ANALYSIS_PAGE_LABELS'))
     parser.add_argument('--counted-identity', default=os.environ.get('ANALYSIS_LABEL_IDENTITY'))
     parser.add_argument('--passages', type=Path, help='Optional supporting passage evidence by kind')
@@ -256,7 +261,20 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev):
     inputs = json.loads((output / 'run-inputs.json').read_text())
     if (inputs['start'], inputs['end']) != (args.start, args.end):
         raise SourceError('staged run does not match the requested data window')
+    classifier_path = output / 'classifier.json'
+    classifier_config = {'classifier': args.classifier, 'adjudicator': os.environ['ANALYSIS_ADJUDICATOR_MODEL']}
+    if classifier_path.exists():
+        if json.loads(classifier_path.read_text()) != classifier_config:
+            raise SourceError('cannot resume a diagnosis using another classifier or adjudicator')
+    else:
+        if (output / 'labels.jsonl').exists():
+            raise SourceError('cannot resume a diagnosis without saved classifier provenance')
+        write_json(classifier_path, classifier_config)
     results = classify_all(records, book, jev, reader, output, args.workers)
+    calls_path = output / 'model-calls.jsonl'
+    audit_purpose = 'independent held-out audit'
+    built_models = {r['served_model'] for r in read_rows(calls_path) if r['purpose'] != audit_purpose}
+    built_models.update(r['classifier_model'] for r in results if r['status'] == 'classified')
     held_out = set(json.loads((output / 'held-out.json').read_text()))
     audit_path = output / 'audit.jsonl'
     audited = {r['episode_id']: r for r in read_rows(audit_path) if r['status'] == 'read'} if audit_path.exists() else {}
@@ -265,11 +283,24 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev):
         if e['id'] in audited:
             if audited[e['id']].get('requested_model') != audit_version:
                 raise SourceError('cannot resume an audit using another model')
+            if not audited[e['id']].get('served_model') or audited[e['id']]['served_model'] in built_models:
+                raise SourceError('saved audit has no independent served model')
             return audited[e['id']]
+        served = None
+
+        def read(*arguments):
+            nonlocal served
+            reply = auditor(*arguments)
+            served = reply['_model']
+            if served in built_models:
+                raise SourceError('audit model was used to build the labels')
+            return reply
+
         for _ in range(3):
             try:
+                kinds = sorted(closed_read(read, e, book.kinds, audit_purpose))
                 return {'episode_id': e['id'], 'status': 'read', 'requested_model': audit_version,
-                        'kinds': sorted(closed_read(auditor, e, book.kinds, 'independent held-out audit'))}
+                        'served_model': served, 'kinds': kinds}
             except SourceError as exc:
                 error = str(exc)
                 break
@@ -296,8 +327,9 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev):
     inputs['wall_seconds'] = (datetime.now(timezone.utc) - instant(inputs['started_at'])).total_seconds()
     inputs['link_base'] = args.link_base
     inputs['assessed_kinds'] = data.get('assessed_kinds', [])
-    inputs['models'] = sorted({JEV, OPUS, SOL, third_version, audit_version}
-                              | {r['served_model'] for r in read_rows(output / 'model-calls.jsonl')})
+    inputs['classifier'] = args.classifier
+    inputs['models'] = sorted({OPUS, SOL, third_version, audit_version}
+                              | {r['served_model'] for r in read_rows(calls_path)} | built_models)
     write_json(output / 'run-receipt.json', {**inputs, 'exclusions': exclusions}, replace=True)
     passages = json.loads(args.passages.read_text()) if args.passages else None
     text = render_report(output, book, inputs, exclusions, checks, passages)
@@ -333,6 +365,8 @@ def _run(args):
     if args.page_labels and not args.counted_identity:
         raise ValueError('--counted-identity is required when reading page labels')
     output = args.output
+    if args.phase == 'jev' and args.classifier != 'jev':
+        raise ValueError('--phase jev requires --classifier jev')
     if args.phase == 'jev':
         requests = read_rows(output / 'jev-requests.jsonl')
         jev = typesafe_jev(output / 'jev-calls.jsonl')
@@ -344,7 +378,7 @@ def _run(args):
             raise SourceError(f'{errors} Jev requests are UNKNOWN; repeat this phase to retry them')
         return 0
     jev = None
-    if args.phase == 'full':
+    if args.phase == 'full' and args.classifier == 'jev':
         jev = typesafe_jev(output / 'jev-calls.jsonl')
     if args.phase in {'full', 'prepare'}:
         output.mkdir(mode=0o700)
@@ -359,7 +393,9 @@ def _run(args):
     audit_version, auditor = _model(gateway, 'ANALYSIS_AUDIT_MODEL')
     if audit_version in {OPUS, SOL, third_version}:
         raise ValueError('the audit reader must not have built the labels')
-    if args.phase == 'finish':
+    if args.classifier == 'gateway-opus':
+        jev = gateway_opus_classifier(gateway)
+    elif args.phase == 'finish':
         jev = replay_jev(read_rows(output / 'jev-results.jsonl'), JEV)
     _finish(args, output, third, third_version, audit_version, auditor, jev)
     return 0

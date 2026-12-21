@@ -25,13 +25,14 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def classify_episode(episode, codebook, jev, reader):
+def classify_episode(episode, codebook, classify_probabilities, reader):
     state = episode_state(episode)
-    model, probabilities = jev(state, questions_for(codebook))
+    model, probabilities = classify_probabilities(state, questions_for(codebook))
     names = {kind.id for kind in codebook.kinds}
-    if names != probabilities.keys() or any(type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1
-                                           for p in probabilities.values()):
-        raise ValueError('Jev returned incomplete or invalid probabilities')
+    if (not isinstance(probabilities, dict) or names != probabilities.keys()
+            or any(type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1
+                   for p in probabilities.values())):
+        raise ValueError('classifier returned incomplete or invalid probabilities')
     uncertain = sorted(name for name, p in probabilities.items() if NO < p < YES)
     yes = sorted(name for name, p in probabilities.items() if p >= YES)
     definitions = [asdict(kind) for kind in codebook.kinds if kind.id in uncertain or kind.id in yes]
@@ -59,11 +60,11 @@ def classify_episode(episode, codebook, jev, reader):
         lines = checked_lines(episode, judgment['lines'])
         label = {'kind': name, 'probability': probabilities.get(name), 'reason': reason, 'lines': lines,
                  'judge': reply['_model'] if name in uncertain or (name == 'no_failure' and uncertain) else model,
-                 'jev': model, 'reader': reply['_model'], 'codebook': codebook.version}
+                 'classifier_model': model, 'reader': reply['_model'], 'codebook': codebook.version}
         labels.append({**label, 'case_id': _digest([episode['id'], name]),
                        'sample_commit': _digest([content_hash, label])})
     return {'episode_id': episode['id'], 'status': 'classified', 'probabilities': probabilities,
-            'labels': labels, 'jev': model, 'codebook': codebook.version}
+            'labels': labels, 'classifier_model': model, 'codebook': codebook.version}
 
 
 def classify_all(episodes, book, jev, reader, out_dir, workers):
