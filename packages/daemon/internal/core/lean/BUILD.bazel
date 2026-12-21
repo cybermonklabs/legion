@@ -28,6 +28,12 @@ filegroup(
     visibility = ["//packages/daemon/internal/core/lean/leancores:__pkg__"],
 )
 
+# The Go comparison checks that these tables match Go's unicode package.
+exports_files(
+    ["Cores/Close/UnicodeTables.lean"],
+    visibility = ["//packages/daemon/internal/record/leancopy:__pkg__"],
+)
+
 # A target for each module (modules.bzl), and each entry's archive, link and tests, the harness's,
 # and the model entries' (cores.bzl). go_tests holds, for each step entry and for the harness, the
 # go_test target of each package of its go.packages, which its test holds to them.
