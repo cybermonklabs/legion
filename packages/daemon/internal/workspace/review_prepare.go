@@ -278,6 +278,14 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	return nil
 }
 
+// Only a partial clone can lack a previous version's blob by design.
+func (store *reviewObjectStore) hasPromisorPacks() bool {
+	packs, err := os.ReadDir(filepath.Join(store.objects, "pack"))
+	return err == nil && slices.ContainsFunc(packs, func(entry os.DirEntry) bool {
+		return strings.HasSuffix(entry.Name(), ".promisor")
+	})
+}
+
 type reviewFetch struct {
 	ids     []string
 	have    string
