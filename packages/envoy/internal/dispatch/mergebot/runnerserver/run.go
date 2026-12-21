@@ -46,8 +46,9 @@ type Settings struct {
 	ExcludeTags []string
 	// RunBound ends a run that has not ended, unavailable: run_bound.
 	RunBound time.Duration
-	// DetectBound is how long after its request a run whose executor shows no start of its work
-	// ends unavailable: executor_stalled.
+	// DetectBound is how long after its first Bazel command a run whose executor shows no start of
+	// its work ends unavailable: executor_stalled, and how long after its request its history step
+	// may run before the run ends unavailable: history_stalled.
 	DetectBound time.Duration
 	// Bazel is the path of the Bazel client (Bazelisk).
 	Bazel string
@@ -71,8 +72,6 @@ type Runner struct {
 	// passes it. A test passes it on a fact of the run and of its start signal w instead, since the
 	// steps before the run's commands take a time the test cannot bound.
 	detectBound func(at time.Time, w *startSignal) <-chan time.Time
-	// mirror is held by the run that updates the mirror and fetches from it.
-	mirror sync.Mutex
 	// prepare is held by the run that reads or changes the clients' install directory.
 	prepare sync.Mutex
 
@@ -246,7 +245,7 @@ func (r *Runner) mirrorDir() string { return filepath.Join(r.s.Workdir, "mirror.
 func (r *Runner) recordMirrorDir() string { return r.archDir("record", "mirror.git") }
 
 // gitconfig is the global git configuration of the staging user's commands: git admits the
-// checkouts and the mirror, which the server owns, to it (safe.directory). A file and not
+// checkouts and the mirrors, which the server owns, to it (safe.directory). A file and not
 // GIT_CONFIG_COUNT, since git drops the latter from the environment of the upload-pack a fetch or
 // ls-remote of the mirror starts, and keeps GIT_CONFIG_GLOBAL.
 func (r *Runner) gitconfig() string { return r.archDir("bin", "gitconfig") }
@@ -664,7 +663,7 @@ type pass struct {
 	partKeys     map[string]testKeys
 	reason       string
 	reasonDetail string
-	// requestedAt is the run's request, from which the start signal's bound counts, and stopRun
+	// requestedAt is the run's request, from which the history step's bound counts, and stopRun
 	// ends the run with the start signal's cause.
 	requestedAt time.Time
 	stopRun     context.CancelCauseFunc
@@ -758,8 +757,8 @@ func (p *pass) unavailable(reason, detail string) {
 // execute runs each check of the inventory's table that the runner owes, in the table's order,
 // and stops where a later check has nothing to run on. A record run of main runs its leg's steps
 // and the verdict reader, and owes no graph check, browser row, failed-target file or untouched
-// judgment. The history step runs within the detection bound from the run's request, and the start
-// signal's watch follows the executor from the end of that step.
+// judgment. The history step runs within the detection bound from the run's request; the start
+// signal's watch starts after it and counts its bound from the run's first Bazel command.
 func (p *pass) execute(ctx context.Context) {
 	if err := p.fresh(); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, "the run's working directory: "+err.Error())
@@ -869,8 +868,10 @@ func (p *pass) env() []string {
 // over it, its output kept in the server's log of step, and answers its exit status, its standard
 // output and the tail of its standard error. A run that ends (cancelled, or past its bound)
 // interrupts the command as a step's timeout interrupts it on GitHub: SIGINT, then a kill. A
-// command the runner cannot start makes the run unavailable, a fault of its host and never of the
-// push, whatever the caller then records of its exit.
+// command the runner cannot start makes the run unavailable, whatever the caller then records of
+// its exit: under the staging user's credential the kernel answers a directory that user cannot
+// enter as it answers an unstartable script of the push, and an unavailable run, which the bot's
+// GitHub run then judges, never ejects a good push.
 func (p *pass) command(ctx context.Context, step, dir string, extra []string, argv ...string) (int, []byte, string) {
 	log, err := os.OpenFile(filepath.Join(p.logs, step+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {

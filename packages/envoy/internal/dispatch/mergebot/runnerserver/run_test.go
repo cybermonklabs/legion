@@ -882,17 +882,6 @@ func TestCloseEndsTheRunInFlightAsLost(t *testing.T) {
 	}
 }
 
-// runnerDetail is the detail of a result's runner row, which says why the runner could not judge
-// the run.
-func runnerDetail(result runner.Result) string {
-	for _, c := range result.Checks {
-		if c.ID == "runner" {
-			return c.Detail
-		}
-	}
-	return ""
-}
-
 // The server makes the Bazel release a staging's .bazelversion names ready before the run's first
 // Bazel command, as its own user: the runner's Bazelisk downloads it into the server's
 // BAZELISK_HOME and extracts its install base, reading no rc file, in an empty directory that is
@@ -986,17 +975,19 @@ func TestAPreparationThatFailsIsTheRunnersOwn(t *testing.T) {
 	}
 }
 
-// A staging command the runner cannot start as the staging user, here a base script the push left
-// without its execute bit, is a fault of the runner's host and not of the push: the run ends
-// unavailable runner_setup:base, never red: base.
+// A staging command the runner cannot start as the staging user ends the run unavailable
+// runner_setup:<step>, never red: once the runner starts commands under the staging user's
+// credential, the kernel answers a directory that user cannot enter as it answers the push's own
+// unstartable script, and only an unavailable run, which the bot's GitHub run then judges, cannot
+// eject a good push.
 func TestACommandTheRunnerCannotStartIsUnavailable(t *testing.T) {
 	f := newRunFixture(t)
 	r := f.runner(t, "arm64")
 	main := f.origin.tip(t, "main")
-	// origin.commit writes each file without its execute bit.
-	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{".github/scripts/edited-migrations-base.sh": script(t, ".github/scripts/edited-migrations-base.sh")})
+	// A script whose interpreter is no file: the kernel refuses to start it.
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{".github/scripts/edited-migrations-base.sh": "#!/nonexistent/interpreter\n"})
 	result := start(t, r, testRequest("unstartable", "automation/merge-bot-run", stagingA, 1, staged, main))
-	if result.Verdict != runner.Unavailable || result.Reason != "runner_setup:base" || !strings.Contains(runnerDetail(result), "permission denied") {
+	if result.Verdict != runner.Unavailable || result.Reason != "runner_setup:base" || !strings.Contains(runnerDetail(result), "no such file or directory") {
 		t.Fatalf("the run is %s %q (%s), want unavailable runner_setup:base", result.Verdict, result.Reason, runnerDetail(result))
 	}
 }
