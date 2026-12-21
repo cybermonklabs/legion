@@ -224,6 +224,19 @@ The item holder can change the items it holds.
 The issue's architect can change any of its owner items.
 Only Legion's own records provide the states of its tasks.
 
+### Read or change a goal
+
+Run `dispatch goal read --issue KEY` to see the issue's goal and plan items.
+A person or a session acting for that person can start, move or stop a goal.
+On an issue that Legion does not run, start or move a goal with `dispatch goal start --issue KEY --session ID`.
+
+To stop the goal you read, run `dispatch goal stop --issue KEY --goal-id ID`.
+Use `goal_id` from the read so Dispatch refuses to stop a different goal if the current goal changes.
+For a retry with `--idempotency-key`, reuse the original key and goal ID.
+
+On an issue that Legion runs, its architect holds the goal.
+Reopen a stopped Legion goal with `dispatch goal start --issue KEY`, without naming a session.
+
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.
