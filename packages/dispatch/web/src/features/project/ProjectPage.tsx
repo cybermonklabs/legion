@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { lazy, type ReactNode, Suspense, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -35,7 +35,10 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
-import { IssuesTable } from "./IssuesTable";
+
+const IssuesTable = lazy(() =>
+  import("./IssuesTable").then((module) => ({ default: module.IssuesTable }))
+);
 
 type ProjectTab = "architecture" | "issues" | "documents";
 
@@ -298,7 +301,9 @@ export function ProjectPage(): ReactNode {
       >
         {activeTab === "issues" ? (
           issueView === "list" ? (
-            <IssuesTable key={route.project} listing={{ project: route.project }} />
+            <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+              <IssuesTable key={route.project} listing={{ project: route.project }} />
+            </Suspense>
           ) : (
             // Keyed by the project, as the list is: the board holds what became of its last move,
             // and a refusal of one project's move names that project's issue, so another
