@@ -589,6 +589,7 @@ go_test(
         "work_on_main_inputs_test.go",
         "work_on_main_join_fail_test.go",
         "work_on_main_join_test.go",
+        "work_on_main_mixed_fail_test.go",
         "work_on_main_named_fail_test.go",
         "work_on_main_passed_head_test.go",
         "work_on_main_report_decides_test.go",

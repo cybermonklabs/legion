@@ -287,13 +287,27 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		joinedText = text.String()
 	}
+	// No return can take back work already on main (R7): a failed input whose work is on main is
+	// told to nobody and not sent back, its defect recorded instead (recordJoinedFailures), as the
+	// workflow core's returnAttested reads it (revocable, core/workflow/attest.go:1042-1058).
+	returnable := make([]string, 0, len(failedOrder))
 	for _, id := range failedOrder {
+		input, _ := s.plan.TaskOf(id)
+		on, err := e.onMain(ctx, tx, s.issue, s.plan, input)
+		if err != nil {
+			return err
+		}
+		if !on {
+			returnable = append(returnable, id)
+		}
+	}
+	for _, id := range returnable {
 		a := failed[id].evidence
 		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
 			return err
 		}
 	}
-	for _, id := range failedOrder {
+	for _, id := range returnable {
 		report := failed[id]
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
 		if err != nil {
