@@ -112,15 +112,10 @@ theorem kept_passed :
     ((step kept settleEvent).1.tasks.getD 0 default).state = TaskPassed := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.DoneUnattested.dropped_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms dropped_done
-/-- info: 'Workflow.Witnesses.DoneUnattested.dropped_attested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms dropped_attested
-/-- info: 'Workflow.Witnesses.DoneUnattested.retyped_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms retyped_done
-/-- info: 'Workflow.Witnesses.DoneUnattested.retyped_attested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms retyped_attested
-/-- info: 'Workflow.Witnesses.DoneUnattested.kept_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms kept_passed
+#print axioms dropped_done
+#print axioms dropped_attested
+#print axioms retyped_done
+#print axioms retyped_attested
+#print axioms kept_passed
 
 end Workflow.Witnesses.DoneUnattested

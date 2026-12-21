@@ -1,5 +1,6 @@
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.ProofsBase
+set_option maxErrors 100000
 
 /-!
 # The rules of a group of joined steps (R25), in the small design
