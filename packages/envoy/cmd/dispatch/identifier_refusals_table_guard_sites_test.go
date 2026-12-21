@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -149,11 +150,13 @@ type identifierR4Window struct {
 	caseTables []string
 	// stack is the stack whose fronts the window reads (r4WindowStackOf), nil where none is; fronts
 	// is what they had recorded as the window opened, readyReports the listener_ready reports the
-	// stack's listener had logged by then, and appStarted when the process then serving the stack
+	// stack's listener had logged by then, readyRead when its settle last read the next report's
+	// due time (zero where it read none), and appStarted when the process then serving the stack
 	// started with a GitHub App (githubWindowStart).
 	stack        *identifierRoleStack
 	fronts       identifierEffectSnapshot
 	readyReports int
+	readyRead    time.Time
 	appStarted   time.Time
 	// serving is the stack serving the window's database (identifierStackOfPool), nil where none
 	// serves it; hold is the hold of the suggestion outcome sweep the window took, nil where it
@@ -180,14 +183,16 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 // stack serves the database, the window opens as a probe's does (identifierWindowReadiness,
 // settling with r4AwaitDuePasses), and a window opened inside another window open on the database
 // only settles, under that window's hold. Where the window reads a stack's fronts, its settle also
-// waits, as the core's settle does, for a listener_ready report due within the window's bound plus
-// identifierReadyLeadMargin (identifierSettleReadyLead, r4AwaitListenerReady), none where the
-// window opens inside another, and the window then waits until no Dispatch process holds a broker
-// answer (identifierBrokerCacheWait), introspection included, since the window cannot see whether
-// its request presents a broker token: each side's request then asks the broker itself. Right
-// before each opening snapshot the window reads once more what its settle waited for outside
-// another window, the agent wakes the stack's listener owes, and each fact a case waited for before
-// its windows on the database (r4RequireOpeningFacts), and fails the case naming what is pending.
+// waits, as the core's settle does, for a listener_ready report due within its lead
+// (r4ListenerReadyLead, r4AwaitListenerReady): the window's bound plus identifierReadyLeadMargin,
+// or the stack's previous window's time from that reading to its count plus the margin where that
+// is longer, none where the window opens inside another, and the window then waits until no
+// Dispatch process holds a broker answer (identifierBrokerCacheWait), introspection included,
+// since the window cannot see whether its request presents a broker token: each side's request
+// then asks the broker itself. Right before each opening snapshot the window reads once more what
+// its settle waited for outside another window, the agent wakes the stack's listener owes, and each
+// fact a case waited for before its windows on the database (r4RequireOpeningFacts), and fails the
+// case naming what is pending.
 func beginR4WindowWithin(t *testing.T, pool *pgxpool.Pool, label string, bound time.Duration) *identifierR4Window {
 	t.Helper()
 	return openR4Window(t, pool, label, true, bound)
@@ -223,7 +228,7 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 		readiness := s.windowReadiness(t, func(t *testing.T, label string) {
 			r4AwaitDuePasses(t, s, label, identifierSettleReadyLead(nested, bound))
 			if w.stack != nil {
-				r4AwaitListenerReady(t, w.stack, label, identifierSettleReadyLead(nested, bound))
+				w.readyRead = r4AwaitListenerReady(t, w.stack, label, r4ListenerReadyLead(t, w.stack, label, nested, bound))
 			}
 		})
 		readiness.nested = nested
@@ -767,6 +772,9 @@ func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEff
 	if err := identifierListenerReadyInWindow(w.stack.Role, w.readyReports, w.stack.listenerReadyReports()); err != nil {
 		delta.Failure = identifierFailedEffects("listener-ready-in-window", err).Failure
 	}
+	if !w.readyRead.IsZero() {
+		r4RecordReadyExposure(t, w.stack, w.label, time.Since(w.readyRead))
+	}
 	if r4WindowReachesRateReading(w.appStarted, w.stack.githubWindowStart, time.Now()) {
 		t.Errorf("%s R4 window: a process of its stack ran %s with a GitHub App by its end, past the App's next rate reading", w.label, githubrate.Interval)
 	}
@@ -926,24 +934,69 @@ func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[s
 // window rather than inside it. The report's line is what it waits for, and one not logged 15 s
 // past its due time fails the case, named. A lead of 0, a settle's inside an open window, waits for
 // none. A listener that has logged no report, or none whose time reads, gives no due time; a report
-// inside the window then leaves the window's effects unexamined (endFronts).
-func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
+// inside the window then leaves the window's effects unexamined (endFronts). It answers when it
+// last read the next report's due time, from which the window's count of reports measures how
+// long the window lay open to one (r4RecordReadyExposure), and the zero time where it read none.
+func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) time.Time {
 	t.Helper()
-	if !s.runsListener() {
-		return
+	if !s.runsListener() || lead <= 0 {
+		return time.Time{}
 	}
 	count, at := latestListenerReadyLog(s.Listener.Output.String())
+	read := time.Now()
 	if count == 0 {
-		return
+		return read
 	}
-	due, owed := identifierListenerReadyOwed(at, time.Now(), lead)
+	due, owed := identifierListenerReadyOwed(at, read, lead)
 	if !owed {
-		return
+		return read
 	}
 	r4PreparedPoll(t, label+" listener_ready report due before the R4 window", max(due, 0)+15*time.Second, func() (string, bool) {
 		logged, _ := latestListenerReadyLog(s.Listener.Output.String())
 		return fmt.Sprintf("listener_ready reports=%d", logged), logged > count
 	})
+	return time.Now()
+}
+
+// identifierMeasuredReadyLead is the lead of the settle that readies a window bounded at bound,
+// outside another window (nested), on a stack whose previous window lay open to its listener's
+// reports for measured, zero for a stack with no window yet: bound plus identifierReadyLeadMargin
+// (identifierSettleReadyLead), or measured plus that margin where that is longer. An R4 window
+// counts the reports logged inside it only at its end, after its closing snapshot (endFronts),
+// which takes longer the more rows its database holds, so a report due past its bound can still
+// land inside it. A settle inside another window has no lead.
+func identifierMeasuredReadyLead(nested bool, bound, measured time.Duration) time.Duration {
+	lead := identifierSettleReadyLead(nested, bound)
+	if lead > 0 && measured+identifierReadyLeadMargin > lead {
+		return measured + identifierReadyLeadMargin
+	}
+	return lead
+}
+
+// r4ListenerReadyLead is the lead with which the settle that readies s's R4 window labelled label,
+// bounded at bound, waits out s's next listener_ready report (identifierMeasuredReadyLead over s's
+// own previous window, r4RecordReadyExposure). It logs the lead on a line prefixed
+// "listener-ready-lead:", beside bound plus the margin, the measured time and the window it was
+// measured on, empty where s has had none.
+func r4ListenerReadyLead(t testing.TB, s *identifierRoleStack, label string, nested bool, bound time.Duration) time.Duration {
+	s.listenerReadyMu.Lock()
+	measured, source := s.readyExposure, s.readyExposureWindow
+	s.listenerReadyMu.Unlock()
+	lead := identifierMeasuredReadyLead(nested, bound, measured)
+	t.Logf("listener-ready-lead: role=%s case=%s label=%q lead=%s bound_margin=%s measured=%s source=%q",
+		s.Role, t.Name(), label, lead.Round(time.Millisecond), identifierSettleReadyLead(nested, bound), measured.Round(time.Millisecond), source)
+	return lead
+}
+
+// r4RecordReadyExposure keeps took, how long s's R4 window labelled label lay open to its
+// listener's reports, from its settle's last reading of the next one's due time to its count of
+// them, as the time s's next window's lead reads (r4ListenerReadyLead), and logs it on a line
+// prefixed "listener-ready-exposure:".
+func r4RecordReadyExposure(t testing.TB, s *identifierRoleStack, label string, took time.Duration) {
+	s.listenerReadyMu.Lock()
+	s.readyExposure, s.readyExposureWindow = took, label
+	s.listenerReadyMu.Unlock()
+	t.Logf("listener-ready-exposure: role=%s case=%s label=%q took=%s", s.Role, t.Name(), label, took.Round(time.Millisecond))
 }
 
 // r4OwedWakesPending is each agent wake s's listener owes for work done before now, and each
@@ -6356,5 +6409,78 @@ func TestIdentifierR4WindowHoldsEveryRowAndReadsItsFrontsAlone(t *testing.T) {
 	}
 	if len(delta.Calls["listener"]) != 1 {
 		t.Fatalf("the window's fronts hold %d listener calls, want the one send", len(delta.Calls["listener"]))
+	}
+}
+
+// TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow holds the settle that readies an R4
+// window to its stack's own previous window (r4ListenerReadyLead). A stack's first window has the
+// lead of its bound plus the margin, and does not wait for a report due past it. Once one of its
+// windows lay open longer (r4RecordReadyExposure), its next waits out a report due within that time
+// plus the margin, here one the bound alone leaves to land inside the window, while another
+// stack's lead stays its bound plus the margin. A shorter measured time keeps the bound's lead, and
+// a settle inside another window has none. A report that still lands inside a window fails it by
+// name (identifierListenerReadyInWindow).
+func TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow(t *testing.T) {
+	t.Parallel()
+	bound := identifierWindowSpanBound
+	base := bound + identifierReadyLeadMargin
+	measured := 45 * time.Second
+	for _, c := range []struct {
+		nested         bool
+		measured, want time.Duration
+	}{
+		{false, 0, base}, {false, 5 * time.Second, base}, {false, measured, measured + identifierReadyLeadMargin}, {true, measured, 0},
+	} {
+		if got := identifierMeasuredReadyLead(c.nested, bound, c.measured); got != c.want {
+			t.Errorf("nested=%t measured=%s: lead %s, want %s", c.nested, c.measured, got, c.want)
+		}
+	}
+	report := func(output *cmdtest.LockedBuffer, at time.Time) {
+		if _, err := fmt.Fprintf(output, "{\"time\":%q,\"level\":\"INFO\",\"msg\":\"legion wake report published\",\"kind\":\"listener_ready\"}\n", at.Format(time.RFC3339Nano)); err != nil {
+			t.Error(err)
+		}
+	}
+	// Each stack's listener last reported so that its next report is due 40 s on: past the bound
+	// plus the margin, within the measured time plus the margin.
+	stack := func(role string) (*identifierRoleStack, *cmdtest.LockedBuffer) {
+		output := &cmdtest.LockedBuffer{}
+		report(output, time.Now().Add(40*time.Second-idRefListenerReadyInterval))
+		return &identifierRoleStack{Role: role, Listener: &nativeListenerProcess{Process: &cmdtest.Process{Output: output}}}, output
+	}
+	w, wOutput := stack("W-control")
+	other, _ := stack("B-control")
+
+	lead := r4ListenerReadyLead(t, w, "first", false, bound)
+	if lead != base {
+		t.Fatalf("a stack's first window has the lead %s, want its bound plus the margin, %s", lead, base)
+	}
+	began := time.Now()
+	if read := r4AwaitListenerReady(t, w, "first", lead); read.IsZero() || time.Since(began) > 5*time.Second {
+		t.Fatalf("the first window's settle waited %s for a report due past its lead (read %s)", time.Since(began), read)
+	}
+	r4RecordReadyExposure(t, w, "first", measured)
+	if got := r4ListenerReadyLead(t, other, "other", false, bound); got != base {
+		t.Fatalf("another stack's window has the lead %s, want its own bound plus the margin, %s", got, base)
+	}
+	if lead = r4ListenerReadyLead(t, w, "second", false, bound); lead != measured+identifierReadyLeadMargin {
+		t.Fatalf("the stack's next window has the lead %s, want the measured %s plus the margin", lead, measured)
+	}
+	landed := make(chan time.Time, 1)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		at := time.Now()
+		report(wOutput, at)
+		landed <- at
+	}()
+	read := r4AwaitListenerReady(t, w, "second", lead)
+	if at := <-landed; read.Before(at) {
+		t.Fatalf("the second window's settle read at %s, before the report due within its lead landed at %s", read, at)
+	}
+
+	opened := w.listenerReadyReports()
+	report(wOutput, time.Now())
+	err := identifierListenerReadyInWindow(w.Role, opened, w.listenerReadyReports())
+	if err == nil || !strings.Contains(err.Error(), "W-control listener logged 1 listener_ready reports inside the window") {
+		t.Fatalf("a report forced inside a window must fail it by name: %v", err)
 	}
 }
