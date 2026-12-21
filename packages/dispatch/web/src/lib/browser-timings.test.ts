@@ -1271,9 +1271,10 @@ function tag(part: string): string {
   return inboxOpenIdentifier(PREFIX, part);
 }
 
-/** `element`'s paint at `renderTime`, made while it stood out of view. */
-function paintedOutOfView(element: Element, renderTime: number) {
-  return Object.assign(elementPaint(element, renderTime), {
+/** `element`'s paint at `renderTime`, made while it stood out of view, in a frame whose paint
+ *  phase began at `paintTime` where given. */
+function paintedOutOfView(element: Element, renderTime: number, paintTime?: number) {
+  return Object.assign(elementPaint(element, renderTime, paintTime), {
     intersectionRect: new DOMRect(0, 0, 0, 0),
   });
 }
@@ -3724,6 +3725,29 @@ test("an act after the out-of-view paint is recorded as its cause over one made 
     expect(mark).toHaveProperty("missed_paint.reader_scroll", { at_ms: 200 });
     expect(mark).toHaveProperty("missed_paint.reader_resize", { at_ms: 102, before_paint: true });
     expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// A frame is presented after its paint phase, and the end rule dates an out-of-view paint by that
+// phase: a reader's scroll between the two came after the paint, so it explains it.
+test("a reader's scroll after an out-of-view paint's paint phase and before its presentation is recorded as its cause", async () => {
+  await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(204);
+    pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+    pane.dispatchEvent(new Event("scroll"));
+    to(210);
+    screen.emit([paintedOutOfView(content, 206, 202)]);
+    top = 0;
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    expect(screen.mark.mock.calls[0]?.[1]).toHaveProperty("missed_paint.reader_scroll", {
+      at_ms: 104,
+    });
   });
 });
 

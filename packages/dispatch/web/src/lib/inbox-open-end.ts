@@ -56,9 +56,10 @@ export interface InboxOpenHolderKind {
 
 export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
   {
-    // The painter tags its holders only inside a body it paints timed, the block root that carries
-    // `data-inbox-open-body`; the frozen base draws the same words in its body's block root, and a
-    // decision's question in the decision block's own content.
+    // Inside an Inbox scope the painter tags the holders of every block body it paints, whose root
+    // carries `data-inbox-open-body` (an inline body's words are timed by the text box its part
+    // builds); the frozen base draws the same words in its body's block root, and a decision's
+    // question in the decision block's own content.
     base: `:is(div.dispatch-markdown, [data-proof-block-content]) :is(${INBOX_OPEN_PAINTED_HOLDERS})`,
     candidate: `.dispatch-markdown[data-inbox-open-body] :is(${INBOX_OPEN_PAINTED_HOLDERS})`,
     part: "markdown",
@@ -272,6 +273,15 @@ export interface InboxOpenEntry<E> {
   readonly intersectionRect?: { readonly width: number; readonly height: number };
 }
 
+/** When `entry`'s element was painted: its frame's paint phase where the browser says, else that
+ *  frame's presentation. The end rule dates a paint against an insertion and against a later act
+ *  by it, so whatever explains or refuses a paint reads the same time. */
+export function inboxOpenPaintedAt(
+  entry: Pick<InboxOpenEntry<unknown>, "paintTime" | "renderTime">
+): number {
+  return entry.paintTime ?? entry.renderTime;
+}
+
 /** Why the end rule has no end: why an element in view at the decision has no valid entry, or
  *  that no demanded element was in view at all. `moved_unpainted` names an element Chromium painted
  *  out of view whose move into view, by the page's own layout, came in a frame that painted no
@@ -393,7 +403,7 @@ export function inboxOpenEnd<E>({
     if (verdict === undefined) continue;
     let reason: InboxOpenElementMissing | undefined;
     const rect = entry.intersectionRect;
-    const paintedAt = entry.paintTime ?? entry.renderTime;
+    const paintedAt = inboxOpenPaintedAt(entry);
     if (!own(entry.identifier)) {
       reason = INBOX_OPEN_MISSING.otherSelection;
     } else if (verdict.inserted !== undefined && paintedAt <= verdict.inserted) {
