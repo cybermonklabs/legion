@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -209,8 +210,19 @@ func assertNoSeededTimeAfterTheRead(t *testing.T, database *store.Store) {
 		c := &columns[index]
 		reading.Go(func() error {
 			query, arguments := newestTimeQuery(c.table, c.column, c.hold)
-			if err := database.Pool.QueryRow(readCtx, query, arguments...).Scan(&c.newest); err != nil {
+			var newest pgtype.Timestamptz
+			if err := database.Pool.QueryRow(readCtx, query, arguments...).Scan(&newest); err != nil {
 				return fmt.Errorf("read the newest time of %s.%s: %w", c.table, c.column, err)
+			}
+			switch {
+			case newest.InfinityModifier == pgtype.Infinity:
+				return fmt.Errorf("%s.%s holds infinity, after every read", c.table, c.column)
+			case newest.InfinityModifier == pgtype.NegativeInfinity:
+				// Before every time, as a sentinel such as embeddings_pending_head's first head
+				// (migration 20261217104502) is.
+				c.newest = &time.Time{}
+			case newest.Valid:
+				c.newest = &newest.Time
 			}
 			return nil
 		})
