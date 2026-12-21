@@ -105,7 +105,13 @@ func lockDir(dir string) (*os.File, error) {
 
 func closeLocks(locks []*os.File) (err error) {
 	for _, lock := range locks {
-		err = errors.Join(err, lock.Close())
+		// A sibling's forked child may keep a descriptor for this flock until it execs.
+		conn, connErr := lock.SyscallConn()
+		var unlockErr error
+		if connErr == nil {
+			connErr = conn.Control(func(fd uintptr) { unlockErr = unix.Flock(int(fd), unix.LOCK_UN) })
+		}
+		err = errors.Join(err, connErr, unlockErr, lock.Close())
 	}
 	return err
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,35 @@ import (
 	"strings"
 	"syscall"
 )
+
+// RunHeld runs the held child's mode named by args (os.Args[1:]), using file for built-in tools.
+// If no held mode matches, ok is false and the caller runs the supervisor.
+func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	mode, rest := args[0], args[1:]
+	unprivileged := len(rest) > 0 && rest[0] == FlagUnprivileged
+	if unprivileged {
+		rest = rest[1:]
+	}
+	switch {
+	case mode == ModeExec:
+		return ExecHeld(unprivileged, rest), true
+	case mode == ModeFile && len(rest) == 1:
+		if err := Gate(); err != nil {
+			return 125, true
+		}
+		if unprivileged {
+			if err := RequireNoCapabilities(); err != nil {
+				fmt.Fprintln(os.Stderr, "toolwrap:", err)
+				return 126, true
+			}
+		}
+		return file(rest[0], os.Stdin, os.Stdout), true
+	}
+	return 0, false
+}
 
 // Gate waits for the supervisor's line on fd 3 and closes it. If the supervisor ends
 // before writing the line, the pipe reaches EOF and the tool must not run.

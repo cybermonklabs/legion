@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -62,10 +63,14 @@ func (l *testLog) Write(p []byte) (int, error) {
 // executor.ToolwrapName in a directory of the machine's own: the executor gives toolwrap an empty
 // environment, so the binary knows it is toolwrap by its name, and finds the directory where the
 // test makes a toolwrap read the end of its input (toolwrapStdin) beside the link, as toolwrapEOF.
+// The supervisor starts its held child under the same name, so it also enters TestMain.
 const toolwrapEOF = "eof"
 
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == executor.ToolwrapName {
+		if code, ok := toolwrap.RunHeld(os.Args[1:], filetool.Main); ok {
+			os.Exit(code)
+		}
 		os.Exit(toolwrap.Main(&toolwrapStdin{dir: filepath.Join(filepath.Dir(os.Args[0]), toolwrapEOF)}, os.Stdout))
 	}
 	os.Exit(m.Run())

@@ -131,6 +131,21 @@ func TestAnOutputDirHasOneExecutor(t *testing.T) {
 	}
 }
 
+func TestClosingAnExecutorReleasesALockAForkStillHolds(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	// A sibling between fork and exec still references this open file description.
+	inherited, err := unix.FcntlInt(r.e.locks[0].Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(inherited)
+	if err := r.e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.open()
+}
+
 func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 	t.Run("removed while a call runs", func(t *testing.T) {
 		r := newRig(t)

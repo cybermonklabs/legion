@@ -1,6 +1,7 @@
 // Package toolwrap supervises a harness tool and keeps the record it shares with the executor.
 // The supervisor starts its own binary as a child held on fd 3 until the executor commits
 // tool_started. The child then execs the tool or runs a built-in file tool in its own process.
+// It imports no other harness package, so the program stays small enough to start for every call.
 package toolwrap
 
 import (

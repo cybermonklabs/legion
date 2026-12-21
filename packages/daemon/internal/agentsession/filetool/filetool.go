@@ -1,5 +1,6 @@
 // Package filetool runs the built-in file tools inside legion-toolwrap's held child,
 // so files are accessed as the tool user in the workspace.
+// It imports only the standard library to keep the tool supervisor small.
 package filetool
 
 import (

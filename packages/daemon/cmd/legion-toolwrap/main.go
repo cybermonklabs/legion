@@ -4,7 +4,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
@@ -12,27 +11,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 {
-		mode, args := os.Args[1], os.Args[2:]
-		unprivileged := len(args) > 0 && args[0] == toolwrap.FlagUnprivileged
-		if unprivileged {
-			args = args[1:]
-		}
-		switch {
-		case mode == toolwrap.ModeExec:
-			os.Exit(toolwrap.ExecHeld(unprivileged, args))
-		case mode == toolwrap.ModeFile && len(args) == 1:
-			if err := toolwrap.Gate(); err != nil {
-				os.Exit(125)
-			}
-			if unprivileged {
-				if err := toolwrap.RequireNoCapabilities(); err != nil {
-					fmt.Fprintln(os.Stderr, "toolwrap:", err)
-					os.Exit(126)
-				}
-			}
-			os.Exit(filetool.Main(args[0], os.Stdin, os.Stdout))
-		}
+	if code, ok := toolwrap.RunHeld(os.Args[1:], filetool.Main); ok {
+		os.Exit(code)
 	}
 	os.Exit(toolwrap.Main(os.Stdin, os.Stdout))
 }
