@@ -84,6 +84,10 @@ func SetDeadline(end time.Time) {
 	if !testing.Testing() {
 		panic("programbound: SetDeadline outside a test binary")
 	}
+	setDeadline(end)
+}
+
+func setDeadline(end time.Time) {
 	mu.Lock()
 	defer mu.Unlock()
 	deadline = end

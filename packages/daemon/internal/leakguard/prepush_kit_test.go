@@ -272,8 +272,8 @@ type kitBuild struct {
 	bound                  prepushBound
 }
 
-// buildKit sets up a kit's trusted list, hook and wrappers, and points it at the one test
-// executable each kit can run with its own state and bounds.
+// buildKit sets up a kit's trusted list, hook and wrappers, and points it at the shared Legion
+// executable. Each kit runs that executable with its own state and bounds.
 // Its hooks directory holds the head's prepush-check and prepush-work, since
 // prepush-check runs the prepush-work beside it, each copied byte for byte but for the line of
 // prepush-check that names its bound, which must be the production bound's line exactly once
@@ -356,11 +356,12 @@ func prepushFixture(t *testing.T) string {
 			prepushExecutable.path, prepushExecutable.err = testbuild.Runfile(root, os.Getenv("LEGION_PREPUSH_FIXTURE"))
 			return
 		}
-		prepushExecutable.path = filepath.Join(leakguard.PrepushHarnessDir, "legion.test")
-		command := exec.CommandContext(t.Context(), "go", "test", "-c", "-o", prepushExecutable.path, "github.com/sjawhar/legion/daemon/cmd/legion")
+		prepushExecutable.path = filepath.Join(leakguard.PrepushHarnessDir, "legion")
+		command := exec.CommandContext(t.Context(), "go", "build", "-tags", "legion_prepush_fixture",
+			"-ldflags", leakguardtest.NoNetworkLinked, "-o", prepushExecutable.path, "github.com/sjawhar/legion/daemon/cmd/legion")
 		command.Dir = testcheckout.Dir(t)
 		if out, err := command.CombinedOutput(); err != nil {
-			prepushExecutable.err = fmt.Errorf("compile Legion's test executable: %w\n%s", err, out)
+			prepushExecutable.err = fmt.Errorf("build the Legion fixture executable: %w\n%s", err, out)
 		}
 	})
 	if prepushExecutable.err != nil {
