@@ -156,6 +156,11 @@ import {
   createClaudeStop,
   type StopQueueMark,
 } from "./claude-stop"
+import {
+  type ClaudeTranscript,
+  createClaudeTranscript,
+  terminalWakeCard,
+} from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -329,12 +334,17 @@ export interface ChannelNotification {
  * an idle session never reads would wait for the person to type. A Legion pane's go to the
  * bridge's inbox instead (`trackPaneCards`, `./legion-inbox`).
  */
-export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
+export function terminalNotifier(
+  claude: Pick<ModSession, "show">,
+  acceptedWake?: (wakeId: string) => Promise<boolean>,
+): ChannelNotifier {
   return {
     notification: async ({ content, blocks, eventId, dispatchMessageId, wakeId }) => {
+      if (wakeId !== undefined && (await acceptedWake?.(wakeId))) return "taken"
+      const text = wakeId === undefined ? content : terminalWakeCard(content, wakeId)
       await claude.show({
-        content: blocks ?? [{ type: "text", text: content }],
-        text: content,
+        content: wakeId === undefined && blocks !== undefined ? blocks : [{ type: "text", text }],
+        text,
         // The Envoy event this line is, where it is one: what the mod's write is idempotent by,
         // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
         ...(eventId === undefined ? {} : { eventId }),
@@ -3856,7 +3866,30 @@ export async function runEnvoyChannelServer(): Promise<void> {
   })
   // Every line this server writes into the session: the bridge's inbox in a Legion pane, and the
   // mod's own write in a terminal session (`terminalNotifier`).
-  const notifier: ChannelNotifier = paneCards ?? terminalNotifier(claude)
+  const transcriptConfig =
+    configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
+  const nativeSession = () => modLink?.sessionId() ?? claudeRuntimeId
+  let receiptReader: { readonly session: string; readonly source: ClaudeTranscript } | undefined
+  const notifier: ChannelNotifier =
+    paneCards ??
+    terminalNotifier(claude, async (wakeId) => {
+      const session = nativeSession()
+      if (receiptReader?.session !== session) {
+        receiptReader = {
+          session,
+          source: createClaudeTranscript({
+            configDir: transcriptConfig,
+            sessionId: session,
+            appendMessages: () => [],
+            canShowNativeAppend: () => false,
+            warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
+          }),
+        }
+      }
+      const accepted = await receiptReader.source.hasAcceptedWake(wakeId)
+      if (nativeSession() !== session) throw new ClosedRelayError()
+      return accepted
+    })
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
   const booting = new AbortController()
@@ -4132,8 +4165,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           sessionId: identity.id,
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
           transcript: {
-            configDir:
-              configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+            configDir: transcriptConfig,
             sessionId: claudeRuntimeId,
           },
           // Track Claude's turn regardless of whether this id has a Dispatch router. A proven

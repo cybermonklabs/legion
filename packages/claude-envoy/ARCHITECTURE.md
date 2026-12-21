@@ -26,6 +26,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Goal wake detection uses the verified Dispatch event and its recipient's relay subject. The
   channel appends goal context before it chooses the terminal mod or bridge.
+  A terminal replay checks for the wake's receipt in a Claude-persisted plugin prompt, even if
+  the mod and channel did not save their delivery records. The bridge instead uses the accepted
+  input's native UUID. A wake that Claude did not take remains eligible for delivery.
 
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.

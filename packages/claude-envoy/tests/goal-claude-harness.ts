@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -365,6 +365,19 @@ export function goalHarness(claude: string | undefined) {
       },
       resetReplay() {
         unlinkSync(replayStateFile(pluginData, session))
+      },
+      async resumeTranscriptOnly() {
+        const relative = await until("the native Claude conversation file", async () => {
+          for await (const path of new Bun.Glob("projects/*/*.jsonl").scan(config)) {
+            if (path.endsWith(`/${session}.jsonl`)) return path
+          }
+          return undefined
+        })
+        const fresh = join(root, "resume-claude")
+        const path = join(fresh, relative)
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        copyFileSync(join(config, relative), path)
+        env["CLAUDE_CONFIG_DIR"] = fresh
       },
       async wakeTranscript(wakeId: string) {
         return until("a persisted native Claude user row with the wake", async () => {

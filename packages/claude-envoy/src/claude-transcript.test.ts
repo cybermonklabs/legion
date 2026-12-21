@@ -2698,3 +2698,41 @@ test.each([
 ] as const)("%s", (_label, chain, kept, takesPlace, time, expected) => {
   expect(timelineStep(chain, kept, takesPlace, time)).toEqual(expected)
 })
+
+test("only a complete plugin-authored native prompt confirms a terminal Dispatch wake", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  const wake = `goal.wake:["${SESSION}","wake-1"]`
+  const card = `envoy:\n  wake_receipt: ${JSON.stringify(wake)}\n  to: you\n`
+  const plugin = { kind: "plugin", name: "claude-envoy" }
+  const accepted = JSON.stringify(
+    user("accepted", "quoted", card, {
+      promptSource: "system",
+      origin: plugin,
+    }),
+  )
+  await mkdir(project, { recursive: true })
+  await writeFile(
+    path,
+    `${JSON.stringify(user("quoted", null, card, { promptSource: "user", origin: { kind: "user" } }))}\n` +
+      `${JSON.stringify(user("foreign", "quoted", card, { promptSource: "system", origin: { kind: "plugin", name: "other" } }))}\n` +
+      `${JSON.stringify(user("attachment", "foreign", card, { promptSource: "system", origin: plugin, isMeta: true }))}\n` +
+      accepted,
+  )
+  const source = createClaudeTranscript({
+    appendMessages: () => [],
+    canShowNativeAppend: () => false,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  expect(await source.hasAcceptedWake(wake)).toBe(false)
+  await appendFile(path, "\n")
+  expect(await source.hasAcceptedWake(`goal.wake:["another","wake-1"]`)).toBe(false)
+  expect(await source.hasAcceptedWake(wake)).toBe(true)
+  await writeFile(path, `${JSON.stringify(user("cleared", null, "new transcript"))}\n`)
+  expect(await source.hasAcceptedWake(wake)).toBe(false)
+})

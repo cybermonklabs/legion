@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
-import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { MOD_PLUGIN_NAME, type ModContentBlock, type ModEvent } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
   CLAUDE_THINKING_HIDDEN,
@@ -76,6 +76,8 @@ export interface ClaudeTranscriptRead extends TranscriptRead {
 
 export interface ClaudeTranscript {
   read(): Promise<ClaudeTranscriptRead | undefined>
+  /** True only after Claude Code persisted the submitted terminal wake; unreadable is an error. */
+  hasAcceptedWake(wakeId: string): Promise<boolean>
   noteRow(identity: ClaudeRowIdentity): void
   /** The place the row's identity keeps (`ClaudeRowIdentity`'s `place`): one this process noted,
    *  or one on disk as the last read of the identities found it. */
@@ -431,6 +433,7 @@ interface NativeRow extends RowRange {
   readonly assistant?: IndexedAssistant
   readonly append?: IndexedAppend
   readonly eventOrigin?: string
+  readonly wakeReceipt?: string
   readonly compact?: true
   readonly summaryFor?: string
 }
@@ -486,6 +489,29 @@ type NativeMessage = {
  *  row is indexed and where its body is read, so the two draw one row. */
 function claimedCardText(content: readonly ModContentBlock[]): string | undefined {
   return paneCardText(content) ?? writtenCardText(content)
+}
+
+const WAKE_RECEIPT = "envoy:\n  wake_receipt: "
+
+export function terminalWakeCard(content: string, wakeId: string): string {
+  if (!content.startsWith("envoy:\n")) throw new Error("a Dispatch wake has no Envoy card")
+  return `${WAKE_RECEIPT}${JSON.stringify(wakeId)}\n${content.slice("envoy:\n".length)}`
+}
+
+function terminalWakeReceipt(data: JsonObject, event: AppendEvent): string | undefined {
+  if (
+    event.door !== "prompt" ||
+    data["promptSource"] !== "system" ||
+    data["isMeta"] === true ||
+    data["isSidechain"] === true ||
+    event.origin.kind !== "plugin" ||
+    event.origin.name !== MOD_PLUGIN_NAME
+  )
+    return undefined
+  const card = writtenCardText(event.message.content)
+  if (card === undefined || !card.startsWith(WAKE_RECEIPT)) return undefined
+  const end = card.indexOf("\n", WAKE_RECEIPT.length)
+  return end < 0 ? undefined : card.slice(WAKE_RECEIPT.length, end)
 }
 
 function nativeAppend(
@@ -641,6 +667,7 @@ function describeNativeRow(
     // beside what the row shows, and a row that shows nothing either way - the `isMeta` row the
     // mod wrote into a turn - is kept for the claim or the sender its identity records.
     const claimedCard = claimedCardText(event.message.content)
+    const wakeReceipt = terminalWakeReceipt(data, event)
     const card =
       claimedCard === undefined
         ? undefined
@@ -649,6 +676,7 @@ function describeNativeRow(
       uuid,
       {
         ...row,
+        ...(wakeReceipt === undefined ? {} : { wakeReceipt }),
         append: {
           ...append,
           ...(card !== undefined && { claimable: true as const }),
@@ -1268,6 +1296,26 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     identitiesInFlight = inFlight
   }
 
+  async function refreshNative(
+    source: string,
+    wait: ChangeWait,
+    tagOf: (uuid: string) => string | undefined,
+  ) {
+    const snapshot = await refreshIndexAcrossAppends(
+      source,
+      "the transcript",
+      native,
+      (data, range, body) => describeNativeRow(data, range, body, options, tagOf),
+      wait,
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") path = undefined
+      native = undefined
+      throw error
+    })
+    native = snapshot
+    return snapshot
+  }
+
   async function read(): Promise<ClaudeTranscriptRead | undefined> {
     // One wait covers this read's two index refreshes and the body reads of the snapshot it
     // returns, which its callers make right after it, so a restore's waits together stay inside
@@ -1300,18 +1348,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     // The router's answer first, for the rows it still holds, then the identity's.
     const tagOf = (uuid: string): string | undefined =>
       options.tagFor?.(uuid) ?? identityOf(uuid)?.dispatchMessageId
-    const snapshot = await refreshIndexAcrossAppends(
-      source,
-      "the transcript",
-      native,
-      (data, range, body) => describeNativeRow(data, range, body, options, tagOf),
-      wait,
-    ).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") path = undefined
-      native = undefined
-      throw error
-    })
-    native = snapshot
+    const snapshot = await refreshNative(source, wait, tagOf)
     const rejectSnapshot = (): undefined => {
       // A later read may already have rebuilt its offsets on a different file version.
       if (native?.rows === snapshot.rows) native = undefined
@@ -1381,6 +1418,18 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   }
 
   return {
+    async hasAcceptedWake(wakeId) {
+      const source = await locateTranscript()
+      if (source === undefined) {
+        if (seenTranscript) throw new Error("the native transcript is missing")
+        return false
+      }
+      seenTranscript = true
+      const snapshot = await refreshNative(source, changeWait(clock), () => undefined)
+      const receipt = JSON.stringify(wakeId)
+      for (const row of snapshot.rows.values()) if (row.wakeReceipt === receipt) return true
+      return false
+    },
     noteRow(identity) {
       if (!isNativeClaudeSessionId(sessionId)) return
       pending.set(identity.uuid, identity)

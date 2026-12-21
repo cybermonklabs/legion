@@ -157,7 +157,37 @@ test("a wake in a busy terminal starts a separate Claude provider request", asyn
       (text) => text.includes("wake-while-terminal-busy") && text.includes(OBJECTIVE),
     ),
   ).toBe(true)
+  await f.wakeTranscript("wake-while-terminal-busy")
   await host.stop()
+})
+
+test("a terminal wake is taken once after resume with only its native transcript", async () => {
+  const f = await setup()
+  const wake = "terminal-wake-before-receipt"
+  const next = "a-distinct-terminal-wake"
+  const original = f.launch(["--session-id", f.session])
+  await original.prompt("Establish a terminal conversation.")
+  await f.ready()
+  const before = original.completed()
+  await f.wake(wake, 1)
+  await original.after(before)
+  await f.wakeTranscript(wake)
+  await original.stop()
+  // Copy the accepted row, not the mod's store or Envoy's delivery ledger.
+  await f.resumeTranscriptOnly()
+
+  const resumed = f.launch(["--resume", f.session])
+  await resumed.prompt("Confirm the native terminal resumed.")
+  await f.ready()
+  const beforeReplay = resumed.completed()
+  const beforeRequest = f.turns.length
+  await f.wake(wake, 1)
+  await f.wake(next, 2)
+  await resumed.after(beforeReplay)
+  expect(f.turns).toHaveLength(beforeRequest + 1)
+  expect(f.turns[beforeRequest]?.join("\n")).toContain(next)
+  expect(resumed.completed()).toBe(beforeReplay + 1)
+  await resumed.stop()
 })
 
 test("c-box-turns: the Claude architect takes one real bridge wake and starts no turn for ten minutes", async () => {
