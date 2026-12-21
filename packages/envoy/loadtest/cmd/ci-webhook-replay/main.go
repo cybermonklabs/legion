@@ -41,7 +41,7 @@ func run(ctx context.Context, args []string) error {
 	case "verify":
 		return verifyCmd(ctx, args[1:])
 	case "keeper":
-		return keeper(args[1:])
+		return keeper(args[1:], os.Stdout)
 	}
 	return fmt.Errorf("unknown command %q: want replay, observe, verify, keeper or report", args[0])
 }

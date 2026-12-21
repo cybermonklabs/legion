@@ -372,6 +372,11 @@ func TestTheCatchUpCountsOnlyABoundSampleWithNothingPending(t *testing.T) {
 			delete(w.sample(t, "1x-after", 210)["consumer"].(map[string]any), "num_pending")
 			caught(t, w, 260)
 		}, 2, nil, nil},
+		{"a sample in the window with no acknowledgement-pending count", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			delete(w.sample(t, "1x-after", 210)["consumer"].(map[string]any), "num_ack_pending")
+			caught(t, w, 260)
+		}, 2, nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newReportWorld()
