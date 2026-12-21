@@ -218,10 +218,13 @@ theorem mergedPull_write (s : State) (h : GitHubWrite s vsPull s.rows (mergedTas
     EngineWrite s (mergedPull s) (mergeTakes s (mergedTasks s)) [] :=
   EngineWrite.gitHub s vsPull s.linked s.rows (mergedTasks s) h
 
-theorem taken_write (s : State) (i : Nat) (hi : i < s.tasks.length) :
+/-- The take of the merge of the task at index `i`, a task that merges. -/
+theorem taken_write (s : State) (i : Nat) (hi : i < s.tasks.length)
+    (hm : merges (s.tasks.getD i default) = true := by decide +kernel) :
     EngineWrite s (taken s i) [] [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] := by
   have hf : Finished (takeOf s i) = true := by simp [takeOf, Finished, inputDone, isDone]
   have h := EngineWrite.engineMove s i (takeOf s i) hi rfl rfl (Or.inl ⟨by simp [takeOf, isDone], rfl⟩)
+    (fun _ => hm)
   simp only [hf, ↓reduceIte] at h
   exact h
 

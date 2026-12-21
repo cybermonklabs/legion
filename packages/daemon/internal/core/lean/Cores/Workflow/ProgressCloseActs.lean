@@ -133,7 +133,7 @@ the running steps; each event meets its contract and mints ids above 0. -/
 theorem closeU_ok : CloseOK step 300 midU postU s0 := by
   refine ⟨by decide +kernel, CloseAct.readyMove s1 1 (by decide +kernel) (by decide +kernel) (by decide +kernel),
     _, _, EngineWrite.engineMove s1 1 _ (by decide +kernel) rfl rfl
-      (Or.inr ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩),
+      (Or.inr ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩) (by decide +kernel),
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
     CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] (by decide +kernel),
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
@@ -283,7 +283,7 @@ def FactKeepsProgressPreFix (stepFn : State → Event → State × List Effect) 
 theorem regression_ok : CloseOKPreFix step 300 regressionMid regressionPost s0 := by
   refine ⟨by decide +kernel, CloseAct.readyMove s1 1 (by decide +kernel) (by decide +kernel) (by decide +kernel),
     _, _, EngineWrite.engineMove s1 1 _ (by decide +kernel) rfl rfl
-      (Or.inr ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩),
+      (Or.inr ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩) (by decide +kernel),
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
     CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] (by decide +kernel),
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel,

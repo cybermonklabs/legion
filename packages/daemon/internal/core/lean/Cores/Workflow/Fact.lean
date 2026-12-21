@@ -404,6 +404,18 @@ def LoadedState (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (LoadedState t) := by unfold LoadedState; infer_instance
 
+/-- A task that stands, at some place, at a step whose phase is the merge has a merge on its line (`merges`).
+`DoneKept.merges_of_phase` states the same for the walks of 7a, which do not import this module. -/
+theorem merges_of_phase {t : Task} {p : Int64} (h : (stepAt t p).1.phase = Merging) : merges t = true := by
+  unfold stepAt at h
+  split at h
+  · exact absurd h (by decide)
+  · rw [List.getD_eq_getElem?_getD] at h
+    rcases hx : t.line[((p - 1).toNatClampNeg)]? with _ | y
+    · rw [hx] at h; exact absurd h (by decide)
+    · rw [hx, Option.getD_some] at h
+      exact List.any_eq_true.mpr ⟨y, List.mem_of_getElem? hx, by simpa using h⟩
+
 /-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
 (`corerun/apply.go:215`, `corerun/workflowcore/load.go:40`) and saves only some of the core's changes
 (`corerun/workflowcore/save.go:35-101`: rows, tasks, evidence, marks, receipts, linked decisions, `MergerOwed`, `MovedAt`;
@@ -495,10 +507,18 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   start of a task its needs made ready, `startReady`, `workflow/tasks.go:96`). Its id and line stay, and the move ends
   its step wait (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`); it moves a task the plan holds
   (`record/plan.go:1693-1694`). It keeps whether the plan attests: the run's row a first start writes, the one write
-  of the move out of admitted that changes it, is `runStarted`. -/
+  of the move out of admitted that changes it, is `runStarted`.
+  A task it moves to verifying merges (LEGION, 2026-12-21 00:27Z): the loader loads a done task as verifying only where
+  its line has a merge (`corerun/workflowcore/line.go:213-216`, `l.after(phase.Merging) != 0`; Go's test
+  `TestAVerifyingIssueLoadsVerifyingOnlyTheTaskThatMerges`, `corerun/workflowcore/verifying_merges_load_test.go`), so
+  the engine's take leaves verifying only a task that merges. The loader's case with no plan rows (`line.go:196`) loads
+  the issue's one task as verifying while the issue verifies, whatever its line. The copy does not model that load:
+  its re-admission with no plan loads the one task running (`ReadmittedFresh`, `NoPlanTask`), and a write moves it to
+  verifying only as this constructor allows. -/
   | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
+      (t.state = TaskVerifying → merges t = true) →
       EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)])
         (if Finished t = true then [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] else [])
   /-- A Dispatch status that takes the issue out of the workflow, or keeps it in (R36; the loader reads `OutOfWorkflow`

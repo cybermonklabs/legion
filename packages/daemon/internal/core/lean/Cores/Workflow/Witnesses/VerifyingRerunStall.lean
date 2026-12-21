@@ -35,10 +35,10 @@ no next move, and `AttestSettled`, the conclusion of `attestSettled_of_rel`, is 
 * `attester_control` and `gate_control`: the same states with the verifying task done. The close reruns the done
   tester, which then waits for its join (M5), and every open task has a next move. So the verifying task alone makes
   the stall.
-* `gate_breaks_verifyingMerges`, `engineMove_verifies` and `write_breaks_verifyingMerges`: that invariant
-  (`VerifyingMerges`) is not kept by the engine writes as `EngineWrite` states them. `engineMove` admits the move of a
-  task that does not merge into verifying, and `reviewWrite` and `unlisted` admit any state, so one fact from a state
-  that keeps `Inv`, `Kept` and the invariant leaves `gate_stalls`' state.
+* `gate_breaks_verifyingMerges`, `engineMove_old_admits` and `write_breaks_verifyingMerges`: the writes that break that
+  invariant (`VerifyingMerges`). Before LEGION's ruling of 2026-12-21 00:27Z `engineMove` admitted the move of a task
+  that does not merge into verifying; its condition now refuses it. `reviewWrite` and `unlisted` admit any state, so
+  one fact of such a write from a state that keeps `Inv`, `Kept` and the invariant leaves `gate_stalls`' state.
 -/
 
 open Workflow Workflow.Progress Workflow.Progress.Close Workflow.Progress.Stalls Workflow.Progress.Close.Cx
@@ -294,19 +294,19 @@ theorem gate_control :
     (WaitsFor.gate (by decide +kernel) (by decide +kernel) (Rows.getD_mem (by decide +kernel)) (by decide +kernel)
       (by decide +kernel)) hu
 
-/-! ## "A task that verifies merges": the engine writes do not keep it
+/-! ## "A task that verifies merges": the write `engineMove` admitted before LEGION's condition
 
-An invariant that every task that verifies merges would close the merge's gate call (with `FixRel.oneMerge`, the
-running merge task is the one task that merges, so no task verifies). The copy's core makes a task verify only in
-`takeMerge`, at a step whose phase is `Merging` (`Step.lean:244-245`). But three constructors of `EngineWrite` admit a
-write that makes a task that does not merge verify, so no proof over every engine write exists with the constructors
-as they are:
-- `engineMove` asks of the moved task `isDone t = true ∧ t.wait = ""` (or a running task at a step), the same id and
-  the same line. Its docstring names the take of a merge into verifying, but `isDone` holds of a verifying task
-  whatever its line, so the constructor does not ask that the task merges (`engineMove_verifies`).
-- `reviewWrite` and `unlisted` admit any state.
-`write_breaks_verifyingMerges` is one fact of one such write from `gateFree`, which keeps `Inv`, `Kept` and the
-invariant, to `gate_stalls`' state, which the close leaves as it is and which breaks the invariant. -/
+An invariant that every task that verifies merges closes the merge's gate call (with `FixRel.oneMerge`, the running
+merge task is the one task that merges, so no task verifies). The copy's core makes a task verify only in
+`takeMerge`, at a step whose phase is `Merging` (`Step.lean:244-245`). Before LEGION's ruling of 2026-12-21 00:27Z,
+`EngineWrite.engineMove` asked of the moved task `isDone t = true ∧ t.wait = ""` (or a running task at a step), the
+same id and the same line, and `isDone` holds of a verifying task whatever its line: so it admitted the move of a task
+that does not merge into verifying. Its condition now asks that a task it moves to verifying merges
+(`corerun/workflowcore/line.go:213-216`). `engineMove_old_admits` is the planted fault: the move of `v`, which does
+not merge, meets the old condition and not the new one. `reviewWrite` and `unlisted` admit any state, so a proof of
+the invariant over every write leaves their two cases to the gap.
+`write_breaks_verifyingMerges` is one fact of that write, as `unlisted`, from `gateFree`, which keeps `Inv`, `Kept`
+and the invariant, to `gate_stalls`' state, which the close leaves as it is and which breaks the invariant. -/
 
 /-- Every task that verifies merges: its line holds a merge step. -/
 def VerifyingMerges (s : State) : Prop := ∀ t ∈ s.tasks, t.state = TaskVerifying → merges t = true
@@ -316,20 +316,17 @@ instance (s : State) : Decidable (VerifyingMerges s) := by unfold VerifyingMerge
 /-- **`gate_stalls`' state breaks `VerifyingMerges`**: `v` verifies and its line holds no merge. -/
 theorem gate_breaks_verifyingMerges : ¬ VerifyingMerges gateVerifying := by decide +kernel
 
-/-- **`engineMove` admits the move of a task that does not merge into verifying**: `v` of `gateFree`, done, moved to
-verifying with the same id and line, waiting for nothing. The move leaves `gateVerifying`. As `v` is finished, the
-write owes no start and gives the start owed at `v`'s place (`("v", 1)`), which no fact here owes. -/
-theorem engineMove_verifies : EngineWrite gateFree gateVerifying [] [("v", 1)] := by
-  have h := EngineWrite.engineMove gateFree 3 verifyingImpl (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel)
-  have hw : withTask gateFree 3 verifyingImpl = gateVerifying := by decide +kernel
-  have hQ : (if Finished verifyingImpl = true then [] else [(verifyingImpl.id, verifyingImpl.«at»)]) =
-      ([] : List (String × Int64)) := by decide +kernel
-  have hR : (if Finished verifyingImpl = true then
-      [((gateFree.tasks.getD 3 default).id, (gateFree.tasks.getD 3 default).«at»)] else []) =
-      [("v", (1 : Int64))] := by decide +kernel
-  rw [hw, hQ, hR] at h
-  exact h
+/-- **Planted fault: `engineMove` without LEGION's condition.** The move of `v` of `gateFree`, done, to verifying with
+the same id and line, waiting for nothing, meets each condition `engineMove` asked before the ruling and leaves
+`gateVerifying`; `v` does not merge, so the condition the ruling adds refuses it. -/
+theorem engineMove_old_admits :
+    3 < gateFree.tasks.length ∧ verifyingImpl.id = (gateFree.tasks.getD 3 default).id ∧
+      verifyingImpl.line = (gateFree.tasks.getD 3 default).line ∧
+      (isDone verifyingImpl = true ∧ verifyingImpl.wait = "" ∨ verifyingImpl.state = TaskRunning ∧
+        verifyingImpl.wait = "" ∧ (stepAt verifyingImpl verifyingImpl.«at»).2 = true) ∧
+      withTask gateFree 3 verifyingImpl = gateVerifying ∧
+      ¬ (verifyingImpl.state = TaskVerifying → merges verifyingImpl = true) := by
+  decide +kernel
 
 /-- One fact of one engine write `s'`, its close with no engine acts. -/
 theorem factActs_write {s s' : State} {tm : Core.Time} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
@@ -340,20 +337,19 @@ theorem factActs_write {s s' : State} {tm : Core.Time} {Q R : List (String × In
     ∃ Q R, EngineWrite s s' Q R ∧ Progress.Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
       ((([] : List (String × Int64)) ++ Q).filter fun p => p ∉ R) = [] ∧ Progress.CloseOK step tm [] [] s')
 
-/-- **No fact keeps `VerifyingMerges` with `EngineWrite` as it is.** `gateFree` keeps `Inv`, `Kept` and
-`VerifyingMerges` (no task verifies). The write to `gate_stalls`' state is an `engineMove`, and also a `reviewWrite`
-and an `unlisted`; through `engineMove` it meets the contract on acts, and the close leaves its state as it is, so the
-fact's result is `gateVerifying`, where `v` verifies and does not merge. -/
+/-- **The gap's writes break `VerifyingMerges`.** `gateFree` keeps `Inv`, `Kept` and `VerifyingMerges` (no task
+verifies). The write to `gate_stalls`' state is a `reviewWrite` and an `unlisted`; as `unlisted` it meets the
+contract on acts, and the close leaves its state as it is, so the fact's result is `gateVerifying`, where `v`
+verifies and does not merge. -/
 theorem write_breaks_verifyingMerges :
-    Inv gateFree ∧ Progress.Kept gateFree ∧ VerifyingMerges gateFree ∧
-      EngineWrite gateFree gateVerifying [] [("v", 1)] ∧ EngineWrite gateFree gateVerifying [] [] ∧
+    Inv gateFree ∧ Progress.Kept gateFree ∧ VerifyingMerges gateFree ∧ EngineWrite gateFree gateVerifying [] [] ∧
       EngineWrite gateFree gateVerifying [] [] ∧ FactActs step 300 [] [] gateFree [] [Act.write gateVerifying] ∧
       factOf step gateFree [Act.write gateVerifying] 300 [] [] = gateVerifying ∧
       ¬ VerifyingMerges (factOf step gateFree [Act.write gateVerifying] 300 [] []) := by
   have hf : factOf step gateFree [Act.write gateVerifying] 300 [] [] = gateVerifying := by decide +kernel
-  refine ⟨by inv_dec gateVRank, by decide +kernel, by decide +kernel, engineMove_verifies,
-    EngineWrite.reviewWrite _ _, EngineWrite.unlisted _ _,
-    factActs_write engineMove_verifies (by decide +kernel) (by contract_dec gateVRank) (by decide +kernel)
+  refine ⟨by inv_dec gateVRank, by decide +kernel, by decide +kernel, EngineWrite.reviewWrite _ _,
+    EngineWrite.unlisted _ _,
+    factActs_write (EngineWrite.unlisted _ _) rfl (by contract_dec gateVRank) (by decide +kernel)
       (by decide +kernel) (closeOK_nil (by decide +kernel) (by decide +kernel)), hf, ?_⟩
   rw [hf]
   exact gate_breaks_verifyingMerges
@@ -372,8 +368,8 @@ theorem write_breaks_verifyingMerges :
 #guard_msgs in #print axioms gate_control
 /-- info: 'Workflow.Witnesses.VerifyingRerunStall.gate_breaks_verifyingMerges' does not depend on any axioms -/
 #guard_msgs in #print axioms gate_breaks_verifyingMerges
-/-- info: 'Workflow.Witnesses.VerifyingRerunStall.engineMove_verifies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms engineMove_verifies
+/-- info: 'Workflow.Witnesses.VerifyingRerunStall.engineMove_old_admits' depends on axioms: [propext] -/
+#guard_msgs in #print axioms engineMove_old_admits
 /--
 info: 'Workflow.Witnesses.VerifyingRerunStall.write_breaks_verifyingMerges' depends on axioms: [propext,
  Classical.choice,
