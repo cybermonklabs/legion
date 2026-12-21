@@ -45,14 +45,6 @@ const PolicyAgeLimit = 600 * time.Second
 // for it.
 var errPolicyBehind = errors.New("the committed policy head is ahead of the set this operation captured")
 
-// errRevisionBehind is errPolicyBehind for an operation that needs no full validation of the
-// head, one that is neither an approval nor a release (fence's aged false): only the head's
-// revision is ahead of the set it captured. errors.Is matches errPolicyBehind on it, so every
-// caller that handles errPolicyBehind handles it too. fenced first runs such an operation again,
-// with no load, where this process already publishes the head's revision
-// (policy.Current.PublishesHead), as it does once a peer's reread has reached it.
-var errRevisionBehind = fmt.Errorf("%w, and this operation needs only its revision", errPolicyBehind)
-
 // fence reads the policy head for share in tx (store.SharePolicyHead): the first read of Create's
 // transaction and of each one beginFenced begins, the sweep's denial on a broker with
 // BROKER_SIGNIN=off (denyUndecidable) among them, and in a decision's transaction the read between
@@ -64,9 +56,7 @@ var errRevisionBehind = fmt.Errorf("%w, and this operation needs only its revisi
 //
 // It answers nil when the operation may go on, errPolicyBehind when one catch-up load can bring
 // this process to the head (a newer revision of this process's own generation, file and
-// configuration, or no full validation of the head), errRevisionBehind in place of
-// errPolicyBehind when the operation is not aged and only the revision differs, and
-// policy.ErrPolicyStale when none can: a
+// configuration, or no full validation of the head), and policy.ErrPolicyStale when none can: a
 // set of no committed revision (an unbound Current), a head of a higher profile generation or of
 // this generation with another file or configuration digest, which this process's immutable
 // profile file and configuration never reach, and an observation PolicyAgeLimit old or older, which
@@ -84,8 +74,6 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 		return fmt.Errorf("%w: the committed head is profile generation %d (file %s, configuration %s), which this process, at generation %d (file %s, configuration %s), cannot reach",
 			policy.ErrPolicyStale, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest,
 			captured.ProfileGeneration, captured.ProfileFileDigest, captured.ConfigurationDigest)
-	case head.Revision != captured.Revision && !aged:
-		return errRevisionBehind
 	case head.Revision != captured.Revision:
 		return errPolicyBehind
 	case !aged:
@@ -102,12 +90,9 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 
 // fenced runs op, one fenced operation: op captures the live set at its start (Current.Get),
 // decides under it alone, and fences that set in each transaction that writes (fence), answering
-// errPolicyBehind once that transaction has rolled back. Where the fence answered
-// errRevisionBehind and this process already publishes the head's revision
-// (policy.Current.PublishesHead), fenced runs op once more under the published set, loading
-// nothing and spending no catch-up budget. Where op is still behind, fenced takes the operation's
-// one catch-up load (policy.Current.CatchUp), holding no transaction, and runs op once more under
-// the set that load published. An operation still behind after it, or one whose catch-up could not
+// errPolicyBehind once that transaction has rolled back. fenced then takes the operation's one
+// catch-up load (policy.Current.CatchUp), holding no transaction, and runs op once more under the
+// set that load published. An operation still behind after it, or one whose catch-up could not
 // bring the process to the head, answers policy.ErrPolicyStale: 503 POLICY_STALE, and nothing of it
 // committed. ctx carries the operation's catch-up budget (policy.OneCatchUp), which a miss-path
 // reread inside op spends as well, so one operation runs one catch-up load in all: an operation
@@ -115,12 +100,6 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T, error)) (T, error) {
 	ctx = policy.OneCatchUp(ctx)
 	got, err := op(ctx)
-	if errors.Is(err, errRevisionBehind) {
-		// A head read that fails here leaves the operation to CatchUp, which reads the head again.
-		if published, readErr := m.Policy.PublishesHead(ctx); readErr == nil && published {
-			got, err = op(ctx)
-		}
-	}
 	if !errors.Is(err, errPolicyBehind) {
 		return got, err
 	}

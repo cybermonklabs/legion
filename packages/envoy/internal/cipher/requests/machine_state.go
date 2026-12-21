@@ -1064,9 +1064,8 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
 	// One run of the request under one captured policy set, fenced in each transaction that
-	// decides or reuses (fenced): a head that moved ahead of it asks again under the set this
-	// process publishes where that set is at the head's revision already, and otherwise takes the
-	// request's one catch-up load, its miss-path reread's included, and asks again under the new set.
+	// decides or reuses (fenced): a head that moved ahead of it takes the request's one catch-up
+	// load, its miss-path reread's included, and asks again under the new set.
 	req, err := fenced(ctx, m, func(ctx context.Context) (Request, error) {
 		return m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces)
 	})

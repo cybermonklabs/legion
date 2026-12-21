@@ -446,25 +446,6 @@ func (c *Current) catchUp(ctx context.Context) ([]valueRead, bool, error) {
 	return c.reloadFrom(ctx, head)
 }
 
-// PublishesHead reports whether the set this process publishes is at the committed head's
-// revision, validated or not. It reads the head's identity, lists nothing, takes no writer lock
-// and spends no catch-up budget (OneCatchUp). A fenced operation that needs no full validation of
-// the head (requests' fence, for an operation that is neither an approval nor a release) and that
-// captured an older set runs again under the published set where this answers true: a reread,
-// such as one a peer's fan-out drives, has already brought this process to the head's revision,
-// and a catch-up load (CatchUp) would only validate a head that operation does not need
-// validated. An unbound Current has no head and answers false.
-func (c *Current) PublishesHead(ctx context.Context) (bool, error) {
-	if c.loader.Revisions == nil {
-		return false, nil
-	}
-	head, err := c.loader.Revisions.PolicyIdentity(ctx)
-	if err != nil {
-		return false, err
-	}
-	return c.Get().Head.Revision == head.Revision, nil
-}
-
 // ErrValueUnchecked is a reread (RefreshOne) that merged what it read of the secret's metadata
 // into the live policy and whose value read did not finish, since its context ended first. It
 // wraps that context's error, so errors.Is matches context.Canceled or context.DeadlineExceeded
