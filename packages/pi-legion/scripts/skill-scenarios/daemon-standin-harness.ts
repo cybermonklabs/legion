@@ -164,9 +164,8 @@ export async function grant(
 /** A label checkout with the parts the stand-in reads: its plugin's `package.json`, which states
  *  its contract as a number, or, given `released` and `entries`, states none and leaves it to the
  *  checkout's frozen list and its count of entry fixtures (one file beside them is no entry); and a
- *  stub of the entry at the path the rig calls it by, which takes exactly the entry's interface for
- *  `plan-check` (exit 2 for a usage error). With `planted-feature-answers.json` beside it, the stub
- *  logs each request to `feature-requests.jsonl` and answers the feature reader
+ *  stub of the entry at the path the rig calls it by. With `planted-feature-answers.json` beside it,
+ *  the stub logs each request to `feature-requests.jsonl` and answers the feature reader
  *  (label-features.test.ts): a `plan-check` with the planted answer of the identical request, and
  *  a `launch` with the planted prompt, refusing a request field `roles` as an unknown field unless
  *  the file's `roles` is true; a `launch` of a sub-owner's claim it refuses as an unknown field
@@ -236,10 +235,8 @@ export function plantLabel(
       "  else exit 2; fi",
       "  exit 0",
       "fi",
-      'if [ "$#" -ne 3 ] || [ "$1" != plan-check ]; then',
-      '  echo "usage: label-texts.sh plan-check <request> <answer>" >&2',
-      "  exit 2",
-      "fi",
+      'echo "label-texts.sh stub: answers only with planted-feature-answers.json beside it" >&2',
+      "exit 2",
       "",
     ].join("\n"),
     { mode: 0o755 }

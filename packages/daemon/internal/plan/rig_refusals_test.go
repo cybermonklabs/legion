@@ -108,7 +108,7 @@ func TestFromBlocksHoldsTheRigsPlanRefusals(t *testing.T) {
 	}
 	for cause := range rigRefusalMarks {
 		if !refused[cause] {
-			t.Errorf("no plan of the table is refused for %s, so nothing holds the rig's copy of that cause to FromBlocks", cause)
+			t.Errorf("no plan of the table is refused for %s, so nothing here holds FromBlocks's refusal of that cause", cause)
 		}
 	}
 	if returns := refusingReturns(t); returns != len(rigRefusalMarks) {

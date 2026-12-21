@@ -41,15 +41,14 @@ function blocksOf(stream: string): Answered[] {
   );
 }
 
-/** A stand-in serving MODE (SKILL_SCENARIOS_MODEL) with SCRIPT beside its log, and a way to post one
- * Messages turn to it. */
-async function standin(mode: string, script?: object) {
+/** A stand-in serving MODE (SKILL_SCENARIOS_MODEL), a way to write its script beside its log, and a
+ * way to post one Messages turn to it. */
+async function standin(mode: string) {
   const dir = path.join(work, `run-${++runs}`);
   mkdirSync(dir, { recursive: true });
   const log = path.join(dir, "model-standin.jsonl");
   const writeScript = (script: object) =>
     writeFileSync(path.join(dir, STANDIN_SCRIPT), JSON.stringify(script));
-  if (script !== undefined) writeScript(script);
   const server = Bun.spawn(
     [process.execPath, path.join(import.meta.dir, "model-standin.ts"), log],
     {

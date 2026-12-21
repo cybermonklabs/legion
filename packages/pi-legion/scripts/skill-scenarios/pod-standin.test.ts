@@ -16,12 +16,7 @@ setDefaultTimeout(fileRowLimit(RIG_STEP));
 const POD_STANDIN = path.join(import.meta.dir, "pod-standin.ts");
 const freshDir = temporaryDirectories("pod-standin");
 
-/** One call of the stand-in, as a shim makes it, with `SKILL_SCENARIO_RUN` set to `run`. */
-function call(run: string, tool: string, ...argv: string[]) {
-  const env = { ...process.env };
-  return callWithEnv(run, env, tool, ...argv);
-}
-
+/** One call of the stand-in, as a shim makes it, in `env` with `SKILL_SCENARIO_RUN` set to `run`. */
 function callWithEnv(
   run: string,
   env: Record<string, string | undefined>,
@@ -53,7 +48,7 @@ function podCalls(run: string): PodCallLine[] {
 test("agent-secrets is recorded in pod-calls.jsonl and refused", () => {
   const run = freshDir();
   const args = ["p0", "--", "must-not-execute"];
-  const result = call(run, "agent-secrets", ...args);
+  const result = callWithEnv(run, { ...process.env }, "agent-secrets", ...args);
   expect(result.code).toBe(1);
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("agent-secrets:");

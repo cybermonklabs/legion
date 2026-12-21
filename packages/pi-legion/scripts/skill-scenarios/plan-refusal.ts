@@ -23,9 +23,8 @@
  * The step grammar has its one home here: STEP_WORD and parseSteps read a task's `steps` for
  * `malformed-steps`, both scorers' role credit (owner-walk.ts planTaskBlocks) and attestRule's
  * keys. Each caller passes one recorded joinedSteps value to both credit and refusal accounting.
- * The shared table holds the grammar of current Go, whose FromBlocks parses a `+`-joined word
- * (plan.Supported, not FromBlocks, refuses the join at registration): the grammar of joinedSteps
- * true.
+ * Current Go's FromBlocks parses a `+`-joined word (plan.Supported, not FromBlocks, refuses the
+ * join at registration): the grammar of joinedSteps true.
  */
 import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { StoredText } from "./plan-tasks";
@@ -160,7 +159,7 @@ function standInCycle(tasks: readonly string[], parents: ReadonlyMap<string, str
  * that reference names a block of the plan's document is unknown, so it throws an error that
  * names `named`, the block and its parent, rather than guess.
  */
-export function planRefusal(
+function planRefusal(
   blocks: readonly PlanBlock[],
   document: string | null,
   named: string,
