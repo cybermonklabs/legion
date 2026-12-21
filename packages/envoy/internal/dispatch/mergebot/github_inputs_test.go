@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -247,5 +248,68 @@ func TestMergeBotDoesNotPostTheNextLayerAfterCoverageExpires(t *testing.T) {
 	if !slices.Contains(g.calls, "post #1 head-1 success") || slices.Contains(g.calls, "post #2 head-2 success") ||
 		len(g.merges()) != 0 || g.check("head-1") != "failure" {
 		t.Fatalf("expiry between posts did not revoke only the outstanding success: %v", g.calls)
+	}
+}
+
+type gateChangePublisher struct {
+	*landingGitHub
+	change func()
+	after  bool
+}
+
+func (g *gateChangePublisher) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	if post.Conclusion != "success" || g.change == nil {
+		return g.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
+	}
+	change := g.change
+	g.change = nil
+	if !g.after {
+		change()
+	}
+	id, err := g.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
+	if g.after && err == nil {
+		change()
+	}
+	return id, err
+}
+
+func TestLandingRefusesAClosedDesignGateAtSend(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after bool
+	}{
+		{name: "before_success"},
+		{name: "after_success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := newLandingRigWithSize(t, 1)
+			linkGate(t, r, gateCase{"open", true, true, new(true)}, 1)
+			requireDesignGateCheck(r, "Dispatch verification")
+			change := func(open bool) {
+				t.Helper()
+				tag, err := r.p.Exec(t.Context(), `with changed as (
+					update design_gate_publications set open=$1, published_at=clock_timestamp()
+					where issue='GATE-1' returning issue
+				) insert into design_gate_changes (issue) select issue from changed`, open)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("write the design gate change: rows=%d error=%v", tag.RowsAffected(), err)
+				}
+			}
+			changed := false
+			r.b.Writes = &gateChangePublisher{landingGitHub: g, after: tc.after, change: func() {
+				change(false)
+				changed = true
+			}}
+			r.step(t)
+			hasSuccess := slices.Contains(g.posts(), "post #1 head-1 success")
+			if !changed || len(g.merges()) != 0 || g.check("head-1") == "success" || hasSuccess != tc.after {
+				t.Fatalf("the closed design gate did not stop the write: changed=%t calls=%v", changed, g.calls)
+			}
+			change(true)
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+				t.Fatalf("the restored design gate did not permit landing: %v", g.calls)
+			}
+		})
 	}
 }

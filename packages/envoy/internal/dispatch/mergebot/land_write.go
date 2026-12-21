@@ -179,6 +179,8 @@ func (a MergeAction) of(unit []Member) bool {
 type LandStore interface {
 	// LandingObservations reads current GitHub evidence for these pull request numbers.
 	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]*mergewindow.GitHubReadiness, error)
+	// IssueRevisions reads the current revisions of the gate inputs for these issues.
+	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 	// Merges is every row of staging's journal, oldest first.
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	// UnsettledMerges is every unit row of repo's journal, of any staging, that is not settled.
