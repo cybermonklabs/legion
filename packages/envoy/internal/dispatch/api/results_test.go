@@ -840,6 +840,17 @@ var fixtureAppKey = sync.OnceValues(func() (string, error) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
 })
 
+// tourFreshPEM is the tester's throwaway control of c-cause: a key for each tour, made in a
+// helper other than newRouteTour.
+func tourFreshPEM(t testing.TB) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate tour key: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+}
+
 // fixtureAppPEM is fixtureAppKey's PEM text, failing t when the key could not be generated.
 func fixtureAppPEM(t testing.TB) string {
 	t.Helper()
