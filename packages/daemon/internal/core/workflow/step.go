@@ -373,9 +373,17 @@ func returnPlace(t Task, returnTo int64) int64 {
 // owed there withdrawn, its task owed with the report it follows and the move's reason, and the
 // owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
-// acceptance.
+// acceptance. A sign-off is of one visit: the entry into the acceptance clears its row's completion,
+// a sign-off of an earlier visit, whether or not the move holds the start, so no settle reads it as
+// this visit's (SignedOff).
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	st.forgetRunningAgent(t.ID)
+	if step := t.Line[t.At-1]; step.Phase == Accepting {
+		if row, kept := rowOf(st.s.Rows, t.ID, t.At, step.Role); kept && row.Completed != 0 {
+			row.Completed = 0
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+	}
 	if st.holdsStart(t, movedBack, carried, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return

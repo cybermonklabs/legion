@@ -567,36 +567,6 @@ theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.
       (settleFix s «at»).s.lingers = s.lingers :=
   ⟨(ok_settleFix s «at»).2 hN, (ok_settleFix s «at»).1.settings⟩
 
-/-- Where the plan does not attest, or the settle of the attestations leaves no task signed off, the sign-off pass adds
-no case to the SHARED stall `SettleUnfixed`: on a plan that does not attest the settle of the attestations changes
-nothing, before the pass or after it (`SettleFrame.settle_idle`); with no task signed off the pass changes nothing
-(`SignOffRestEnds.rest_none`). On a plan that attests, where a task stands signed off, the stall reads the stepping
-the sign-offs run to rest leave, after the attestation settle that follows each pass that moved a task; at the state
-where the old pass, which settled again only the tasks it moved, left a task unsettled, the settle is fixed after the
-sign-off (`Witnesses/SignOffSettleUnfixed.lean`, `readings_agree`). -/
-theorem settleUnfixed_settleFix (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup)
-    (h : s.attests = false ∨ ∀ k < (settleAttestations { s, effects := [], «at» := «at» }).s.tasks.length,
-      ¬ SignOffRules.SignedOff (settleAttestations { s, effects := [], «at» := «at» }).s
-        ((settleAttestations { s, effects := [], «at» := «at» }).s.tasks.getD k default)) :
-    SettleUnfixed (settleFix s «at») ↔ SettleUnfixed (settleAttestations { s, effects := [], «at» := «at» }) := by
-  rcases h with ha | hn
-  · have hY : (settleFix s «at»).s.attests = false := (ok_settleFix s «at»).1.settings.1.trans ha
-    unfold settleFix at hY ⊢
-    have h0 : settleAttestations { s, effects := [], «at» := «at» } = { s, effects := [], «at» := «at» } :=
-      SettleFrame.settle_idle _ (Or.inl ha)
-    rw [h0] at hY ⊢
-    unfold SettleUnfixed
-    rw [SettleFrame.settle_idle _ (Or.inl hY), h0]
-    exact ⟨fun h => absurd rfl h, fun h => absurd rfl h⟩
-  · have hNA : ((settleAttestations { s, effects := [], «at» := «at» }).s.tasks.map (·.id)).Nodup := by
-      rw [(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hN).2.2.1]; exact hN
-    unfold settleFix
-    rw [SignOffRestEnds.rest_none _ fun k hk => by
-      cases hs : signedOff (settleAttestations { s, effects := [], «at» := «at» }).s
-          ((settleAttestations { s, effects := [], «at» := «at» }).s.tasks.getD k default)
-      · rfl
-      · exact absurd ((SignOffRules.signedOff_iff _ _).mp hs) (hn k hk)]
-
 /-- **One more pass of the settle changes nothing of the settle's stepping**: the settle repeats its pass until a pass
 changes nothing (`SettleFixpoint.settle_fixpoint`). -/
 theorem settleFix_fixpoint (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :

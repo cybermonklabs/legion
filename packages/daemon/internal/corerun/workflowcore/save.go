@@ -108,11 +108,14 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // the rate_retro carrier writes the other. The row of an owner's acceptance is no phases row: its
 // completion is the owner's sign-off (the core's sign_off event), which the store keeps as the
 // place's sign-off (record.Store.MarkSignedOff, keeping the first moment of a generation), as the
-// load presents it (signOffRows).
+// load presents it (signOffRows). A completion the step cleared, as the entry into the acceptance
+// clears a sign-off of an earlier visit (the core's enter), deletes the place's sign-off
+// (record.Store.TakeSignOff), so no later load presents it as the sign-off of this visit.
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
-		if before, ok := rowIn(was, row.Task, row.Place, row.Role); ok && reflect.DeepEqual(before, row) {
+		before, held := rowIn(was, row.Task, row.Place, row.Role)
+		if held && reflect.DeepEqual(before, row) {
 			continue
 		}
 		l, ok := lineOf(lines, row.Task)
@@ -120,8 +123,13 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 			return fmt.Errorf("save the row of %s at place %d of task %s of %s: the plan holds no such task", row.Role, row.Place, row.Task, issue)
 		}
 		if row.Place >= 1 && row.Place <= int64(len(l.phases)) && l.phases[row.Place-1] == phase.Accepting {
-			if row.Completed != 0 {
+			switch {
+			case row.Completed != 0:
 				if err := c.store.MarkSignedOff(ctx, tx, l.task.ID, l.taskPlace(row.Place), clockOf(row.Completed)); err != nil {
+					return err
+				}
+			case held && before.Completed != 0:
+				if _, err := c.store.TakeSignOff(ctx, tx, l.task.ID, l.taskPlace(row.Place)); err != nil {
 					return err
 				}
 			}

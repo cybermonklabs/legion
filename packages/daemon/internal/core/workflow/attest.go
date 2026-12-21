@@ -1234,8 +1234,9 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
-// reads (rejoinedRow). So a decision recorded before the rejoin neither passes nor rejects the new
-// join, and a person's approval waits for a report given on it.
+// reads (rejoinedRow); the owner's acceptance keeps no completion, since its completion is the
+// sign-off of the visit before the rejoin. So a decision recorded before the rejoin neither passes
+// nor rejects the new join, and a person's approval waits for a report given on it.
 func (st *stepping) rejoinAttester(ti int) {
 	t := st.s.Tasks[ti]
 	place := firstAttesting(t)
