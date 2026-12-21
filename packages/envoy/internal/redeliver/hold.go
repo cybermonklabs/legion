@@ -13,10 +13,13 @@ import (
 // holdKey keeps the hook's hold (hold), beside its cursor and its records.
 const holdKey = "hold"
 
-// strikeReset is how long the sweep must go without meeting a rate limit before its next one
-// starts the doubling again at one minute. The doubling is for a request that keeps failing on
+// strikeReset is how long the sweep must go, free to send GitHub requests and meeting no rate
+// limit, before its next limit starts the doubling again at one minute. The quiet is counted from
+// the end of the hold, not from the strike that set it: a sweep sends nothing while the hold is
+// in force, so a 64-minute hold would otherwise be an hour of its own and every run would reset
+// to one minute as the longest hold ran out. The doubling is for a request that keeps failing on
 // one secondary limit, as GitHub asks of a client that meets one; it is not a record of the
-// hook's whole history, so a limit an hour after the last one is a new run.
+// hook's whole history, so a limit an hour after the hold before it ended is a new run.
 const strikeReset = time.Hour
 
 // hold is the sweep's own backoff after GitHub rate-limits it, kept in the sweep's bucket so that
@@ -32,10 +35,10 @@ type hold struct {
 // struck is the hold after one more rate-limited answer that named wait, at now: the later of the
 // hold already kept and now plus GitHub's wait or one minute doubled for each strike of the run
 // before this one, up to 64 minutes, as GitHub asks of a request that keeps failing on a secondary
-// limit. A run whose last strike is older than strikeReset starts again at one minute.
+// limit. A run whose hold ended more than strikeReset before now starts again at one minute.
 func (h hold) struck(now time.Time, wait time.Duration) hold {
 	strikes := h.Strikes
-	if h.StruckAt.IsZero() || now.Sub(h.StruckAt) > strikeReset {
+	if h.StruckAt.IsZero() || now.Sub(h.Until) > strikeReset {
 		strikes = 0
 	}
 	next := hold{Until: now.Add(max(wait, time.Minute<<min(strikes, 6))), Strikes: strikes + 1, StruckAt: now}

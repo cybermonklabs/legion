@@ -742,6 +742,7 @@ go_test(
         "warning_cache_test.go",
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
+        "webhook_redelivery_metrics_test.go",
         "webhook_redelivery_process_test.go",
         "webhook_redelivery_test.go",
         "write_routes_frozen_bus_test.go",

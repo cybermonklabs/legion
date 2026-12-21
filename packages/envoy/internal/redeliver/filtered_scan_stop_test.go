@@ -13,13 +13,14 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A running sweep owns its lease until Sweep returns. Shutdown may close the
-// publisher after that lease is released, so the index consumer's Stop must
-// finish before the pass returns, just as the record listing's does.
+// A sweep returns only once its index read's Stop, the delete of the consumer nats.go made for the
+// watch, has returned, as it does for its scan of every record (scanOpenRecords): the listener
+// closes its NATS client once its sweep loop has returned, and a delete still in flight then would
+// be lost to that close.
 func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -75,7 +76,7 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		}
 		done := make(chan error, 1)
 		go func() {
-			_, err := sweeper.Sweep(context.Background(), redeliver.Options{DryRun: true})
+			_, err := sweeper.Sweep(context.Background())
 			done <- err
 		}()
 		testwait.Receive(t, "the filtered scan's Stop to begin", watch.entered)
@@ -99,8 +100,9 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 	})
 }
 
-// The dry run reads only the cursor through the legacy handle. An absent cursor
-// chooses the continuous window; the stream response and watcher supply the index.
+// A first sweep reads its cursor, its listing progress, its hold and its back-fill marker through
+// the legacy handle and finds none of them, and writes its back-fill marker and its cursor there,
+// which land. The stream response and the watchers supply its two scans.
 type noSweepCursor struct {
 	natsgo.KeyValue
 	bucket string
@@ -110,6 +112,8 @@ func (k noSweepCursor) Bucket() string { return k.bucket }
 func (noSweepCursor) Get(string) (natsgo.KeyValueEntry, error) {
 	return nil, natsgo.ErrKeyNotFound
 }
+func (noSweepCursor) Put(string, []byte) (uint64, error)    { return 1, nil }
+func (noSweepCursor) Create(string, []byte) (uint64, error) { return 1, nil }
 
 type noSweepDeliveries struct{}
 
@@ -117,7 +121,7 @@ func (noSweepDeliveries) DeliveryPage(context.Context, string) (githubapp.Delive
 	return githubapp.DeliveryPage{}, nil
 }
 func (noSweepDeliveries) Redeliver(context.Context, int64) error {
-	return errors.New("an empty dry run must not request a redelivery")
+	return errors.New("a sweep of an empty listing must not request a redelivery")
 }
 
 type filteredStopBucket struct {
@@ -130,6 +134,25 @@ type filteredStopBucket struct {
 
 func (k *filteredStopBucket) WatchFiltered(context.Context, []string, ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 	return &filteredStopWatcher{bucket: k}, nil
+}
+
+// Watch is the back-fill's scan of every record, which a first sweep makes before its index read:
+// it delivers no record and stops at once, so the index read's Stop is the only one held.
+func (k *filteredStopBucket) Watch(context.Context, string, ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	updates := make(chan jetstream.KeyValueEntry, 1)
+	updates <- nil
+	return &emptyWatcher{updates: updates}, nil
+}
+
+type emptyWatcher struct {
+	updates chan jetstream.KeyValueEntry
+	stop    sync.Once
+}
+
+func (w *emptyWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
+func (w *emptyWatcher) Stop() error {
+	w.stop.Do(func() { close(w.updates) })
+	return nil
 }
 
 type filteredStopWatcher struct{ bucket *filteredStopBucket }

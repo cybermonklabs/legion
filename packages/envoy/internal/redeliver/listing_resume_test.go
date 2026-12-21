@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,7 +64,7 @@ func TestASweepReadsTheNewestAndTheDueRetriesBeforeTheBacklog(t *testing.T) {
 		t.Helper()
 		sweeper := h.sweeper()
 		sweeper.MaxRequests = 50
-		report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		report, err := sweeper.Sweep(t.Context())
 		if err != nil {
 			t.Fatalf("sweep: %v", err)
 		}
@@ -136,7 +136,7 @@ func (d diesListing) DeliveryPage(ctx context.Context, link string) (githubapp.D
 func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{})
+	h.sweep()
 	h.clock.Advance(redeliver.Interval)
 	failed := h.failSpread(950, 350)
 
@@ -147,7 +147,7 @@ func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 	go func() {
 		finished := false
 		defer func() { returned <- finished }()
-		_, _ = dying.Sweep(context.Background(), redeliver.Options{})
+		_, _ = dying.Sweep(context.Background())
 		finished = true
 	}()
 	if testwait.Receive(t, "the dying sweep's goroutine to end", returned) {
@@ -163,7 +163,7 @@ func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 
 	h.clock.Advance(30 * time.Second)
 	before := len(h.webhook.ListingCursors())
-	if report := h.sweep(redeliver.Options{}); !report.Complete || !report.Resumed {
+	if report := h.sweep(); !report.Complete || !report.Resumed {
 		t.Fatalf("the sweep after the dead one: complete %t, resumed %t, want both", report.Complete, report.Resumed)
 	}
 	if cursors := h.webhook.ListingCursors()[before:]; slices.Index(cursors, parsed.Query().Get("cursor")) < 1 {
@@ -197,7 +197,7 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
-			h.sweep(redeliver.Options{})
+			h.sweep()
 			h.clock.Advance(redeliver.Interval)
 			now := h.clock.Now()
 			// The progress says the newest attempts were last listed a minute ago, so the
@@ -215,7 +215,7 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 				h.webhook.FailListingAfter(1, row.failWith)
 			}
 
-			report := h.sweep(redeliver.Options{})
+			report := h.sweep()
 			if got, want := h.requests(), []int64{owed.ID}; !slices.Equal(got, want) {
 				t.Fatalf("the sweep requested %v, want %v: the failure the unreadable listing still owed", got, want)
 			}
@@ -251,7 +251,7 @@ func TestASweepStopsAtItsDecisionCapAtTheEndOfAPage(t *testing.T) {
 		sweeper := h.sweeper()
 		sweeper.MaxDecisions = 100
 		before := len(h.requests())
-		report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		report, err := sweeper.Sweep(t.Context())
 		if err != nil {
 			t.Fatalf("sweep %d: %v", sweep+1, err)
 		}
@@ -330,7 +330,7 @@ func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
 	listing.sample()
 	start := listing.peak
 	listing.peak = 0
-	report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+	report, err := sweeper.Sweep(t.Context())
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}

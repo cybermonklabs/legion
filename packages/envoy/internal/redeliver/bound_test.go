@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -301,7 +301,7 @@ func TestTheSweepsDecisionLinesShowGitHubsTextToABound(t *testing.T) {
 	texts := textsOf("redelivered")
 	h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 
-	if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.Redelivered {
+	if got := outcome(h.sweep(), texts.guid); got != redeliver.Redelivered {
 		t.Fatalf("the sweep's outcome %q, want %q", got, redeliver.Redelivered)
 	}
 	for _, s := range texts.inLine(h.oneLine("webhook redelivered"), "the webhook redelivered line") {
@@ -324,7 +324,7 @@ func TestARecordWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	h.sealBucketOnRedelivery(http.StatusServiceUnavailable)
 	h.webhook.AnswerAfterRedelivering(failed.ID, http.StatusNotFound)
 
-	report, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
+	report, err := h.sweeper().Sweep(context.Background())
 	if err != nil {
 		t.Fatalf("the sweep whose record write was refused answered %.200v; want no error and an incomplete sweep", err)
 	}
@@ -358,7 +358,7 @@ func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 	h.sealBucketOnRedelivery(http.StatusOK)
 
-	report, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
+	report, err := h.sweeper().Sweep(context.Background())
 	if err != nil {
 		t.Fatalf("the sweep whose index entry write was refused answered %.200v; want no error and an incomplete sweep", err)
 	}
@@ -385,9 +385,9 @@ func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	h.requireNoneWhole(texts.whole()...)
 }
 
-// A sweep given a window of its own reads every record, and refuses one stored under one GUID whose
-// delivery names another. Both GUIDs are GitHub's, the key's and the delivery's, so the error shows
-// each to the bound.
+// The back-fill of a sweep with no marker reads every record (backfillIndex), and refuses one
+// stored under one GUID whose delivery names another. Both GUIDs are GitHub's, the key's and the
+// delivery's, so the error shows each to the bound.
 func TestARecordNamingAnotherDeliveryShowsBothGUIDsToABound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -406,7 +406,7 @@ func TestARecordNamingAnotherDeliveryShowsBothGUIDsToABound(t *testing.T) {
 		t.Fatalf("store the record under the other GUID: %v", err)
 	}
 
-	_, err = h.sweeper().Sweep(context.Background(), redeliver.Options{Since: now.Add(-time.Hour)})
+	_, err = h.sweeper().Sweep(context.Background())
 	if err == nil {
 		t.Fatalf("the sweep read a record stored under one GUID whose delivery names another and answered no error")
 	}
@@ -434,12 +434,12 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		{"a refused request, then the delivery's recovery", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
-			if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.RequestRefused {
+			if got := outcome(h.sweep(), texts.guid); got != redeliver.RequestRefused {
 				t.Fatalf("the first sweep's outcome %q, want %q", got, redeliver.RequestRefused)
 			}
 			h.webhook.Record(githubtest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, http.StatusOK, h.clock.Now())
 			h.clock.Advance(redeliver.Interval)
-			if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.Delivered {
+			if got := outcome(h.sweep(), texts.guid); got != redeliver.Delivered {
 				t.Fatalf("the second sweep's outcome %q, want %q", got, redeliver.Delivered)
 			}
 			return append(texts.inLine(h.oneLine("webhook redelivery request refused"), "the request-refused line"),
@@ -448,7 +448,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		{"an expiry", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			h.webhook.Refuse(failed.ID, http.StatusNotFound)
-			if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.Expired {
+			if got := outcome(h.sweep(), texts.guid); got != redeliver.Expired {
 				t.Fatalf("the sweep's outcome %q, want %q", got, redeliver.Expired)
 			}
 			return texts.inLine(h.oneLine("webhook delivery expired undelivered"), "the expired line")
@@ -459,7 +459,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			// The claim creates the record; the write that puts it back after the rate limit is
 			// an update, and the bucket refuses it.
 			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Update", prefix: "guid."})
-			report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
+			report, err := sweeper.Sweep(context.Background())
 			if err != nil {
 				t.Fatalf("the sweep at the rate limit: %.200v", err)
 			}
@@ -495,7 +495,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 				t.Fatalf("write the claimed record: %v", err)
 			}
 			sweeper, _ := h.sweeperOver(refusingPending{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")})
-			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
+			if _, err := sweeper.Sweep(context.Background()); err != nil {
 				t.Fatalf("the sweep whose back-fill entry was refused: %.200v", err)
 			}
 			refused := h.oneLine("webhook redelivery index entry not written; the delivery is decided again by the next sweep")
@@ -517,7 +517,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 				t.Fatalf("write the record an older build wrote: %v", err)
 			}
 			sweeper, _ := h.sweeperOver(refusingRecord{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")})
-			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
+			if _, err := sweeper.Sweep(context.Background()); err != nil {
 				t.Fatalf("the sweep whose back-fill record write was refused: %.200v", err)
 			}
 			backfill := h.oneLine("webhook redelivery record not back-filled into the index; the next sweep reads every record again")
@@ -534,7 +534,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 				t.Fatalf("write the stray index entry: %v", err)
 			}
 			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Delete", prefix: redeliver.PendingPrefix})
-			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
+			if _, err := sweeper.Sweep(context.Background()); err != nil {
 				t.Fatalf("the sweep whose delete of a stray entry was refused: %.200v", err)
 			}
 			refused := kv.Delete(stray)
@@ -547,11 +547,11 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 				{where: "the error of the entry-not-deleted line", shown: lineAttr(line, "error"), text: refused.Error(), alone: true},
 			}
 		}},
-		{"a record that does not decode, read in a window of the sweep's own", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"a record that does not decode, read by the back-fill", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			if _, err := h.state.Create("guid."+texts.guid, notJSON); err != nil {
 				t.Fatalf("write the record: %v", err)
 			}
-			_, err := h.sweeper().Sweep(context.Background(), redeliver.Options{Since: h.clock.Now().Add(-time.Hour)})
+			_, err := h.sweeper().Sweep(context.Background())
 			if err == nil {
 				t.Fatalf("the sweep read a record that does not decode and answered no error")
 			}
@@ -562,7 +562,12 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			if _, err := h.state.Create("guid."+texts.guid, notJSON); err != nil {
 				t.Fatalf("write the record: %v", err)
 			}
-			_, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
+			// A fresh back-fill marker, so the listing's read of the record is what fails and not
+			// the back-fill's scan of every record (the case above).
+			if _, err := h.state.Put("index", fmt.Appendf(nil, `{"at":%q}`, h.clock.Now().Format(time.RFC3339))); err != nil {
+				t.Fatalf("write the back-fill marker: %v", err)
+			}
+			_, err := h.sweeper().Sweep(context.Background())
 			if err == nil {
 				t.Fatalf("the sweep read a record that does not decode and answered no error")
 			}
@@ -571,7 +576,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		{"a listed delivery whose record read is refused, the refusal quoting its key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Get", prefix: "guid."})
-			_, err := sweeper.Sweep(context.Background(), redeliver.Options{})
+			_, err := sweeper.Sweep(context.Background())
 			if err == nil {
 				t.Fatalf("the sweep whose record read was refused answered no error")
 			}
@@ -638,7 +643,7 @@ func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
 			// Newer than the ordinary delivery, so the listing returns it first.
 			h.webhook.Record(githubtest.Attempt{GUID: tc.guid, Event: "pull_request_review", Payload: []byte(`{}`)}, "submitted", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 
-			report, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
+			report, err := h.sweeper().Sweep(context.Background())
 			if err != nil {
 				t.Fatalf("the sweep answered %.200v; want it to leave the delivery out and go on", err)
 			}
@@ -697,7 +702,7 @@ func (h *harness) inFrontOfGitHub(front func(w http.ResponseWriter, r *http.Requ
 	h.t.Cleanup(func() {
 		testwait.Returns(h.t, "the server in front of GitHub to close", server.Close)
 	})
-	h.client, err = githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, server.URL, githubapp.WithLimits(h.limits))
+	h.client, err = githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, server.URL)
 	if err != nil {
 		h.t.Fatalf("App client: %v", err)
 	}
@@ -792,7 +797,7 @@ func answerMalformed(t *testing.T, w http.ResponseWriter) {
 // answered, and the WARN line the running sweep logs its error with (sweepAndReport).
 func (h *harness) failedListing(t *testing.T, what, text string) []sighting {
 	t.Helper()
-	_, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
+	_, err := h.sweeper().Sweep(context.Background())
 	if err == nil {
 		t.Fatalf("the sweep whose %s answered no error", what)
 	}
@@ -818,7 +823,7 @@ func (h *harness) refusedRedelivery(t *testing.T, guid, text string, answer func
 		fake.ServeHTTP(w, r)
 	})
 	h.fail(guid, http.StatusServiceUnavailable, time.Minute)
-	if got := outcome(h.sweep(redeliver.Options{}), guid); got != redeliver.RequestRefused {
+	if got := outcome(h.sweep(), guid); got != redeliver.RequestRefused {
 		t.Fatalf("the sweep's outcome %q, want %q", got, redeliver.RequestRefused)
 	}
 	line := h.oneLine("webhook redelivery request refused")

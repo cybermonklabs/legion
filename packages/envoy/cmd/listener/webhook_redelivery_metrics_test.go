@@ -1,0 +1,52 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/redeliver"
+)
+
+// countOn registers both of the sweep's metrics, and the sweeps counter holds a series for each
+// result from the listener's start: a reader of result="complete" can tell a sweep that has not
+// finished one yet from a listener that never ran one, and an alert on that series fires from the
+// first scrape rather than from the first sweep of that result. Fails if a series is missing or
+// starts anywhere but 0, which is what a sweep failing every run would look like for as long as
+// nobody noticed.
+func TestTheListenerRegistersTheSweepsCounterAtZero(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	settings := &webhookRedelivery{}
+	settings.countOn(met)
+	if settings.requests == nil || settings.sweeps == nil {
+		t.Fatalf("countOn left a counter nil: requests %v, sweeps %v", settings.requests, settings.sweeps)
+	}
+	text := string(met.Text(redeliver.SweepsMetric, redeliver.RequestsMetric))
+	for _, result := range []string{"complete", "cut_short", "failed"} {
+		want := redeliver.SweepsMetric + `{result="` + result + `"} 0`
+		if !strings.Contains(text, want) {
+			t.Errorf("the sweeps counter has no series %q; got:\n%s", want, text)
+		}
+	}
+	if !strings.Contains(text, "# TYPE "+redeliver.RequestsMetric+" counter") {
+		t.Errorf("the requests counter is not registered; got:\n%s", text)
+	}
+}
+
+// A sweeper the listener builds carries both counters, so no sweep of a deployed listener counts
+// into nothing. Fails if a counter is dropped between the settings and the sweeper.
+func TestTheListenersSweeperCarriesBothCounters(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, nil)))
+	if err != nil {
+		t.Fatalf("read the sweep's settings: %v", err)
+	}
+	settings.countOn(met)
+	sweeper := newWebhookRedeliverySweeper(settings, nil, 1, nil)
+	if sweeper.Requests != settings.requests || sweeper.Sweeps != settings.sweeps {
+		t.Errorf("the sweeper carries requests %v and sweeps %v; want the registered %v and %v",
+			sweeper.Requests, sweeper.Sweeps, settings.requests, settings.sweeps)
+	}
+}

@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,7 +52,7 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 func (s *heldState) sweep() (redeliver.Report, error) {
 	sweeper := s.h.sweeper()
 	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return s.state, nil }
-	return sweeper.Sweep(context.Background(), redeliver.Options{})
+	return sweeper.Sweep(context.Background())
 }
 
 // losing holds the replies to the requests whose subject starts with prefix, runs a sweep, waits

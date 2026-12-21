@@ -7,10 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
 // deliverAt records an attempt GitHub made of event at at, which the receiver answered with code.
@@ -57,7 +55,7 @@ func (h *harness) requireListingLine(listings, inWindow int) {
 func TestASweepWhoseCursorNamesNoJudgedAttemptListsBackToTheCursor(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{})
+	h.sweep()
 	cursor := h.cursor()
 	if cursor.IsZero() {
 		t.Fatal("the first sweep wrote no cursor")
@@ -107,7 +105,7 @@ func TestASweepsListingCostFollowsTheDeliveriesSinceTheNewestItJudged(t *testing
 			first := h.clock.Now()
 			const before = 150 * time.Second
 			h.deliverEvenly(rate.perTenSec*int(before/(10*time.Second)), "workflow_job", first.Add(-before), first)
-			h.sweep(redeliver.Options{})
+			h.sweep()
 			cursor, judged := h.cursor(), h.judgedAt()
 			if judged.IsZero() {
 				t.Fatal("the first sweep's cursor names no judged attempt")
@@ -147,12 +145,13 @@ func TestASweepsListingCostFollowsTheDeliveriesSinceTheNewestItJudged(t *testing
 // too, so a sweep whose answers say less than a fifth of that budget is left stops listing and
 // leaves the rest to the next sweep, which takes it up at the page this one stopped before. Here
 // the budget is 50 calls, so the sweep stops once 9 are left: 40 listing requests and the
-// redelivery request for the failure on the first page. Until GitHub's reset no sweep sends a
-// request at all, since each would spend that fifth too.
+// redelivery request for the failure on the first page. Until GitHub's reset, an hour after the
+// last answer, the sweep holds every sweep of its hook (holdForBudget), since each would spend
+// that fifth too: the hold any rate limit sets, with no strike, since GitHub refused nothing.
 func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{})
+	h.sweep()
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
 	oldest := h.deliverAt("guid-oldest", "workflow_job", http.StatusServiceUnavailable, now.Add(-4*time.Minute+time.Second))
@@ -172,17 +171,20 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	if got, want := h.requests(), []int64{newest.ID}; !slices.Equal(got, want) {
 		t.Fatalf("the sweep that stopped at the budget's floor requested %v, want %v", got, want)
 	}
+	held := h.hold()
+	if reset := now.Add(time.Hour); !held.Until.Equal(reset) || held.Strikes != 0 || !held.StruckAt.IsZero() {
+		t.Fatalf("the sweep at the budget's floor held %+v, want until GitHub's reset %s and no strike", held, reset.Format(time.RFC3339))
+	}
 
 	h.clock.Advance(redeliver.Interval)
 	listings := h.webhook.Listings()
-	if report := h.sweep(redeliver.Options{}); report.RateLimitedUntil.IsZero() || h.webhook.Listings() != listings {
+	if report := h.sweep(); !report.RateLimitedUntil.Equal(held.Until) || h.webhook.Listings() != listings {
 		t.Fatalf("a sweep before the budget's reset sent %d listing requests: %+v", h.webhook.Listings()-listings, report)
 	}
 
-	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
 	h.webhook.SetRateBudget(5000)
-	h.clock.Advance(redeliver.Interval)
-	report := h.sweep(redeliver.Options{})
+	h.clock.Advance(held.Until.Sub(h.clock.Now()))
+	report := h.sweep()
 	if !report.Resumed {
 		t.Fatalf("the next sweep took up no listing the stopped sweep left: %+v", report)
 	}
@@ -221,7 +223,7 @@ func TestASweepSaysWhenGitHubNamesNoBudget(t *testing.T) {
 
 func runSweep(t *testing.T, sweeper *redeliver.Sweeper) redeliver.Report {
 	t.Helper()
-	report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+	report, err := sweeper.Sweep(t.Context())
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -234,14 +236,14 @@ func runSweep(t *testing.T, sweeper *redeliver.Sweeper) redeliver.Report {
 func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{})
+	h.sweep()
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
 	h.deliverEvenly(28*180, "workflow_job", now.Add(-4*time.Minute), now.Add(-time.Minute))
 	unanswered := h.deliverAt("guid-no-answer", "workflow_job", 0, now.Add(-time.Minute))
 	h.deliverEvenly(28*60, "workflow_job", now.Add(-time.Minute+time.Millisecond), now)
 
-	report := h.sweep(redeliver.Options{})
+	report := h.sweep()
 	if got := outcome(report, "guid-no-answer"); got != redeliver.Redelivered {
 		t.Fatalf("the delivery that got no answer: outcome %q, want %q", got, redeliver.Redelivered)
 	}
@@ -257,7 +259,7 @@ func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *
 func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{})
+	h.sweep()
 	cursor := h.cursor()
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
@@ -278,7 +280,7 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 
 	before := len(h.webhook.ListingCursors())
 	h.webhook.FailListingAfter(2, http.StatusBadGateway)
-	if _, err := h.sweeper().Sweep(t.Context(), redeliver.Options{}); err == nil {
+	if _, err := h.sweeper().Sweep(t.Context()); err == nil {
 		t.Fatal("the sweep whose third listing request GitHub answered 502 returned no error")
 	}
 	firstSweep := h.webhook.ListingCursors()[before:]
@@ -294,7 +296,7 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 
 	h.clock.Advance(30 * time.Second)
 	before = len(h.webhook.ListingCursors())
-	report := h.sweep(redeliver.Options{})
+	report := h.sweep()
 	secondSweep := h.webhook.ListingCursors()[before:]
 	if slices.Index(secondSweep, firstSweep[2]) < 1 {
 		t.Fatalf("the next sweep's listing requests carried the cursors %q, want %q, the page the interrupted sweep did not finish, read after the newest attempts", secondSweep, firstSweep[2])
@@ -314,127 +316,6 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	}
 }
 
-// An operator's sweep, and the old App's sweep a deployment runs beside the running one, list back
-// to the window they are given and leave the running sweep's cursor where it was: here two hours,
-// over a cursor one interval old.
-func TestASweepGivenAWindowListsToItsOwnBoundAndLeavesTheCursor(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.sweep(redeliver.Options{})
-	cursor := h.cursor()
-	h.clock.Advance(redeliver.Interval)
-	now := h.clock.Now()
-	h.deliverAt("guid-too-old", "check_run", http.StatusServiceUnavailable, now.Add(-130*time.Minute))
-	h.deliverEvenly(300, "check_run", now.Add(-125*time.Minute), now.Add(-110*time.Minute))
-	older := h.deliverAt("guid-110m", "check_run", http.StatusServiceUnavailable, now.Add(-110*time.Minute))
-	h.deliverEvenly(300, "check_run", now.Add(-109*time.Minute), now.Add(-90*time.Minute))
-	newer := h.deliverAt("guid-90m", "check_run", http.StatusServiceUnavailable, now.Add(-90*time.Minute))
-	h.deliverEvenly(300, "check_run", now.Add(-89*time.Minute), now)
-
-	h.sweep(redeliver.Options{Since: now.Add(-2 * time.Hour)})
-	if got, want := h.requests(), []int64{newer.ID, older.ID}; !slices.Equal(got, want) {
-		t.Fatalf("the sweep over two hours requested %v, want %v: both failures inside its window and none before it", got, want)
-	}
-	if got := h.cursor(); !got.Equal(cursor) {
-		t.Fatalf("the sweep given a window moved the cursor from %s to %s", cursor.Format(time.RFC3339), got.Format(time.RFC3339))
-	}
-}
-
-// A sweep given a window that stops at its request cap keeps where its listing stopped, apart
-// from the running sweep's progress, and the next sweep given a window takes it up after its own
-// window, down to the bound the stopped one had: a burst too large for one such sweep, which a
-// window that has moved on no longer reaches, still has every failure asked for, each once. Here
-// each sweep looks back 30 minutes, every 30 minutes, and asks for at most 50; 200 of 600
-// deliveries failed 25 minutes before the first.
-func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	now := h.clock.Now()
-	var burst []int64
-	for i := range 600 {
-		at := now.Add(-25*time.Minute + time.Duration(i)*100*time.Millisecond)
-		if i%3 == 0 {
-			burst = append(burst, h.deliverAt(fmt.Sprintf("guid-burst-%03d", i), "check_run", http.StatusServiceUnavailable, at).ID)
-			continue
-		}
-		h.deliverAt(fmt.Sprintf("guid-fine-%03d", i), "check_run", http.StatusOK, at)
-	}
-	for range 5 {
-		sweeper := h.sweeper()
-		sweeper.MaxRequests = 50
-		if _, err := sweeper.Sweep(t.Context(), redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); err != nil {
-			t.Fatalf("sweep given a window: %v", err)
-		}
-		h.clock.Advance(30 * time.Minute)
-	}
-	requests := h.requests()
-	for _, id := range burst {
-		if n := requested(requests, id); n != 1 {
-			t.Fatalf("the burst's delivery %d was asked for %d times, want once", id, n)
-		}
-	}
-	for _, key := range h.keys() {
-		if key == "cursor" || key == "listing" {
-			t.Fatalf("the sweeps given a window wrote %s, the running sweep's own", key)
-		}
-	}
-}
-
-// A sweep given a window that a limit or a hold stops before it finishes a page owes its whole
-// window, and keeps it, so the next sweep given a window reads it after its own: a hold longer than
-// the gap between such sweeps loses no failure. It keeps the window's bound too, so the next sweep
-// reads back to that bound and no further. Here each sweep looks back 30 minutes, every 30
-// minutes, and the first meets a limit before it lists anything; one failure lies inside its
-// window and one 10 minutes before it.
-func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.fail("guid-before-the-window", http.StatusServiceUnavailable, 40*time.Minute)
-	failed := h.fail("guid-held-over", http.StatusServiceUnavailable, 25*time.Minute)
-	if err := h.limits.Record(t.Context(), "redelivery", 10*time.Minute); err != nil {
-		t.Fatalf("record the sweep's limit: %v", err)
-	}
-	if report := h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 0 {
-		t.Fatalf("the sweep inside its limit listed %d pages: %+v", h.webhook.Listings(), report)
-	}
-	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
-	h.clock.Advance(30 * time.Minute)
-	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
-	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
-		t.Fatalf("the sweep after the held one requested %v, want %v: the failure the held sweep's window owed, and not the one before that window", got, want)
-	}
-	if slices.Contains(h.keys(), "since") {
-		t.Fatal("the sweep that read the owed window left the progress in the bucket")
-	}
-}
-
-// The same when the sweep fails to read its records: a sweep given a window reads its records
-// before its listing, so a scan that fails stops it before its first page, and it still keeps its
-// whole window. Here a record the scan cannot decode fails it, and two deliveries failed; the cap
-// of one request is never reached.
-func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	older := h.fail("guid-older", http.StatusServiceUnavailable, 26*time.Minute)
-	newer := h.fail("guid-newer", http.StatusServiceUnavailable, 25*time.Minute)
-	if _, err := h.state.Put("guid.guid-garbled", []byte("not a record")); err != nil {
-		t.Fatalf("write the garbled record: %v", err)
-	}
-	capped := h.sweeper()
-	capped.MaxRequests = 1
-	if _, err := capped.Sweep(t.Context(), redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); err == nil {
-		t.Fatal("the sweep whose record scan met a garbled record returned no error")
-	}
-	if err := h.state.Delete("guid.guid-garbled"); err != nil {
-		t.Fatalf("delete the garbled record: %v", err)
-	}
-	h.clock.Advance(30 * time.Minute)
-	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
-	if got, want := h.requests(), []int64{newer.ID, older.ID}; !slices.Equal(got, want) {
-		t.Fatalf("requests %v, want %v: both failures the failed sweep's window still owed, newest first", got, want)
-	}
-}
-
 // A first sweep has no cursor, so it lists the 72 hours GitHub keeps: a delivery that failed a
 // minute inside them is asked for, and one a minute outside them is listed by nothing.
 func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {
@@ -443,7 +324,7 @@ func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {
 	h.fail("guid-past-github", http.StatusServiceUnavailable, 72*time.Hour+time.Minute)
 	kept := h.fail("guid-github-keeps", http.StatusServiceUnavailable, 72*time.Hour-time.Minute)
 
-	report := h.sweep(redeliver.Options{})
+	report := h.sweep()
 	if want := h.clock.Now().Add(-72 * time.Hour); !report.Since.Equal(want) {
 		t.Fatalf("the first sweep listed since %s, want %s, the 72 hours GitHub keeps", report.Since.Format(time.RFC3339), want.Format(time.RFC3339))
 	}
@@ -468,7 +349,7 @@ func TestADeliveredDeliveryIsNeverAskedForAgain(t *testing.T) {
 		if len(h.requests()) == 2 {
 			h.webhook.Refuse(failed.ID, 0)
 		}
-		if outcome(h.sweep(redeliver.Options{}), "guid-delivered") == redeliver.Delivered {
+		if outcome(h.sweep(), "guid-delivered") == redeliver.Delivered {
 			delivered = true
 		}
 	}
@@ -498,10 +379,10 @@ func TestAFailingDeliveryIsAskedForAgainOnItsBackoff(t *testing.T) {
 		h.clock.Advance(at.Sub(h.clock.Now()))
 		if !at.Before(due) {
 			want = append(want, at.Sub(start))
-			due = at.Add(duty.LeasePeriod(redeliver.Backoff(len(want))))
+			due = at.Add(nineTenths(redeliver.Backoff(len(want))))
 		}
 		before := len(h.requests())
-		h.sweep(redeliver.Options{})
+		h.sweep()
 		if len(h.requests()) > before {
 			asked = append(asked, at.Sub(start))
 		}

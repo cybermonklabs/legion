@@ -1,6 +1,7 @@
 package redeliver
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -35,3 +36,10 @@ const CursorOverlap = cursorOverlap
 // drift from the look-back the sweep keeps; the tests that hold the look-back to its value set
 // their attempts at times of their own.
 const ListingLookback = listingLookback
+
+// Backoff is the pause on which the sweep bases the next request's due time.
+var Backoff = backoff
+
+// SweepAndReport is one sweep of Run's loop and the line it logs, without the loop's waits, for a
+// test that reads that line.
+func (s *Sweeper) SweepAndReport(ctx context.Context) { s.sweepAndReport(ctx) }
