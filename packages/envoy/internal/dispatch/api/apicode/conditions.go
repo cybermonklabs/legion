@@ -192,6 +192,8 @@ var (
 	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
 	// twice, or naming a waiting key that is not a key of its line.
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
+	// TaskStatesInvalid is a task-state revision or list outside the publication contract.
+	TaskStatesInvalid = Condition{"invalid task state snapshot"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply

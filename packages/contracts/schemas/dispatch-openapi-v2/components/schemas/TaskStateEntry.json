@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "state": {
+      "enum": [
+        "waiting",
+        "running",
+        "held",
+        "passed",
+        "done",
+        "stopped",
+        "left"
+      ],
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "state"
+  ],
+  "type": "object"
+}

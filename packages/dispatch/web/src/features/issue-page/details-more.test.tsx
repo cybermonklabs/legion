@@ -2280,8 +2280,10 @@ function legionAnswer(revision: number): LegionIssueResponse {
     configured: true,
     issue: KEY,
     project: "CORE",
+    plans_revision: 0,
     read: { at: "2026-11-19T11:00:00Z", error: null, ok: true },
     runs_revision: revision,
+    task_state_revision: 0,
     state: {
       blocked_by: [],
       needs: [],
@@ -2592,8 +2594,10 @@ describe("the runs are read as their table says", () => {
               configured: false,
               issue: KEY,
               project: "CORE",
+              plans_revision: 0,
               read: null,
               runs_revision: 4,
+              task_state_revision: 0,
               state: null,
             })
           )

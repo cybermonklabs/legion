@@ -677,6 +677,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+	case TaskStates:
+		if value.Generation == 0 || len(value.Tasks) == 0 || value.Tasks[0] != '[' {
+			return fmt.Errorf("a task-state snapshot requires a running generation and a task list")
+		}
 	case GatewayClass:
 		if err := value.Validate(); err != nil {
 			return err

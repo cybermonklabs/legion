@@ -55,8 +55,10 @@ function answerOf(state: Partial<LegionIssueState> = {}): LegionIssueResponse {
     configured: true,
     issue: KEY,
     project: "ACME",
+    plans_revision: 0,
     read: { at: "2026-11-20T20:22:00Z", error: null, ok: true },
     runs_revision: 2,
+    task_state_revision: 0,
     state: { ...IMPLEMENTING, ...state },
   };
 }

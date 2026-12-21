@@ -1,0 +1,5 @@
+kind: Added
+body: The daemon sends Dispatch the state of each Legion task, including a pass that becomes done through attestation without a new step run.
+time: 2026-12-21T17:53:25Z
+custom:
+    Issue: INFRA-9410

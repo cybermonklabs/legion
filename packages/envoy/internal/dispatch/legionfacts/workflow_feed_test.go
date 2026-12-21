@@ -248,6 +248,20 @@ func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T
 	}
 	t.Logf("before the first plan write, %s's row reads the default steps: %v (plan_tuples %d)", issue, defaults.PhaseHours, defaults.PlanTuples)
 
+	if err := pgx.BeginFunc(t.Context(), run.database.Pool, func(tx pgx.Tx) error {
+		_, err := workflowstore.PutTaskStates(t.Context(), tx, issue, workflowstore.TaskStatesWrite{
+			Generation: 1, Seq: 1, Tasks: []workflowstore.TaskStateEntry{{ID: "work", State: "done"}},
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("store a task-state snapshot: %v", err)
+	}
+	if held := delivered(t, run, feed); held[issue] {
+		t.Fatalf("the task-state write signalled the metrics feed for %s", issue)
+	}
+	feed.take()
+	testwait.Receive(t, "the wake from the plan-channel barrier", feed.wakes())
+
 	writePlan(t, run, ownerPlan(run, issue, 1, "implementer", "reviewer", "acceptance:owner"), hour(3))
 	requireSignalled(t, run, feed, issue, "after the first plan write")
 	run.at = run.at.Add(time.Minute)

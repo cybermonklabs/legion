@@ -189,9 +189,8 @@ func (g *hubGeneration) leaveLocked(sub *deliverySub) {
 // the Legion intake after each batch of state events it applied and each whole read of that
 // project's Legion daemon, and after each write of its Legion setting (settings_legion.go), which
 // with Dispatch's own events and the project's stored facts (delivery.ChangeKindIssueFacts) is all
-// that moves a Legion board; and workflowstore.RunsChannel carries an issue key and is notified as
-// a write of one of that issue's runs commits, which with the project's notifies on
-// legion.StateChannel is all that moves the issue's legion_issue view.
+// that moves a Legion board. Run, plan and task-state commits each signal their own issue
+// channel so its legion_issue view can refresh even when no issue event is written.
 const deliveryFreshnessChannel = "delivery_freshness"
 
 // deliveryHubFeedBuffer is the hub's slots on the relay's feed: more than one relay page
@@ -202,8 +201,8 @@ const deliveryHubFeedBuffer = 1024
 // deliveryHub keeps every open Delivery and Pipeline page, and every open view of the Legion state
 // of a project or an issue, current (LEGION-690). It learns of a delivery change from Postgres
 // (LISTEN delivery_changes and delivery_freshness, on one connection of its own,
-// pglisten.Listener), of a read of a Legion daemon and of a write of a run on the same connection
-// (legion.StateChannel, workflowstore.RunsChannel), and of a committed event from the event stream
+// pglisten.Listener), of changes to a daemon's state, a run, a plan or a task snapshot on the same
+// connection, and of a committed event from the event stream
 // relay's feed, the live paths' one reader of the event log; marks dirty only the views the change
 // can touch; recomputes each dirty view once per burst, one recompute at a time, as the GET
 // routes' population read and pure compute; re-runs the compute alone, reading nothing, when
@@ -505,9 +504,12 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 		p0:      map[string]struct{}{},
 	}
 	listener := &pglisten.Listener{
-		Owner:       "dispatch",
-		Dial:        h.dial,
-		Channels:    []string{delivery.ChangesChannel, deliveryFreshnessChannel, legion.StateChannel, workflowstore.RunsChannel},
+		Owner: "dispatch",
+		Dial:  h.dial,
+		Channels: []string{
+			delivery.ChangesChannel, deliveryFreshnessChannel, legion.StateChannel,
+			workflowstore.RunsChannel, workflowstore.PlansChannel, workflowstore.TaskStatesChannel,
+		},
 		ListenIdle:  h.listenIdle,
 		PingTimeout: h.pingTimeout,
 		Backoff:     h.backoff,
@@ -555,8 +557,8 @@ func (h *deliveryHub) note(n deliveryHubNote) {
 
 // onNotify routes one notification to g, on the listener's goroutine: a change wakes the intake's
 // catch-up of the change log, a freshness row is applied at once, reading nothing, a read of a
-// Legion daemon or a write of its setting marks that project's Legion views, and a write of a run
-// marks the legion_issue views of its issue. Once it has, it notes the notification ("notified")
+// Legion daemon or a write of its setting marks that project's Legion views. A run, plan, or
+// task-state write marks its issue's views. It then notes the notification ("notified")
 // for a test's observe, with no lock held; the note does nothing in production, where observe is
 // nil. A Legion notification's marks are made by then; a change's are the intake's to make later.
 func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
@@ -567,7 +569,7 @@ func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
 		h.applyFreshness(g, payload)
 	case legion.StateChannel:
 		h.dirtyLegionProject(g, payload)
-	case workflowstore.RunsChannel:
+	case workflowstore.RunsChannel, workflowstore.PlansChannel, workflowstore.TaskStatesChannel:
 		h.dirtyLegionIssue(g, payload)
 	}
 	h.note(deliveryHubNote{what: "notified", channel: channel, payload: payload})
@@ -591,9 +593,8 @@ func (h *deliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
 	}
 }
 
-// dirtyLegionIssue marks the legion_issue views of the issue a write of one of its runs just
-// committed for, and nothing else: no other view shows an issue's runs, and a run's write appends
-// no event the intake would hear (workflowstore.RunsChannel).
+// Runs and plans append no event the intake would hear. Mark only the Legion view of the issue
+// whose run, plan or task states changed.
 func (h *deliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -607,8 +608,8 @@ func (h *deliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
 
 // dirtyLegionViews marks every Legion view (viewReadsLegion), the boards and the legion_issue
 // views alike, at each connection of g's listener, the first included (intake). What a Legion
-// view shows of a daemon's state and of an issue's runs reaches the hub on a notification alone
-// (legion.StateChannel, workflowstore.RunsChannel), which Postgres sends only to a connection that
+// view shows of daemon state, runs and task states can come by notification alone, which
+// Postgres sends only to a connection that
 // listens: one sent while the listener was down, or before its first LISTEN while a view's first
 // read ran, is lost, and the catch-up of the change log marks only the views a delivery change
 // touches, which no Legion view is (touchedBy). So each is read again, and its read answers

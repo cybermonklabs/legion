@@ -42,6 +42,9 @@
 #     its broker token. Only the current controller's proven token can set P0. Replacements,
 #     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
 #     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
+#   - TestTaskStateOutboxToRealDispatch: the daemon queues its recorded states at boot and
+#     publishes subsequent changes through its board lane, including a write for a claim
+#     on another project's issue.
 # When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
 # to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
 # lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
@@ -101,7 +104,7 @@ export_broker_database_url() {
 }
 export_broker_database_url
 # The tests the mode selects, and go test's -run for them.
-tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestBrokerDaemonPublishesProjectController)
+tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestBrokerDaemonPublishesProjectController TestTaskStateOutboxToRealDispatch)
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
   tests=(TestEveryClientRenewsAndStopsOnARefusal)
 fi

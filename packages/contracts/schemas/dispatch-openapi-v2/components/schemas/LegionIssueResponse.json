@@ -7,6 +7,10 @@
     "issue": {
       "type": "string"
     },
+    "plans_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
     "project": {
       "type": "string"
     },
@@ -33,6 +37,10 @@
           "type": "null"
         }
       ]
+    },
+    "task_state_revision": {
+      "format": "int64",
+      "type": "integer"
     }
   },
   "required": [
@@ -41,7 +49,9 @@
     "configured",
     "state",
     "read",
-    "runs_revision"
+    "runs_revision",
+    "task_state_revision",
+    "plans_revision"
   ],
   "type": "object"
 }

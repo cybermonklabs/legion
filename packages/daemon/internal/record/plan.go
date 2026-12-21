@@ -961,6 +961,7 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: that version is stored already", describe)
 	}
+	addedTask := false
 	for _, task := range tasks {
 		moves, err := encodeBackwardMoves(task.Counts.BackwardMoves)
 		if err != nil {
@@ -970,14 +971,23 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+		inserted, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
+			on conflict (issue, generation, task) do nothing`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, moves); err != nil {
+			task.Counts.Pass, moves)
+		if err != nil {
+			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
+		}
+		if inserted.RowsAffected() != 0 {
+			addedTask = true
+			continue
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set plan_version = $4, block_text = $5, needs = $6, merges = $7,
+			steps_by_default = $8 where issue = $1 and generation = $2 and task = $3`,
+			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges, task.StepsByDefault); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1003,6 +1013,9 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		}
 	}
 	noteRecordWrite(ctx)
+	if addedTask {
+		return s.queueTaskStates(ctx, tx, v.Issue, v.Generation)
+	}
 	return nil
 }
 
@@ -1631,10 +1644,16 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		names = append(names, `update plan_tasks set `+endsStepWait+`
 			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
 	}
+	args := []any{issue, int64(from), int64(to)}
+	if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
+		select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added from issue_plans where issue = $1 and generation = $2`, args...); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	copied, err := tx.Exec(ctx, tasks, args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
 	for _, statement := range append([]string{
-		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
-			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added from issue_plans where issue = $1 and generation = $2`,
-		tasks,
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
 			select issue, $3, task, position, role, type, agent_key, agent, together
 			from plan_steps where issue = $1 and generation = $2`,
@@ -1642,22 +1661,35 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			select issue, $3, role, plan_version, type, model, prompt
 			from plan_roles where issue = $1 and generation = $2`,
 	}, names...) {
-		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
 		}
 	}
 	noteRecordWrite(ctx)
+	if copied.RowsAffected() != 0 {
+		return s.queueTaskStates(ctx, tx, issue, to)
+	}
 	return nil
 }
 
 // DeletePlan deletes the plan of issue at generation, every row of it in each of the four tables
 // (the tasks, the steps and the roles go with their versions, on delete cascade).
 func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
-	tag, err := tx.Exec(ctx, `delete from issue_plans where issue = $1 and generation = $2`, issue, int64(generation))
+	var deleted, hadTasks bool
+	err := tx.QueryRow(ctx, `with deleted as (
+		delete from issue_plans where issue = $1 and generation = $2 returning 1
+	) select exists (select 1 from deleted), exists (
+		select 1 from plan_tasks where issue = $1 and generation = $2
+	)`, issue, int64(generation)).Scan(&deleted, &hadTasks)
 	if err != nil {
 		return fmt.Errorf("delete the plan of %s at generation %d: %w", issue, generation, err)
 	}
-	noteRowsWritten(ctx, tag)
+	if deleted {
+		noteRecordWrite(ctx)
+		if hadTasks {
+			return s.queueTaskStates(ctx, tx, issue, generation)
+		}
+	}
 	return nil
 }
 
@@ -1705,7 +1737,7 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 		return fmt.Errorf("%s: give back the carries of the removed tasks: %w", describe, err)
 	}
 	noteRecordWrite(ctx)
-	return nil
+	return s.queueTaskStates(ctx, tx, issue, generation)
 }
 
 // MoveTask writes where task stands in the plan of issue at generation, and its state: the one
@@ -1736,20 +1768,25 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	if !place.valid() {
 		return fmt.Errorf("%s: no task stands at that place", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
+	var changed bool
+	err := tx.QueryRow(ctx, previousTaskState+`update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
 		`+endsStepWait+`, `+endsJoin+`
-		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
+		from previous where issue = $1 and generation = $2 and task = $3 and previous.state <> 'left'
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2
-			and plan_steps.task = $3 and plan_steps.position = $5))`,
-		task.issue, int64(task.generation), task.id, place.Kind, place.Position, state)
+			and plan_steps.task = $3 and plan_steps.position = $5))
+		returning previous.state <> $6`,
+		task.issue, int64(task.generation), task.id, place.Kind, place.Position, state).Scan(&changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
-	}
 	noteRecordWrite(ctx)
+	if changed {
+		return s.queueTaskStates(ctx, tx, task.issue, task.generation)
+	}
 	return nil
 }
 
@@ -1769,16 +1806,21 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	if reason == "" {
 		return fmt.Errorf("%s: a stop records why", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
+	var changed bool
+	err := tx.QueryRow(ctx, previousTaskState+`update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
 		`+endsStepWait+`, `+endsJoin+`
-		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, task.issue, int64(task.generation), task.id, reason)
+		from previous where issue = $1 and generation = $2 and task = $3 and previous.state not in ('done', 'left')
+		returning previous.state <> 'stopped'`, task.issue, int64(task.generation), task.id, reason).Scan(&changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: the plan holds no such task that is not done and in the workflow", describe)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is not done and in the workflow", describe)
-	}
 	noteRecordWrite(ctx)
+	if changed {
+		return s.queueTaskStates(ctx, tx, task.issue, task.generation)
+	}
 	return nil
 }
 

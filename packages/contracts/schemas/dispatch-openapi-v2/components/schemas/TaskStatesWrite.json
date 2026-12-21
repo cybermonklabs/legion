@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "plan_generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "seq": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskStateEntry"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "plan_generation",
+    "seq",
+    "tasks"
+  ],
+  "type": "object"
+}

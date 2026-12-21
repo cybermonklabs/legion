@@ -33,7 +33,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
 			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
-			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
+			"run, and grows with each write of a run that stores something new. plans_revision counts its plan tuples. " +
+			"task_state_revision increases with each accepted snapshot, and is zero before the first. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist." +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +

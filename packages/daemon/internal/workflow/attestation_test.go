@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -861,6 +863,17 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+			records := f.engine.store.(*record.Postgres)
+			records.PublishTaskStates(records.Enqueue, time.Now)
+			stepRecords := func() int {
+				t.Helper()
+				var count int
+				if err := f.pool.QueryRow(t.Context(), `select count(*) from outbox
+					where issue = $1 and kind = 'step_record' and payload->>'task' = 'c'`, f.issue.Key).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
 			pr := f.pulls["c"]
 			pr.State = record.PullRequestMerged
 			seedPR(t, f.pool, pr)
@@ -879,6 +892,14 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 			if tc.contains {
 				found["a"] = "head-a"
 			}
+			runsBefore := stepRecords()
+			cRuns := func() []runRow {
+				return slices.DeleteFunc(runRows(t, f.pool, f.issue.Key), func(run runRow) bool { return run.task != "c" })
+			}
+			cRunsBefore := cRuns()
+			if len(cRunsBefore) == 0 {
+				t.Fatal("the previously passed task has no stored run")
+			}
 			f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, found)
 			want := record.TaskPassed
 			if tc.contains {
@@ -889,6 +910,42 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 			kept[record.ReadComparedKey("c")] = record.ReadComparedValue(map[string]string{"a": "head-a"})
 			if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != want || !maps.Equal(c.JoinedInputs, kept) {
 				t.Fatalf("C after its read = %+v, want state %s and the read's coverage %v", c, want, kept)
+			}
+			if after := stepRecords(); after != runsBefore {
+				t.Fatalf("attestation changed C's step records from %d to %d", runsBefore, after)
+			}
+			if after := cRuns(); !slices.Equal(after, cRunsBefore) {
+				t.Fatalf("attestation changed C's stored runs from %v to %v", cRunsBefore, after)
+			}
+			snapshots := issueOutboxOf(t, f.pool, f.issue.Key, string(record.OutboxKindTaskStates))
+			var latestID int64
+			var latestState record.TaskState
+			for _, row := range snapshots {
+				if row.id <= latestID {
+					continue
+				}
+				var snapshot struct {
+					Generation uint64 `json:"plan_generation"`
+					Tasks      []struct {
+						ID    string           `json:"task_id"`
+						State record.TaskState `json:"state"`
+					} `json:"tasks"`
+				}
+				if err := json.Unmarshal(row.payload, &snapshot); err != nil {
+					t.Fatal(err)
+				}
+				if snapshot.Generation != f.issue.Generation {
+					t.Fatalf("snapshot names generation %d, want %d", snapshot.Generation, f.issue.Generation)
+				}
+				latestID, latestState = row.id, ""
+				for _, task := range snapshot.Tasks {
+					if task.ID == "c" {
+						latestState = task.State
+					}
+				}
+			}
+			if tc.contains && latestState != record.TaskDone || !tc.contains && latestState != "" && latestState != record.TaskPassed {
+				t.Fatalf("the latest task-state snapshot showed C as %q (attested=%t)", latestState, tc.contains)
 			}
 		})
 	}

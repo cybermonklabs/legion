@@ -932,6 +932,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// Nobody is told, for the step record's reasons: the plan is history of a run that went
 		// on without it, and the line is what says Dispatch does not hold it.
 		told = r.recordDropped(row, "plan", value.ID, cause)
+	case record.TaskStates:
+		told = r.recordDropped(row, "task-state", fmt.Sprint(value.Generation, "/", row.ID), cause)
 	case record.HookPrompt:
 		// The issue is told, since the prompt's words reach nobody otherwise, in one message for
 		// each role and each hour (tellHookPromptUndelivered): the first prompt of the role that
@@ -1320,7 +1322,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
 	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
 		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
-	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
+	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord, record.OutboxKindTaskStates:
 		return recordRefused(err)
 	case record.OutboxKindHookPrompt:
 		// A prompt whose role will not hold its topic in time (keptRoleMessageEnded): a retry
@@ -1530,6 +1532,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return nil
 	case record.PlanRecord:
 		return r.publishPlanRecord(ctx, row, value)
+	case record.TaskStates:
+		return r.publishTaskStates(ctx, row, value)
 	case record.IssueBranch:
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
@@ -2714,6 +2718,23 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 		return fmt.Errorf("write the plan record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil
+}
+
+func (r *outbox) publishTaskStates(ctx context.Context, row record.OutboxRow, payload record.TaskStates) error {
+	client, ok := r.dispatch.(interface {
+		PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error
+	})
+	if !ok {
+		return errors.New("task-state executor has no Dispatch writer")
+	}
+	err := client.PutTaskStates(ctx, row.Issue, payload.Generation, row.ID, payload.Tasks)
+	var refusal *dispatch.Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
+		(refusal.Code == "" || dispatch.NoRouteAtV2(err) || dispatch.NoRoute(err)) {
+		r.log.Warn("Dispatch has no task-state route; dropping snapshot", "row", row.ID, "issue", row.Issue, "status", refusal.Status, "error", err)
+		return nil
+	}
+	return err
 }
 
 // recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant

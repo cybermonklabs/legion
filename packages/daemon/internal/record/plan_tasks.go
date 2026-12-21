@@ -195,15 +195,20 @@ func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	default:
 		return fmt.Errorf("%s: a task is held for no such reason", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
-		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.issue, int64(task.generation), task.id, string(reason))
+	var changed bool
+	err := tx.QueryRow(ctx, previousTaskState+`update plan_tasks set state = 'held', hold_reason = $4
+		from previous where issue = $1 and generation = $2 and task = $3 and previous.state in ('running', 'held')
+		returning previous.state <> 'held'`, task.issue, int64(task.generation), task.id, string(reason)).Scan(&changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
-	}
 	noteRecordWrite(ctx)
+	if changed {
+		return s.queueTaskStates(ctx, tx, task.issue, task.generation)
+	}
 	return nil
 }
 
@@ -230,7 +235,7 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 		return fmt.Errorf("%s: the plan holds no such task that is held", describe)
 	}
 	noteRecordWrite(ctx)
-	return nil
+	return s.queueTaskStates(ctx, tx, task.issue, task.generation)
 }
 
 // WaitForJoin writes that the step at the place of the running task of the plan of issue at

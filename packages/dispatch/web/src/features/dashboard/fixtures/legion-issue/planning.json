@@ -27,5 +27,7 @@
     "waiting_on": null
   },
   "read": { "at": "2026-11-25T14:04:41.308496Z", "ok": true, "error": null },
-  "runs_revision": 0
+  "plans_revision": 0,
+  "runs_revision": 0,
+  "task_state_revision": 0
 }

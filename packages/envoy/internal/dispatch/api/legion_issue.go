@@ -35,7 +35,7 @@ import (
 // legionIssueResponse is GET /api/v1/issues/{key}/legion, and the legion member of GET
 // /api/v2/issues/{key} (include=legion): the issue, the project its row names, whether that
 // project names a Legion daemon, the issue's state as that daemon recorded it, the newest read of
-// the daemon, and the revision of the issue's runs.
+// the daemon, and the revisions of the issue's runs and task-state projection.
 // The contracts package generates LegionIssueResponse from this Go type
 // (packages/contracts/scripts/gen-api.ts).
 type legionIssueResponse struct {
@@ -65,6 +65,13 @@ type legionIssueResponse struct {
 	// rise is how an open page learns of a run, since a run's write appends no event. It is in the
 	// GET body as well as the live one, so the two are one body.
 	RunsRevision int64 `json:"runs_revision"`
+
+	// TaskStateRevision lets the Plan view refresh when a task changes without a new run.
+	// It is zero before the issue's first snapshot.
+	TaskStateRevision int64 `json:"task_state_revision"`
+
+	// PlansRevision changes when a plan is recorded, even if its daemon has not sent a snapshot.
+	PlansRevision int64 `json:"plans_revision"`
 }
 
 // legionIssueState is the state of an issue the daemon records, each value read through the one
@@ -166,7 +173,7 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //   - only where the setting exists, the newest read of its daemon (readDaemonRead, the statement
 //     the board's header reads) and the issue's state (legion.ReadIssue, which reads the issue's
 //     rows and the project's admission row and no other issue's);
-//   - in every case, the runs' revision (workflowstore.IssueRunsRevision).
+//   - in every case, the revisions of its runs, plans and task-state snapshot.
 func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueResponse, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -174,7 +181,8 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 	}
 	defer tx.Rollback(ctx)
 	answer := legionIssueResponse{Issue: key}
-	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
+	if err := tx.QueryRow(ctx, `select project_key, `+workflowstore.PlanTuplesOf("$1")+` from issues where key = $1`, key).
+		Scan(&answer.Project, &answer.PlansRevision); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return legionIssueResponse{}, errorf(apicode.NotFound, "not found")
 		}
@@ -201,6 +209,9 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 		answer.State = legionIssueStateOf(key, current)
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
+		return legionIssueResponse{}, err
+	}
+	if answer.TaskStateRevision, err = workflowstore.IssueTaskStateRevision(ctx, tx, key); err != nil {
 		return legionIssueResponse{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

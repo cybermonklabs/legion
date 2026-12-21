@@ -465,6 +465,50 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 		page.step(t, stored, body, "read")
 	}
 
+	from = notesAt()
+	putPlanRecordOK(t, rig.handler, "LIVE-1", uuid.NewString(), defaultPlanBody(daemonSessionOf("LIVE"), 1))
+	stored = time.Now()
+	passQuietWindow(from, workflowstore.PlansChannel, "LIVE-1")
+	for _, page := range pages {
+		before := page.answer(t)
+		after := page.step(t, stored, body, "plans_revision")
+		if after.PlansRevision <= before.PlansRevision || after.TaskStateRevision != 0 || after.RunsRevision != before.RunsRevision {
+			t.Fatalf("%s: the plan did not advance just the plan revision before the first snapshot", page.what())
+		}
+	}
+
+	from = notesAt()
+	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+		_, err := workflowstore.PutTaskStates(t.Context(), tx, "LIVE-1", workflowstore.TaskStatesWrite{
+			Generation: 2, Seq: 1, Tasks: []workflowstore.TaskStateEntry{{ID: "default", State: "passed"}},
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("write the task state independently of its runs: %v", err)
+	}
+	stored = time.Now()
+	passQuietWindow(from, workflowstore.TaskStatesChannel, "LIVE-1")
+	for _, page := range pages {
+		before := page.answer(t)
+		after := page.step(t, stored, body, "task_state_revision")
+		if after.TaskStateRevision != before.TaskStateRevision+1 || after.RunsRevision != before.RunsRevision || after.PlansRevision != before.PlansRevision {
+			t.Fatalf("%s: task-state revision %d → %d, runs %d → %d; want only the task-state revision to rise",
+				page.what(), before.TaskStateRevision, after.TaskStateRevision, before.RunsRevision, after.RunsRevision)
+		}
+	}
+
+	from = notesAt()
+	putPlanRecordOK(t, rig.handler, "LIVE-1", uuid.NewString(), defaultPlanBody(daemonSessionOf("LIVE"), 2))
+	stored = time.Now()
+	passQuietWindow(from, workflowstore.PlansChannel, "LIVE-1")
+	for _, page := range pages {
+		before := page.answer(t)
+		after := page.step(t, stored, body, "plans_revision")
+		if after.PlansRevision <= before.PlansRevision || after.TaskStateRevision != before.TaskStateRevision || after.RunsRevision != before.RunsRevision {
+			t.Fatalf("%s: the matching plan did not advance just the plan revision", page.what())
+		}
+	}
+
 	// L-8: a run's step write through hub A's process.
 	from = notesAt()
 	putStepOK(t, rig.handler, "LIVE-1", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))

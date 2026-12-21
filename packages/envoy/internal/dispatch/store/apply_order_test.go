@@ -667,6 +667,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
+	"legion_task_states.states":      {meets: "legion_task_states_states_check, which stores an object keyed by task id", literal: `'{"default":"running"}'`},
 	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
 	"merge_bot_merges.refused_kind":  {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},

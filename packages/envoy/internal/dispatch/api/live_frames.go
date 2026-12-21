@@ -427,12 +427,12 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 	// every field is sent whole, nothing is left out, and a recompute that finds nothing moved
 	// sends nothing. No Dispatch event moves it, so its read names no issue: a read of its
 	// project's daemon and a write of that project's Legion setting do (legion.StateChannel,
-	// dirtyLegionProject), and so does a write of one of the issue's runs that stores something
-	// new (workflowstore.RunsChannel, dirtyLegionIssue).
+	// dirtyLegionProject), and so does a write that changes its runs, plan or task states
+	// (workflowstore.RunsChannel, workflowstore.PlansChannel, workflowstore.TaskStatesChannel).
 	legionIssueView: {
 		body: reflect.TypeFor[legionIssueResponse](),
 		whole: map[string][]string{
-			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil,
+			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil, "plans_revision": nil, "task_state_revision": nil,
 		},
 		reads: viewReadsLegion,
 		parse: parseLegionIssueLiveView,

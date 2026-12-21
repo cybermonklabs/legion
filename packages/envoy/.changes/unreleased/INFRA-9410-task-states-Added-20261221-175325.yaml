@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch stores the task states that Legion records, even when the plan version and step runs do not change. Only a proven Legion daemon can publish them.
+time: 2026-12-21T17:53:25Z
+custom:
+    Issue: INFRA-9410

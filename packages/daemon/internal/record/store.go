@@ -32,7 +32,9 @@ type Postgres struct {
 	// QueueAdmissionBlock refuses a block. It gates neither EnqueueStateChange, which the claim
 	// writes of internal/store call under their own switch (store.Store.PublishState), nor Enqueue,
 	// which takes each run's boot row before this switch is on (internal/daemon's queueStateBoot).
-	state atomic.Pointer[statePublication]
+	state             atomic.Pointer[statePublication]
+	taskStatesEnqueue func(context.Context, pgx.Tx, OutboxRow) error
+	taskStatesNow     func() time.Time
 }
 
 // statePublication is what PublishState turns the state events on with: the id of the daemon run

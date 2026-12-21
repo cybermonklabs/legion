@@ -99,6 +99,21 @@ func stepsTourSteps() []tourStep {
 			Missing: []tourMissing{issueMissing},
 		},
 		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/task-state-set", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				caller := newBrokerCaller(t)
+				token := "a-tour-task-state-daemon-" + uuid.NewString()
+				tour.brokerTokens.Says(token, liveDaemonTokenOf(caller.jkt, tour.projectOf(t, issue)))
+				return tourRequest{
+					Path: map[string]string{"key": issue.Key},
+					Body: map[string]any{"plan_generation": 1, "seq": 1, "tasks": []map[string]string{{"task_id": "default", "state": "running"}}},
+					As:   tourCaller{Token: token, Broker: caller},
+				}
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/plans", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)

@@ -1,0 +1,105 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+func TestTaskStatesUseOnlyTheProvenDaemonAndAcknowledgeOldWrites(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	caller := newBrokerCaller(t)
+	for _, project := range []string{brokerTestProject, "OTH"} {
+		requireTaken(t, "create project "+project, rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+			"key": project, "name": project,
+		}), http.StatusCreated)
+	}
+	makeIssue := func(project string) string {
+		return createdIssue(t, "file the issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "Task state", "force": true,
+		})).Key
+	}
+	own, other := makeIssue(brokerTestProject), makeIssue("OTH")
+	const daemon = "task-state-daemon"
+	const architect = "task-state-architect"
+	const unscoped = "task-state-daemon-without-legion-status"
+	rig.broker.Says(daemon, liveDaemonToken(caller.jkt))
+	rig.broker.Says(architect, liveNamedToken(caller.jkt))
+	withoutScope := liveDaemonToken(caller.jkt)
+	withoutScope.Scope = "dispatch.write"
+	rig.broker.Says(unscoped, withoutScope)
+	path := func(issue string) string { return "/api/v2/issues/" + issue + "/task-state-set" }
+	write := func(generation, seq int, state string) map[string]any {
+		return map[string]any{"plan_generation": generation, "seq": seq, "tasks": []map[string]string{{"task_id": "default", "state": state}}}
+	}
+	type ack struct {
+		Generation int  `json:"plan_generation"`
+		Seq        int  `json:"seq"`
+		Superseded bool `json:"superseded"`
+	}
+	assertWrite := func(issue string, gen, seq int, state string, want ack) {
+		t.Helper()
+		response := rig.serve(caller.presenting(t, http.MethodPut, path(issue), daemon, write(gen, seq, state)))
+		requireTaken(t, fmt.Sprintf("publish %s generation %d seq %d", issue, gen, seq), response, http.StatusOK)
+		var got ack
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || got != want {
+			t.Fatalf("ack = %s (%v), want %+v", response.Body.String(), err, want)
+		}
+	}
+	assertRevision := func(issue string, want int) {
+		t.Helper()
+		response := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+issue+"/legion", nil)
+		requireTaken(t, "read issue revision", response, http.StatusOK)
+		var got struct {
+			Revision *int `json:"task_state_revision"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || got.Revision == nil || *got.Revision != want {
+			t.Fatalf("revision = %s (%v), want %d", response.Body.String(), err, want)
+		}
+	}
+	first := write(1, 1, "running")
+	first["tasks"] = append(first["tasks"].([]map[string]string), map[string]string{"task_id": "side", "state": "waiting"})
+	requireTaken(t, "write two task states", rig.serve(caller.presenting(t, http.MethodPut, path(own), daemon, first)), http.StatusOK)
+	assertRevision(own, 1)
+	assertWrite(own, 1, 2, "passed", ack{1, 2, false})
+	assertPassed := func() {
+		t.Helper()
+		assertRevision(own, 2)
+		states, revision, err := workflowstore.IssueTaskStates(t.Context(), rig.database.Pool, own, 1)
+		if err != nil || len(states) != 1 || states["default"] != "passed" || revision != 2 {
+			t.Fatalf("current snapshot=%v revision=%d error=%v, want only default=passed at revision 2", states, revision, err)
+		}
+	}
+	assertPassed()
+	assertWrite(own, 1, 1, "running", ack{1, 2, true})
+	assertPassed()
+	assertWrite(own, 1, 2, "done", ack{1, 2, false})
+	assertPassed()
+	assertWrite(other, 2, 1, "done", ack{2, 1, false})
+	assertWrite(other, 1, 9, "stopped", ack{2, 1, true})
+	assertRevision(other, 1)
+	for _, token := range []string{architect, unscoped} {
+		refused := rig.serve(caller.presenting(t, http.MethodPut, path(own), token, write(1, 3, "done")))
+		requireRefused(t, refused, http.StatusForbidden, "STEP_WRITER")
+		assertPassed()
+	}
+	if states, revision, err := workflowstore.IssueTaskStates(t.Context(), rig.database.Pool, other, 1); err != nil || states != nil || revision != 0 {
+		t.Fatalf("a snapshot of generation 2 leaked into generation 1: snapshot=%v revision=%d error=%v", states, revision, err)
+	}
+	invalid := rig.serve(caller.presenting(t, http.MethodPut, path(own), daemon, write(1, 3, "invented")))
+	requireRefused(t, invalid, http.StatusBadRequest, "INVALID_BODY")
+	assertPassed()
+	cleared := rig.serve(caller.presenting(t, http.MethodPut, path(own), daemon, map[string]any{
+		"plan_generation": 1, "seq": 3, "tasks": []any{},
+	}))
+	requireTaken(t, "clear task states", cleared, http.StatusOK)
+	assertRevision(own, 3)
+	states, revision, err := workflowstore.IssueTaskStates(t.Context(), rig.database.Pool, own, 1)
+	if err != nil || len(states) != 0 || revision != 3 {
+		t.Fatalf("after clearing: snapshot=%v revision=%d error=%v", states, revision, err)
+	}
+}

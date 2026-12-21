@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "plan_generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "seq": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "superseded": {
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "plan_generation",
+    "seq",
+    "superseded"
+  ],
+  "type": "object"
+}

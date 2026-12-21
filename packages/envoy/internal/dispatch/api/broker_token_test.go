@@ -952,10 +952,19 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		caller := newBrokerCaller(t)
 		const token = "a-token-nobody-can-be-asked-about"
 
-		response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
-		refusal := decodeBody[refusalAnswer](t, response)
-		if response.Code != http.StatusServiceUnavailable || refusal.Code != "BROKER_UNAVAILABLE" {
-			t.Fatalf("status=%d refusal=%+v, want 503 BROKER_UNAVAILABLE", response.Code, refusal)
+		for _, request := range []struct {
+			method string
+			path   string
+			body   any
+		}{
+			{http.MethodGet, "/api/v1/whoami", nil},
+			{http.MethodPut, "/api/v2/issues/BRK-1/task-state-set", map[string]any{"plan_generation": 1, "seq": 1, "tasks": []any{}}},
+		} {
+			response := rig.serve(caller.presenting(t, request.method, request.path, token, request.body))
+			refusal := decodeBody[refusalAnswer](t, response)
+			if response.Code != http.StatusServiceUnavailable || refusal.Code != "BROKER_UNAVAILABLE" {
+				t.Fatalf("%s: status=%d refusal=%+v, want 503 BROKER_UNAVAILABLE", request.path, response.Code, refusal)
+			}
 		}
 	})
 }

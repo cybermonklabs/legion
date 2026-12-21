@@ -669,8 +669,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
 	w.recordStore = record.NewStore()
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
+	records := projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
+	w.recordStore.PublishTaskStates(records.Enqueue, time.Now)
+	w.records = records
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
@@ -776,6 +778,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}
 	if err := w.queueRoleHoldersPublish(ctx); err != nil {
 		return nil, err
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return w.recordStore.QueueCurrentTaskStates(ctx, tx, w.dispatchProject)
+	}); err != nil {
+		return nil, fmt.Errorf("queue task states of %s at boot: %w", w.dispatchProject, err)
 	}
 	if cfg.DispatchTokenBroker {
 		w.putProjectController, w.controllerP0 = client.PutProjectController, cfg.ControllerP0

@@ -45,12 +45,14 @@ const issueLegionKind = "legion_issue"
 // was recorded, and the runs' revision. A project that names no daemon is configured false, with
 // a null state and a null read whatever an earlier daemon left, and still the runs' revision.
 type wireLegionIssue struct {
-	Issue        string                `json:"issue"`
-	Project      string                `json:"project"`
-	Configured   bool                  `json:"configured"`
-	State        *wireLegionIssueState `json:"state"`
-	Read         *wireLegionRead       `json:"read"`
-	RunsRevision int64                 `json:"runs_revision"`
+	Issue             string                `json:"issue"`
+	Project           string                `json:"project"`
+	Configured        bool                  `json:"configured"`
+	State             *wireLegionIssueState `json:"state"`
+	Read              *wireLegionRead       `json:"read"`
+	RunsRevision      int64                 `json:"runs_revision"`
+	TaskStateRevision int64                 `json:"task_state_revision"`
+	PlansRevision     int64                 `json:"plans_revision"`
 }
 
 // wireLegionIssueState is the state of an issue the daemon records. WaitingOn stays the bytes the
@@ -92,15 +94,15 @@ type wireLegionRead struct {
 // The members of the answer, of its state and of its read, sorted: decision 1's shape, which
 // decodeLegionIssue holds every answer to before a row reads a value of it.
 var (
-	wireLegionIssueMembers = []string{"configured", "issue", "project", "read", "runs_revision", "state"}
+	wireLegionIssueMembers = []string{"configured", "issue", "plans_revision", "project", "read", "runs_revision", "state", "task_state_revision"}
 	wireLegionStateMembers = []string{
 		"blocked_by", "needs", "phase", "phase_since", "phase_start_seen", "roles", "slot", "waiting_line", "waiting_on",
 	}
 	wireLegionReadMembers = []string{"at", "error", "ok"}
 )
 
-// decodeLegionIssue decodes one answer, holding it to decision 1's shape first: exactly the six
-// members, a state of exactly its nine and a read of exactly its three where either is not null,
+// decodeLegionIssue checks the complete body, including the members of its
+// state and read where each is not null,
 // and equal blocked_by/needs arrays, never null. A member the answer left out would decode as its
 // zero value and pass a row that expects that value.
 func decodeLegionIssue(t *testing.T, raw []byte) wireLegionIssue {

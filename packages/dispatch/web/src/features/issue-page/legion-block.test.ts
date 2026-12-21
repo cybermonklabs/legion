@@ -55,8 +55,10 @@ function answerOf(
     configured: true,
     issue: KEY,
     project: "ACME",
+    plans_revision: 0,
     read: { at: READ_AT, error: null, ok: true },
     runs_revision: 3,
+    task_state_revision: 0,
     state:
       state === null
         ? null

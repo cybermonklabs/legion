@@ -7,6 +7,7 @@ go_library(
         "attestations.go",
         "plans.go",
         "read.go",
+        "task_states.go",
         "workflowstore.go",
         "write.go",
     ],
