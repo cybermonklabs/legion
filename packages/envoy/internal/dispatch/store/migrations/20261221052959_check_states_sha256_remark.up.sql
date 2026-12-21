@@ -1,4 +1,4 @@
--- 20261220163609_check_states_sha256_remark.up.sql
+-- 20261221052959_check_states_sha256_remark.up.sql
 --
 -- Marks owed, once, every issue the settler reads an open pull request for, through
 -- check_states_owe_pull_request (20261206090012), where the pull request's head or one of its
