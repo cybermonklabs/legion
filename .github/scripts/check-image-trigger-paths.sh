@@ -242,7 +242,13 @@ WORKFLOWS = Path(".github/workflows")
 # and the check the action that makes the tree runs: inputs of that action, not of the build.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
-MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
+MODULE_TREE_KIND = "go_module_proxy"
+HARNESS_RUNNERS = (
+    "//bazel/sh:harness.sh",
+    "//bazel/tools:with-tools.sh",
+    "//.github/actions/setup-bazel:test-docker.sh",
+    "//bazel/images:build-offline.sh",
+)
 
 
 def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
@@ -367,9 +373,11 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             )
             continue
         others = " ".join(sorted(labels - {label}))
-        data = f"labels(data, {label})" + (f" except set({others})" if others else "")
+        data = (f"labels(data, {label})" + (f" except set({others})" if others else "")
+                + f' except kind("{MODULE_TREE_KIND}", labels(data, {label}))')
+        excluded = " ".join((PINS, RUNNER) + HARNESS_RUNNERS)
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({excluded})))'
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")

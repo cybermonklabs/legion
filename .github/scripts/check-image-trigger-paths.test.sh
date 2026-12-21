@@ -2695,18 +2695,15 @@ run_check "$root"
 check "two targets whose data hold their builds' files pass" "$(is "$status" 0)"
 check "  each named" "$(contains "$out" '^//docker:image: its data hold the 6 files its build of docker/Dockerfile reads')"
 check "  the other's data left out of each target's" \
-  "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image))')"
+  "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image) except kind("go_module_proxy", labels(data, //docker:image)))')"
 
-echo "case: the Bazel pins, the step's runner and a module tree's tools are no input of the build"
-# A step_test with a deadline holds its runner, bazel/sh/checkout.sh, in its data (deadline_test
-# puts its src there), as every test holds the Bazel pins, and a declared module tree the build
-# reads as a named context brings the downloader and the check its own action runs: the query of
-# the data leaves the four out.
+echo "case: Bazel's pins, the runners and the sources of module trees are not Docker context files"
+# The named module trees are inputs, not their source files or their own tools.
 root=$(fixture image-target-runner)
 run_check "$root"
 check "passes" "$(is "$status" 0)"
-check "  the query leaves the pins, the runner and the module tree's tools out of the data" \
-  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh)))')"
+check "  subtracts the test runner files and preserves the Docker context comparison" \
+  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/sh:harness.sh //bazel/tools:with-tools.sh //.github/actions/setup-bazel:test-docker.sh //bazel/images:build-offline.sh)))')"
 
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)
