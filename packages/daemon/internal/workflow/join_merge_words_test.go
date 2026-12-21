@@ -158,8 +158,9 @@ func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.
 // change (stackedMergePath). ACME-1, a child of ACME-0, merges #43 into legion/ACME-0 and closes,
 // so its production check waits for legion/ACME-0. ACME-0's own #42, whose head is legion/ACME-0,
 // merges into ACME-0's own join branch legion/ACME-0.join: ACME-1's wait stands on legion/ACME-0
-// after that merge, and a later pull request #45 of legion/ACME-0 merges into main, which opens
-// ACME-1's check on #45. The control is #42's merge into main, which opens the check on #42.
+// as it was, after #43's merge (carryWait leaves a wait a join made of its branch reaches), and a
+// later pull request #45 of legion/ACME-0 merges into main, which opens ACME-1's check on #45.
+// The control is #42's merge into main, which opens the check on #42.
 //
 // The fault it catches is a join merge read as stranded although the join was made of the pull
 // request's own head, under which the child's wait is spent at #42's merge and #45's merge into
@@ -185,7 +186,7 @@ func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.
 			apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: tc.rootTo, MergedAt: childAt.Add(time.Minute)})
 			want := 42
 			if tc.relands {
-				assertWaitOf(t, pool, child, base, childAt.Add(time.Minute))
+				assertWaitOf(t, pool, child, base, childAt)
 				seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: base, Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
 				apply("root-relanded", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
 				want = 45
@@ -204,14 +205,15 @@ func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.
 // legion/ACME-0.b, needs a and c, so its pull request #44 is based on its join branch
 // legion/ACME-0.b.join (record.StoredPlan.BaseOf). ACME-1, a child of ACME-0, merges #43 into
 // legion/ACME-0.b and closes, so its check waits for that branch. #44 merges into
-// legion/ACME-0.b.join, which leaves the wait on legion/ACME-0.b, since the join was made of #44's
-// own head (stackedMergePath). z then joins b, after #43's merge, so z's branch holds merge-43,
-// and z's own #45, at head-45, merges legion/ACME-0 into main at merge-45. #45's merge asks GitHub
-// whether head-45 holds merge-43, the merge on legion/ACME-0.b at or before the wait's time
-// (waitingMergeCommit), and the answer ahead opens ACME-1's check on #45. The controls: a wait on
-// another issue's branch (legion/ACME-7) and a wait whose time is later than #45's merge (#44
-// merged a minute after #45, its event first) are not carried: no read is asked for either, no
-// check opens and the wait stands.
+// legion/ACME-0.b.join, which leaves the wait on legion/ACME-0.b as it was, after #43's merge,
+// since the join was made of #44's own head (carryWait). z then joins b, after #43's merge, so z's
+// branch holds merge-43, and z's own #45, at head-45, merges legion/ACME-0 into main at merge-45.
+// #45's merge asks GitHub whether head-45 holds merge-43, the waiting change's own merge
+// (waitingMergeCommit), and the answer ahead opens ACME-1's check on #45, whether #44 merged
+// before #45 or a minute after it with its event first (own_head_join_applied_before_the_merge:
+// the join no longer moves the wait's time past #45's merge). The control: a wait on another
+// issue's branch (legion/ACME-7) is not carried: no read is asked for, no check opens and the
+// wait stands.
 //
 // The fault it catches is a merge of the task that merges that carries a needed task's wait
 // unread, or none.
@@ -229,7 +231,7 @@ func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.
 	}{
 		{"needed_tasks_branch", task, time.Minute, true},
 		{"control_another_issues_branch", "legion/ACME-7", time.Minute, false},
-		{"control_wait_later_than_the_merge", task, 3 * time.Minute, false},
+		{"own_head_join_applied_before_the_merge", task, 3 * time.Minute, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -246,23 +248,19 @@ func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.
 			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: claim.IssueBranch(root), Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: tc.base, HeadSHA: "head", State: record.PullRequestOpen})
 			mergeChildAndClose(t, pool, apply, tc.base, childAt)
-			waitAfter := childAt
 			joined := intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44", Base: task + claim.JoinBranchSuffix,
 				MergedAt: childAt.Add(tc.joinedAt)}
 			apply("task-merged", joined)
-			if tc.base == task {
-				waitAfter = joined.MergedAt
-			}
-			assertWaitOf(t, pool, child, tc.base, waitAfter)
+			assertWaitOf(t, pool, child, tc.base, childAt)
 			apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
 			reads := answerCarryReads(t, pool, apply, child, map[string][]string{"head-45": {"merge-43"}}, "")
 			check := productionCheck(t, pool, child)
 			if !tc.opens {
 				if len(reads) != 0 || check != nil {
 					t.Errorf("after #45 merged into main, %s's reads = %+v and production check = %+v, want neither: its wait on %s after %s is not carried by that merge",
-						child, reads, check, tc.base, waitAfter)
+						child, reads, check, tc.base, childAt)
 				}
-				assertWaitOf(t, pool, child, tc.base, waitAfter)
+				assertWaitOf(t, pool, child, tc.base, childAt)
 				return
 			}
 			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {

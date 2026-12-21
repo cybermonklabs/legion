@@ -317,6 +317,91 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 	}
 }
 
+// A join made of the branch a wait is on leaves the wait and its time as they were (carryWait,
+// stackedMergePath): the change has been on that branch since the merge that brought it there.
+// ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on legion/ACME-0.b, which needs
+// a and c, so b's own #44 is based on its join branch legion/ACME-0.b.join, the join made of b's
+// own head. ACME-1, a child of ACME-0, merges #43 into legion/ACME-0.b at 10:00 at merge-43, and
+// z's #45, at head-45, which holds merge-43, merges legion/ACME-0 into main at 10:02. #44 merges
+// into legion/ACME-0.b.join at 10:03. Each case:
+//   - own_head_join_while_the_read_is_pending (the deep review's probe 5): ACME-1 closes first;
+//     #45's merge queues the read, then #44's merge comes before its answer: the wait stays on b
+//     after 10:00, so the read still finds it, and the answer ahead opens the check on #45.
+//   - close_after_both: ACME-1 closes after both merges. Its close follows #43 onto b and #44 into
+//     the join made of b's head, so the wait is on b after #43's merge at 10:00, the time the
+//     change reached b, not #44's; #45 merged after that, so the close queues the read and the
+//     answer opens the check on #45.
+//   - control_no_head_join: no #44 merge, ACME-1 closed first: the read's answer opens the check.
+//
+// The case where #44's event comes before #45's is own_head_join_applied_before_the_merge of
+// TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch.
+//
+// The fault it catches is an own-head join that moves the wait's time to its own merge, so a pending
+// read finds its wait moved and does nothing, or a close reads the wait as later than the merge of
+// the task that merges, and the wait stands for good.
+func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
+	t.Parallel()
+	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
+	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	rootMerged := intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)}
+	headJoined := intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44", Base: task + claim.JoinBranchSuffix,
+		MergedAt: childAt.Add(3 * time.Minute)}
+	for _, tc := range []struct {
+		name string
+		// order is the facts applied after #43's merge: close (ACME-1's close), root (#45's
+		// merge) and join (#44's merge).
+		order []string
+	}{
+		{"own_head_join_while_the_read_is_pending", []string{"close", "root", "join"}},
+		{"close_after_both", []string{"root", "join", "close"}},
+		{"control_no_head_join", []string{"close", "root"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := stackedJoinTree(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-a"}, state: record.TaskDone},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-c"}, state: record.TaskDone},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-b"}, needs: []string{"a", "c"}, state: record.TaskDone},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: []string{"b"},
+					state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+			for id, branch := range map[string]string{"a": "legion/ACME-0.a", "c": "legion/ACME-0.c", "b": task, "z": claim.IssueBranch(root)} {
+				seedTaskBranch(t, pool, root, id, branch)
+			}
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 44, Branch: task, Base: task + claim.JoinBranchSuffix, HeadSHA: "head-44", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: claim.IssueBranch(root), Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: task, HeadSHA: "head", State: record.PullRequestOpen})
+			apply("child-merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: task, MergedAt: childAt})
+			closed := false
+			for _, step := range tc.order {
+				switch step {
+				case "close":
+					apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
+						Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
+					stored := storedIssue(t, pool, child)
+					// The admission stub does not record the Dispatch observation.
+					stored.Status, stored.DispatchStatus, stored.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
+					seedIssue(t, pool, stored)
+					closed = true
+				case "root":
+					apply("root-merged", rootMerged)
+				case "join":
+					apply("task-head-joined", headJoined)
+					if closed {
+						assertWaitOf(t, pool, child, task, childAt)
+					}
+				}
+			}
+			reads := answerCarryReads(t, pool, apply, child, map[string][]string{"head-45": {"merge-43"}}, "")
+			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
+				t.Errorf("stacked carry reads of %s = %+v, want %+v", child, reads, want)
+			}
+			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 45 {
+				t.Errorf("production check of %s = %+v, want open on #45, whose head holds merge-43", child, check)
+			}
+		})
+	}
+}
+
 // assertUncarried holds that issue's production check did not open (check is nil), that its wait
 // is spent, and that its architect was told once more than told notices before, in a
 // pr-merged-into-base notice that ends the way the no-carrier case of stackedDefaultBranchClause
