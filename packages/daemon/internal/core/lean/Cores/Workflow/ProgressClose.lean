@@ -481,7 +481,8 @@ private theorem visitReads_rank (tasks : List Task) (rank : String → Nat) (tar
       unfold visitReads at h
       simp only [beq_iff_eq, same, ↓reduceIte] at h
       by_cases hseen : seen.contains source = true
-      · simp [hseen] at h
+      · have mem : source ∈ seen := by simpa using hseen
+        simp [mem] at h
       · simp only [hseen, ↓reduceIte] at h
         rcases loaded : taskOf tasks source with ⟨u, ok⟩
         simp only [loaded] at h
@@ -509,7 +510,7 @@ private theorem visitReads_rank (tasks : List Task) (rank : String → Nat) (tar
                 · rwa [he] at hn
                 · exact Nat.lt_trans hl' hn
               · intro _; exact ha rfl
-          exact hfold u.needs (fun _ hm => hm) _ (fun hf => absurd hf (by decide)) h
+          exact hfold u.needs (fun _ hm => hm) _ (fun hf => Bool.false_ne_true hf) h
 
 theorem reads_rank {tasks : List Task} {rank : String → Nat}
     (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) {source target : String}

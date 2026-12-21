@@ -245,7 +245,7 @@ theorem planted_passes_rejected :
     obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
     rw [settleWith_patchedSettle_at gateBase out rfl] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
-    have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)
+    have hD0 : returnLacking D = D := returnLacking_none (by rw [h8, h2]; decide +kernel)
     rw [hD0] at hS
     have hs : (later out).s = D.s := congrArg Prod.fst hS
     have he : (later out).effects = D.effects := congrArg Prod.snd hS
