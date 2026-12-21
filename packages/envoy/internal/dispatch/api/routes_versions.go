@@ -485,6 +485,11 @@ type routeRow struct {
 	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
 	// applies the credential's own limits inside its answer.
 	CallerIntrospection bool
+	// DelegationRead admits a delegated token to this computation, which stores nothing, at each
+	// version that mounts the row. A row that a /api/v1 route file answers for takes the mark from
+	// that file's declaration instead (routeDecl.DelegationRead), so both versions admit alike
+	// (applyDelegationPolicy).
+	DelegationRead bool
 
 	// CLI lists the commands that call this operation, with the inputs that select and fill
 	// each command. Only /api/v2 publishes these bindings.
@@ -581,6 +586,10 @@ type apiRoute struct {
 	// may call for an approval request alone, on both versions: an approve-only token's keyed
 	// answer of any other ask is refused before its key is judged (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+	// Delegation and DelegationState are compiled from the v1 declarations onto their
+	// successors, so both versions admit the same text answer operation.
+	Delegation      delegationWrite
+	DelegationState string
 	// storesNothing marks a computation that stores nothing: the mount of a row of kind
 	// kindComputation, at either version, and a /api/v1 route file whose successor is such a row
 	// (routes). Its answer names no write's recipients (reportsWriteRecipients).
