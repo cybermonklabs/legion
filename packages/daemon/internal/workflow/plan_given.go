@@ -591,7 +591,10 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each unchanged task and each running task whose text alone changes
 // keeps its steps and standing. Each other changed task takes its new steps. Removed tasks, none of
-// which has implementation work (compareVersion, issueWork.of), lose their rows.
+// which has implementation work (compareVersion, issueWork.of), lose their rows. A version that
+// moves the merge away from its current task ends the open retro beside that merge before
+// writing the new plan (endRetroBesideMerge, record.RetroEndMergeMoved). If the issue is out of
+// the workflow, afterVersion's startReady starts its work again in the same fact.
 // The version's role definitions replace the previous version's definitions.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
@@ -612,6 +615,15 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if given.recorded {
 		if binding := given.issue.LiveSlotBinding(); binding != nil && slices.Contains(given.changed, binding.Task) {
 			if err := e.endSlotBinding(ctx, tx, given.issue); err != nil {
+				return writtenVersion{}, err
+			}
+		}
+	}
+	// Before DeleteTasks and PutPlan: a retro with no open run names its end on the walk of the
+	// task that merges in the plan in force (nameRetroEnd).
+	if given.recorded && given.stored != nil {
+		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
 			}
 		}
