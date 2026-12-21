@@ -2055,7 +2055,9 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		logs := map[string]r4OutputsRequestLog{}
 		for name := range w.obs.Answers {
 			obs.Answers[name] = r.obs.Answers[name]
-			logs[name] = r.reqLogs[name]
+			if log, ok := r.reqLogs[name]; ok {
+				logs[name] = log
+			}
 		}
 		obs.Logs = nil
 		r4OutputsObserveRequestLogs(&obs, logs)
@@ -2101,6 +2103,8 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 				c.CaseID = caseID + "/" + form.name
 			})
 			r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
+			r4BindWindows(&wb, wOut.obs, bForW)
+			r4BindWindowEvents(wb.IDBinder, wOut.obs, bForW)
 			r4NativeBindAnswerValues(&wb, wOut.obs, bForW)
 			if wRes := compareR4WToB(wOut.obs, bForW, wb); !wRes.Equal {
 				t.Errorf("%s/%s W-to-B complete comparison failed: %s", caseID, form.name, strings.Join(wRes.Differences, "; "))
@@ -2108,6 +2112,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		}
 		bh := r4ComparisonConfig{IDBinder: pairIDs(t, *bOut, hOut), AnswerConfigs: headPerms}
 		r4OutputsRequestLogConfig(&bh, bOut.reqLogs, hOut.reqLogs, true)
+		r4BindWindows(&bh, bOut.obs, hOut.obs)
 		r4NativeBindAnswerValues(&bh, bOut.obs, hOut.obs)
 		r4NativeFormTriple(t, raw, form, caseID, nil, &bOut.obs, hOut.obs, r4ComparisonConfig{}, bh)
 		r4OutputsLogControls(t, caseID+"/"+form.name, bOut.reqLogs, hOut.reqLogs, bh.IDBinder)
@@ -2123,6 +2128,8 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		}
 		wh := r4ComparisonConfig{IDBinder: pairIDs(t, *wOut, hOut), AnswerConfigs: headPerms}
 		r4OutputsRequestLogConfig(&wh, wOut.reqLogs, hForWLogs, true)
+		r4BindWindows(&wh, wOut.obs, hForW)
+		r4BindWindowEvents(wh.IDBinder, wOut.obs, hForW)
 		r4NativeBindAnswerValues(&wh, wOut.obs, hForW)
 		r4NativeFormTriple(t, raw, form, caseID, &wOut.obs, nil, hForW, r4ComparisonConfig{}, wh)
 		r4OutputsLogControls(t, caseID+"/"+form.name, wOut.reqLogs, hForWLogs, wh.IDBinder)
