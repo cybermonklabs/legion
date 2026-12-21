@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -81,7 +80,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			leaves(pr.Rank.IssueKey, readinessFact(r))
 			continue
 		}
-		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
+		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef])
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves(pr.Rank.IssueKey, "issue facts unreadable")
@@ -105,16 +104,14 @@ func readinessFact(r Readiness) string {
 }
 
 // readIssue reads readiness for a pull request at head against the judged head of its base.
-// In stage, drain and land mode the bot reads the design gate for Legion pull requests unless
-// the ruleset requires the Dispatch check under either name.
-func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string, required []string) (IssueResults, error) {
+// In stage, drain and land mode the bot reads the design gate of a Legion pull request,
+// whether or not the ruleset requires the Dispatch check.
+func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
 	mode := b.Modes.Of(repo)
-	if (mode == ModeStage || finishesLanding(mode)) && !slices.ContainsFunc(required, func(name string) bool {
-		return name == LegionVerificationCheck || name == "Dispatch verification"
-	}) {
+	if mode == ModeStage || finishesLanding(mode) {
 		open, err := b.designGateReady(ctx, pr.Rank.IssueKey, repo, pr.Number)
 		if err != nil {
 			return IssueResults{}, err
