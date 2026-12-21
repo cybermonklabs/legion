@@ -211,6 +211,9 @@ const tables = [
   "session_owners",
   "session_projects",
   "session_reached_projects",
+  // Each session's held count and reason (migration 20261213220536_delivery_holds), which no
+  // foreign key reaches: a hold a scenario left would show under the same session id in the next.
+  "session_holds",
   "route_roster",
   // Groups with their members (`on delete cascade`), and the debts and proofs of the people the
   // reset signs in again.
