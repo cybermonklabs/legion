@@ -5,6 +5,7 @@ deadline_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "tools/instruction-analysis",
+        "claims_test",
         "instruction_analysis_test",
     ],
     data = glob(["**"], exclude = ["**/__pycache__/**"]),
