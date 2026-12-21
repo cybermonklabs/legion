@@ -3288,19 +3288,6 @@ theorem returnLacking_verifying (st : Stepping) (hnd : (st.s.tasks.map (·.id)).
   obtain ⟨L, hL, hrows, hids, hall, hframe⟩ := returnLacking_verifying_full st hnd hv
   exact ⟨L, hL, hrows, hids, fun j hj => ⟨(hall j hj).1, (hall j hj).2.2.1, (hall j hj).2.2.2⟩, hframe⟩
 
-/-- While a task verifies, a task the settle's last pass would rejoin (`rejoinsUnread`), not returned with an
-implementing place, implementing nothing and with an attesting step to go back to, waits for that verifying. -/
-theorem returnLacking_verifying_rejoin (st : Stepping) (hnd : (st.s.tasks.map (·.id)).Nodup)
-    (hv : aTaskVerifies st.s.tasks = true) {j : Nat} (hj : j < st.s.tasks.length)
-    (hu : rejoinsUnread st.s (st.s.tasks.getD j default) = true)
-    (hr : returnsLacking st.s (st.s.tasks.getD j default) = false ∨ lastImplementation (st.s.tasks.getD j default) = 0)
-    (hi : implements (st.s.tasks.getD j default) = false)
-    (hok : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
-    (returnLacking st).s.tasks.getD j default = verifyingHeld (st.s.tasks.getD j default) := by
-  obtain ⟨L, hL, -, -, hall, -⟩ := returnLacking_verifying_full st hnd hv
-  rw [hL]
-  exact (hall j hj).2.1 hu hr hi hok
-
 end SettleAttest
 
 open SettleFrame SettleAttest

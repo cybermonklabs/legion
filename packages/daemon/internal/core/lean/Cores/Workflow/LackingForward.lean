@@ -135,38 +135,6 @@ theorem forwardWaits_rows (a b : Stepping) (t : Task) (ha : b.s.attests = a.s.at
   unfold rowAt
   rw [hr t.«at» (stepAt t t.«at»).1.role]
 
-/-- With a verifying in the snapshot, the last pass writes no run: its two moving branches
-hold instead, and its fallback only asks a read. -/
-theorem returnLacking_verifying_runs (st : Stepping) (hv : aTaskVerifies st.s.tasks = true) :
-    (returnLacking st).s.runs = st.s.runs := by
-  rw [returnLacking_eq]
-  split
-  · rfl
-  · have hinv := forIn_invariant_mem st.s.tasks st
-      (fun t p => pure (ForInStep.yield (lackingStep st.s t p)))
-      (fun p => aTaskVerifies p.s.tasks = true ∧ p.s.runs = st.s.runs)
-      ⟨hv, rfl⟩ (by
-        intro t ht p hp
-        have hhold (i : Nat) :
-            aTaskVerifies (waitVerifying p i).s.tasks = true ∧
-              (waitVerifying p i).s.runs = st.s.runs := by
-          refine ⟨(waitVerifying_aTaskVerifies p i).trans hp.1, ?_⟩
-          rcases waitVerifying_cases p i with he | ⟨-, he⟩ <;> rw [he] <;> exact hp.2
-        change aTaskVerifies (lackingStep st.s t p).s.tasks = true ∧
-          (lackingStep st.s t p).s.runs = st.s.runs
-        unfold lackingStep
-        split
-        · exact hhold _
-        · split
-          · rcases rejoin_of_verifying p (taskIndex p.s.tasks t.id).1 hp.1 with he | he
-            · rw [he]; exact hp
-            · rw [he]; exact hhold _
-          · split
-            · rcases readForward_eq p t (forwardWaits st.s t).1 with he | ⟨f, he, -⟩ <;>
-                rw [he] <;> exact hp
-            · exact hp)
-    exact hinv.2
-
 /-- While a task verifies, every task is unchanged or differs only by its verifying wait. -/
 theorem returnLacking_verifying_waited (st : Stepping) (hc : Contract st.s)
     (hv : aTaskVerifies st.s.tasks = true) (j : Nat) :
@@ -222,7 +190,9 @@ theorem returnLacking_verifying_guards (st : Stepping) (hc : Contract st.s)
   have hcurrent : joinedCurrent (returnLacking st).s.tasks t = joinedCurrent st.s.tasks t :=
     Progress.Close.joinedCurrent_congr hjoin
   have hcontains := Progress.Close.containsAttestationHeads_agree hview hKD.2.2.1 t
-  have hruns := returnLacking_verifying_runs st hv
+  obtain ⟨L, -, -, -, -, -, -, -, hframe⟩ := returnLacking_verifying_full st hc.1 hv
+  have hruns : (returnLacking st).s.runs = st.s.runs := by
+    rw [hframe]
   simp only [returnsLacking, rejoinsUnread, readLacksInput, unreadable, passMoved,
     ha, hl, hdone, hread, hstands, hcurrent, hcontains, hruns, true_and]
 

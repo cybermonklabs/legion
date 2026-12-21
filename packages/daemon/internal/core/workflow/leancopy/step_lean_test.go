@@ -5271,7 +5271,7 @@ func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 		Tasks: []workflow.Task{
 			{
 				ID: "duplicate", At: 1, State: workflow.TaskDone,
-				Line: []workflow.LineStep{{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merge", Implements: true}},
+				Line:      []workflow.LineStep{{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merge", Implements: true}},
 				PullState: workflow.PullRequestMerged, PullRepo: "o/r", PullNumber: 7,
 			},
 			{
