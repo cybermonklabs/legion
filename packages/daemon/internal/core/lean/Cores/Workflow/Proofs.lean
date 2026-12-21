@@ -2520,6 +2520,18 @@ theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
   · rw [enterReady_take st t step claim mb c reason n ht, takeMerge_eq]
     simp only [emit_eq, tellEnded_spec]
 
+theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) :
+    (enterReady st t step claim mb c reason n true failed).«at» = st.«at» := by
+  cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
+  · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
+    · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
+      dsimp only
+      split <;> simp only [emit_eq, tellEnded_spec, rememberRunningAgent_at]
+    · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed ht hmb, tellEnded_spec]
+  · rw [enterReady_agent_take st t step claim mb c reason n failed ht, takeMerge_eq]
+    simp only [emit_eq, tellEnded_spec]
+
 theorem enterRest_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enterRest st t mb c reason n).«at» = st.«at» := by
   by_cases ha : ((stepAt t t.«at»).1.phase == Accepting) = true
@@ -3492,7 +3504,7 @@ theorem rememberHeldRetroAgent_awaitChildren (st : Stepping) (ti : Nat) (t : Tas
   have hs : (taskIndex (st.s.tasks.set ti { t with state := TaskAwaitingChildren }) t.id).1 = ti := by
     rw [taskIndex_set (x := { t with state := TaskAwaitingChildren }) hid, hti]
   rw [hs, getD_set_self_proof hi]
-  decide
+  exact (by decide : TaskAwaitingChildren ≠ TaskHeldForChildren)
 
 theorem taskIndex_found_of {l : List Task} {i : Nat} {id : String} (hi : i < l.length)
     (h : (l.getD i default).id = id) : (taskIndex l id).2 = true := by
@@ -10035,8 +10047,7 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
         exact ⟨rfl, rfl, rfl⟩
   · obtain ⟨hs, -⟩ := h1 hr
     rw [hs]
-    by_cases hrest : ((retroHoldOf B.s T₀).1.code == signOffRestingRoot) = true <;>
-      simp [hrest, childWaitState]
+    split <;> exact ⟨rfl, rfl, rfl⟩
 
 set_option maxHeartbeats 4000000 in
 /-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`. -/
@@ -10157,11 +10168,13 @@ theorem starts (B : Stepping) (j : Nat)
         show (if H.1 = true then _ else _) = _
         rw [hH, if_pos rfl, rememberHeldRetroAgent_awaitChildren _ _ _ _ _ _ _ hti2
           (by rw [hts, List.length_set]; exact hlt) hID]
-      simp only [hrest, ↓reduceIte]
       refine ⟨fun _ => ?_, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
-      refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS, awaitChildren_spec] <;>
-        simp only [st2, st1, W, kids, removeAgentWait, childWaitState, childWaitEffects, emit_eq, putTask,
-          List.set_set, List.append_assoc, List.cons_append, List.nil_append] <;> start_out hti2
+      split
+      · rename_i hR
+        exact absurd hR hrest
+      · refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS, awaitChildren_spec] <;>
+          simp only [st2, st1, W, kids, removeAgentWait, childWaitState, childWaitEffects, emit_eq, putTask,
+            List.set_set, List.append_assoc, List.cons_append, List.nil_append] <;> start_out hti2
     have hH : H = (true, holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default) := by
       show holdsStart st2 _ _ _ _ = _
       rw [holdsStart_retro hti2 (by rw [hrh, hr]), hrh, if_pos hrest]
@@ -10209,7 +10222,10 @@ theorem starts (B : Stepping) (j : Nat)
       exact hra'
     rw [holdRetro_eq, tellEnded_spec] at hS
     refine ⟨fun _ => ?_, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
-    simp only [hrest, ↓reduceIte]
+    split
+    swap
+    · rename_i hnR
+      exact absurd hrest hnR
     split
     · rename_i hfr
       have hf' : (!({ T with wait := "" } : Task).retroHeldTold.contains
@@ -10251,17 +10267,18 @@ theorem start_cond (point : Option WorkPoint) (B : State) (j : Nat) (generation 
 /-- A starting pass whose every pass starts the held start at its index or passes over it. -/
 theorem startPass_loop (point : Option WorkPoint) (generation : Int64) (at_ : Core.Time)
     (f : AgentWaiter → Stepping × Nat → Id (ForInStep (Stepping × Nat)))
-    (hf : ∀ a (b : Stepping × Nat), b.1.s.generation = generation → ∃ b', f a b = pure (ForInStep.yield b') ∧
-      b'.1.s.generation = generation ∧
-      (StartReady b.1.s b.2 ∧ Names point b.1.s b.2 ∧ StartFrom b.1 b.2 b'.1.s b'.1.effects ∧ b'.2 = b.2 ∨
+    (hf : ∀ a (b : Stepping × Nat), b.1.s.generation = generation → b.1.«at» = at_ →
+      ∃ b', f a b = pure (ForInStep.yield b') ∧ b'.1.s.generation = generation ∧ b'.1.«at» = at_ ∧
+      (StartReady b.1.s b.2 ∧ Names point b.1.s b.2 ∧
+        StartFrom { b.1 with «at» := at_ } b.2 b'.1.s b'.1.effects ∧ b'.2 = b.2 ∨
         ¬ (StartReady b.1.s b.2 ∧ Names point b.1.s b.2) ∧ b' = (b.1, b.2 + 1))) :
-    ∀ (xs : List AgentWaiter) (b : Stepping × Nat), b.1.s.generation = generation →
+    ∀ (xs : List AgentWaiter) (b : Stepping × Nat), b.1.s.generation = generation → b.1.«at» = at_ →
       StartPass point xs.length b.2 { s := b.1.s, effects := b.1.effects, «at» := at_ }
         { s := (forIn xs b f).run.1.s, effects := (forIn xs b f).run.1.effects, «at» := at_ }
-  | [], _, _ => rfl
-  | a :: xs, b, hg => by
-    obtain ⟨b', hfb, hg', hcase⟩ := hf a b hg
-    have ih := startPass_loop point generation at_ f hf xs b' hg'
+  | [], _, _, _ => rfl
+  | a :: xs, b, hg, ha => by
+    obtain ⟨b', hfb, hg', ha', hcase⟩ := hf a b hg ha
+    have ih := startPass_loop point generation at_ f hf xs b' hg' ha'
     have hrun : (forIn (a :: xs) b f).run = (forIn xs b' f).run := by
       rw [List.forIn_cons, hfb]
       rfl
@@ -10362,14 +10379,13 @@ theorem reconcile_eq (s : State) (at_ : Core.Time) (f : AgentWaiter → Stepping
   exact reconcile_loop s f hf s.agentWaiters s.agentWaiters [] _ rfl rfl (fun w => (staleWait_eq s w).symm) rfl
 
 set_option hygiene false in
-/-- One pass of a starting pass of the copy, from the stepping `B` at the waiter `j` (`hgB` its generation): it starts
-the held start there or passes over it. -/
+/-- One starting pass keeps the event time while starting a waiter or passing over it. -/
 macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
-  rintro a ⟨B, j⟩ hgB
-  dsimp only at hgB ⊢
+  rintro a ⟨B, j⟩ hgB haB
+  dsimp only at hgB haB ⊢
   split
   · next hc =>
-    refine ⟨(B, j + 1), rfl, hgB, Or.inr ⟨fun h => ?_, rfl⟩⟩
+    refine ⟨(B, j + 1), rfl, hgB, haB, Or.inr ⟨fun h => ?_, rfl⟩⟩
     have hc' := (start_cond $pt B.s j $gen hgB).mpr h
     rw [hc'] at hc
     exact absurd hc (by decide)
@@ -10381,13 +10397,21 @@ macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
     · next hH =>
       refine ⟨_, rfl, ?_⟩
       split at hst
-      · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩
+      · refine ⟨(StartFrom.frame hst).2.2.trans hgB, ?_, Or.inl ⟨hready.1, hready.2, ?_, rfl⟩⟩
+        · rw [rememberHeldRetroAgent_at, holdsStart_at]
+          exact haB
+        · rw [← haB]
+          exact hst
       · next hH' => exact absurd hH hH'
     · next hH =>
       refine ⟨_, rfl, ?_⟩
       split at hst
       · next hH' => exact absurd hH' hH
-      · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩))
+      · refine ⟨(StartFrom.frame hst).2.2.trans hgB, ?_, Or.inl ⟨hready.1, hready.2, ?_, rfl⟩⟩
+        · rw [enterReady_agent_at, holdsStart_at]
+          exact haB
+        · rw [← haB]
+          exact hst))
 
 theorem step_start_point {s : State} {e : Event} (hk : e.kind = EventWorkPoint) (hp : e.point.kind = "start") :
     step s e = agentAvailable s e.«at» s.generation (some e.point) := by
@@ -10424,7 +10448,7 @@ theorem start_point (s : State) (e : Event) (hk : e.kind = EventWorkPoint) (hp :
   · simp only [Bool.false_eq_true, ↓reduceIte]
     refine ⟨fun h => absurd h (by decide), fun _ => ?_⟩
     refine startPass_loop (some e.point) s.generation e.«at» _ ?hf s.agentWaiters
-      ({ s, effects := [], «at» := e.«at» }, 0) rfl
+      ({ s, effects := [], «at» := e.«at» }, 0) rfl rfl
     start_hf (some e.point), s.generation
   · simp only [↓reduceIte]
     exact ⟨fun _ => rfl, fun h => absurd h (by decide)⟩
@@ -10450,7 +10474,7 @@ theorem agent_available (s : State) (e : Event) (hk : e.kind = EventAgentAvailab
   · simp only [Bool.false_eq_true, ↓reduceIte]
     refine ⟨fun h => absurd h (by decide), fun _ => ?_⟩
     refine startPass_loop none e.agentGeneration e.«at» _ ?hf (reconciled s e.«at»).s.agentWaiters
-      (reconciled s e.«at», 0) hg.symm
+      (reconciled s e.«at», 0) hg.symm rfl
     start_hf none, e.agentGeneration
   · simp only [↓reduceIte]
     exact ⟨fun _ => rfl, fun h => absurd h (by decide)⟩
