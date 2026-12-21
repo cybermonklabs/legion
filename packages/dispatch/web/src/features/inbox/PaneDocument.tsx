@@ -512,7 +512,7 @@ function useDocumentAtBlock({
       // or not the scroll has got there yet: it is what the head's "Open page" opens at. The
       // bar below it is drawn for as long as the document is, placement or none.
       setSectionBlockId(headingId);
-      if (hold?.writes() === true && !early && earlyRef.current?.opensUnderBlock() !== true) {
+      if (hold?.writes() === true && !early) {
         const turn = earlyRef.current?.theirTurn.current;
         if (turn !== undefined) {
           // The reader was reading the thread's early stage: the turn they read stays in the
@@ -990,8 +990,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
             holds: () =>
               !placedRef.current && host.querySelector(drawnSelectorRef.current) !== null,
             opening: () => hasThread && !placedRef.current && !openingDone.current,
-            opensUnderBlock: () =>
-              placedRef.current && toldOpen.current?.threadId === itemRef.current,
             theirTurn,
           }
         : undefined,
@@ -1187,9 +1185,10 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // stands. One under its block is placed with its section, which the reader may already be
   // reading when its read lands, and opens again only once it falls back to standing alone -
   // unless its block took it in the commit that selects it (`selecting`), its read already held,
-  // as in a document already drawn: then nothing of the section has been shown, and it opens
-  // there once, at its first unread reply or else its first turn, and the placement keeps that
-  // turn, with the comment's mark where both fit.
+  // as in a document already drawn: the section that commit's drawing pass placed stays where it
+  // shows the start of the turn the thread opens at, its first unread reply or else its first
+  // turn, and otherwise the thread opens once at that turn, which the placement then keeps, with
+  // the comment's mark where both fit.
   const openThread = useCallback(
     (threadId: string, firstUnread: HTMLElement | null, selecting: boolean) => {
       const column = scroller.current;
@@ -1199,6 +1198,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         openingDone.current = true;
         const opensAt = firstUnread ?? host.querySelector<HTMLElement>("[data-inbox-thread-turn]");
         if (opensAt === null || column === null || !writes()) return;
+        const box = visibleBox(column);
+        const start = opensAt.getBoundingClientRect().top;
+        if (start >= box.top && start < box.bottom) return;
         placeInView(opensAt, { block: "start" });
         theirTurn.current = turnAt(opensAt, column);
         holdTheirTurn.current(theirTurn.current);
