@@ -324,9 +324,9 @@ function AskByline({
         className="flex min-w-0 flex-wrap items-start gap-x-2"
         data-byline-line=""
       >
-        {/* The name wraps inside this group; Asked and the age never move to a flex line alone. */}
+        {/* Give the age its natural width before the name; both can still wrap at the narrowest width. */}
         <span
-          className="inline-flex min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1"
+          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto]"}`}
           data-byline-provenance=""
         >
           {author.id === "" ? null : (
@@ -344,7 +344,7 @@ function AskByline({
               {...marks?.pageChrome}
             >
               {author.id === "" ? null : (
-                <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:hidden">
+                <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
                   ·
                 </span>
               )}

@@ -142,10 +142,21 @@ export function isPullRequestLink(link: ExternalLink): boolean {
  * it can and cuts a word only where it cannot. There each colour is one of that page's: a link
  * is its ink with the underline, an unsafe address its quiet words, and the state and the
  * checks its label chips.
+ *
+ * `inline` draws the link on today's issue head and sidebar as words of its line, not as a
+ * control (the design's Part 5, 21.2 rules 3 and 5). GitHub links wrap; other addresses are
+ * cut at the cell and keep their whole address in the link's title.
  */
-export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
+export function GitHubLink({
+  inline = false,
+  link,
+}: {
+  inline?: boolean;
+  link: ExternalLink;
+}): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
+  const words = inline && page === null;
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
@@ -197,6 +208,31 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     retry: false,
   });
 
+  if (words) {
+    if (href === null) {
+      return (
+        <span
+          className={`[overflow-wrap:anywhere] ${textMutedOnSurface}`}
+          title={`Unsafe external link, not opened: ${link.url}`}
+        >
+          {link.url}
+        </span>
+      );
+    }
+    if (address === undefined) {
+      return (
+        <a
+          className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
+          href={href}
+          title={link.url}
+        >
+          <span className="inline-block max-w-[min(18ch,100%)] truncate align-bottom sm:max-w-[min(32ch,100%)]">
+            {link.url}
+          </span>
+        </a>
+      );
+    }
+  }
   if (href === null) {
     return page === null ? (
       // Cut to its cell, so its title carries the whole address and why it is not a link: the
@@ -253,18 +289,56 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     : reference === undefined
       ? link.url
       : `${repository}${number}: ${reference.title}`;
+  if (words) {
+    const chip = `ml-2 rounded-full px-2 text-xs whitespace-nowrap ${badgeLow.bg} ${badgeLow.text}`;
+    return (
+      <>
+        <a
+          className={`dispatch-inline-link underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+          href={href}
+          title={tooltips ? linkTitle : undefined}
+        >
+          <span className="font-medium">
+            {repository}
+            <span>{number}</span>
+          </span>
+          {reference === undefined ? null : <> {reference.title}</>}
+        </a>
+        {state === undefined ? null : <span className={chip}>{state}</span>}
+        {isPullRequest && (checks.isError || checks.data !== undefined) ? (
+          <span className={chip}>checks: {checks.isError ? "unavailable" : checks.data}</span>
+        ) : null}
+      </>
+    );
+  }
   return (
+    // The parts wrap on both pages: today's page draws the link in the sidebar's column (the
+    // design's 11.2, Code), 312 px wide at 360 px and 384 px in the review margin, where the
+    // repository and number, the title, the state and the checks on one unbroken line ran past
+    // the column and the window (the layout rule's 2 and 4; `layout-rule.stub.e2e.ts`).
     <a
-      className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
+      className={`inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline ${page === null ? `${linkText} ${linkHoverText}` : pageInkText}`}
       href={href}
       title={tooltips ? linkTitle : undefined}
     >
       {page === null ? (
         <>
-          <span className="shrink-0 font-medium">{number}</span>
-          <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
-            {reference === undefined ? repository : reference.title}
-          </TruncatedText>
+          {/* One link that names the pull request whole, `owner/repo#N`, as the new page draws
+              it (the design's 11.1 row 5, 21.2 rule 5; step 9's review, fix 23): the
+              repository and the number come from the address, so the link names it before the
+              live read answers, and the title stands beside it once that read lands. Today's
+              page drew the number alone, with the repository in the title's place while the
+              read was out. The number keeps a text of its own, as the new page's does, so a
+              reader of the link finds the repository and the number each as it is. */}
+          <span className="shrink-0 font-medium">
+            {repository}
+            <span>{number}</span>
+          </span>
+          {reference === undefined ? null : (
+            <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
+              {reference.title}
+            </TruncatedText>
+          )}
         </>
       ) : reference === undefined && !unavailable ? (
         <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>

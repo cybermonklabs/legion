@@ -54,7 +54,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { answerEntries, askCard, inboxPane, openAnswered, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { marginSection } from "./issue-page-h";
@@ -88,8 +88,8 @@ const FOOTER_ASK = "release-check-order";
 const ORIGINAL_ASK = "release-check-wording";
 const HANDOFF_SUMMARY = '[data-handoff-field="summary"]';
 const AGENT = asSession(referenceSession);
-// At or above PHONE_WIDTH (768 px) to keep the desktop layout, but narrow enough for a
-// table with 12-glyph cells to overflow the Referenced by panel.
+// At or above the 768 px the issue page draws its phone layout below, to keep its desktop
+// layout, but narrow enough for a table with 12-glyph cells to overflow the Referenced by panel.
 const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
 export const SPEC_PLACE = "spec on its own page";
@@ -1049,7 +1049,8 @@ export async function visitBlockPlaces(
           if (width !== size.width) await page.setViewportSize({ ...size, width });
         }
         await page.goto(`/issues/${target.key}`);
-        const details = await openIssueDetails(page);
+        // What references the issue stands at the page's foot (the design's Part 2, 11.3).
+        const details = issueReferencedBy(page);
         await details.getByRole("button", { name: /^Referenced by/ }).click();
         const panel = details.getByRole("region", { name: "Referenced by" });
         await panel.getByRole("button", { name: "Show more" }).click();

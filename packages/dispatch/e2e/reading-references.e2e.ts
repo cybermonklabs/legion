@@ -23,7 +23,7 @@
  * server's ranking and its ts_headline snippet
  */
 import { answerAsk, createAsk, createComment, createMessage } from "./api";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { modKey } from "./keyboard-palette";
 import {
   expectReadsForms,
@@ -253,9 +253,8 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
   await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
 
   await page.goto(`/issues/${world.addressed.key}`);
-  // What references the issue is a row of the header's Details (dispatch://INFRA-5200).
-  await openIssueDetails(page);
-  const header = page.getByTestId("issue-header");
+  // What references the issue stands at the page's foot (the design's Part 2, 11.3).
+  const header = issueReferencedBy(page);
   await header.getByRole("button", { name: /^Referenced by/ }).click();
   const panel = header.getByRole("region", { name: "Referenced by" });
   await expect(panel).toContainText(`Comment · ${world.host.key}`);

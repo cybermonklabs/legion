@@ -12,18 +12,14 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionContent, decisionDocumentId } from "../decision-card/change-anchor";
+import { type ChangeComment, inReviewList } from "../decision-card/decision-changes";
 import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
-import {
-  type ChangeComment,
-  decisionChangeComments,
-  decisionChanges,
-  inReviewList,
-} from "./decision-review";
+import { decisionChangeComments, decisionChanges } from "./decision-review";
 import type { HistoryTurn } from "./history-model";
 import { artifactsBySlug } from "./issue-artifacts";
 import type {

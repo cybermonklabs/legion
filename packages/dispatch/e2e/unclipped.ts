@@ -1,20 +1,37 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+/** Reacquire the target if a resize remounts it into a different scroll container. */
+export async function scrollFullyIntoView(locator: Locator): Promise<void> {
+  await expect(async () => {
+    await locator.evaluate(
+      (element) => element.scrollIntoView({ behavior: "instant", block: "center" }),
+      undefined,
+      { timeout: 1_000 }
+    );
+    await expect(locator).toBeInViewport({ ratio: 1, timeout: 1_000 });
+  }).toPass({ timeout: 5_000 });
+}
+
 /**
  * Nothing between `locator`'s own deepest content and the document clips it: no line-clamp or
  * ellipsis anywhere from its first text node up through every ancestor, and no ancestor actually
  * set to clip its own overflow (`overflow` other than `visible`) has grown past the box it sits
- * in. A page taller than its viewport scrolling normally (`overflowY: visible` on `html`) is not
- * a clip, so the walk never flags that; an ancestor set to clip, with content that no longer fits
- * it, is. The walk starts at the deepest descendant rather than `locator` itself because a clamp
- * can live on an inner span the locator wraps, not on the element the locator resolves to
+ * in. With `scrollIntoView`, a vertical scroller around the element is not a clip if the whole
+ * element can be brought into view. The element itself and its contents still must fit, and
+ * horizontal overflow is checked at every level. The walk starts at the deepest descendant
+ * because a clamp can live on an inner span the locator wraps rather than on the element the
+ * locator resolves to
  * (LEGION-559's issue title: a `line-clamp-2` span nested inside the `h1` the heading role
  * resolves to); descending first and climbing from there visits that span, then the heading,
  * then its ancestors, in one pass that also covers the ordinary case where `locator` already is
  * the clamped element (approval.e2e.ts's long-question `<p>`, whose only child is its text node).
  */
-export async function assertWhole(locator: Locator): Promise<void> {
-  const clips = await locator.evaluate((element) => {
+export async function assertWhole(
+  locator: Locator,
+  { scrollIntoView = false }: { scrollIntoView?: boolean } = {}
+): Promise<void> {
+  if (scrollIntoView) await scrollFullyIntoView(locator);
+  const clips = await locator.evaluate((element, scrollIntoView) => {
     const found: string[] = [];
     let deepest: Node = element;
     while (deepest.firstChild !== null) {
@@ -29,8 +46,15 @@ export async function assertWhole(locator: Locator): Promise<void> {
       if (style.webkitLineClamp !== "none" || style.textOverflow === "ellipsis") {
         found.push(`${node.tagName}: line clamp ${style.webkitLineClamp}, ${style.textOverflow}`);
       }
+      const canScrollToElement =
+        scrollIntoView &&
+        node !== element &&
+        node.contains(element) &&
+        (style.overflowY === "auto" || style.overflowY === "scroll");
       if (
-        (style.overflowY !== "visible" && node.scrollHeight > node.clientHeight + 1) ||
+        (!canScrollToElement &&
+          style.overflowY !== "visible" &&
+          node.scrollHeight > node.clientHeight + 1) ||
         (style.overflowX !== "visible" && node.scrollWidth > node.clientWidth + 1)
       ) {
         found.push(
@@ -39,7 +63,7 @@ export async function assertWhole(locator: Locator): Promise<void> {
       }
     }
     return found;
-  });
+  }, scrollIntoView);
   expect(clips, clips.join(", ")).toEqual([]);
 }
 

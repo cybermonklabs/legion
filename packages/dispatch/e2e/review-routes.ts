@@ -97,9 +97,7 @@ export type ReviewRoute =
  *  A row that is shot on a phone too spreads this and adds `"shoot-phone"`. */
 const bothLayers: readonly ReviewLayer[] = ["scan", "shoot"];
 
-/** The width from which the shell draws its wide layout - the Inbox's reading pane beside the
- *  list, the document margin as a column rather than a bottom sheet. Two rows below branch on
- *  it, so the number lives here and a change to the breakpoint is one edit. */
+/** The width from which the shell draws the document margin as a column rather than a sheet. */
 export const WIDE_LAYOUT_MIN_PX = 1280;
 
 /** Whether `page`'s viewport is wide enough for that layout, which decides what a row has to
@@ -153,11 +151,9 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "inbox",
     path: () => "/",
     pattern: "/",
-    // The heading and, where the reading column is drawn, the card head that contains Skip to the
-    // answer. The button is in a closed menu, so its presence filters the visible head rather than
-    // requiring the button itself to be visible. It appears only once the document is drawn and
-    // placed at the row's block. The column shows from the wide layout's width and nowhere narrower
-    // (`READING_PANE_QUERY`, `web/src/features/shell/useDialog.ts`): below it the Inbox lists
+    // When the Inbox is split, wait for the shared head that offers Skip to the answer
+    // once its document is drawn and placed. The button itself is inside a closed menu.
+    // Below the Inbox's split width (`INBOX_PHONE_VIEWPORT_QUERY`), the Inbox lists
     // short rows and opens none by itself, so the phone row has nothing there to wait for. A
     // phone's heading is its one bar's name, with the Inbox count after it, and a phone draws no
     // heading over a row the reader opened, where the view's Back stands. An approval request the
@@ -165,7 +161,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`inboxApprovalDrawn`).
     ready: (page) => {
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
-      const wideEnoughForPane = wideLayout(page);
+      const wideEnoughForPane = (page.viewportSize()?.width ?? 0) >= 1024;
       return wideEnoughForPane
         ? [
             heading,

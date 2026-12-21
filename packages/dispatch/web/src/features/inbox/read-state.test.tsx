@@ -40,7 +40,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import { cardIssue } from "./inbox-fixture";
-import { pressDrawerRow } from "./inbox-page-fixture";
+import { pressDrawerRow, widenToReadingPane } from "./inbox-page-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -157,18 +157,6 @@ function newestTurn(id: string): Element {
   return watched;
 }
 
-/** The width the Inbox shows its reading column from (1280 px); happy-dom answers `matchMedia`
- *  from the window it is given. */
-function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
-}
-
 function mockCommentReads(): void {
   spy("getIssue", cardIssue("CORE-1"));
   spy("getCredentialPending", { pending: [] });
@@ -258,6 +246,8 @@ test("a row read in the column stays in the list after the selection moves off i
     expect(document.querySelector('[data-inbox-row="reply:comment-1"]')).not.toBeNull();
   } finally {
     viewport.restore();
+    // The page goes before the window narrows, which would redraw it outside the row.
+    cleanup();
     narrow();
   }
 });

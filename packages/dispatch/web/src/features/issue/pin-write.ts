@@ -5,7 +5,7 @@ import { holdBackReads, replaceQueryData } from "../../api/query-client";
 import type { UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
-import { pinnedItemMarker, stateForIssue } from "./pins";
+import { eventItemId, isPinnedEvent, pinnedItemMarker, stateForIssue } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };
 
@@ -110,6 +110,15 @@ const pinWrite = defineWriteKind<PinWrite>({
     void client.invalidateQueries({ queryKey: ["user-state"] });
   },
 });
+
+/** Pins the event `eventId` of `issueKey`, or unpins it where it is pinned, by the stored list
+ *  at the moment of the write (`writePin`): the history's and the Activity tab's pin control. */
+export function toggleEventPin(client: QueryClient, issueKey: string, eventId: number): void {
+  writePin(client, issueKey, (dismissed) => ({
+    id: eventItemId({ id: eventId }),
+    op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
+  }));
+}
 
 /** Pins or unpins one item of `issueKey` for the viewer: applied to the page's state at once and
  *  written behind every pin of that issue still out. The operation may be derived from the stored

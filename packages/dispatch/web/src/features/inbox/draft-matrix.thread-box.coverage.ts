@@ -22,7 +22,7 @@ const REASONS = {
   10: "10. A thread in a document is drawn inside the document's page where its block is found and beside it where the document fails or the block is gone (`ThreadPane`, `DocumentPane`, `ProofDocument`, keyed by the document); moving between the two draws the box afresh at the same thread, as the move to another row and back does, and a version or an admission that hides the document's page keeps the box mounted at its thread. Whether the document's editor shares the reader's presence (`ProofDocument`'s `awareness`: never in a pane, and not in the compact layout) is read as the editor is made, and it changes only the presence and cursors the editor shares and draws, so it moves no box.",
   11: "11. A box answers its thread's root; a read that no longer holds the root draws no box, since there is no message left to answer, and a read that holds it again draws the box at the same thread, as the move to another row and back does.",
   12: "12. The Inbox page draws one thread's reply box in `ReadingPane`, in the column or in the reading view that replaces the list. An Inbox drawer at any width draws the box only in its one open card (`OpenCardRow`). Closing that card or opening another row unmounts the box; reopening the thread restores its draft under the same `threadSendKey`. Resizing across the column's width, returning to the short rows, closing the drawer, leaving the Inbox route, or losing the selected row to an empty list, loading line or error can also unmount the box. The list stays mounted but hidden under the page's reading view; the drawer never uses that view.",
-  13: "13. Short rows contain no reply box. On a phone, the open page row draws the same `ReadingPane` under `PhoneReadingView`'s strip. Crossing the phone width draws it afresh at the same thread. The Inbox's header, filter chips, band headings and selection bar hold no reply box. The layout branches that only pick, focus or scroll a row, update its address, or draw the list beside the column change no thread's draft. If a row leaves the view while its box holds unsent words or the focus, the reading column, reading view or open drawer card keeps its box, draft and focus and says the item left (`Inbox.reply-kept.test.tsx`). Otherwise a departing row closes its reading view and shows that notice. The app shell's forms are the sign-in file's.",
+  13: "13. Short rows contain no reply box. Below the split width, an open row draws the same `ReadingPane` under `PhoneReadingView`'s strip. Crossing the split width draws it afresh at the same thread, and `useSearchFocusAcrossLayouts` hands search focus to the new layout without touching a reply draft. The Inbox's header, filter chips, band headings and selection bar hold no reply box. Picking, focusing or scrolling a row, updating its address, and drawing the list beside the column change no thread's draft. If a row leaves while its box holds unsent words or focus, the reading column, reading view or open drawer card keeps its box, draft and focus and says the item left (`Inbox.reply-kept.test.tsx`). Otherwise the reading view closes and shows that notice. The app shell's forms are the sign-in file's.",
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in Done: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
   16: "16. Done's DismissedWindow draws a window over the loaded rows. A row keeps its own key; scrolling a card out unmounts its box, and scrolling back draws it at the same thread's send name, as moving to another row and back does. The count rules out an index past the loaded rows. Switching to or from Done is the row leaving the list, as in (13). The scroller and list offset change the window's placement, not a box's thread. While a reading view hides the page's short rows, the window keeps their measured sizes and offset instead of recording the hidden layout's zeros; these short rows contain no reply box.",
@@ -451,9 +451,6 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers('InboxBody | ReadingPane | form | (mode === "columns") ? …', { reason: REASONS[13] }),
   ...answers("InboxBody | ReadingPane | form | (readingView) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | ReadingPane | form | (phonePage) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | ReadingPane | conditional | (phonePage) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | ReadingPane | conditional | !(phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | ReadingPane | form | <div className>", { reason: REASONS[13] }),
   // The list's frame (`ListFrame`) draws the section this picks the class of, and the anchor's
   // scroller and the section's style turn on the same test: the list beside the reading column.
@@ -491,6 +488,20 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | - | form | (phonePage && index === 0 && !folded.has(band.key)) ? …", {
     reason: REASONS[13],
   }),
+  // The search box moves between the head and the phone bar as the window crosses the split
+  // width, and the focus it held moves with it (`useSearchFocusAcrossLayouts`): no box is drawn
+  // or moved.
+  ...answers("useSearchFocusAcrossLayouts | - | form | if (layoutWas.current !== phonePage)", {
+    reason: REASONS[13],
+  }),
+  ...answers(
+    "useSearchFocusAcrossLayouts | - | form | if (phonePage && !phoneSearching) return …",
+    { reason: REASONS[13] }
+  ),
+  ...answers("InboxBody | - | form | (phonePage && bulkBarShown) ? …", { reason: REASONS[13] }),
+  // The mode the layout picks (`InboxMode`): the drawer's cards or the phone layout's list or
+  // reading view, which (12) and this reason draw the box in.
+  ...answers("InboxBody | - | form | (!phonePage) ? …", { reason: REASONS[13] }),
   ...answers("AppShell | InboxDrawer | form | open={inboxDrawerOpen}", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (columns) ? …", { reason: REASONS[13] }),
   ...answers(
