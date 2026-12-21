@@ -324,6 +324,35 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	}
 }
 
+// A merge forward owed for the head a deferred technical review waits on takes the place of the
+// review-stuck notice the wait's expiry would tell: the expiry ends the wait and tells nobody. The
+// engine hands the core the wait as the record holds it, and the core decides both (its stuckRound
+// reads the owed merge forward).
+func TestAnOwedMergeForwardTakesThePlaceOfAnExpiredTechnicalReviewsNotice(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
+	engine := readsAfter(time.Minute)
+	engine.cfg.ReadMergeState = func(PullRequestKey) {}
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+		Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
+		HandoffRecord: "review-1", HandoffVersion: 1})
+	if got := reviewerDecision(t, pool); got == nil || got.DeferredStuck == nil {
+		t.Fatalf("UNKNOWN: the technical review's completion left the decision %+v, want its wait: the case's premise", got)
+	}
+	pr := recordedPR(t, pool, key)
+	pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
+		Why: record.ConflictMergeNext, AskedAt: firstConflictRead}
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPullRequest(t.Context(), tx, pr) })
+	applyRefusingNothing(t, pool, readsAfter(time.Minute+classify.NullMergeableTellAfter), intake.EntrySweep{})
+	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
+		t.Fatalf("review-stuck notices after the expiry = %d, want none: the owed merge forward takes the notice's place", got)
+	}
+	if got := reviewerDecision(t, pool); got != nil && got.DeferredStuck != nil {
+		t.Fatalf("the expiry left the decision %+v, want its wait ended", got)
+	}
+}
+
 func deferredReviewDue(t *testing.T, pool *pgxpool.Pool, records record.Store, project string, at time.Time) bool {
 	t.Helper()
 	due, err := store.ReadOnly(t.Context(), pool, "read whether a deferred review is due", func(ctx context.Context, tx pgx.Tx) (bool, error) {
