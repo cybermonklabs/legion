@@ -15,7 +15,7 @@ import (
 func runMismatchedWithdrawalWinners(t *testing.T) {
 	t.Helper()
 	t.Run("mismatched canonical winner", func(t *testing.T) {
-		for _, mismatch := range []string{"key", "role", "empty event", "identity class", "provenance", "metadata", "malformed", "subject"} {
+		for _, mismatch := range []string{"key", "role", "empty event", "identity class", "provenance", "metadata", "malformed", "subject", "message id"} {
 			t.Run(mismatch, func(t *testing.T) {
 				rig := newCrashRig(t)
 				const a, b, role = "ses_mismatch_old", "ses_mismatch_new", "winner-mismatch"
@@ -62,7 +62,22 @@ func runMismatchedWithdrawalWinners(t *testing.T) {
 				if mismatch == "malformed" {
 					data = []byte("{")
 				}
-				if _, err := rig.cfg().client.PublishRetained(testwait.Context(t), subject, data, msgID); err != nil {
+				if mismatch == "message id" {
+					// JetStream deduplicates on Nats-Msg-Id, and the bus reads stored.MsgID from that header,
+					// so a copy published first under another id is never read back. Instead the stream's
+					// answer to every forward of this frame, the pass's and the relays' alike, names the
+					// identical frame stored under another id.
+					stored, err := rig.cfg().client.PublishRetained(testwait.Context(t), subject, data, msgID+"-foreign")
+					if err != nil {
+						t.Fatal(err)
+					}
+					rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+						if item.DedupeKey == foreign.DedupeKey {
+							ack.Sequence = stored.Sequence
+						}
+						return ack, nil
+					})
+				} else if _, err := rig.cfg().client.PublishRetained(testwait.Context(t), subject, data, msgID); err != nil {
 					t.Fatal(err)
 				}
 				records, err := rig.cfg().client.TakeoverRecords(testwait.Context(t), role)
