@@ -210,7 +210,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
+	_, ledger := s.joinDocuments(ctx, tx, writer.actor)
 	defer ledger.Discard()
 	// A join can come after its item ended: the daemon queues joins under other issues than the
 	// end's, and its rows of different issues run as they come due. The join is applied with no
@@ -222,7 +222,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input)); err != nil {
+		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, commentRowID(), writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

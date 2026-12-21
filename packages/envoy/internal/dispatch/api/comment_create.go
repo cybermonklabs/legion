@@ -1285,7 +1285,7 @@ type issueComment struct {
 // fault of the caller's own, and is refused as one. It answers the comment's event and its body as
 // the row holds it.
 func (s *server) queueIssueComment(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key, id string, author model.Actor, body string,
 ) (*model.Event, string, error) {
 	body = pmdoc.LineFeeds(body)
 	if strings.TrimSpace(body) == "" {
@@ -1294,7 +1294,6 @@ func (s *server) queueIssueComment(
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, "", err
 	}
-	id := commentRowID()
 	owner := issueOwner(key)
 	comment := model.Comment{
 		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,

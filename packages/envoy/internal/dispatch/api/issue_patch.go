@@ -1238,7 +1238,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		// The call's comment comes after the write's own events, on the issue's owner, which the
 		// write's lock holds. Its body is the one the row holds, which the comment route's checks
 		// leave (queueIssueComment).
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, call.comment.author, commentBody)
+		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, commentRowID(), call.comment.author, commentBody)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

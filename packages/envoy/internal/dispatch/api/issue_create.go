@@ -618,6 +618,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// held exclusively, so declare the spec exclusively now. Plan the index's nodes outside the
 	// spec at the open too: the person or session that introduced a decision or reading with no
 	// author attribute.
+	// An outage creates its first comment in the ledger batch too. Its comment and
+	// author have no document gate, so the graph open must declare their nodes.
+	var outageCommentID string
+	if outage != nil {
+		outageCommentID = commentRowID()
+	}
 	if err := store.EnableGraphTransaction(tx, graphWriter); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -625,6 +631,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		b.RegisterGraphDocument(specRef, true)
 		graphstore.RegisterWrite(b, specBlocks)
+		if outageCommentID != "" {
+			b.RegisterGraphNode(graphstore.KindComment, outageCommentID)
+			nodes, _, _ := graphstore.AuthorFacts(graphstore.KindComment, outageCommentID, actor, createdAt, graphstore.NoEvent)
+			for _, node := range nodes {
+				b.RegisterGraphNode(node.Kind, node.ID)
+			}
+		}
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
@@ -726,7 +739,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
+		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, outageCommentID, actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
