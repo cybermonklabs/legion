@@ -1,7 +1,11 @@
 -- The saved start owns the return from the wait. The stopped entry must not
 -- survive to be replayed before that start can run.
 --
--- This migration carries no way back: the earlier daemon can run without these effects.
+-- The earlier daemon can return the saved start without the deleted effects.
+--
+-- begin;
+-- delete from schema_version where version = 20261221075152;
+-- commit;
 with obsolete as (
   delete from outbox
   where kind = 'phase_ended' or (kind = 'supervise' and payload->>'op' = 'retire_task')
@@ -25,17 +29,6 @@ with obsolete as (
 ), approvals as (
   update readmitted_approvals a set held_by_claim = null, held_by_delivery = null
   from retired r where a.held_by_claim = r.claim_token and a.held_by_delivery = r.delivery_id
-), suspended as (
-  update claims c
-  set state = 'suspended', suspended_by = 'daemon', locator = null,
-    boot_token_hash = null, capability_hash = null, step_suspended = false,
-    death_charged = false, deaths = 0, updated_at = now()
-  from retired r
-  where c.token = r.claim_token and
-    (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released'))
-  returning c.issue, c.session
 )
-insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-select distinct 'role_holders_publish', issue, jsonb_build_object('issue', issue), 0, now(), ''
-from suspended where session <> ''
-on conflict (issue) where kind = 'role_holders_publish' do nothing;
+update claims c set ended_work = c.ended_work - 'sentAgain'
+from retired r where c.token = r.claim_token and c.ended_work->>'sentAgain' = r.delivery_id;
