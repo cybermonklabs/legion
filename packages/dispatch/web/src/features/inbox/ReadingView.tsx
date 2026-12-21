@@ -67,9 +67,7 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
  * draws the target, and never on the view's Inbox control in its place, whose own Enter closes
  * the view. A reader who has put the focus somewhere of their own meanwhile keeps it there, and
  * a selection that moves to another row first drops the landing. Beside the list (`columns`) a
- * pick lands nowhere: the reader stays in the list. A target the view keeps out of sight (a
- * phone's More holds the head's Snooze and Copy reference) is reached through `reach`, which
- * shows it before the landing acts on it.
+ * pick lands nowhere: the reader stays in the list.
  *
  * A focus on the body as the target draws is the pick's own doing, its hiding of the list, only
  * while the reader has not moved the focus since the pick (`useLeavingWatch`): a focus that comes
@@ -80,7 +78,6 @@ export function useReadingViewLanding({
   columns,
   open,
   openId,
-  reach,
   viewRef,
 }: {
   columns: boolean;
@@ -88,8 +85,6 @@ export function useReadingViewLanding({
   open: (id: string) => void;
   /** The row the reading view shows this commit (`PaneSelection.id`). */
   openId: string | undefined;
-  /** Acts on an element of the view once the reader can see it. */
-  reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
   /** The reading view, or the column beside the list: where the target is looked up. */
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
@@ -120,8 +115,8 @@ export function useReadingViewLanding({
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return false;
       pending.take();
-      if ("press" in landing) reach(landing.press, (control) => control.click());
-      else reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
+      if ("press" in landing) landing.press.click();
+      else landing.focus.focus({ preventScroll: true });
       return true;
     };
     if (land()) return;
