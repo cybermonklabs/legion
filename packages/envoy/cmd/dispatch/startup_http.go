@@ -341,8 +341,9 @@ func (state *startupState) serve() {
 	state.startEmbeddingQueue()
 	// Timer that stays.
 	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
-	// Timer that stays.
-	go announcer.Run(ctx)
+	if !boot.MigrateStep {
+		state.startAnnouncer()
+	}
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
@@ -360,6 +361,8 @@ func (state *startupState) serve() {
 		}
 		// The meaning vector partitions and their indexes are DDL too (startMeaningVectorIndexBuild).
 		state.startMeaningVectorIndexBuild()
+		// The announcer's pass can make the delivery rank cutover's DDL too (startAnnouncer).
+		state.startAnnouncer()
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
 			// Timer that stays.
@@ -446,4 +449,19 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 		return listenfd.Adopt(*boot.ListenSocket)
 	}
 	return net.Listen("tcp", boot.ListenAddr)
+}
+
+// announcerStartLine is the line a process logs as it starts its announcer (startAnnouncer).
+const announcerStartLine = "dispatch: starting the build announcer"
+
+// startAnnouncer starts the announcer (startup.Announcer.Run) on the process's context: a step-off
+// boot once it has registered, a step-on process in serve once its readiness gate has opened. Once
+// every live process serves this build, the announcer's pass makes the delivery rank cutover
+// (api.DeliveryRankCutover), which alters a column's default: DDL, which a step-on process runs
+// none of before it is ready. Nothing before the gate reads the announcer: /healthz, which
+// reports its fleet commit, answers 503 until the gate opens.
+func (state *startupState) startAnnouncer() {
+	slog.Info(announcerStartLine)
+	// Timer that stays.
+	go state.announcer.Run(state.ctx)
 }

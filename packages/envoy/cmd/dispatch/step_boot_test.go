@@ -149,6 +149,68 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	}
 }
 
+// A step-on server starts its announcer only after its readiness gate has opened, since the
+// announcer's pass makes the delivery rank cutover (api.DeliveryRankCutover), an ALTER of
+// project_rank_orders. The server is a stamped build serving as the only live process, so its
+// announcer's first pass finds the fleet agreeing on its own build and makes the cutover at once.
+// The announcer's start line follows the gate's line, once, and where the test login may create
+// an event trigger, the ALTER is recorded no earlier than the gate's line.
+func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	// A stamped build: the announcer names no fleet build for an unstamped one, so it would make no
+	// cutover.
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
+	releaseProcessExit(t, startForReleaseBuild(t, binary, env, "migrate"), 0)
+	timed := timeDDLCommands(t, db)
+	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: binary, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
+	waitReadyz(t, p)
+	started := `msg="` + announcerStartLine + `"`
+	p.WaitForOutput(t, started)
+	out := p.Output.String()
+	if gate, start := strings.Index(out, gateOpenedLine), strings.Index(out, started); gate < 0 || start < gate {
+		t.Errorf("the announcer started at byte %d of the log and the readiness gate opened at byte %d; want the start after the gate", start, gate)
+	}
+	if n := strings.Count(out, started); n != 1 {
+		t.Errorf("the announcer started %d times, want once", n)
+	}
+	if !timed {
+		return
+	}
+	const ofRankOrders = `from public.timed_ddl_commands
+		where tag = 'ALTER TABLE' and object = 'public.project_rank_orders'`
+	testwait.Until(t, "the delivery rank cutover's ALTER of project_rank_orders", func() (bool, bool) {
+		altered := migrateRead[bool](t, db, `select exists (select `+ofRankOrders+`)`)
+		return altered, altered
+	})
+	// slog writes the gate's time truncated to the millisecond, so an ALTER after the gate is
+	// recorded at that time or later.
+	altered := migrateRead[time.Time](t, db, `select min(at) `+ofRankOrders)
+	if opened := p.loggedAt(t, gateOpenedLine); altered.Before(opened) {
+		t.Errorf("project_rank_orders was altered at %s, before the readiness gate opened at %s", altered.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano))
+	}
+}
+
+// timeDDLCommands records each DDL command's tag, object and time, as each ends, and answers
+// whether it could: an event trigger needs a superuser.
+func timeDDLCommands(t *testing.T, db *store.Store) bool {
+	t.Helper()
+	if !migrateRead[bool](t, db, `select current_setting('is_superuser') = 'on'`) {
+		t.Log("DDL event trigger omitted: test login is not a superuser; checking the start line alone")
+		return false
+	}
+	migrateSQL(t, db, `
+		create table public.timed_ddl_commands (tag text not null, object text, at timestamptz not null);
+		create function public.time_ddl_command() returns event_trigger language plpgsql as $$
+		begin
+			insert into public.timed_ddl_commands
+			select command_tag, object_identity, clock_timestamp() from pg_event_trigger_ddl_commands();
+		end $$;
+		create event trigger time_ddl_command on ddl_command_end execute function public.time_ddl_command();`)
+	return true
+}
+
 var releaseWriteTables = []string{
 	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
 	"issue_sessions_fill", "parent_status_fix", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",

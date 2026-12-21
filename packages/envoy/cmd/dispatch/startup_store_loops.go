@@ -88,7 +88,8 @@ func (startup *startupState) startStoreLoops() {
 	// Boot fill.
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
 	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
-	// database connections on which it builds the indexes.
+	// database connections on which it builds the indexes. A step-on process starts it in serve
+	// once its readiness gate has opened (startMeaningVectorIndexBuild).
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
 	}
