@@ -2072,9 +2072,8 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
 /-- **The settle of the attestations**, from a stepping the walk reached, the reference's lines shorter than `2 ^ 62`
 steps: the walk reaches its output from the reference with each task on main that the settle rejoined rejoined
 (`RejoinRef`), each other task as it was. Where the reference changed, its task still runs waiting for its join.
-The settle is the pass again until a pass is
-quiet (`settleRounds`); a task on main a pass rejoins waits for its join after it, which no later clause reads, so it is
-rejoined once (`SettleInv`). -/
+The settle repeats the pass until it is quiet (`settleRounds`). A task on main that a pass rejoins waits for its join
+afterward, which no later clause reads, so it is rejoined once (`SettleInv`). -/
 theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
     (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) :
     ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
