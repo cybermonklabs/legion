@@ -209,8 +209,9 @@ func msWaitingAt(id string, line []LineStep, at int64, pullHead string, row Row)
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestMerged, id, pullHead)
 	s.Tasks = []Task{{ID: id, Line: line, At: at, State: TaskRunning, Wait: WaitAttestation, PassedHead: "x1", JoinedHead: "x1",
-		PullState: PullRequestMerged, PullHead: pullHead}}
-	s.Runs = []Run{{Task: id, Place: at, Role: row.Role, Claim: row.Claim, Entry: 1, Given: true}}
+		PullState: PullRequestMerged, PullHead: pullHead, PullNumber: s.PullRequest.Number}}
+	s.Runs = []Run{{Task: id, Place: at, Role: row.Role, Claim: row.Claim, Entry: 1, Given: true,
+		PullRequest: s.PullRequest.Number}}
 	s.Rows = []Row{row}
 	return s
 }
@@ -247,6 +248,11 @@ func mergedStandsDump(s State, effects []Effect) []string {
 			line = string(e.Kind)
 			if e.Open.Kind == ObligationRound {
 				line = fmt.Sprintf("open round subject=%s", e.Open.Subject)
+			}
+		case EffectClose:
+			line = string(e.Kind)
+			if e.Close.Kind == ObligationRound {
+				line = fmt.Sprintf("close round subject=%s episode=%d outcome=%s", e.Close.Subject, e.Close.Episode, e.Close.Outcome)
 			}
 		case EffectReadMergeState:
 			line = fmt.Sprintf("read_merge_state id=%d pull=%s#%d", e.ID, e.Read.Repo, e.Read.Number)
@@ -353,7 +359,7 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
 				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", msRoundC,
-				"effect read_merge_state id=5 pull=o/r#12"}},
+				"effect read_merge_state id=5 pull=o/r#12", "effect close round subject=L-7/c/reviewer/round episode=2 outcome=answered"}},
 		{name: "row8_b1_control_a_open",
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), linked),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
