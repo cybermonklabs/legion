@@ -47,6 +47,11 @@ run() {
 # file of the directory and adds another, and adds a submodule and a directory holding one.
 origin=$work/origin
 mkdir -p "$origin/web/scripts" "$origin/dir/nested" "$origin/linked"
+mkdir -p "$origin/prefixes/deep/entry_nested"
+printf 'entry\n' > "$origin/prefixes/deep/entry_valid.go"
+printf 'test\n' > "$origin/prefixes/deep/entry_valid_test.go"
+printf 'nested\n' > "$origin/prefixes/deep/entry_nested/inside.go"
+ln -s entry_valid.go "$origin/prefixes/deep/bad_link"
 printf '{"version": 1, "fingerprints": {}}\n' > "$origin/web/scripts/baseline.json"
 printf 'top\n' > "$origin/top.txt"
 printf '#!/bin/sh\n' > "$origin/run.sh"
@@ -114,6 +119,27 @@ out=$work/tree-second
 run "$out" "$origin" "$second" "$out" dir/
 check "another commit's directory holds its own files" \
   "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./dir/added.txt ./dir/inside.txt")"
+
+echo "case: a file prefix selects only matching files directly in its directory"
+out=$work/prefix
+run "$out" --exclude-prefix-suffix _test.go "$origin" "$first" "$out" 'prefixes/deep/entry_*'
+check "it exits 0" "$(is "$status" 0)"
+check "it writes only the entry, not its test, nested directory or neighbors" \
+  "$(is "$(find "$out" -type f -printf '%P\n')" "files/prefixes/deep/entry_valid.go")"
+
+echo "case: a file prefix matches a symbolic link"
+out=$work/prefix-link
+run "$out" "$origin" "$first" "$out" 'prefixes/deep/bad_*'
+check "it exits 1" "$(is "$status" 1)"
+check "it names the link as no file" "$(contains "$err" "holds prefixes/deep/bad_link as a blob of mode 120000, not as a file")"
+
+echo "case: a file prefix cannot be empty at any depth"
+out=$work/prefix-empty
+for path in '*' 'prefixes/*' 'prefixes/deep/*' 'prefixes/*/entry_*'; do
+  run "$out" "$origin" "$first" "$out" "$path"
+  check "$path: it exits 2" "$(is "$status" 2)"
+  check "$path: it names the invalid prefix" "$(contains "$err" 'is not a file prefix')"
+done
 
 echo "case: many files in one read"
 out=$work/batch

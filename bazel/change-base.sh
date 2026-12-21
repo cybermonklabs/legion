@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# change-base.sh [--list <directory>/]... <checkout> <commit> <out> <path>...: writes
+# change-base.sh [--list <directory>/]... [--exclude-prefix-suffix <suffix>] <checkout> <commit> <out> <path>...: writes
 # <out>/files/<path>, the bytes the commit holds at each path it holds as a file, for the
 # repository of the change base (bazel/change_base.bzl). A path that ends in / names a directory: it
 # writes each file the commit holds below it, at any depth, so a test reads a set whose members the
 # base alone decides. A path ending in * selects matching filenames directly in its directory
 # (api/contract_*), without copying other files such as the package's BUILD.bazel.
+# --exclude-prefix-suffix omits files ending in that literal suffix from prefix selections only.
 # A path the commit does not hold writes nothing. A file's path the commit holds as a directory,
 # a symbolic link or a submodule fails, as does a directory's path it holds as no directory or
 # a selected symbolic link or submodule below one, and a commit that neither the checkout nor
@@ -31,14 +32,23 @@
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
 
-usage='usage: change-base.sh [--list <directory>/]... <checkout> <commit> <out> <path>...'
+usage='usage: change-base.sh [--list <directory>/]... [--exclude-prefix-suffix <suffix>] <checkout> <commit> <out> <path>...'
 listed=()
+excluded_suffix=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --list)
       [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
       [[ $2 == */ ]] || { echo "change-base.sh: --list $2 is no directory's path, which ends in /" >&2; exit 2; }
       listed+=("$2")
+      shift 2
+      ;;
+    --exclude-prefix-suffix)
+      if [ "$#" -lt 2 ] || [[ -z $2 || $2 == */* ]]; then
+        echo "change-base.sh: --exclude-prefix-suffix needs a nonempty filename suffix" >&2
+        exit 2
+      fi
+      excluded_suffix=$2
       shift 2
       ;;
     *) break ;;
@@ -67,9 +77,12 @@ for path in "$@" ${listed[@]+"${listed[@]}"}; do
     echo "change-base.sh: $path is not a file's or a directory's path below the repository's root" >&2
     exit 2
   fi
-  if [[ $path == *\* && ( ${name%?} != */?* || ${name%?} == *\** ) ]]; then
-    echo "change-base.sh: $path is not a file prefix such as api/contract_*" >&2
-    exit 2
+  if [[ $path == *\** ]]; then
+    prefix=${path%\*}
+    if [[ $path != *\* || $prefix != */* || $prefix == */ || $prefix == *\** ]]; then
+      echo "change-base.sh: $path is not a file prefix such as api/contract_*" >&2
+      exit 2
+    fi
   fi
 done
 [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
@@ -118,7 +131,8 @@ collect() {
     : > "$work/scan"
     while IFS= read -r -d '' line; do
       entry=$name/${line#*$'\t'}
-      if [[ $entry == "$prefix"* && ${line%% *} != 040000 ]]; then
+      if [[ $entry == "$prefix"* && ${line%% *} != 040000 &&
+        ( -z $excluded_suffix || $entry != *"$excluded_suffix" ) ]]; then
         printf '%s\t%s\0' "${line%%$'\t'*}" "$entry" >> "$work/scan"
       fi
     done < "$work/entries"

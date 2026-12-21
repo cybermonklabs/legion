@@ -16,7 +16,7 @@
 # and fetches nothing.
 #
 # Each path the check compares with the base (COMPARED_PATHS, tree_files' list) must lie below a
-# path the change-base repository reads, or it would read as unchanged: a fragment of a new
+# selector the change-base repository reads, or it would read as added: a fragment of a new
 # .changes directory that the repository does not list fails the run, naming the repository to
 # extend. With the no-base fact the check runs its head-only rules (CI_COMPARISON_KIND=none); with
 # neither LEGION_BASE_SHA nor the fact in Bazel's environment the run fails, naming LEGION_BASE_SHA.
@@ -40,7 +40,8 @@ state=$(< "$state_file")
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 unset "${!GIT_@}" DAEMON_API_CONTRACT_BASE CI_COMPARISON_KIND
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_LITERAL_PATHSPECS=1
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# The checker uses Git's glob pathspec to find committed package.json files.
 export GIT_AUTHOR_NAME=check-daemon-api-contract-ci.sh GIT_AUTHOR_EMAIL=check-daemon-api-contract-ci.sh@example.invalid
 export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
 export GIT_AUTHOR_DATE='@0 +0000' GIT_COMMITTER_DATE='@0 +0000'
@@ -80,7 +81,7 @@ uncovered=$(awk '
     print
   }' <(printf '%s\n' "${read_paths[@]}") "$compared")
 [ -z "$uncovered" ] ||
-  fail "the check compares these files with the base, and MODULE.bazel's daemon_api_contract_base reads no path that holds them, so each would read as unchanged: $(paste -sd ' ' <<< "$uncovered"). Name each one's directory in that repository's listed (or its paths)"
+  fail "the check compares these files with the base, and MODULE.bazel's daemon_api_contract_base reads no path that holds them, so each would read as added: $(paste -sd ' ' <<< "$uncovered"). Name each one's directory in that repository's listed (or its paths)"
 
 # The base's tree: HEAD's, less the compared head paths, plus each listed file by its id and
 # each read file by its bytes. The runfiles are links into the repository's directory: find follows

@@ -326,9 +326,9 @@ The x86_64 legs ran this way before the one fetch: their history step made the c
 `actions/checkout`'s own `fetch-depth: 0` is not used for this: it fetches every branch and every tag of the repository, 9,736 branches and 6,473 tags on 2026-12-16, and release.yaml's `legion_build`, which checks out that way with `filter: blob:none`, spent 68 to 86 s in its checkout step in runs 49700963666, 49706653580 and 49732607768, where the one fetch of HEAD, main and the release tags took 4.4 s and 33 MB from a development machine against 52.8 s and 403 MB for every ref.
 
 A test that compares files at the base can read them from a change-base repository (`bazel/change_base.bzl`) instead of the checkout's history.
-The repository reads `LEGION_BASE_SHA` or the explicit no-base fact from Bazel's environment. It reads the bytes of the files it selects from Git. For a directory declared in `listed`, it records file modes and blob IDs without reading the file contents.
-The test then reads the base inside the sandbox, and its key holds those bytes (or their ids) rather than the commit id, so a later base that holds the same bytes leaves its result cached.
-`//packages/dispatch:check_clones` reads the clone baseline that way, and `//packages/envoy/internal/dispatch/store:store_test` reads the Dispatch store's migrations. `//.github/scripts:check_daemon_api_contract` reads `version.go`, files with the `contract_` prefix directly in `packages/daemon/internal/api`, and the frozen records. It lists entry fixtures and changelog fragments by blob ID. The base does not include other API files, including `BUILD.bazel`, which would create a Bazel package boundary and hide the contract files from the root filegroup.
+The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, a file's or each file below a directory's, read from the checkout's objects.
+The test then reads the base inside the sandbox, and its key holds those bytes rather than the commit id, so a later base that holds the same bytes leaves its result cached.
+`//packages/dispatch:check_clones` reads the clone baseline that way, and `//packages/envoy/internal/dispatch/store:store_test` the Dispatch store's migrations, with which its apply-order test pairs the head's.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
@@ -336,6 +336,11 @@ A run with a base carries no `CI_COMPARISON_KIND`.
 `.github/scripts/with-legion-base.sh` runs its checker with the fact and no base variable, so the Dispatch boundary check (`//.github/scripts:dispatch_boundary`), which inherits the fact, runs its head-only rules; the daemon API contract target reads the fact from its change-base repository and runs its head-only rules the same way.
 Supporting checkers run their head-only rules, report that they compared no base and do not fetch one.
 They refuse any other value, or that fact together with an explicit base.
+
+`//.github/scripts:check_daemon_api_contract` reads `version.go`, the `contract_` files other than `_test.go` directly beside it, and the frozen records from its change-base repository.
+The base excludes the API package's `BUILD.bazel`, which would hide the contract files from the repository's root filegroup.
+For the directories the repository declares in `listed`, it records the entry fixtures' and changelog fragments' file modes and blob IDs, not their contents.
+The test's cache key uses the selected bytes and blob IDs, not the base commit ID.
 
 ## Concurrency and check names
 

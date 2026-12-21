@@ -21,7 +21,8 @@ A file is kept where any of these holds:
                a directory of its path has one of these names (`.changes`, at any depth);
   path_prefixes
                its path starts with one of them and the remainder contains no directory
-               separator (`packages/daemon/internal/api/contract_`);
+               separator (`packages/daemon/internal/api/contract_`), excluding names ending in
+               path_prefix_exclude_suffix (if set);
   paths        its path is one of them. Each must name a file of srcs, or the analysis fails, so a
                check never loses a file it opens by path in silence.
   optional_paths
@@ -41,6 +42,7 @@ def _tree_files_impl(ctx):
     directories = tuple([directory.rstrip("/") + "/" for directory in ctx.attr.directories])
     directory_names = ["/" + name + "/" for name in ctx.attr.directory_names]
     path_prefixes = tuple(ctx.attr.path_prefixes)
+    path_prefix_exclude_suffix = ctx.attr.path_prefix_exclude_suffix
     optional_paths = {path: True for path in ctx.attr.optional_paths}
     paths = {path: False for path in ctx.attr.paths}
     kept = []
@@ -56,7 +58,9 @@ def _tree_files_impl(ctx):
             (suffixes and name.endswith(suffixes)) or
             (parents and path.rpartition("/")[0].rpartition("/")[2] in parents) or
             (directories and path.startswith(directories)) or
-            any([path.startswith(prefix) and "/" not in path[len(prefix):] for prefix in path_prefixes]) or
+            (path_prefixes and
+             (not path_prefix_exclude_suffix or not name.endswith(path_prefix_exclude_suffix)) and
+             any([path.startswith(prefix) and "/" not in path[len(prefix):] for prefix in path_prefixes])) or
             (directory_names and [True for directory in directory_names if directory in "/" + path])
         ):
             continue
@@ -84,6 +88,7 @@ tree_files = rule(
         "names": attr.string_list(doc = "A file whose own name is one of these is kept."),
         "optional_paths": attr.string_list(doc = "Exact paths from the repository root, kept if present."),
         "parent_names": attr.string_list(doc = "A file directly in a directory whose own name is one of these is kept."),
+        "path_prefix_exclude_suffix": attr.string(doc = "Literal filename suffix to omit when selecting by path_prefixes."),
         "path_prefixes": attr.string_list(doc = "Paths from the repository root: keep files directly in the named directory whose path starts with one of these."),
         "paths": attr.string_list(doc = "Paths from the repository's root, each kept, each required: a path srcs lack fails the analysis."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The tree: a :tree aggregate."),

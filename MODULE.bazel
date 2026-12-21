@@ -807,6 +807,7 @@ change_base(
         "packages/daemon/internal/api/contract_*",
         "packages/daemon/internal/api/version.go",
     ],
+    prefix_exclude_suffix = "_test.go",
 )
 
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working

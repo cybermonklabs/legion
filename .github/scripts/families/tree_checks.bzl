@@ -579,6 +579,7 @@ def tree_checks_targets():
             "packages/contracts/fixtures/daemon-api/request-shapes.json",
             "packages/daemon/internal/api/version.go",
         ],
+        path_prefix_exclude_suffix = "_test.go",
         path_prefixes = ["packages/daemon/internal/api/contract_"],
     )
     native.filegroup(

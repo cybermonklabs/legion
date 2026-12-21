@@ -5,10 +5,9 @@
 # bazel/change-base.sh writes from a scratch repository's base commit and which the run reads, as
 # runfiles, through links; it runs the wrapper there:
 # - a head that holds the base's files passes, compared with the base;
-# - a numbered entry renumbered, a fragment the base holds edited to name a number above L (the
-#   base's fragment is held by its id alone), a frozen record edited without a correction (read from
-#   the base's bytes) and an entry fixture deleted are each refused by the check, naming the file;
-#   a fragment the change leaves as the base holds it is not judged;
+# - renumbered entries, missing or unmatched fixtures, committed manifest numbers, fragments above
+#   L, and fixture or frozen-record edits without a correction are refused, naming the file;
+#   a fixture edit with a correction and a fragment unchanged from the base pass;
 # - a compared file below no path the repository reads, and a repository that holds no file of its
 #   paths, each fail the run, naming why;
 # - the no-base fact runs the head-only rules, and no base at all fails, naming LEGION_BASE_SHA.
@@ -66,7 +65,7 @@ repository() {
   printf '%s\n' "${listed[@]}" > "$real/listed"
   if [ "$1" = base ]; then
     for path in "${listed[@]}"; do args+=(--list "$path"); done
-    bash "$root/bazel/change-base.sh" "${args[@]}" "$origin" "$base" "$real" "${read[@]}"
+    bash "$root/bazel/change-base.sh" --exclude-prefix-suffix _test.go "${args[@]}" "$origin" "$base" "$real" "${read[@]}"
   else
     : > "$real/listing"
   fi
@@ -107,6 +106,17 @@ check "the check compares with the change base" "$(contains "$out" "passes, comp
 check "it reads the entries and version.go, not BUILD.bazel or the handler" \
   "$(contains "$out" "4 read and 2 listed paths (4 files by their bytes, 2 by their ids)")"
 
+for state in base none; do
+  echo "case: a committed manifest pins the contract number ($state)"
+  repository "$state"
+  copy
+  printf '{"name":"root","legion":{"daemonApiVersion":3}}\n' > "$copy/package.json"
+  run
+  check "$state: it exits 1" "$(is "$status" 1)"
+  check "$state: it names the forbidden manifest field" "$(contains "$out" "package.json commits legion.daemonApiVersion")"
+done
+repository base
+
 echo "case: a numbered entry renumbered"
 copy
 sed -i 's|^// 2: the second|// 3: the second|' "$copy/$api/version.go"
@@ -142,6 +152,30 @@ rm "$copy/$fixture"
 run
 check "it exits 1" "$(is "$status" 1)"
 check "the check refuses the deletion" "$(contains "$out" "$fixture: this change deletes or renames an entry fixture")"
+
+echo "case: a fixture without its entry, in an explicit no-base run"
+repository none
+copy
+rm "$copy/$entry"
+run
+check "it exits 1" "$(is "$status" 1)"
+check "the check refuses the unmatched fixture without comparing to a base" \
+  "$(contains "$out" "$fixture: this fixture names no entry")"
+repository base
+
+echo "case: an entry fixture edited with no correction"
+copy
+printf '{"shape": 2}\n' > "$copy/$fixture"
+run
+check "it exits 1" "$(is "$status" 1)"
+check "the check refuses the edit" "$(contains "$out" "$fixture: this change edits the fixture of entry 20261201000000")"
+
+echo "case: the same fixture edit with a correction"
+copy
+printf '{"shape": 2}\n' > "$copy/$fixture"
+printf 'package api\n\n// 20261201000000 first-entry: the first entry.\n//\n// Correction: record the missing shape.\nconst y = 1\n' > "$copy/$entry"
+run
+check "it exits 0" "$(is "$status" 0)"
 
 echo "case: a compared file below no path the repository reads"
 copy

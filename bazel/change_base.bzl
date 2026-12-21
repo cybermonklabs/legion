@@ -13,7 +13,8 @@ A change_base repository holds:
              local run that names no base or a job that runs no test (the targets job's
              bazel-diff, the repository-cache fill);
   paths      the selectors it reads, one a line: an exact file, a directory (ending in /), or
-             files directly in one directory with a common path prefix (ending in *);
+             files directly in one directory with a common path prefix (ending in *), optionally
+             excluding files ending in prefix_exclude_suffix;
   files/<p>  under `base`, the bytes at each matching file path p, which bazel/change-base.sh
              reads from the checkout's objects, or from its origin where the checkout lacks it;
 and, for a repository that names listed directories:
@@ -56,7 +57,9 @@ def _change_base_impl(rctx):
         reader = rctx.path(rctx.attr._reader)
         rctx.watch(reader)
         result = rctx.execute(
-            ["bash", reader] + [arg for path in rctx.attr.listed for arg in ("--list", path)] +
+            ["bash", reader] +
+            (["--exclude-prefix-suffix", rctx.attr.prefix_exclude_suffix] if rctx.attr.prefix_exclude_suffix else []) +
+            [arg for path in rctx.attr.listed for arg in ("--list", path)] +
             [rctx.path(rctx.attr._workspace).dirname, commit, rctx.path(".")] + rctx.attr.paths,
             timeout = 600,
         )
@@ -79,6 +82,7 @@ change_base = repository_rule(
     attrs = {
         "listed": attr.string_list(default = [], doc = "Directories below the repository's root, each ending in /, whose files at the base it lists by mode, blob id and path, without their bytes, in listing."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "Paths relative to the repository root: an exact file, a directory ending in /, or a file prefix within one directory ending in * (e.g. api/contract_*)."),
+        "prefix_exclude_suffix": attr.string(doc = "Literal filename suffix to omit when selecting by a file prefix."),
         "_reader": attr.label(default = "//bazel:change-base.sh", allow_single_file = True),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
