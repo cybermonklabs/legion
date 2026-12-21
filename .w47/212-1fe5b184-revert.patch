@@ -1,0 +1,142 @@
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index c13a8c4f98..6a8fcec21d 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -11,11 +11,9 @@ import type { RefObject } from "react";
+ 
+ import { api } from "../../api/client";
+ import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
+-import type { Actor, Ask, AskRead, CommentRead, MessageRead } from "../../api/types";
++import type { Ask, AskRead } from "../../api/types";
+ import type { InboxPressRoute } from "../../lib/browser-timings";
+-import { startAgentStatesRead } from "../refs/agent-registry";
+ import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
+-import { isSessionActor } from "../refs/SessionName";
+ import { type AskDecisionBlock, isDecisionAsk } from "./ask-decision";
+ import { decisionReadinessQuery } from "./decision-readiness";
+ import {
+@@ -36,55 +34,10 @@ export function useInboxAskRead(threadId: string) {
+ 
+ const untimedRead: InboxOpenReader = (request) => request();
+ 
+-/** A post as its byline names it: by its author, and by whoever deleted it. */
+-interface Byline {
+-  readonly author: Actor;
+-  readonly deleted_by: Actor | null;
+-}
+-
+-/** The sessions the bylines of `posts` name, with those among `heads`, each once. */
+-function postSessions(
+-  posts: readonly Byline[],
+-  heads: readonly (Actor | undefined)[] = []
+-): readonly string[] {
+-  const sessions = new Set<string>();
+-  for (const actor of [...heads, ...posts.flatMap((post) => [post.author, post.deleted_by])]) {
+-    if (actor !== undefined && actor !== null && isSessionActor(actor)) sessions.add(actor.id);
+-  }
+-  return [...sessions];
+-}
+-
+-/** The sessions a comment thread's bylines name. */
+-const commentSessions = (read: CommentRead) =>
+-  postSessions([read.comment, ...(read.replies ?? [])]);
+-
+-/** The sessions an issue message thread's bylines name. */
+-const messageSessions = (read: MessageRead) =>
+-  postSessions([read.message, ...(read.replies ?? [])]);
+-
+-/** The sessions an ask's card names as it opens: its asker, its resolver and its replies'
+- *  bylines, where its thread is at hand. */
+-const askSessions = ({
+-  ask,
+-  replies,
+-}: Pick<AskRead, "ask"> & { readonly replies?: AskRead["replies"] }) =>
+-  postSessions(replies ?? [], [ask.author, ask.resolution?.actor]);
+-
+-/** `answer`, once the registry's read of `sessions`, the ones it names, is out: the open's
+- *  completion waits for the registry to settle for the sessions its bylines in view draw
+- *  (`SessionName`), so the read goes out at the answer rather than once the bylines mount. */
+-function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly string[]): T {
+-  startAgentStatesRead(client, { sessions });
+-  return answer;
+-}
+-
+ export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
+   queryOptions({
+     ...commentQuery(threadId),
+-    queryFn: ({ client }) =>
+-      read((press) => api.getComment(threadId, press)).then((answer) =>
+-        namingSessions(client, answer, commentSessions(answer))
+-      ),
++    queryFn: () => read((press) => api.getComment(threadId, press)),
+   });
+ 
+ export const inboxMessageQuery = (
+@@ -94,10 +47,7 @@ export const inboxMessageQuery = (
+ ) =>
+   queryOptions({
+     ...messageQuery(issueKey, threadId),
+-    queryFn: ({ client }) =>
+-      read((press) => api.getMessage(issueKey, threadId, press)).then((answer) =>
+-        namingSessions(client, answer, messageSessions(answer))
+-      ),
++    queryFn: () => read((press) => api.getMessage(issueKey, threadId, press)),
+   });
+ 
+ const inboxAskQuery = (
+@@ -107,10 +57,10 @@ const inboxAskQuery = (
+ ) =>
+   queryOptions({
+     ...askThreadQuery(threadId),
+-    queryFn: ({ client }) =>
++    queryFn: () =>
+       read((press) => api.getAsk(threadId, press)).then((answer) => {
+         answered?.(answer);
+-        return namingSessions(client, answer, askSessions(answer));
++        return answer;
+       }),
+   });
+ 
+@@ -204,14 +154,12 @@ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | u
+   cancelGatheredFetch(client.getQueryCache().find({ exact: true, queryKey }));
+ }
+ 
+-/** Starts the pressed thread's own cold read, and then the registry's read of every session the
+- *  row names (an Agent row's session; a Reply row's root and newest reply's authors and whoever
+- *  deleted either; a question's asker, resolver and replies' authors), which the open's
+- *  completion waits on; its body keeps the queries and their errors. A question comes with its
+- *  facts in its row, so no read of it goes out here, and a decision question's document reads go
+- *  out from those facts. A decision block's ask opens its document's column, whose reads need the
+- *  ask's block: they go out from the ask's answer while `selected`, the Inbox's selection as it
+- *  stands now (`PaneSelection.selectedNow`), is still the row, timed or not. */
++/** Starts the pressed thread's own cold read; its body keeps the query and its errors. A question
++ *  comes with its facts in its row, so no read of it goes out here, and a decision question's
++ *  document reads go out from those facts. A decision block's ask opens its document's column,
++ *  whose reads need the ask's block: they go out from the ask's answer while `selected`, the
++ *  Inbox's selection as it stands now (`PaneSelection.selectedNow`), is still the row, timed or
++ *  not. */
+ export function startInboxRowRead(
+   client: QueryClient,
+   row: InboxListRow | undefined,
+@@ -219,7 +167,6 @@ export function startInboxRowRead(
+   selected: RefObject<string | undefined>
+ ): void {
+   if (row?.kind === "ask") {
+-    startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
+     if (isDecisionAsk(row.ask)) startDecisionDocumentReads(client, row.ask);
+     return;
+   }
+@@ -261,13 +208,4 @@ export function startInboxRowRead(
+   } else if (thread.issue !== undefined || thread.document !== undefined) {
+     start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
+   }
+-  startAgentStatesRead(client, {
+-    sessions:
+-      thread.kind === "agent"
+-        ? [thread.session.id]
+-        : postSessions(
+-            [],
+-            [thread.root_author, thread.deleted_by, thread.reply.author, thread.reply.deleted_by]
+-          ),
+-  });
+ }

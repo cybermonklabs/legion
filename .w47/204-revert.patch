@@ -1,0 +1,46 @@
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index c13a8c4f98..8ed9a10756 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -24,7 +24,7 @@ import {
+   readInboxOpen,
+   useInboxOpenRead,
+ } from "./inbox-open-timing";
+-import { type InboxListRow, rowId } from "./list-row";
++import type { InboxListRow } from "./list-row";
+ 
+ /** Both the pane's kind check and its card share the same ask query. */
+ export function useInboxAskRead(threadId: string) {
+@@ -209,14 +209,12 @@ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | u
+  *  deleted either; a question's asker, resolver and replies' authors), which the open's
+  *  completion waits on; its body keeps the queries and their errors. A question comes with its
+  *  facts in its row, so no read of it goes out here, and a decision question's document reads go
+- *  out from those facts. A decision block's ask opens its document's column, whose reads need the
+- *  ask's block: they go out from the ask's answer while `selected`, the Inbox's selection as it
+- *  stands now (`PaneSelection.selectedNow`), is still the row, timed or not. */
++ *  out from those facts. */
+ export function startInboxRowRead(
+   client: QueryClient,
+   row: InboxListRow | undefined,
+   open: InboxOpenTiming | undefined,
+-  selected: RefObject<string | undefined>
++  _selected: RefObject<string | undefined>
+ ): void {
+   if (row?.kind === "ask") {
+     startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
+@@ -243,14 +241,7 @@ export function startInboxRowRead(
+   if (thread.kind === "agent") {
+     start(DISPATCH_TIMING_GET_ROUTES.live, (read) => inboxAgentQuery(thread.session.id, read));
+   } else if (thread.kind === "ask") {
+-    const id = rowId(row);
+-    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
+-      inboxAskQuery(thread.thread_id, read, ({ ask }) => {
+-        if (selected.current === id && ask.id === thread.thread_id && isDecisionAsk(ask)) {
+-          startDecisionDocumentReads(client, ask);
+-        }
+-      })
+-    );
++    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) => inboxAskQuery(thread.thread_id, read));
+   } else if (thread.kind === "message") {
+     const issueKey = thread.issue?.key;
+     if (issueKey !== undefined) {

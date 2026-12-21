@@ -1,0 +1,74 @@
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -848,8 +848,7 @@
+           }
+           decided = true;
+         });
+-        // An open whose decision failed still ends: a completed result at its estimate, with its
+-        // missed paint where that record can still be made, one still drawing at the open's bound.
++        // An open whose answer failed still ends at its estimate.
+         if (!decided && isCurrent()) {
+           let missed: InboxOpenWatchRecord | undefined;
+           if (!open.drawing) {
+@@ -857,16 +856,7 @@
+               missed = missedPaint(open);
+             });
+           }
+-          attempt(() => {
+-            const left = untilBound(started);
+-            if (!open.drawing) {
+-              output(draw, missed);
+-            } else if (left > 0) {
+-              waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
+-            } else if (finish()) {
+-              inboxOpen.overBound();
+-            }
+-          });
++          attempt(() => output(draw, missed));
+         }
+         rethrow();
+       }, wait);
+@@ -895,11 +885,7 @@
+     },
+     watchScroll,
+   });
+-  // At the open's bound a watch with no answer yet ends the open over its bound: an earlier
+-  // watch's estimate can have cancelled the press's own bound, so this watch sends that mark.
+-  let timeout = setTimeout(() => {
+-    if (finish()) inboxOpen.overBound();
+-  }, untilBound(started));
++  let timeout = setTimeout(finish, untilBound(started));
+   // The page may have changed while no watch observed it.
+   noteLayoutChange(open);
+   open.journal.layoutFrom = draws.layoutChanges;
+diff --git a/packages/dispatch/web/src/lib/browser-timings.ts b/packages/dispatch/web/src/lib/browser-timings.ts
+--- a/packages/dispatch/web/src/lib/browser-timings.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.ts
+@@ -724,25 +724,7 @@
+   );
+   const watcher = { cancel, leaveView: cancel, press };
+   namedDraws.add(watcher);
+-  // An estimate turns the press's bound off while its watch waits, and leaves the press with no
+-  // bound's cancel. The page can stop a watch before it decides and arm none in its place: the
+-  // result's data turns undefined, or its inputs change past the bound. The open's last watch so
+-  // stopped arms the bound again, for the time left.
+-  return () => {
+-    const { markOverBound } = press;
+-    if (
+-      !cancel() ||
+-      press.cancelBound !== undefined ||
+-      markOverBound === undefined ||
+-      press.marked ||
+-      !isCurrent() ||
+-      !stillHere(press.visit)
+-    ) {
+-      return;
+-    }
+-    for (const draw of namedDraws) if (draw.press === press) return;
+-    armBound(press, markOverBound);
+-  };
++  return cancel;
+ }
+ 
+ /** A measured mark's request fields: the answering request's, and the attempts it took from the
