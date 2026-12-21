@@ -1169,9 +1169,8 @@ func (r *loadRig) seedRecords() {
 		}
 		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
 		// not finish, which the boot launches again: the load completes the planners and approves
-		// each reviewer's pull request with the session its stand-in registers. An operator-suspended
-		// claim is one nothing wakes (Job admission-pass-load-d9rnd: no reviewer stand-in registered
-		// within 5 minutes on either arm).
+		// each reviewer's pull request with the session its stand-in registers, and nothing wakes an
+		// operator-suspended claim, so its stand-in would never register.
 		if i.completion || i.role == claim.RoleReviewer {
 			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
@@ -1287,11 +1286,8 @@ github_apps:
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tmuxPath, err := hosttool.Path("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxOnlyDir(t, tmuxPath), r.in.legion, wrapper, proxy, ca),
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
+	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxLinkDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
 	if broker != "" {
