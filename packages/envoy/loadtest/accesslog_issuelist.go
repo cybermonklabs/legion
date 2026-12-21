@@ -680,14 +680,16 @@ func (rep *issueListReport) lastSpanWords() string {
 
 // visibilityReading is one reading of the all-visible share of issues that job/issue-list-run.sh's
 // v2_visibility_reading takes for c-v2-tenfold, just after an analyze of issues: the moment (one of
-// visibilityMoments), the time, relpages and relallvisible of issues in pg_class, and its
-// autovacuum_count in pg_stat_user_tables.
+// visibilityMoments), the time, relpages and relallvisible of issues in pg_class, its
+// autovacuum_count in pg_stat_user_tables, and the tries that analyze took, asked again while an
+// autovacuum held issues (0 where the reading gives none).
 type visibilityReading struct {
 	Reading         string    `json:"reading"`
 	At              time.Time `json:"at"`
 	RelPages        int64     `json:"relpages"`
 	RelAllVisible   int64     `json:"relallvisible"`
 	AutovacuumCount int64     `json:"autovacuum_count"`
+	Tries           int64     `json:"tries"`
 }
 
 // visibilityMoments are the moments whose readings the report gives, in its order: right after the
@@ -712,13 +714,6 @@ const (
 	recoveryAutovacuums            = 1
 	recoveryAllVisiblePercent      = 90
 )
-
-// visibilityStartLate is the latest after the window's start (-from) that the reading "window
-// start" may be taken: job/issue-list-run.sh's v2_visibility_every_s, the reader's wait before it
-// asks again for an analyze of issues that an autovacuum holds. The reader wakes at -from and reads
-// one analyze later, so a reading past it waited for an autovacuum, which may have ended in the
-// window and would count as one before it.
-const visibilityStartLate = 2 * time.Second
 
 // withPagers sets on each form of the /api/v2 forms' report what its line's answers did to its
 // pager over the whole window (pagers, by the mix's route names: summaryOffered), nil for a form
@@ -860,17 +855,17 @@ func notAllVisibleShare(r visibilityReading) string {
 }
 
 // refuseVisibility answers why the readings withVisibility set cannot be judged, nil where they
-// can: no window's start (from, -from) to hold the reading "window start" to, that reading taken
-// more than visibilityStartLate after from, or at the head (head) a start state whose updates were
-// skipped, since the head's run judges the recovery from them.
-func (rep *issueListReport) refuseVisibility(from time.Time, head bool) error {
-	if from.IsZero() {
-		return fmt.Errorf("no window's start (-from) to hold the reading %q to", visibilityMoments[1])
-	}
-	start := rep.Visibility[1]
-	if late := start.At.Sub(from); late > visibilityStartLate {
-		return fmt.Errorf("the reading %q was taken at %s, %s after the window's start %s (-from), past %s, the reader's wait before it asks again for an analyze of issues that an autovacuum holds: it reads no state of the window's start",
-			start.Reading, start.At.UTC().Format(time.RFC3339Nano), late, from.UTC().Format(time.RFC3339Nano), visibilityStartLate)
+// can: a reading "window start" whose analyze took more than one try, since an autovacuum held
+// issues at each try but the last and the reading waited for it, and that autovacuum may have ended
+// in the window and would count as one before it; that reading with no tries, which cannot say
+// whether it waited; or at the head (head) a start state whose updates were skipped, since the
+// head's run judges the recovery from them.
+func (rep *issueListReport) refuseVisibility(head bool) error {
+	switch start := rep.Visibility[1]; {
+	case start.Tries < 1:
+		return fmt.Errorf("the reading %q gives no tries of its analyze of issues, so whether it waited for an autovacuum is not known", start.Reading)
+	case start.Tries > 1:
+		return fmt.Errorf("the reading %q took %d tries of its analyze of issues, an autovacuum holding issues at each but the last: it waited for an autovacuum, which may have ended in the window and would count as one before it", start.Reading, start.Tries)
 	}
 	if head && rep.StartSkipped {
 		return fmt.Errorf("the start state's updates were skipped (the reading %q), and the head's run judges the recovery from them: run the head without ISSUE_LIST_V2_START_STATE=skip", visibilitySkipped)

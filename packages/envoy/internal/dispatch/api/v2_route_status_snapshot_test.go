@@ -155,7 +155,7 @@ func TestEachRouteStatusPageAnswersOneSnapshotOfItsIssues(t *testing.T) {
 			}
 			closed, moved := before.Items[0].Key, before.Items[1].Key
 			hooked := 0
-			setRouteStatusBeforeSummaries(served, func() {
+			served.routeStatusBeforeSummaries = func() {
 				hooked++
 				for _, write := range []struct {
 					key    string
@@ -165,9 +165,9 @@ func TestEachRouteStatusPageAnswersOneSnapshotOfItsIssues(t *testing.T) {
 						t.Errorf("write %v to %s between the candidates and the summaries: status=%d body=%s", write.fields, write.key, response.Code, response.Body.String())
 					}
 				}
-			})
+			}
 			during, duringBody := read("the read whose page was written to between its candidates and its summaries")
-			setRouteStatusBeforeSummaries(served, nil)
+			served.routeStatusBeforeSummaries = nil
 			if hooked != 1 {
 				t.Fatalf("GET %s ran the hook between its candidates and its summaries %d times, want once", target, hooked)
 			}

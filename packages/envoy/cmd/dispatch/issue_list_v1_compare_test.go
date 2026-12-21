@@ -66,13 +66,16 @@ type v1CompareCase struct {
 	rosterDown bool
 }
 
-// v1CompareRead is one read of a case: its name (the case's, the moment, the trees header and the
-// encoding), its path and query, whether it sends `Dispatch-Trees: 1`, and whether it asks for
-// gzip, where it otherwise asks for identity.
+// v1CompareRead is one read sent to both builds: its name (a case's names the case, the moment, the
+// trees header and the encoding), its path and query, whether it sends `Dispatch-Trees: 1`,
+// whether it asks for gzip, where it otherwise asks for identity, the login it reads as where it is
+// not the reader's, and the tag it names in If-None-Match, if any.
 type v1CompareRead struct {
 	name        string
 	path        string
 	trees, gzip bool
+	login       string
+	ifNoneMatch string
 }
 
 // reads are the case's eight reads: at the present and at v1CompareCut, each without and with
@@ -442,21 +445,22 @@ func (r *v1Roster) serve(w http.ResponseWriter, request *http.Request) {
 	_, _ = w.Write([]byte(`{"error":"this listener answers GET /v1/sessions alone"}` + "\n"))
 }
 
-// v1Answer is one answer a build gave a read: its status; its body, decoded where it came in gzip;
-// whether it came in gzip; the User-Agent the read sent, which names its request line in the
-// server's log; and, where the body ended before its end, why, which is a body cut early, or one
-// that does not decode.
+// v1Answer is one answer a build gave a read: its status; its headers; its body, decoded where it
+// came in gzip; whether it came in gzip; the User-Agent the read sent, which names its request line
+// in the server's log; and, where the body ended before its end, why, which is a body cut early, or
+// one that does not decode.
 type v1Answer struct {
 	status  int
+	header  http.Header
 	body    []byte
 	gzipped bool
 	agent   string
 	cut     error
 }
 
-// v1Reader sends the comparison's reads as the corpus's owner, on a transport of its own, so no
-// test server's close beside it closes a connection it reuses, and with compression off, so each
-// read asks for the encoding it names and its answer is read as it came.
+// v1Reader sends the comparison's reads as login, where a read names no login of its own, on a
+// transport of its own, so no test server's close beside it closes a connection it reuses, and with
+// compression off, so each read asks for the encoding it names and its answer is read as it came.
 type v1Reader struct {
 	client *http.Client
 	login  string
@@ -477,7 +481,11 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	if err != nil {
 		t.Fatalf("%s: %v", read.name, err)
 	}
-	request.Header.Set("X-Dispatch-User", r.login)
+	login := r.login
+	if read.login != "" {
+		login = read.login
+	}
+	request.Header.Set("X-Dispatch-User", login)
 	request.Header.Set("User-Agent", answer.agent)
 	request.Header.Set("Accept-Encoding", "identity")
 	if read.gzip {
@@ -486,12 +494,15 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	if read.trees {
 		request.Header.Set("Dispatch-Trees", "1")
 	}
+	if read.ifNoneMatch != "" {
+		request.Header.Set("If-None-Match", read.ifNoneMatch)
+	}
 	response, err := r.client.Do(request)
 	if err != nil {
-		t.Fatalf("%s: GET %s: %v", read.name, read.path, err)
+		t.Fatalf("%s: GET %s as %s: %v", read.name, read.path, login, err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer.status = response.StatusCode
+	answer.status, answer.header = response.StatusCode, response.Header
 	answer.body, answer.cut = io.ReadAll(response.Body)
 	answer.gzipped = response.Header.Get("Content-Encoding") == "gzip"
 	if !answer.gzipped {
@@ -510,7 +521,16 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	return answer
 }
 
-// v1Comparison is one read of a case from both builds.
+// v1AnswerHeaders are the headers that carry an answer, which a comparison requires the same in
+// both builds' answers: the media type and the encoding, the tag and what a cache may do with it,
+// what the answer varies on, the successor Link, Deprecation and Sunset every /api/v1 answer
+// carries, and the cut an as_of read answers at with the members it leaves out.
+var v1AnswerHeaders = []string{
+	"Content-Type", "Content-Encoding", "ETag", "Cache-Control", "Vary", "Link", "Deprecation", "Sunset",
+	"Dispatch-As-Of", "Dispatch-As-Of-Absent",
+}
+
+// v1Comparison is one read from both builds.
 type v1Comparison struct {
 	read       v1CompareRead
 	head, base v1Answer
@@ -519,13 +539,10 @@ type v1Comparison struct {
 // completed is whether both builds' bodies came whole.
 func (c v1Comparison) completed() bool { return c.head.cut == nil && c.base.cut == nil }
 
-// identical is whether both builds answered whole bodies of the same status and bytes.
-func (c v1Comparison) identical() bool {
-	return c.completed() && c.head.status == c.base.status && bytes.Equal(c.head.body, c.base.body)
-}
-
 // difference names the read and says how the two answers differ: a body that ended early, two
-// statuses, or the first byte at which the bodies differ, with the bytes around it in each.
+// statuses, one of v1AnswerHeaders, or the first byte at which the bodies differ, with the bytes
+// around it in each; "" where both builds answered whole bodies of the same status, the same
+// v1AnswerHeaders and the same bytes.
 func (c v1Comparison) difference() string {
 	clip := func(body []byte, at int) string {
 		return strconv.Quote(string(body[max(at-60, 0):min(at+60, len(body))]))
@@ -537,6 +554,14 @@ func (c v1Comparison) difference() string {
 	case c.head.status != c.base.status:
 		return fmt.Sprintf("%s: the head answered %d and the base %d: head %s, base %s",
 			c.read.name, c.head.status, c.base.status, clip(c.head.body, 0), clip(c.base.body, 0))
+	}
+	for _, name := range v1AnswerHeaders {
+		if inHead, inBase := strings.Join(c.head.header.Values(name), ", "), strings.Join(c.base.header.Values(name), ", "); inHead != inBase {
+			return fmt.Sprintf("%s: %s: the head sent %q and the base %q", c.read.name, name, inHead, inBase)
+		}
+	}
+	if bytes.Equal(c.head.body, c.base.body) {
+		return ""
 	}
 	at := 0
 	for at < min(len(c.head.body), len(c.base.body)) && c.head.body[at] == c.base.body[at] {
@@ -565,15 +590,15 @@ func (tally *v1Tally) add(c v1Comparison) {
 	if c.base.gzipped {
 		tally.gzippedBase++
 	}
-	if c.identical() {
+	if difference := c.difference(); difference == "" {
 		tally.identical++
 	} else {
-		tally.differences = append(tally.differences, c.difference())
+		tally.differences = append(tally.differences, difference)
 	}
 }
 
 // report logs the tally's counts and fails t on any read that was not identical, naming the first
-// case and byte that differ.
+// read and how it differs.
 func (tally *v1Tally) report(t *testing.T, what string) {
 	t.Helper()
 	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d identical (%d of the head's answers and %d of the base's came in gzip)",
@@ -654,15 +679,16 @@ func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title strin
 // TestEveryChangedV1IssueListFormAnswersTheBaseBytes is c-v1-same, and c-stream's fourth term: on
 // one seeded database a process of this tree's envoy-dispatch, which boots first, and one of the
 // envoy-dispatch built at the base commit that DISPATCH_BASE_SERVER names, booted second on the
-// same database, answer each read of the matrix (v1CompareMatrix) with the same status and the
-// same bytes, gzip answers compared once decoded: each case without and with `Dispatch-Trees: 1`,
-// in identity and in gzip, at the present and at the fixed cut v1CompareCut, where the base's
-// refusal of pinned and route_status at a cut is compared as a body. The corpus is
-// issuelistseed.Production, or AccessTree where ISSUE_LIST_V1_CORPUS=access-tree, as the issue pod
-// runs it; storetest.Open migrates it with this tree's migrations, so the base serves the head's
-// schema. Both builds read their route roster from v1Roster, which is down for the cases that read
-// a judged route_status with no roster. It logs the comparisons it expected, those it read and
-// those that were identical, and fails naming the first case and byte that differ.
+// same database, answer each read of the matrix (v1CompareMatrix) with the same status, the same
+// headers that carry the answer (v1AnswerHeaders) and the same bytes, gzip answers compared once
+// decoded: each case without and with `Dispatch-Trees: 1`, in identity and in gzip, at the present
+// and at the fixed cut v1CompareCut, where the base's refusal of pinned and route_status at a cut
+// is compared as a body. The corpus is issuelistseed.Production, or AccessTree where
+// ISSUE_LIST_V1_CORPUS=access-tree, as the issue pod runs it; storetest.Open migrates it with this
+// tree's migrations, so the base serves the head's schema. Both builds read their route roster from
+// v1Roster, which is down for the cases that read a judged route_status with no roster. It logs the
+// comparisons it expected, those it read and those that were identical, and fails naming the first
+// case and the header or byte that differ.
 //
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
@@ -825,10 +851,10 @@ func v1NegativeControl(t *testing.T, pair *v1Pair, database *store.Store, corpus
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $2 where key = $1`, key, title); err != nil {
 		t.Fatalf("put back the title of %s: %v", key, err)
 	}
-	if comparison.identical() {
+	difference := comparison.difference()
+	if difference == "" {
 		t.Fatalf("%s: the two answers are identical although the title of %s changed between the reads", read.name, key)
 	}
-	difference := comparison.difference()
 	if !strings.Contains(difference, read.name) || !strings.Contains(difference, changed) {
 		t.Fatalf("the comparison does not name the case %q and the title of %s it changed: %s", read.name, key, difference)
 	}

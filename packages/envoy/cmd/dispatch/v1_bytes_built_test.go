@@ -1,126 +1,35 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// v1BytesHeaders are the headers that carry an answer, which
-// TestTheSharedV1ReadsAnswerTheBaseBytes compares between the two builds: the media type
-// and the encoding, the tag and what a cache may do with it, what the answer varies on, the
-// successor Link, Deprecation and Sunset every /api/v1 answer carries, and the cut an as_of read
-// answers at with the members it leaves out.
-var v1BytesHeaders = []string{
-	"Content-Type", "Content-Encoding", "ETag", "Cache-Control", "Vary", "Link", "Deprecation", "Sunset",
-	"Dispatch-As-Of", "Dispatch-As-Of-Absent",
-}
-
-// v1BytesRead is one read sent to both builds: what it reads, its path and query, and the headers it
-// sends beside the caller's.
-type v1BytesRead struct {
-	name   string
-	path   string
-	header http.Header
-}
-
-// v1BytesAnswer is what one build answered a read: its status, its headers, and its body, decoded
-// where it came in gzip.
-type v1BytesAnswer struct {
-	status int
-	header http.Header
-	body   []byte
-}
-
-// readV1Bytes sends read to p as login on client, asking for identity unless read names an
-// Accept-Encoding of its own, and answers what p answered.
-func readV1Bytes(t *testing.T, client *http.Client, p *dispatchProcess, login string, read v1BytesRead) v1BytesAnswer {
-	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url(read.path), nil)
-	if err != nil {
-		t.Fatalf("%s: %v", read.name, err)
-	}
-	request.Header.Set("X-Dispatch-User", login)
-	request.Header.Set("Accept-Encoding", "identity")
-	for name, values := range read.header {
-		request.Header[name] = values
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		t.Fatalf("%s: GET %s as %s: %v", read.name, read.path, login, err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("%s: GET %s as %s: read the body: %v", read.name, read.path, login, err)
-	}
-	answer := v1BytesAnswer{status: response.StatusCode, header: response.Header, body: body}
-	if response.Header.Get("Content-Encoding") != "gzip" {
-		return answer
-	}
-	decoder, err := gzip.NewReader(bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("%s: GET %s as %s: decode gzip: %v", read.name, read.path, login, err)
-	}
-	if answer.body, err = io.ReadAll(decoder); err != nil {
-		t.Fatalf("%s: GET %s as %s: decode gzip: %v", read.name, read.path, login, err)
-	}
-	return answer
-}
-
-// v1BytesDifference says how head's answer differs from base's: by status, by one of
-// v1BytesHeaders, or at the first byte where the bodies differ, with the bytes around it in each;
-// "" where the two are the same.
-func v1BytesDifference(head, base v1BytesAnswer) string {
-	if head.status != base.status {
-		return fmt.Sprintf("the head answered %d %.200q and the base %d %.200q", head.status, head.body, base.status, base.body)
-	}
-	for _, name := range v1BytesHeaders {
-		if inHead, inBase := strings.Join(head.header.Values(name), ", "), strings.Join(base.header.Values(name), ", "); inHead != inBase {
-			return fmt.Sprintf("%s: the head sent %q and the base %q", name, inHead, inBase)
-		}
-	}
-	if bytes.Equal(head.body, base.body) {
-		return ""
-	}
-	at := 0
-	for at < min(len(head.body), len(base.body)) && head.body[at] == base.body[at] {
-		at++
-	}
-	clip := func(body []byte) string { return strconv.Quote(string(body[max(at-60, 0):min(at+60, len(body))])) }
-	return fmt.Sprintf("the %d bodies first differ at byte %d of the head's %d and the base's %d: head %s, base %s",
-		head.status, at, len(head.body), len(base.body), clip(head.body), clip(base.body))
-}
 
 // TestTheSharedV1ReadsAnswerTheBaseBytes is R3 beyond the issue list: on one seeded
 // database (issuelistseed.AccessTree, with the asks the head writes on it) a process of this tree's
 // envoy-dispatch, which boots first, and one of the envoy-dispatch built at the base commit that
 // DISPATCH_BASE_SERVER names, booted second, answer each read below with the same status, the same
-// headers that carry the answer (v1BytesHeaders) and the same body bytes, gzip answers compared once
-// decoded, for the corpus's owner, who may read its private project, and for its outsider, who may
-// not. The reads: both waiting counts, the private
-// project's among them, which an ask handed to the outsider makes 1 for him; the references read,
-// with since= and without; the event log, at the present and at a cut; and the issue read of a
-// public issue with explicit components, of one that inherits them and of an issue of the private
-// project, each at the present, at a cut after the seed and at v1CompareCut. And the writers every
-// route passes through, on GET /api/v1/inbox, a buffered read that tags its answer at /api/v1: in
-// identity and in gzip, with If-None-Match naming the tag the head answered first, and at a cut,
-// each with the successor Link and Deprecation. It fails naming each read, caller and difference.
+// headers that carry the answer (v1AnswerHeaders) and the same body bytes, gzip answers compared
+// once decoded, for the corpus's owner, who may read its private project, and for its outsider, who
+// may not. The reads: both waiting counts, the private project's among them, which an ask handed to
+// the outsider makes 1 for him; the references read, with since= and without; the event log, at the
+// present and at a cut; and the issue read of a public issue with explicit components, of one that
+// inherits them and of an issue of the private project, each at the present, at a cut after the
+// seed and at v1CompareCut. And the writers every route passes through, on GET /api/v1/inbox, a
+// buffered read that tags its answer at /api/v1: in identity and in gzip, with If-None-Match naming
+// the tag the head answered first, and at a cut, each with the successor Link and Deprecation. It
+// fails naming the first read that differs, with its caller, and how the two answers differ.
 //
 // It skips, naming the build of the base, where DISPATCH_BASE_SERVER is unset, as CI leaves it.
 //
@@ -226,19 +135,17 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	if answer := pair.head.send(t, http.MethodGet, "/api/v2/projects/"+corpus.PrivateProject+"/issues", "", asUser(corpus.Outsider)); answer.status != http.StatusNotFound {
 		t.Fatalf("UNKNOWN: %s's read of %s's issues answered %s, want 404: the project is not hidden from him", corpus.Outsider, corpus.PrivateProject, answer)
 	}
-	transport := &http.Transport{DisableCompression: true}
-	t.Cleanup(transport.CloseIdleConnections)
-	client := &http.Client{Transport: transport}
-	hiddenCount := v1BytesRead{name: "the private project's waiting count", path: "/api/v1/projects/" + corpus.PrivateProject + "/asks/waiting-count"}
-	if answer := readV1Bytes(t, client, pair.base, corpus.Outsider, hiddenCount); answer.status != http.StatusOK || string(answer.body) != "{\"count\":1}\n" {
-		t.Fatalf("UNKNOWN: the base answered GET %s as %s %d %q, want 200 {\"count\":1}: the handed ask does not wait on him",
-			hiddenCount.path, corpus.Outsider, answer.status, answer.body)
+	hiddenCount := v1CompareRead{name: "the private project's waiting count", path: "/api/v1/projects/" + corpus.PrivateProject + "/asks/waiting-count"}
+	outsiders := hiddenCount
+	outsiders.login = corpus.Outsider
+	if answer := pair.reader.read(t, pair.base, outsiders); answer.cut != nil || answer.status != http.StatusOK || string(answer.body) != "{\"count\":1}\n" {
+		t.Fatalf("UNKNOWN: the base answered GET %s as %s %d %q (%v), want 200 {\"count\":1}: the handed ask does not wait on him",
+			hiddenCount.path, corpus.Outsider, answer.status, answer.body, answer.cut)
 	}
 
 	atCut := "as_of=" + url.QueryEscape(cut)
 	atHistoric := "as_of=" + url.QueryEscape(v1CompareCut)
-	gzipped := http.Header{"Accept-Encoding": {"gzip"}}
-	reads := []v1BytesRead{
+	reads := []v1CompareRead{
 		{name: "the waiting count", path: "/api/v1/me/asks/waiting-count"},
 		{name: "the public project's waiting count", path: "/api/v1/projects/" + corpus.PublicProject + "/asks/waiting-count"},
 		hiddenCount,
@@ -250,9 +157,9 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 		{name: "the event log after the seed", path: "/api/v1/events/log?after=" + strconv.FormatInt(seededThrough, 10)},
 		{name: "the event log after the seed at the cut", path: "/api/v1/events/log?after=" + strconv.FormatInt(seededThrough, 10) + "&" + atCut},
 		{name: "the inbox", path: "/api/v1/inbox"},
-		{name: "the inbox in gzip", path: "/api/v1/inbox", header: gzipped},
+		{name: "the inbox in gzip", path: "/api/v1/inbox", gzip: true},
 		{name: "the inbox at the cut", path: "/api/v1/inbox?" + atCut},
-		{name: "the inbox at the cut in gzip", path: "/api/v1/inbox?" + atCut, header: gzipped},
+		{name: "the inbox at the cut in gzip", path: "/api/v1/inbox?" + atCut, gzip: true},
 	}
 	for _, issue := range []struct{ what, key string }{
 		{"a public issue with explicit components", explicit},
@@ -260,42 +167,33 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 		{"an issue of the private project", private},
 	} {
 		reads = append(reads,
-			v1BytesRead{name: issue.what, path: "/api/v1/issues/" + issue.key},
-			v1BytesRead{name: issue.what + " at the cut", path: "/api/v1/issues/" + issue.key + "?" + atCut},
-			v1BytesRead{name: issue.what + " at the seed's cut", path: "/api/v1/issues/" + issue.key + "?" + atHistoric},
+			v1CompareRead{name: issue.what, path: "/api/v1/issues/" + issue.key},
+			v1CompareRead{name: issue.what + " at the cut", path: "/api/v1/issues/" + issue.key + "?" + atCut},
+			v1CompareRead{name: issue.what + " at the seed's cut", path: "/api/v1/issues/" + issue.key + "?" + atHistoric},
 		)
 	}
-	compared, identical, gzippedHead, gzippedBase := 0, 0, 0, 0
+	var tally v1Tally
 	for _, login := range []string{corpus.Owner, corpus.Outsider} {
-		first := readV1Bytes(t, client, pair.head, login, v1BytesRead{name: "the inbox", path: "/api/v1/inbox"})
+		first := pair.reader.read(t, pair.head, v1CompareRead{name: "the inbox as " + login, path: "/api/v1/inbox", login: login})
 		tag := first.header.Get("ETag")
 		if tag == "" {
 			t.Fatalf("UNKNOWN: the head's GET /api/v1/inbox as %s answered %d with no ETag, so its If-None-Match read compares nothing", login, first.status)
 		}
-		tagged := v1BytesRead{name: "the inbox with the tag the head answered", path: "/api/v1/inbox", header: http.Header{"If-None-Match": {tag}}}
-		for _, read := range append(slices.Clone(reads), tagged) {
-			head := readV1Bytes(t, client, pair.head, login, read)
-			base := readV1Bytes(t, client, pair.base, login, read)
-			compared++
-			if head.header.Get("Content-Encoding") == "gzip" {
-				gzippedHead++
+		tagged := v1CompareRead{name: "the inbox with the tag the head answered", path: "/api/v1/inbox", ifNoneMatch: tag}
+		asLogin := append(slices.Clone(reads), tagged)
+		tally.expected += len(asLogin)
+		for _, read := range asLogin {
+			read.name += " as " + login
+			read.login = login
+			c := pair.compare(t, read, nil)
+			tally.add(c)
+			if read.ifNoneMatch != "" && c.head.status != http.StatusNotModified {
+				t.Errorf("UNKNOWN: the head answered %s %d, want 304: the read compares no conditional answer", read.name, c.head.status)
 			}
-			if base.header.Get("Content-Encoding") == "gzip" {
-				gzippedBase++
-			}
-			if read.name == tagged.name && head.status != http.StatusNotModified {
-				t.Errorf("UNKNOWN: the head answered %s as %s %d, want 304: the read compares no conditional answer", read.name, login, head.status)
-			}
-			if difference := v1BytesDifference(head, base); difference != "" {
-				t.Errorf("GET %s (%s) as %s: %s", read.path, read.name, login, difference)
-				continue
-			}
-			identical++
 		}
 	}
-	if gzippedHead == 0 || gzippedBase == 0 {
-		t.Errorf("UNKNOWN: %d of the head's answers and %d of the base's came in gzip, want some of each: the gzip reads compare no compressed answer", gzippedHead, gzippedBase)
+	if tally.gzippedHead == 0 || tally.gzippedBase == 0 {
+		t.Errorf("UNKNOWN: %d of the head's answers and %d of the base's came in gzip, want some of each: the gzip reads compare no compressed answer", tally.gzippedHead, tally.gzippedBase)
 	}
-	t.Logf("the head is this tree's build, the base %s: %d reads compared, %d identical (%d of the head's answers and %d of the base's came in gzip)",
-		baseServer, compared, identical, gzippedHead, gzippedBase)
+	tally.report(t, "the shared /api/v1 reads of this tree's build and the base "+baseServer)
 }

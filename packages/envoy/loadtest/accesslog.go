@@ -95,6 +95,11 @@ func (l accessLine) judgedMs() int64 {
 // no aborted.
 func (l accessLine) fault() bool { return l.Status >= statusFaultLowest || l.Aborted }
 
+// parseAborted reads a request line's aborted, as both readers of the line (parseAccessLine,
+// parseRequestLine) read it: a value that is no boolean is an error, so that neither reader takes
+// such a line for an answer that reached its last byte.
+func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) }
+
 // textFields splits one line of slog's text handler into its key=value pairs. A value is either
 // a run of characters up to the next space, or a Go-quoted string (strconv.Quote), which is how
 // the handler writes a value with a space, a quote or an equals sign in it
@@ -132,9 +137,9 @@ func textFields(line string) (map[string]string, error) {
 
 // parseAccessLine reads one log line. ok is false for a line that is no request line: another
 // message of Dispatch's log, a JSON line (the rate reading's), or a line of another program. A
-// request line that lacks a field every request line carries, or whose number does not read, is
-// an error that names the field: a reader that skipped it would count fewer requests than the
-// route served.
+// request line that lacks a field every request line carries, whose number does not read, or
+// whose aborted is no boolean (parseAborted), is an error that names the field: a reader that
+// skipped it would count fewer requests than the route served.
 func parseAccessLine(line string) (accessLine, bool, error) {
 	// A line is matched on the whole message: the previous-shared-token warning's message starts
 	// with the same words.
@@ -151,7 +156,7 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	l := accessLine{Method: fields["method"], Route: fields["route"], Path: fields["path"],
 		CallerKind: fields["caller_kind"], Caller: fields["caller"], UserAgent: fields["user_agent"], Credential: fields["credential"],
 		SearchKey: fields["search_key"], SearchShape: fields["search_shape"], QueryKeys: fields["query_keys"],
-		AdvancesForm: fields["advances_form"], StreamEnd: fields["stream_end"], Aborted: fields["aborted"] == "true"}
+		AdvancesForm: fields["advances_form"], StreamEnd: fields["stream_end"]}
 	for _, need := range []string{"time", "method", "route", "status", "elapsed_ms"} {
 		if _, ok := fields[need]; !ok {
 			return accessLine{}, false, fmt.Errorf("a request line with no %s", need)
@@ -175,6 +180,11 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 		}
 		if *into, err = strconv.ParseInt(value, 10, 64); err != nil {
 			return accessLine{}, false, fmt.Errorf("a request line whose %s %q does not read", key, value)
+		}
+	}
+	if value, ok := fields["aborted"]; ok {
+		if l.Aborted, err = parseAborted(value); err != nil {
+			return accessLine{}, false, fmt.Errorf("a request line whose aborted %q does not read", value)
 		}
 	}
 	_, l.Streamed = fields["stream_fetches"]
@@ -450,7 +460,7 @@ func runAccessLog(args []string) error {
 	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes, the list of one priority by advances_form, the /api/v2 filters by query_keys, the size classes of GET /api/v1/issues and the streams")
 	expectHead := fs.Bool("expect-head", false, "judge the issue list's run as the head's: a form whose answers streamed (stream_fetches) fails on any 499, since no client of the run closes a request (default: the base's, whose 499 answers are counted and not judged)")
 	v2Forms := fs.Bool("v2-forms", false, "give the issue list's report of a -mix of /api/v2 forms alone (routes-INFRA-7548-v2-tenfold.txt, c-v2-tenfold): the /api/v2 routes, the filters and the forms, with no size class and no list of one priority, each row over the whole window and, beside it, over the window's last 5 minutes alone (to -to, or to the log's last line), with -summary each form's pages, last pages and pager faults over the whole window, and under -judge each form judged on the read limits as a route is over both, but for the served share over the last 5 minutes, whose offers summary.json does not count, and with -summary failed where its pager reached no last page in the window; a mix with a line of GET /api/v1/issues is refused")
-	visibilityPath := fs.String("visibility", "", "with -v2-forms, the readings of the all-visible share of issues right after the start state's updates (or where the base side skipped them: the reading \""+visibilitySkipped+"\"), at the window's start and at its end, one JSON line each (job/issue-list-run.sh's visibility/readings.jsonl: reading, at, relpages, relallvisible and autovacuum_count), which the report gives with the autovacuum runs on issues from the first reading to the window's start and in the window, and under -judge the visibility recovery of issues as a verdict of its own: at least 50% of its heap pages not all-visible at the reading after the updates, at least one autovacuum of issues from that reading to the window's start, and at least 90% of its heap pages all-visible at the window's start, which a skipped start state is not judged on. It needs -from, and refuses a reading at the window's start taken more than "+visibilityStartLate.String()+" after -from and, under -expect-head, a skipped start state (default: none)")
+	visibilityPath := fs.String("visibility", "", "with -v2-forms, the readings of the all-visible share of issues right after the start state's updates (or where the base side skipped them: the reading \""+visibilitySkipped+"\"), at the window's start and at its end, one JSON line each (job/issue-list-run.sh's visibility/readings.jsonl: reading, at, relpages, relallvisible, autovacuum_count and tries, the tries its analyze of issues took), which the report gives with the autovacuum runs on issues from the first reading to the window's start and in the window, and under -judge the visibility recovery of issues as a verdict of its own: at least 50% of its heap pages not all-visible at the reading after the updates, at least one autovacuum of issues from that reading to the window's start, and at least 90% of its heap pages all-visible at the window's start, which a skipped start state is not judged on. Under -judge it refuses a reading at the window's start whose analyze took more than one try, since it waited for an autovacuum, or that gives no tries, and, under -expect-head, a skipped start state (default: none)")
 	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; and served at least 95% of what was offered) and exit 1 when one fails. The issue list's report judges its routes, the list of one priority and the filters so, fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency; the /api/v2 forms' report judges too each form's pager (-summary) and the visibility recovery of issues (-visibility), each a verdict of its own")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -533,8 +543,10 @@ func runAccessLog(args []string) error {
 				if err := rep.withVisibility(*visibilityPath); err != nil {
 					return err
 				}
-				if err := rep.refuseVisibility(from, *expectHead); err != nil {
-					return err
+				if *judge {
+					if err := rep.refuseVisibility(*expectHead); err != nil {
+						return err
+					}
 				}
 			}
 		}

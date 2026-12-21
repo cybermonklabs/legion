@@ -127,8 +127,17 @@ func clipField(s string) string {
 	return s
 }
 
-// requestLineFields are the fields parseRequestLine needs, each one's bit in its mask its index.
-var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
+// requestLineField is a field parseRequestLine reads, and whether a request line may leave it out.
+type requestLineField struct {
+	key      string
+	optional bool
+}
+
+// requestLineFields are the fields parseRequestLine reads, each one's bit in its mask its index.
+// Every request line carries each of them but aborted, which only a line that ended before its
+// last byte carries.
+var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
+	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true}}
 
 // parseRequestLine reads a request line's time, method, route, status, elapsed_ms and db_ms, and
 // its aborted where it carries one. It returns the time it read even when the line fails, so that a
@@ -138,8 +147,8 @@ func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
 	var have uint8
 	err := eachField(line, func(key, value string, quoted bool) error {
-		field := slices.Index(requestLineFields[:], key)
-		if field < 0 && key != "aborted" {
+		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
+		if field < 0 {
 			return nil
 		}
 		if quoted {
@@ -164,7 +173,7 @@ func parseRequestLine(line string) (requestLine, error) {
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
 		case "aborted":
-			r.aborted, err = strconv.ParseBool(value)
+			r.aborted, err = parseAborted(value)
 		}
 		if err != nil {
 			if key == "time" {
@@ -172,18 +181,16 @@ func parseRequestLine(line string) (requestLine, error) {
 			}
 			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
 		}
-		if field >= 0 {
-			have |= 1 << field
-		}
+		have |= 1 << field
 		return nil
 	})
 	if err != nil {
 		return r, err
 	}
 	var missing []string
-	for field, key := range requestLineFields {
-		if have&(1<<field) == 0 {
-			missing = append(missing, key)
+	for field, f := range requestLineFields {
+		if !f.optional && have&(1<<field) == 0 {
+			missing = append(missing, f.key)
 		}
 	}
 	if len(missing) > 0 {
