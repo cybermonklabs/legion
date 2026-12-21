@@ -68,7 +68,7 @@ type CitationInput struct {
 // a test that is missing, skipped or filtered out, and not against
 // test code that forges the lines of the testing package: a test that prints the marker byte and
 // the run and pass lines of another test makes that test read as run, and that test can be one that
-// go test did not run (TestCitationsStatedLimitAForgedRun). What stands against a test that proves
+// go test did not run. What stands against a test that proves
 // nothing is its failing example (R9: "An agent that did not write the test writes the fault", and
 // "The check reads true only when its test, as it is now, failed on that fault") and the review of
 // each change to the code of its test (R25: "A change to the code of a test that runs a check is a

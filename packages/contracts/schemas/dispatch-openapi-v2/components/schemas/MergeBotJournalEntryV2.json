@@ -11,6 +11,17 @@
         "string"
       ]
     },
+    "failure_posted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
     "intended_at": {
       "format": "date-time",
       "type": "string"
@@ -31,6 +42,22 @@
         "string"
       ]
     },
+    "refused_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "refused_kind": {
+      "enum": [
+        "",
+        "github_refused",
+        "stack_merge_failed",
+        "merged_outside_landing"
+      ],
+      "type": "string"
+    },
     "refused_reason": {
       "type": "string"
     },
@@ -39,14 +66,18 @@
     }
   },
   "required": [
+    "id",
     "staging",
     "action",
     "main_before",
     "layers",
+    "refused_kind",
     "refused_reason",
     "intended_at",
     "posted_at",
-    "confirmed_at"
+    "confirmed_at",
+    "refused_at",
+    "failure_posted_at"
   ],
   "type": "object"
 }

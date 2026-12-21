@@ -31,11 +31,27 @@ import (
 // how soon after its due time a point is delivered; the points are due on the runner's time, which
 // is that clock, and the outbox's core-point lane reads the same clock (workflowRuntime.newOutbox).
 
+// obligationOutboxSweep is how often the daemon of a case that moves its clock past a work point
+// sweeps its outbox lanes (overrides.outboxSweep, outboxLease in production): the point's lane
+// timer waits on the wall clock, so the row runs at the next sweep, which wakes the lane of every
+// row the outbox holds.
+const obligationOutboxSweep = time.Second
+
 // obligationSweepWait is how long a running daemon has to deliver a work point once a moved clock
-// is past it: the outbox's sweep interval (outboxLease, half a minute), which wakes the point's lane
+// is past it: the outbox's sweep interval (obligationOutboxSweep), which wakes the point's lane
 // where the clock jumped past the lane's timer, and a minute for that sweep's transactions on a
 // loaded machine.
-const obligationSweepWait = time.Minute + 30*time.Second
+const obligationSweepWait = time.Minute + obligationOutboxSweep
+
+// shortDeliverLimits are the composed step's default limits with the deliver work limit cut from
+// two minutes to twenty seconds (overrides.coreLimits), so the work point the planner's completion
+// puts on the implementer's owed task comes due inside a case that waits for it on the real clock.
+// Every other limit is the default, the runner's allowance (runnerAllowance) among them.
+var shortDeliverLimits = func() coredaemon.Limits {
+	limits := coredaemon.DefaultLimits()
+	limits.WorkDeliver = 20_000
+	return limits
+}()
 
 // bootOnlySweepPeriod is the entry sweep's period (overrides.entrySweep) in the cases that measure
 // against the runner's allowance: far past the test's own run, so no fact that tick applies can
@@ -211,10 +227,11 @@ func pointLane(r *stepRecordsRig, now func() time.Time) {
 
 // A running daemon delivers an obligation's work point once its clock is past it, with no fact,
 // completion or restart to prompt it: the owner the obligation names is told the obligation is
-// still open. The daemon's outbox runs the point's row on the daemon's own clock.
+// still open. The daemon's outbox runs the point's row on the daemon's own clock, at the outbox's
+// next sweep (obligationOutboxSweep).
 func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, 0, &hourClock{}, nil)
+	r := newObligationSweepRig(t, 0, &hourClock{}, func(o *overrides) { o.outboxSweep = obligationOutboxSweep })
 	point := implementerWorkPoint(r.stepRecordsRig)
 	r.passTo(point.due.Add(time.Second))
 
@@ -272,12 +289,16 @@ func TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSwee
 
 // A running daemon delivers a work point within the runner's allowance (runnerAllowance) of its due
 // time, on the real clock: the planner's completion puts the work point of the implementer's owed
-// task two minutes on, and the owner is told after that point and no later than r after it. The
-// entry sweep's tick waits a day (bootOnlySweepPeriod) and the outbox's sweep comes only every half
-// minute, so neither can stand in for the point's lane timer, armed for the row's own due time.
+// task twenty seconds on (shortDeliverLimits; two minutes in production), and the owner is told
+// after that point and no later than r after it. The entry sweep's tick waits a day
+// (bootOnlySweepPeriod) and the outbox's sweep an hour, so neither can stand in for the point's
+// lane timer, armed for the row's own due time.
 func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, bootOnlySweepPeriod, supervise.RealClock{}, nil)
+	r := newObligationSweepRig(t, bootOnlySweepPeriod, supervise.RealClock{}, func(o *overrides) {
+		o.coreLimits = shortDeliverLimits
+		o.outboxSweep = time.Hour
+	})
 	point := implementerWorkPoint(r.stepRecordsRig)
 	ahead := time.Until(point.due) - time.Second
 	if ahead <= 0 {

@@ -275,8 +275,8 @@ test("one stack keeps its caller's bucket and asks the file store nothing", asyn
 // The database a stack reads is the psql it starts, so the case that proves which one it picked
 // needs psql and a live database to answer. Without psql, a program, it would prove nothing and
 // skips on any host. With psql and no server named it skips outside CI and fails under
-// GITHUB_ACTIONS, naming the variable (hostGate), as e2e/__tests__/psql-session.test.ts's cases
-// do: the CI target that runs this file starts its own Postgres
+// GITHUB_ACTIONS, naming the variable (hostGate), as e2e/__tests__/replace-blocks-guard.test.ts's
+// rows that need a server do: the CI target that runs this file starts its own Postgres
 // (//packages/dispatch:bun_test_harness_cached's postgres_bun service). The case runs `select 1`
 // and writes nothing, so it runs on the server's own database rather than one of its own.
 const live = (process.env.LEGION_TEST_PG_DSN ?? "").trim();

@@ -268,6 +268,20 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
 }
 
+// holdPersistenceUntilFlush holds every append of a browser update the process's rooms of the
+// document make until another process's flush query for the document reaches it (the same hook
+// with until_flush), bounded by the test's give-up, or for a binary with no deadline by the
+// longest span a duration holds.
+func (p *dispatchProcess) holdPersistenceUntilFlush(t *testing.T, artifactID string) {
+	t.Helper()
+	bound := time.Duration(math.MaxInt64)
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		bound = time.Until(end)
+	}
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence",
+		fmt.Sprintf(`{"duration":%q,"until_flush":true}`, bound.String()), http.StatusNoContent)
+}
+
 // liveWritePausePath is the test hook route of the pause of the document's live writes at point.
 func liveWritePausePath(artifactID string, point docs.LiveWritePausePoint) string {
 	return "/api/v1/artifacts/" + artifactID + "/_test/live-write-pauses/" + string(point)
@@ -6839,7 +6853,11 @@ func decodeLostEdit(t *testing.T, answer httpAnswer) lostEditAnswer {
 func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
+	// Each process waits for the other's answer to a room query until the test gives up, not for
+	// the 500 ms budget a deployment keeps: B answers A's flush only once it has stored bob's
+	// delete, and a loaded machine can take longer than that budget to store it.
+	// TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
+	pair := startPair(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String()})
 	project := uniqueProjectKey(t, "AGNT")
 	pair.b.createProject(t, project, "Agent writes across processes")
 
@@ -6869,14 +6887,18 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
-		// B applies and broadcasts bob's delete at once and stores it 300 ms later.
-		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
+		// B applies and broadcasts bob's delete at once and stores it only once A's flush has read
+		// B's not-yet-stored updates, so the delete is still in flight when A asks for it.
+		pair.b.holdPersistenceUntilFlush(t, artifactID)
 		deleted := time.Now()
 		deleteP(t, artifactID, bob, bobsOtherTab, agentRowWithoutP)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
 		t.Logf("the agent's edit through A answered %v after bob's delete", time.Since(deleted))
+		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 1 {
+			t.Errorf("A's flush ended B's hold of bob's delete %d times, want once: the delete was not still unstored when A asked B for its updates, so this case checked no edit in flight", released)
+		}
 		if answer.status == http.StatusOK {
-			t.Fatalf("the agent's edit through A of a paragraph bob had already deleted on B answered 200: A forked the document from a store that did not hold the delete B's room had applied (its append was held 300 ms), so the write landed in a deleted paragraph; want 404 TARGET_NOT_FOUND. Answer: %v", answer)
+			t.Fatalf("the agent's edit through A of a paragraph bob had already deleted on B answered 200: A forked the document from a store that did not hold the delete B's room had applied (its append was held until A's flush asked for it), so the write landed in a deleted paragraph; want 404 TARGET_NOT_FOUND. Answer: %v", answer)
 		}
 		if answer.status != http.StatusNotFound || answer.code() != "TARGET_NOT_FOUND" {
 			t.Fatalf("the agent's edit of a paragraph bob had deleted on B answered %v, want 404 TARGET_NOT_FOUND", answer)
@@ -7391,6 +7413,8 @@ func requireAbandoned(t *testing.T, held ...heldRequest) {
 // listener does, for its third the registry read is answered with the session's record while the
 // send still meets that 503, and for its fourth it holds no session yet - the registry read and
 // the send answer "no live session", the live list is empty - and after that it answers as before.
+// A row may hold the third phase open past its span until a send under each key it names has met
+// that 503 (holdStartingGate), so that the row covers such a send whatever pace the senders keep.
 type fakeListener struct {
 	server *httptest.Server
 
@@ -7411,6 +7435,12 @@ type fakeListener struct {
 	// gatedSends counts, by idempotency key, the sends a take-over answered 503 "service
 	// starting".
 	gatedSends map[string]int
+	// gateArmed holds the take-over's send-only phase past its span until a send under each of
+	// gateKeys has been answered 503 there; gateOpened is when the last of them was, zero until
+	// then (holdStartingGate, openGateOnceAnswered).
+	gateArmed  bool
+	gateKeys   []string
+	gateOpened time.Time
 }
 
 // startFakeListener serves the sessions on loopback until the test ends.
@@ -7513,7 +7543,8 @@ const (
 
 // takeOver begins a take-over now: the listener refuses connections for refuse, then answers 503
 // on every route for starting, then on the send alone for handingOver, then holds no session for
-// unknown.
+// unknown. A starting gate the row armed (holdStartingGate) keeps the send alone answered 503 past
+// handingOver until it opens, and unknown then runs from the later of the two ends.
 //
 // The handing-over phase is a replacement in which both listeners take requests behind the one
 // address: the registry read reaches the outgoing listener, which still holds the session, and
@@ -7534,6 +7565,39 @@ func (f *fakeListener) endTakeOver() {
 	f.takeOverFrom = time.Time{}
 }
 
+// holdStartingGate holds the send-only phase of the take-over the row begins next past its span,
+// until openGateOnceAnswered has named the keys and a send under each has been answered 503
+// "service starting" in that phase. A row arms it before the take-over begins, since the keys are
+// those of what it sends during the take-over.
+func (f *fakeListener) holdStartingGate() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gateArmed = true
+}
+
+// openGateOnceAnswered names the keys the starting gate waits for, and opens it at once when a send
+// under each has met the 503 already.
+func (f *fakeListener) openGateOnceAnswered(keys ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gateKeys = keys
+	f.openGateLocked()
+}
+
+// openGateLocked opens an armed starting gate once its keys are named and a send under each has
+// been answered 503 "service starting".
+func (f *fakeListener) openGateLocked() {
+	if !f.gateArmed || !f.gateOpened.IsZero() || len(f.gateKeys) == 0 {
+		return
+	}
+	for _, key := range f.gateKeys {
+		if f.gatedSends[key] == 0 {
+			return
+		}
+	}
+	f.gateOpened = time.Now()
+}
+
 // takeOverPhase is the phase the take-over is in now.
 func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
 	f.mu.Lock()
@@ -7545,6 +7609,14 @@ func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
 	for index, phase := range []listenerTakeOverPhase{takeOverRefusing, takeOverStarting, takeOverHandingOver, takeOverUnknown} {
 		if elapsed -= f.takeOverPhases[index]; elapsed < 0 {
 			return phase
+		}
+		if phase == takeOverHandingOver && f.gateArmed {
+			if f.gateOpened.IsZero() {
+				return takeOverHandingOver
+			}
+			// The phase after a gate that opened past the send-only span runs its own span from
+			// the opening.
+			elapsed = min(elapsed, time.Since(f.gateOpened))
 		}
 	}
 	return takeOverOver
@@ -7607,6 +7679,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(body, &send)
 			f.mu.Lock()
 			f.gatedSends[send.IdempotencyKey]++
+			f.openGateLocked()
 			f.mu.Unlock()
 			answerStarting(w)
 			return
@@ -7765,10 +7838,13 @@ func (d deliveryUnderTest) receipts(t *testing.T, database *store.Store) int {
 // requireDeliveredOnce waits up to within for every delivery to settle and requires each to have
 // reached its session exactly once under its own key: attempt 1 alone, sent, with one receipt,
 // and one send the listener answered as new. A delivery still unsettled at the deadline is
-// reported, and so is every one after it, with the processes' output once.
+// reported, and so is every one after it, with the processes' output once. Each delivery that
+// settled sent is logged with the time it took against within, so a passing run shows how much
+// of its bound the row left.
 func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListener, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
-	deadline := time.Now().Add(within)
+	began := time.Now()
+	deadline := began.Add(within)
 	unsettled := false
 	for _, delivery := range deliveries {
 		states := delivery.attempts(t, pair.database)
@@ -7781,11 +7857,14 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 			time.Sleep(100 * time.Millisecond)
 			states = delivery.attempts(t, pair.database)
 		}
+		waited := time.Since(began)
 		if !slices.Equal(states, []string{"1:sent"}) {
 			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, within)
 			unsettled = true
 			continue
 		}
+		t.Logf("%s read sent %v after the row began waiting, %v inside its %v bound",
+			delivery.what, waited.Round(time.Millisecond), (within - waited).Round(time.Millisecond), within)
 		if sends := listener.sendsUnder(delivery.key); len(sends) != 1 || sends[0].Duplicate || sends[0].Recipient != resumeSession.SessionID {
 			t.Errorf("%s: the listener answered %+v under %s; want one new send to %s",
 				delivery.what, sends, delivery.key, resumeSession.SessionID)
@@ -8124,12 +8203,20 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
 
 		// A sender tries at once, then 0.25, 0.75, 1.75, 3.75, 5.75 and 7.75 s after its first try
-		// (takeoverRetry): from 1.75 s on its tries are two seconds apart plus each try's own time.
-		// The send-only 503 lasts 2.5 s, longer than that spacing, so at least one try of each
-		// sender meets it however late a loaded machine starts the tries; the take-over ends at
-		// 6 s, so the try that lands comes before the row's 10 s bound.
+		// (takeoverRetry), and each try sends only once its own registry read found the session, so a
+		// try meets the send-only 503 only when its read and its send both fall in that phase. From
+		// 1.75 s on two reads are two seconds and a try apart, which a 2.5 s span holds only while
+		// every try is quick. So the starting gate holds that phase until a send under each
+		// delivery's key has met the 503, with 2.5 s as its least span. A sender's first try after
+		// 2 s meets it, at most two seconds and a try after its last; the listener then holds no
+		// session for 1.5 s from the later of 4.5 s and the gate's opening, and a sender's next try
+		// lands at most two seconds and a try after that. That is about 8 s after the take-over
+		// began, later by as much as the gate opened past 4.5 s, against the row's 10 s bound, which
+		// begins once both deliveries are stored.
+		listener.holdStartingGate()
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "sent during a take-over")
+		listener.openGateOnceAnswered(direct.key, mention.key)
 		requireDeliveredOnce(t, pair, listener, 10*time.Second, direct, mention)
 		for _, delivery := range []deliveryUnderTest{direct, mention} {
 			if gated := listener.sendsGatedUnder(delivery.key); gated == 0 {

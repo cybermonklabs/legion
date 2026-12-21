@@ -5,7 +5,7 @@ Run from `packages/envoy`:
 ```sh
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set
-go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
+git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
 ```
@@ -74,13 +74,74 @@ Both help forms accept `-h` and exit successfully without reading an API.
   differ gives UNKNOWN, and so does a file it cannot read whole: not one YAML
   document, a repeated or merge (`<<`) key, no `on:` key, or an event that is
   not a non-empty string or is a block scalar.
-- `writer` matches every queue addition and removal with a confirmed journal
-  entry. A manual removal needs `dequeue`. Every other removal needs `removed`
-  with the same reason. The ruleset's bypass list must pass the same rule as in
-  `required-set`: empty, or only `RepositoryRole` 5 in mode `pull_request`.
-  Missing or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind
-  event heads. A removal's `beforeCommit` is not a pull-request head. A missing
-  or conflicting binding gives UNKNOWN. The journal route must exist.
+- `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
+  (`GET /api/v2/merge-bot/journal`) records it. Run it soon after the day, from a checkout whose
+  `--main-ref` (default `origin/main`) was fetched after the day's end. It reads that ref's whole
+  first-parent history with git and places each commit by when it landed on `main`: when the
+  update of `main` that brought it happened, as `main`'s activity log records it
+  (`GET /repos/{repo}/activity?ref=refs/heads/main`, newest first, followed by its cursor only to
+  the GitHub API the reading was given). An update brings each first-parent commit from its
+  `after` down to its `before`; a force push, whose `before` is not below its `after`, brings the
+  commits from its `after` down to the merge base GitHub's compare gives for its `before` and
+  `after` (`GET /repos/{repo}/compare/{before}...{after}`, a read error where GitHub no longer
+  holds `before`), so a rewind to a commit `main` held before brings nothing; the update that created `main`, from the all-zero commit, brings its `after` and every commit below it, with no compare. Committer dates are out of order
+  on `main`, because the merge queue committed a group before `main` moved to it, and GitHub
+  stamps a pull request's `merged_at` up to a second after `main` moved, so no rule reads either
+  to place a commit; a direct push after midnight counts on its own day only. The pull request
+  GitHub merged as each commit (`GET /repos/{repo}/commits/{sha}/pulls`, then the pull request
+  for its `merged_by`) names who merged it. The walk goes down from the tip to the first commit
+  that landed before the day and before every row's write, and stops sooner at a commit that
+  nothing in the log, read to its end, dates. Each commit on the way costs one or two GitHub
+  calls, so a reading long after the day costs more; a `--main-ref` just past the day's end
+  bounds it. A tip that is not GitHub's `main` must be on it (GitHub's `compare` gives `ahead` or
+  `identical`) and must have landed after the day's end; otherwise the day is UNKNOWN. A commit
+  no update in the activity log brought, an unread log, or a shallow checkout (a read error)
+  gives UNKNOWN.
+
+  The rows are the day's journal: the route lists a row on each UTC day of its `intended_at`,
+  `posted_at` or `confirmed_at`, and of any layer's `landed_at`, and on each day it is open at the
+  start, a unit row written before the day that the bot had neither confirmed nor posted failure
+  for by then. So a landing in flight for the whole day is in the answer. A row an older release
+  wrote holds no `failure_posted_at` or `landed_at`, so it is missing from a day
+  that only those times would name: a later day on which a layer of a row whose failure it posted
+  merged, or the merge day of a row it found merged and wrote afterwards. A layer of such a row
+  then fails as having no journal row. Run the release that writes these times before the bot
+  lands anything. Each commit that
+  landed on the day must be the squash commit of a layer of one row, merged by
+  `legion-implementer[bot]` with id 343353655 at the head its group tested. A row's merged layers
+  must be a run from its lowest layer, each held to the
+  bot's own merge: on `main_before` or the layer below, with the success that let it merge. A
+  confirmed row's layers count as the bot's merges, and so does the merged run of a row whose
+  failure the bot posted or whose merge GitHub refused (a stack whose merge GitHub failed after
+  its lower layers merged), unless the bot refused them as merged outside its landing (its
+  `refused_kind` is `merged_outside_landing`, `mergebot.RefusedMergedOutside`), which fails. A
+  layer of a row the journal has not settled (no confirmation, no failure posted, not
+  drained, as the bot's own `settled()` decides) that merged with nothing wrong gives UNKNOWN: the
+  bot can still confirm it. `main_before` must be the commit `main` held at the row's write: it
+  landed no later than the write, and nothing replaced it before. The next row must read the
+  commit the bot's last merge made, unless a row that confirmed no merge or a `drained` row lies
+  between them. At each merged head, the newest `merge-bot` check run of App 5341240 posted no
+  later than the merge must be a success posted no earlier than the row's write, and no later run
+  may replace it. GitHub stamps whole seconds, so these orders compare at the second.
+
+  At the day's end no `merge-bot` run of App 5341240 that GitHub lets through for a required check
+  (`success`, `neutral` or `skipped`) may stand on an open pull request's current head or on a
+  head a row of the day names, unless that head merged by then, or a row held its landing then.
+  Such a row was written before the day's end, was not confirmed before it, and posted that
+  success (it started no earlier than the row's write, and no run of the App that is not a success
+  came after the write and before it); and its merge was confirmed at or after the end, the head
+  is a layer of its merged run that merged then, or the bot gave the merge up at or after the end.
+  The bot gives a merge up when it records its refusal (`refused_at`), or its failure post where
+  it records no refusal (`failure_posted_at`): a success that stands at the end on a head the bot
+  gave up before the end fails, with that time. Where only a row the journal has not settled
+  could hold it, or a row whose give-up time the journal does not hold (a release before those
+  times wrote it) and whose success a later run replaced, the day is UNKNOWN. The ruleset's bypass
+  list must pass the same rule as in `required-set`, read after everything else. Missing or null
+  `bypass_actors`, an unread journal, a refusal with no `refused_kind` (an older release wrote it)
+  or with a kind this check does not know, an unread check-run list or pull request, or a day with
+  no commit on `main` gives UNKNOWN. The report lists each merge found done with its head, its
+  parent and the time from its success to the merge. A reading lists the check runs of each open
+  pull request's head, one call or more for each.
 - `private-names` checks recorded groups against the pull request base at the
   pass and the latest scan started by that pass. A sufficiently old successful
   scan makes its main-based omission wrong; a stacked pull request left out for

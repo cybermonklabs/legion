@@ -65,17 +65,19 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      never whether. The table's uncached_seconds estimates each test; a test without a row uses
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
      seconds if there are none), and a notice names it. For packing, an unreached test costs a
-     cache check, an external test or a reached exclusive or resource-tagged test (cpu:,
-     resources:cpu:, resources:memory:) its full estimate, and other reached tests a quarter of
-     it. A change to a CI runtime-option writer or identity producer prices every
+     cache check, an external test its full estimate, and a reached test its estimate times the
+     share of the 4-CPU machine it holds: the larger of the CPUs it reserves (one, or a cpu: or
+     resources:cpu: tag's) out of four and the memory it reserves (its size's, or a
+     resources:memory: tag's) out of the leg's memory budget, at most the whole machine, which an
+     exclusive test holds. A change to a CI runtime-option writer or identity producer prices every
      selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
      reach, measured execution probabilities weight these estimates; fresh and daily-pair runs
      count the full uncached work. Each class takes enough legs for its
      expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
      fit the existing family and hosted-runner time limits where possible. A test larger than
      that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
-     serial (external or resource-tagged) work, then the rest, and keeps two reached tests whose
-     resources:memory reservations together exceed the leg's memory budget (.bazelrc's
+     serial work (external, or holding the whole machine), then the rest, and keeps two reached
+     tests whose resources:memory reservations together exceed the leg's memory budget (.bazelrc's
      build:ci --local_resources=memory) on different legs, adding a leg where that is needed and
      the job's cap allows. The listener image's readers
      all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
@@ -194,19 +196,26 @@ BUILD_MAX_LEGS = 6
 # Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
 # 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
 CACHE_SECONDS = 0.7
-# The hosted test runners have four CPUs. A test with the exclusive or external tag, or with a
-# RESOURCE_TAG_PREFIXES tag, keeps its whole cost; ordinary running work shares the runner.
+# The hosted test runners have four CPUs, and a leg's Bazel hands its local actions all four (no rc
+# line sets --local_resources=cpu). A running test holds a share of its leg's machine
+# (machine_share): the larger of the CPUs it reserves out of these four and the memory it reserves
+# out of the leg's memory budget (BAZELRC below), at most the whole machine, so a leg's packed work
+# is never less than the CPU-seconds or the memory its tests reserve over that time allow. An
+# exclusive test holds the whole machine, since Bazel runs it alone; an external test also counts
+# whole, which spreads the work no cache answers (#10986). Group run 50688967040's packing counted
+# each test that was neither exclusive nor external at a quarter of its run, whatever it reserved:
+# //packages/pi-legion:bun_test (cpu:4, 726.8 s uncached) had a run cost of 181.7 s.
 # INFRA-6469 measured one-PR and window execution rates for slow tests and exclusive browser shards;
 # the event is a proxy for each.
 TEST_PARALLELISM = 4
 RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
 EXCLUSIVE_TAG = "exclusive"
-# The tags through which a test reserves CPUs or memory from Bazel's local resources. The packing
-# counts any value: this repository sets them only to reserve more than a test's default. Such a
-# test holds what several ordinary tests would, so its leg runs fewer tests beside it: in rerun
-# 50601219288 go_vet_linux's host go compiles reached 5.5 GB and load 30 on a 4-CPU test-arm64 leg.
-# Bazel still runs it beside other tests (it is not exclusive), but the packing counts it whole.
-RESOURCE_TAG_PREFIXES = ("cpu:", "resources:cpu:", "resources:memory:")
+# The tags through which a test reserves CPUs from Bazel's local resources, in place of its one CPU
+# (Bazel 8.9.0's TestTargetProperties: a test may carry one of them).
+CPU_TAG_PREFIXES = ("cpu:", "resources:cpu:")
+# The MB Bazel 8.9.0 reserves for a test of each size whose tags reserve no memory
+# (TestTargetProperties' SMALL_RESOURCES to ENORMOUS_RESOURCES); a test that sets no size is medium.
+SIZE_MEMORY_MB = {"small": 20, "medium": 100, "large": 300, "enormous": 800}
 # The memory a test leg's Bazel hands its local actions at once: `--local_resources=memory=<MB>` (or
 # the deprecated `--local_ram_resources=<MB>`) as `bazel test --config=ci` reads it from .bazelrc
 # and the files it imports. Two tests whose resources:memory reservations together exceed it cannot
@@ -768,17 +777,40 @@ def leg_memory_budget(path=BAZELRC, workspace=None):
     return budget
 
 
+def reserved(label, tags, prefixes, unit):
+    """The amount label reserves through a tag of one of prefixes, or None where none does."""
+    for tag in tags:
+        prefix = next((prefix for prefix in prefixes if tag.startswith(prefix)), None)
+        if prefix is not None:
+            try:
+                return float(tag[len(prefix):])
+            except ValueError:
+                raise Refusal(f"{label} carries {tag}, whose value is no number of {unit}") from None
+    return None
+
+
 def memory_reservations(labels, tests):
     """The MB each label reserves through a resources:memory tag; labels with none are left out."""
-    reservations = {}
-    for label in labels:
-        for tag in tests[label]["tags"]:
-            if tag.startswith(MEMORY_TAG):
-                try:
-                    reservations[label] = float(tag[len(MEMORY_TAG):])
-                except ValueError:
-                    raise Refusal(f"{label} carries {tag}, whose value is no number of MB") from None
-    return reservations
+    reservations = {label: reserved(label, tests[label]["tags"], (MEMORY_TAG,), "MB") for label in labels}
+    return {label: mb for label, mb in reservations.items() if mb is not None}
+
+
+def machine_share(label, rule, memory_limit):
+    """The share of a leg's machine a test holds while it runs: the larger of the CPUs it reserves
+    out of TEST_PARALLELISM and the MB it reserves out of memory_limit, the leg's budget, at most 1,
+    the whole machine. An exclusive test holds the whole machine. A test reserves one CPU and its
+    size's memory (SIZE_MEMORY_MB) unless a tag reserves another amount (CPU_TAG_PREFIXES,
+    MEMORY_TAG). Where .bazelrc names no budget, Bazel's own depends on the machine, and memory
+    counts nothing."""
+    tags = rule["tags"]
+    if EXCLUSIVE_TAG in tags:
+        return 1
+    cpus = reserved(label, tags, CPU_TAG_PREFIXES, "CPUs")
+    share = (1 if cpus is None else cpus) / TEST_PARALLELISM
+    if memory_limit:
+        memory = reserved(label, tags, (MEMORY_TAG,), "MB")
+        share = max(share, (SIZE_MEMORY_MB[rule.get("size") or "medium"] if memory is None else memory) / memory_limit)
+    return min(1, share)
 
 
 def memory_clash(label, part, memory, limit):
@@ -831,16 +863,19 @@ def estimates(labels, table, job):
     return times
 
 
-def expected_costs(times, tests, reached, fresh):
-    """Expected work for packing; `reached=None` means the change's reach is unknown."""
+def expected_costs(times, tests, reached, fresh, memory_limit):
+    """Expected work for packing; `reached=None` means the change's reach is unknown. A test's run
+    costs its estimate times the share of the machine it holds (machine_share), or its whole
+    estimate where it is tagged external. Returns each test's cost; the serial work, each test that
+    may run and holds the whole machine (exclusive, external, or reserving all of a resource), by
+    its cost; and the tests that may run, every one but a sure cache hit."""
     event = os.environ.get("GITHUB_EVENT_NAME")
     other, browser = RUN_CHANCE["merge_group" if event == "merge_group" else "window"]
-    costs, serial = {}, {}
+    costs, serial, running = {}, {}, set()
     for label, seconds in times.items():
         tags = tests[label]["tags"]
-        is_serial = (EXCLUSIVE_TAG in tags or EXTERNAL_TAG in tags
-                     or any(tag.startswith(RESOURCE_TAG_PREFIXES) for tag in tags))
-        run_cost = seconds if is_serial else seconds / TEST_PARALLELISM
+        share = 1 if EXTERNAL_TAG in tags else machine_share(label, tests[label], memory_limit)
+        run_cost = seconds * share
         if fresh or EXTERNAL_TAG in tags or (reached is not None and label in reached):
             cost = run_cost
         elif reached is not None:
@@ -849,9 +884,11 @@ def expected_costs(times, tests, reached, fresh):
             probability = browser if "browser" in tags and EXCLUSIVE_TAG in tags else other
             cost = probability * run_cost + (1 - probability) * CACHE_SECONDS
         costs[label] = cost
-        if is_serial and (fresh or EXTERNAL_TAG in tags or reached is None or label in reached):
-            serial[label] = cost
-    return costs, serial
+        if fresh or EXTERNAL_TAG in tags or reached is None or label in reached:
+            running.add(label)
+            if share >= 1:
+                serial[label] = cost
+    return costs, serial, running
 
 
 def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
@@ -1112,7 +1149,7 @@ def select(args):
         limit, setup = limit_minutes(table, job, False)
         pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
-        costs, serial = expected_costs(times, tests, reached_tests, pair or fresh == "true")
+        costs, serial, running = expected_costs(times, tests, reached_tests, pair or fresh == "true", memory_limit)
         image = sorted(label for label in readers if label in times)
         others = {label: cost for label, cost in costs.items() if label not in image}
         other_serial = {label: cost for label, cost in serial.items() if label not in image}
@@ -1120,9 +1157,10 @@ def select(args):
         cold = {label: times[label] for label in others}
         budget = cold_budget_seconds(limit, setup, pair)
         capacity = budget
-        # A test that runs alone (exclusive) or is expected to be a cache hit (not serial) holds no
-        # memory beside another test.
-        memory = memory_reservations([label for label in other_serial if label not in exclusive], tests)
+        # A test that runs alone (exclusive) or is a sure cache hit holds no memory beside another
+        # test.
+        memory = memory_reservations([label for label in others if label in running and label not in exclusive],
+                                     tests)
         count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity, memory,
                           memory_limit)
         parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity, memory, memory_limit)

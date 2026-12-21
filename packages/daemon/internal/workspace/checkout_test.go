@@ -125,68 +125,6 @@ func TestIssuePodInitializesTheCloneWithoutSnapshottingMissingFiles(t *testing.T
 	}
 }
 
-func TestProvisionRedoesACheckoutThatWasCutShort(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	tree := map[string]string{
-		"alpha.txt":        "alpha content\n",
-		"nested/beta.txt":  "beta content\n",
-		"nested/gamma.txt": "gamma content\n",
-		"half.txt":         "first half of the file\nsecond half of the file\n",
-	}
-	pushTreeFiles(t, run.remote, "main", tree)
-
-	partial := t.TempDir()
-	for rel, body := range map[string]string{
-		"alpha.txt":       tree["alpha.txt"],
-		"nested/beta.txt": tree["nested/beta.txt"],
-		"half.txt":        "first half of the file\n",
-	} {
-		full := filepath.Join(partial, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record := filepath.Join(t.TempDir(), "marker.txt")
-	realTools := run.tools
-	run.tools = cutShortCheckoutTools(t, record, partial)
-
-	req := provisionRequest(t)
-	_, err := Provision(context.Background(), run, req)
-	run.tools = realTools
-	if err == nil {
-		t.Fatal("first Provision succeeded despite cut-short checkout stand-in")
-	}
-	if got := readCheckoutRecord(t, record); got != "present" {
-		t.Errorf("the checkout stand-in recorded .jj/legion-checkout as %q, want present", got)
-	}
-
-	working, err := Provision(context.Background(), run, req)
-	if err != nil {
-		t.Fatalf("second Provision: %v", err)
-	}
-	requireCheckedOut(t, working)
-	for rel, want := range tree {
-		got, err := os.ReadFile(filepath.Join(working.Dir, filepath.FromSlash(rel)))
-		if err != nil {
-			t.Errorf("read %s after second Provision: %v", rel, err)
-			continue
-		}
-		if string(got) != want {
-			t.Errorf("%s = %q, want %q", rel, got, want)
-		}
-	}
-	if diff := strings.TrimSpace(runSetup(t, working.Dir, "jj", "diff", "--summary", "-R", working.Dir)); diff != "" {
-		t.Errorf("jj diff --summary = %q, want empty", diff)
-	}
-	if _, err := os.Lstat(filepath.Join(working.Dir, ".jj", checkoutMarkerFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("after a finished checkout, .jj/legion-checkout lstat = %v, want ErrNotExist", err)
-	}
-}
-
 var markedCheckoutTree = map[string]string{"alpha.txt": "alpha content\n", "half.txt": "first half\nsecond half\n"}
 
 func requireCutShortCheckoutRedone(t *testing.T, run *recordingRunner, req Request) {
@@ -271,31 +209,6 @@ func TestProvisionMarksAWorkspaceWhoseRegistrationFailedAfterItsAdd(t *testing.T
 		t.Fatalf("after a provision that failed right after its jj workspace add, .jj/%s lstat = %v, want the marker there", checkoutMarkerFile, err)
 	}
 	requireCutShortCheckoutRedone(t, run, req)
-}
-
-func TestProvisionSetsTheBookmarkOfAWorkspaceWhoseRegistrationFailedAfterItsAdd(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	pushTreeFiles(t, run.remote, "main", markedCheckoutTree)
-	req := provisionRequest(t)
-
-	realTools := run.tools
-	run.tools = jjTools(t, "*' bookmark set '*) echo 'the test fails jj bookmark set' >&2; exit 1 ;;\n")
-	_, err := Provision(context.Background(), run, req)
-	run.tools = realTools
-	if err == nil || !strings.Contains(err.Error(), "bookmark set") {
-		t.Fatalf("Provision whose jj bookmark set failed = %v, want that command's failure", err)
-	}
-
-	working, err := Provision(context.Background(), run, req)
-	if err != nil {
-		t.Fatalf("the Provision after the failed jj bookmark set: %v", err)
-	}
-	requireCheckedOut(t, working)
-	at := commitOf(t, working.Dir, "@")
-	if got := commitOf(t, working.Dir, `bookmarks(exact:"`+working.Bookmark+`")`); got != at {
-		t.Errorf("after the provision that followed a failed jj bookmark set, bookmark %s is on %q, want the workspace's working-copy commit %s", working.Bookmark, got, at)
-	}
 }
 
 // failBookmarkSet provisions req's workspace with a jj whose `bookmark set` fails, the

@@ -34,10 +34,11 @@ Either way the socket closes with the process and the port is free again.
 `held-port.test.ts` runs `exec --pass` with `env` and asserts that the command's environment contains exactly the named variables, the `--env` pairs and the descriptor's name, with no unlisted variable.
 It needs Python and `env`, not the Go listener or `/proc`.
 
-`keep [--host H] --port-file F --socket SOCKPATH` holds one listening socket for its whole life and serves the unix socket `SOCKPATH`, answering each connection with a copy of the held socket (SCM_RIGHTS).
+`keep [--host H] --port-file F --socket SOCKPATH [--remove-socket-dir]` holds one listening socket for its whole life and serves the unix socket `SOCKPATH`, answering each connection with a copy of the held socket (SCM_RIGHTS).
 It writes F only once `SOCKPATH` listens, so a reader of F can start an `exec --from` at once.
 Every server started from it serves the same port, and a restart cannot lose the port to another process.
 It runs until killed: SIGTERM or SIGINT exits 0 and removes `SOCKPATH`; the caller's cleanup kills it.
+A unix socket's path holds at most 107 bytes, so a caller keeps `SOCKPATH` in a short directory of its own; with `--remove-socket-dir` the keeper removes that directory too on every exit, so the caller's cleanup, which stops it, cleans the directory up.
 
 Between two servers, a kept port still listens.
 The kernel accepts a connection into the socket's queue and nothing answers it until the next server starts and accepts it.

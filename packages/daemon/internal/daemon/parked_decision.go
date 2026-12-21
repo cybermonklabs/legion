@@ -18,11 +18,11 @@ import (
 )
 
 // parkedDecisionSource is the processed-event source of the parked-decision notices the outbox
-// writes. Its event id is the dedupe key the undelivered notice went under (record.Notice.
-// Published: a re-held copy's is its original row's), so one decision writes one notice however
-// many rows and reports carry it, and however often a row whose finish did not commit runs again.
-// Nothing downstream can: each relay is a controller row of its own, published under its own
-// row's key, so neither the listener's delivery caches nor a host's dedupe
+// writes. Its event id is the key of the row the undelivered notice names (record.OutboxKey, as
+// record.Notice.Published gives it: a re-held copy's is its original row's), so one decision writes
+// one notice however many rows and reports carry it, and however often a row whose finish did not
+// commit runs again. Nothing downstream can: each relay is a controller row of its own, published
+// under its own row's key, so neither the listener's delivery caches nor a host's dedupe
 // (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts) can tell that two rows relay one
 // decision.
 const parkedDecisionSource = "parked-decision"
@@ -146,9 +146,9 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 
 // keptPodControllerSource is the processed-event source of the copies of workspace-kept and
 // workspace-taken notices that the outbox queues for the controller (tellControllerOfKeptPod). Its
-// event id is the dedupe key the undelivered notice went under (record.Notice.Published: a re-held
-// copy's is its original row's), so one notice queues one controller row however often its row
-// runs and however many copies carry it.
+// event id is the key of the row the undelivered notice names (record.OutboxKey, as
+// record.Notice.Published gives it: a re-held copy's is its original row's), so one notice queues
+// one controller row however often its row runs and however many copies carry it.
 const keptPodControllerSource = "workspace-kept-controller"
 
 // diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
@@ -304,12 +304,12 @@ func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Contex
 // in a transaction of its own and before anything forgets them (settleTold). The forget can fail —
 // a database error, or the daemon dying between the publish and its commit — and this mark is then
 // the only thing that says the architect was told: without it the row's ending would release what
-// it named and the next start or catch-up would tell it a second time. The mark goes under the
-// telling's dedupe key, which a re-held copy shares with the row it copies
-// (record.Notice.Published), since one key is one telling however many rows publish it. A start
-// needs none: its claim records the row with the delivery (supervise.Claim.DeliveredRows). It marks
-// the telling alone: whether a text published under the key withheld the kept approval was marked
-// before that publish (withheldKept).
+// it named and the next start or catch-up would tell it a second time. The mark goes under the key
+// of the telling's row (record.OutboxKey, as record.Notice.Published gives it), which a re-held
+// copy shares with the row it copies, since one key is one telling however many rows publish it.
+// A start needs none: its claim records the row with the delivery (supervise.Claim.DeliveredRows).
+// It marks the telling alone: whether a text published under the key withheld the kept approval
+// was marked before that publish (withheldKept).
 func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := r.records.MarkProcessed(ctx, tx, record.KeptToldSource, key)
@@ -390,7 +390,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	}
 	// A catch-up is enqueued on the issue whose architect it tells (workflow.QueueCatchUp): a
 	// root's for its tree, a child's for its own subtree. Only a root's carries kept decisions, so
-	// the row's issue here is that root; the key is the one its publish went out under, a re-held
+	// the row's issue here is that root; the key is that of the row its publish names, a re-held
 	// copy's being the row it copies (record.Notice.Published).
 	root := row.Issue
 	_, key := payload.Published(row.ID)

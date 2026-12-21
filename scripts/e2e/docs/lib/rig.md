@@ -62,8 +62,10 @@ Each item below names a function, then what it does.
 
 - `keep_port NAME PORT_VAR`
 
-  starts the keeper NAME (`held-port.py keep`, its socket `$work/NAME.sock`), which holds one socket on a port the kernel chose for the whole run, and sets PORT_VAR once it hands out copies.
-  The caller's cleanup stops it (`NAME_pid`).
+  starts the keeper NAME (`held-port.py keep`), which holds one socket on a port the kernel chose for the whole run, and sets PORT_VAR once it hands out copies.
+  Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/rig-keep.XXXXXX`), which `rig_keeper_socket[NAME]` names, not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts `$work` past it.
+  The caller's cleanup stops it (`NAME_pid`), and the keeper removes its socket's directory as it stops (`--remove-socket-dir`).
+  `keep-port.test.ts` drives `keep_port` and `start_kept` from a work directory past that limit: the keeper holds its port, a kept server serves it, and the directory is gone once the keeper stops.
   A configuration can name the port before its service starts, and a restart cannot lose it.
   Between two servers the port listens unanswered, so every poll of it carries a timeout
 

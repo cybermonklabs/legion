@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -155,8 +156,8 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			mu.Lock()
 			gotReq = req
 			mu.Unlock()
-			if !resultCommitSHA.MatchString(req.Base) {
-				http.Error(w, "base is not a full commit SHA (40 lowercase hex digits)", http.StatusBadRequest)
+			if !commitid.Valid(req.Base) {
+				http.Error(w, "base is not a whole commit id", http.StatusBadRequest)
 				return
 			}
 			if len(req.Pairs) != 1 {
