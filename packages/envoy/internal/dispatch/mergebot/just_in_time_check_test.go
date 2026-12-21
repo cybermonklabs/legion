@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -148,20 +147,23 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 	})
 }
 
-// A stack merge call whose outcome GitHub leaves unknown, such as by its answer of a 5xx, leaves no
-// recorded request: the bot posts failure on each layer and stops the group. In each form GitHub's
-// text in the call's error takes, the landing's failure and the staging's discard store it with
-// each lone carriage return a line feed.
+// A stack merge call whose outcome GitHub leaves unknown, by its answer of a 5xx, leaves no recorded
+// request: the bot posts failure on each layer and stops the group. The call goes through the App
+// client, which words GitHub's answer with its body as GitHub sent it, cut at 512 runes. In each form
+// the body takes, the landing's failure and the staging's discard store it with each lone carriage
+// return a line feed.
 func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
-	for _, text := range gitHubTexts(http.StatusBadGateway) {
-		t.Run(text.name, func(t *testing.T) {
-			r, g := newLandingRig(t, 2, 3)
-			g.failStack = errors.New(text.text)
+	cut := strings.Repeat("a", 511) + "\r\nb"
+	bodies := append(gitHubTexts(0), gitHubText{"CRLF split by the cut", cut, fmt.Sprintf("%s\n… (%d bytes)", strings.Repeat("a", 511), len(cut))})
+	for _, body := range bodies {
+		t.Run(body.name, func(t *testing.T) {
+			r, g, h := newStackLandRig(t)
+			g.failStack = errors.New(body.text)
 			holdNewStagings(r)
 			r.step(t)
 			for _, head := range []string{"head-2", "head-3"} {
 				if c := g.check(head); c != "failure" {
-					t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
+					t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v logs=%s", head, c, g.calls, r.logs.String())
 				}
 			}
 			r.step(t)
@@ -169,7 +171,7 @@ func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
 				!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 				t.Fatalf("unknown stack outcome: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
 			}
-			failure := "the stack merge of #3 has no recorded request: " + text.stored
+			failure := fmt.Sprintf("the stack merge of #3 has no recorded request: PUT %s/repos/%s/pulls/3/merge-async: status 502: %s", h.base, stagingRepo, body.stored)
 			if got := landingFailure(t, r); got != failure {
 				t.Errorf("landing_failure = %q, want %q", got, failure)
 			}

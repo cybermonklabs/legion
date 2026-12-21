@@ -57,6 +57,8 @@ func (stackGrants) Grant(_ context.Context, profile string) (brokertokens.Grant,
 type stackGitHub struct {
 	t *testing.T
 	g *landingGitHub
+	// base is the stand-in's address, which the App client's error of an answer names.
+	base string
 
 	mu     sync.Mutex
 	writes []string
@@ -124,7 +126,9 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			answer(http.StatusUnprocessableEntity, map[string]any{"message": refusal.Reason})
 			return
 		case err != nil:
-			answer(http.StatusBadGateway, map[string]any{"message": err.Error()})
+			// GitHub's answer of a 5xx is its body as GitHub sends it, no JSON of the bot's.
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, err.Error())
 			return
 		}
 		if _, action := fields["merge_action"]; action {
@@ -193,9 +197,9 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	t.Helper()
 	r, g := newLandingRig(t, 2, 3)
 	h := &stackGitHub{t: t, g: g}
-	base := githubtest.Server(t, githubtest.Spec{Handle: h.serve})
+	h.base = githubtest.Server(t, githubtest.Spec{Handle: h.serve})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.stack", ID: mergebot.MergeBotApp, PEM: pem}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.stack", ID: mergebot.MergeBotApp, PEM: pem}, h.base)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}

@@ -53,8 +53,8 @@ type landingGitHub struct {
 	failPostAt map[string]bool
 	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
 	onMerge func()
-	// failStack answers the next stack merge call with it, an error of unknown outcome, as the App
-	// client words GitHub's answer of a 5xx.
+	// failStack answers the next stack merge call with it, an error of unknown outcome, which
+	// stackGitHub sends as the body of GitHub's 502.
 	failStack error
 	// workflows is whether each merge and stack merge, in order, asked for the workflows profile.
 	workflows []bool

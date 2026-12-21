@@ -36,10 +36,21 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 		}
 	})
 	// The merge's commit id is GitHub's text, the pull request's merge_commit_sha as GitHub answers
-	// it, so the refusal that names it is stored with a lone carriage return in it a line feed.
-	for _, merge := range []struct{ name, commit, stored string }{
-		{"", "squash-1-of-1", "squash-1-of-1"},
-		{", its merge's id holding a lone CR", "squash-1-of-1\routside", "squash-1-of-1\noutside"},
+	// it, so the refusal that names it is stored with a lone carriage return in it a line feed. A
+	// release before this conversion can have recorded the same refusal raw, with its kind or before
+	// the kind, and stopped before its failure post. The landing then refuses the row again through
+	// RefuseMerge's guard, which takes the raw refusal as the same one: the row holds the refusal
+	// converted, its kind and the time that release recorded, null where it recorded none, and a
+	// later step writes it no more.
+	for _, merge := range []struct {
+		name, commit, stored string
+		seeded               bool
+		kind                 string
+	}{
+		{"", "squash-1-of-1", "squash-1-of-1", false, ""},
+		{", its merge's id holding a lone CR", "squash-1-of-1\routside", "squash-1-of-1\noutside", false, ""},
+		{", over that refusal stored raw with its kind", "squash-1-of-1\routside", "squash-1-of-1\noutside", true, mergebot.RefusedMergedOutside},
+		{", over that refusal stored raw before the kind", "squash-1-of-1\routside", "squash-1-of-1\noutside", true, ""},
 	} {
 		t.Run("merged outside the landing"+merge.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -49,10 +60,35 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 			g.commits[merge.commit] = mergebot.Commit{Tree: g.commits["squash-1-of-1"].Tree, Parents: []string{"another-parent"}}
 			g.pulls[1].mergeCommit = merge.commit
 			g.mu.Unlock()
+			const reason = "merged outside the landing: #1's merge %s is not one commit on %s"
+			var earlier mergebot.MergeAction
+			if merge.seeded {
+				earlier = journalRow(t, r, 1)
+				if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=case when $2='' then null else clock_timestamp() end where id=$1`,
+					earlier.ID, merge.kind, fmt.Sprintf(reason, merge.commit, earlier.Main)); err != nil {
+					t.Fatal(err)
+				}
+				earlier = journalRow(t, r, 1)
+			}
 			r.step(t)
-			a := refusedRow(t, r, 1, mergebot.RefusedMergedOutside)
-			if want := fmt.Sprintf("merged outside the landing: #1's merge %s is not one commit on %s", merge.stored, a.Main); a.Refused != want {
+			var a mergebot.MergeAction
+			if merge.seeded && merge.kind == "" {
+				if a = journalRow(t, r, 1); a.RefusedKind != mergebot.RefusedMergedOutside || !a.RefusedAt.IsZero() || a.Action != mergebot.MergeFailurePosted {
+					t.Fatalf("the row of #1 records the refusal %q of kind %q at %s and is %s; want kind %s, no time and failure_posted; logs=%s",
+						a.Refused, a.RefusedKind, a.RefusedAt, a.Action, mergebot.RefusedMergedOutside, r.logs.String())
+				}
+			} else {
+				a = refusedRow(t, r, 1, mergebot.RefusedMergedOutside)
+			}
+			if want := fmt.Sprintf(reason, merge.stored, a.Main); a.Refused != want {
 				t.Fatalf("the refused row's reason is %q, want %q, naming the merge that is not the bot's", a.Refused, want)
+			}
+			if merge.seeded && !a.RefusedAt.Equal(earlier.RefusedAt) {
+				t.Fatalf("the row of #1 records its refusal at %s, want %s, as the earlier release recorded it", a.RefusedAt, earlier.RefusedAt)
+			}
+			r.step(t)
+			if later := journalRow(t, r, 1); later.Refused != a.Refused || later.RefusedKind != a.RefusedKind || !later.RefusedAt.Equal(a.RefusedAt) {
+				t.Fatalf("a later step wrote the refusal %q of kind %q at %s over %q of kind %q at %s", later.Refused, later.RefusedKind, later.RefusedAt, a.Refused, a.RefusedKind, a.RefusedAt)
 			}
 		})
 	}
