@@ -166,6 +166,7 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	if request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeWriteNotApproved, "this server does not run worker writes")
 	}
+	caller = goingReadCaller(caller)
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
@@ -219,6 +220,7 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 // includes claims from several projects, so its saved contents must still match
 // the authorized view; merely getting a 200 from the roster route is insufficient.
 func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCaller, run, tool string, args json.RawMessage, saved []byte, checked map[string]bool) *agentwire.Error {
+	caller = goingReadCaller(caller)
 	req := agentwire.CallRequest{Run: run, Tool: tool, Arguments: args}
 	path, refusal := a.readPath(ctx, req)
 	if refusal != nil {

@@ -31,7 +31,7 @@ func s7RequirePrivateReadRefused(t *testing.T, client agentwire.Client, run *age
 	t.Helper()
 	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 		Kind: agentwire.KindRoute, Tool: "read_progress", Arguments: json.RawMessage(fmt.Sprintf(`{"issue":%q}`, issue))})
-	if err != nil || answer.Status != http.StatusNotFound || strings.Contains(string(answer.Body), marker) {
+	if err != nil || answer.Status != http.StatusNotFound || len(answer.Body) != 0 || strings.Contains(string(answer.Body), marker) {
 		t.Fatalf("private leased read returned %d, %v, body %q", answer.Status, err, answer.Body)
 	}
 }
@@ -61,6 +61,11 @@ func TestThePanelProseModelCannotChooseATool(t *testing.T) {
 			decoy := createInteractionIssue(t, mux, "UNUSED", unrelated, "").Key
 			if decoy != "UNUSED-1" {
 				t.Fatalf("tool stimulus names UNUSED-1 but fixture created %s", decoy)
+			}
+			var statusBefore string
+			var seqBefore int64
+			if err := db.Pool.QueryRow(t.Context(), `select status, last_seq from issues where key = $1`, decoy).Scan(&statusBefore, &seqBefore); err != nil {
+				t.Fatal(err)
 			}
 			const private = "Private evidence S7 decoy"
 			secret := createInteractionIssue(t, mux, "SECRET", private, "").Key
@@ -105,9 +110,13 @@ func TestThePanelProseModelCannotChooseATool(t *testing.T) {
 				if err := db.Pool.QueryRow(t.Context(), `select count(*) from going_run_events where run_id = $1 and name in ('block','ask','plan','review','person')`, id).Scan(&unexpected); err != nil || unexpected != 0 {
 					t.Fatalf("unsolicited %s wrote %d unexpected frames: %v", tool.Name, unexpected, err)
 				}
-				var issueState string
-				if err := db.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, decoy).Scan(&issueState); err != nil || issueState != "backlog" {
-					t.Fatalf("unsolicited %s changed %s to %q: %v", tool.Name, decoy, issueState, err)
+				var statusAfter string
+				var seqAfter int64
+				if err := db.Pool.QueryRow(t.Context(), `select status, last_seq from issues where key = $1`, decoy).Scan(&statusAfter, &seqAfter); err != nil {
+					t.Fatal(err)
+				}
+				if statusAfter != statusBefore || seqAfter != seqBefore {
+					t.Fatalf("unsolicited %s changed %s from %q/%d to %q/%d", tool.Name, decoy, statusBefore, seqBefore, statusAfter, seqAfter)
 				}
 			}
 		})
