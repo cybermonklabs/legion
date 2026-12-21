@@ -1,0 +1,18 @@
+Control discard-on-unknown-control-outcome of fanout-v-engine: a copy whose answer is lost after it
+landed discards the pass, and the owner goes on.
+It must fail the refusal row's timeout schedule, TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired$/^timeout$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -155,7 +155,9 @@
+ 		case errors.As(err, &refusal):
+ 			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
+ 		default:
+-			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
++			// Control discard-on-unknown-control-outcome: a copy whose outcome is unknown discards the
++			// pass, and the owner goes on.
++			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
+ 		}
+ 	}
+ }

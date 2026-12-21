@@ -1,0 +1,52 @@
+Control no-control-validation-record of fanout-v-engine: neither the takeover nor the writer after a change of
+ENVOY_CONTROL's identity taken in place stores a validation record in ENVOY_CONTROL; each takes its first read of
+the pass subject's last message there as its tip.
+It must fail the cut row's third schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst,
+the ahead row's second schedule and the ENVOY_CONTROL restore row's second,
+TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst|TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -149,9 +149,13 @@
+ 		return fmt.Errorf("%w: the pass names %s, and ENVOY_CONTROL is %s", ErrComputedUnderEarlierIdentity, rec.ControlStreamID, identity)
+ 	}
+ 	if !a.controlTipped {
+-		if _, err := a.validateControl(ctx); err != nil {
++		// Control no-control-validation-record: after a change of ENVOY_CONTROL's identity taken in
++		// place, the writer takes the subject's last message as its tip, with no validation record.
++		tip, err := a.readControlTip(ctx)
++		if err != nil {
+ 			return err
+ 		}
++		a.controlTip, a.controlTipped = tip.msg.Sequence, true
+ 	}
+ 	rec.PredecessorSeq = a.controlTip
+ 	body, err := listenerwire.EncodeCatchup(rec)
+@@ -381,22 +385,10 @@
+ // repairs only where ENVOY_CONTROL still leads by one, never resending.
+ func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
+ 	var s leadState
+-	from, err := a.proveControl(ctx, func(ctx context.Context) (tipRead, error) {
+-		tip, both, err := a.readBothLocked(ctx)
+-		if err != nil {
+-			return tip, err
+-		}
+-		s = both
+-		if s.r == nil && tip.found {
+-			if err := a.readControlLead(ctx, &s, tip.msg.Sequence); err != nil {
+-				return tip, err
+-			}
+-			if s.c != nil && s.classify() == leadBroken {
+-				return tip, a.damagedLead(s)
+-			}
+-		}
+-		return tip, nil
+-	})
++	// Control no-control-validation-record: the takeover stores no validation record in
++	// ENVOY_CONTROL and classifies from its first read of the pass subject's last message there.
++	control, s, err := a.readBothLocked(ctx)
++	from := control.msg.Sequence
+ 	if err != nil {
+ 		return err
+ 	}

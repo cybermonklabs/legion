@@ -12,13 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // A takeover's reads that wait on no other read's answer go out together, each two written before
 // either answer is read, on a link that adds fanouttest.TakeoverRoundTrip to each round trip: the
 // contender's opening reads of envoy_fanout's stream and the liveness bucket's; its step-1 reads,
-// the owner key's read in envoy_fanout's leader's index, both fences' and the checkpoint's leader
-// reads, and ENVOY_NOTIFICATIONS' and ENVOY_MAILBOXES' information; the copy writer's five, the
+// the owner key's read in envoy_fanout's leader's index, the leader reads of partition 0's three
+// fences, the copy fence, the mailbox fence and the control fence in ENVOY_CONTROL, and of the
+// checkpoint, and ENVOY_NOTIFICATIONS' and ENVOY_MAILBOXES' information; the copy writer's five, the
 // chains of recovery records of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and envoy_fanout,
 // ENVOY_MAILBOXES' identity, and ENVOY_NOTIFICATIONS' first and last sequences, which the recovery
 // that follows takes with no read of its own (store.CopyWriter.Recover); the two reads of the
@@ -50,6 +52,7 @@ func TestATakeoverSendsItsIndependentReadsTogether(t *testing.T) {
 	fanouttest.RequireSentTogether(t, "the contender's step-1 reads", acquired,
 		guardInfo(stateStream, stateSubject(store.OwnerKey(p))),
 		lastOn(bus.Stream, native.CopyFenceSubject(p)), lastOn(native.MailboxStream, native.MailboxFenceSubject(p)),
+		lastOn(topology.ControlStream, store.ControlFenceSubject),
 		lastOn(stateStream, stateSubject(store.CheckpointKey(p))), info(bus.Stream), info(native.MailboxStream))
 
 	mark = trace.Mark()

@@ -136,7 +136,8 @@ func takeKey(t *testing.T, c *store.Contender) {
 	}
 }
 
-// installBoth is step 2 of c, both fences, which must succeed.
+// installBoth is step 2 of c, its copy and mailbox fences and, for partition 0, its control fence,
+// which must succeed.
 func installBoth(t *testing.T, c *store.Contender) {
 	t.Helper()
 	if err := c.InstallCopyFence(testnats.Context(t)); err != nil {
@@ -144,6 +145,9 @@ func installBoth(t *testing.T, c *store.Contender) {
 	}
 	if err := c.InstallMailboxFence(testnats.Context(t)); err != nil {
 		t.Fatalf("install the mailbox fence: %v", err)
+	}
+	if err := c.InstallControlFence(testnats.Context(t)); err != nil {
+		t.Fatalf("install the control fence: %v", err)
 	}
 }
 

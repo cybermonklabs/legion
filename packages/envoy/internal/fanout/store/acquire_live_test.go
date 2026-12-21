@@ -570,11 +570,13 @@ func (w *world) removeOwnerKey(t *testing.T, partition uint32, operation string)
 }
 
 // A contender reads its partition's owner key at envoy_fanout's leader, so no other copy of the
-// bucket decides its write. Replica A owns the partition and replica C takes the key over A's
+// bucket decides its write. Replica A owns the partition and replica C acquires it over A's
 // revision; the rig's proxy then answers replica B's next bucket read of the key with the answer
-// such a read drew before C's write, as a follower behind C's write answers a direct get. B writes
-// the key once, at one term above C's, and the stream takes that write: no attempt goes to a
-// revision the key has left.
+// such a read drew before C's writes, as a follower behind them answers a direct get. B writes the
+// key once, at one term above C's, and the stream takes that write: no attempt goes to a revision
+// the key has left. C takes every step before B starts, since a contender's step 1 leaves its
+// checkpoint rewrite running, a batch conditioned on the owner key, and while one is in process the
+// stream's leader refuses every other write conditioned on the key (10164).
 func TestATakeoverReadsTheOwnerKeyAtTheLeader(t *testing.T) {
 	w := startWorld(t)
 	ctx := testnats.Context(t)
@@ -597,9 +599,7 @@ func TestATakeoverReadsTheOwnerKeyAtTheLeader(t *testing.T) {
 		seq := answer.Header.Get(jetstream.SequenceHeader)
 		return seq, seq == strconv.FormatUint(revision, 10)
 	})
-	c, _, _ := w.contender(t, 2, config(p, holderC))
-	defer c.Close()
-	takeKey(t, c)
+	w.acquire(t, 2, config(p, holderC))
 
 	proxy.StaleAnswers(read, "", 1, behind)
 	writes := proxy.RecordAnswers(owner, "")
@@ -610,7 +610,7 @@ func TestATakeoverReadsTheOwnerKeyAtTheLeader(t *testing.T) {
 		got[i] = string(answer.Data)
 	}
 	if len(got) != 1 || strings.Contains(got[0], `"error"`) {
-		t.Fatalf("B's writes of the owner key were answered %q, want one write the stream takes: a read that a follower behind C's write answered spent an attempt", got)
+		t.Fatalf("B's writes of the owner key were answered %q, want one write the stream takes: a read that a follower behind C's writes answered spent an attempt", got)
 	}
 	w.requireOwner(t, p, 3, holderB, listenerwire.FanoutPhaseAcquiring, nil)
 }

@@ -1043,9 +1043,11 @@ function sharedKeyNames(n: number): string[] {
 // owner and name at their longest, 256 projects of ten characters among them, encodes in 6,194
 // bytes, below that floor, and the largest legal index, 400 keys of 140 bytes with sequences of 16
 // digits, in 69,623 bytes; one repository, project or key more is refused, and so are repositories
-// of two keys. A pass record with both sequences at JSON_SEQUENCE_MAX encodes in 102 bytes with no
-// project, and each longest project line adds 104 bytes and a comma between lines; a pass lists at
-// most 256 projects, so the largest legal pass encodes in 26,981 bytes and one line more is refused.
+// of two keys. A pass record with both sequences and its covered sequence at JSON_SEQUENCE_MAX,
+// both identities at STREAM_ID_MAX_BYTES and a covered time with nine fraction digits encodes in
+// 359 bytes with no project, and each longest project line, both revisions at JSON_SEQUENCE_MAX
+// and refused_added at 400, adds 206 bytes and a comma between lines; a pass lists at most 256
+// projects, so the largest legal pass encodes in 53,350 bytes and one line more is refused.
 // A validation record's header line at the largest sequence it can name, one below the largest
 // sequence, is 50 bytes.
 test("the largest authority record and authority index encode below ENVOY_NOTIFICATIONS' floor", () => {
@@ -1123,18 +1125,25 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
   const pass = (n: number): CatchupPassRecord => ({
     predecessor_seq: JSON_SEQUENCE_MAX,
     authority_index_seq: JSON_SEQUENCE_MAX,
+    control_stream_id: "c".repeat(STREAM_ID_MAX_BYTES),
+    notifications_stream_id: "n".repeat(STREAM_ID_MAX_BYTES),
+    covered_seq: JSON_SEQUENCE_MAX,
+    covered_at: "2026-12-21T09:30:00.123456789Z",
     projects: longestProjects(n).map((project) => ({
       project,
       outcome: "failed",
       last_succeeded_seq: JSON_SEQUENCE_MAX,
       visibility: "private",
+      visibility_revision: JSON_SEQUENCE_MAX,
+      fanout_applied_revision: JSON_SEQUENCE_MAX,
+      refused_added: CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
     })),
   });
   for (const [n, size] of [
-    [0, 102],
-    [1, 206],
-    [2, 311],
-    [CATCHUP_AUTHORITY_PROJECTS_MAX, 26981],
+    [0, 359],
+    [1, 565],
+    [2, 772],
+    [CATCHUP_AUTHORITY_PROJECTS_MAX, 53350],
   ] as const) {
     const value = pass(n);
     const encoded = encodeCatchup("CatchupPassRecord", value);
@@ -1144,7 +1153,7 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
   const over = pass(CATCHUP_AUTHORITY_PROJECTS_MAX + 1);
   expect(() => encodeCatchup("CatchupPassRecord", over)).toThrow();
   expect(() =>
-    decodeCatchup("CatchupPassRecord", JSON.stringify({ protocol: 3, ...over }))
+    decodeCatchup("CatchupPassRecord", JSON.stringify({ protocol: 5, ...over }))
   ).toThrow();
 
   const validationLine =

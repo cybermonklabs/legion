@@ -118,7 +118,7 @@ func scanConfig(w *world, term int, clk *clocktest.Fake) scan.Config {
 		Partitions: 1, Holder: holder(term), ContextCap: 8,
 		ScopePermits: native.ScopePermits, Visibility: privateProjects{}, FreshnessWindow: freshnessWindow,
 		Authority: store.AuthorityConfig{
-			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), PassEvery: passEvery,
+			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{}, PassEvery: passEvery,
 		},
 		CheckpointEvery: receiveWait, LivenessEvery: beyondTheTrace, FenceRefreshEvery: beyondTheTrace,
 		RetryEvery: 100 * time.Millisecond, Clock: clk,
@@ -183,8 +183,15 @@ func (a *scanArm) installCopyFence(term int) error {
 	return a.step(term, func(ctx context.Context, acq *scan.Acquisition) error { return acq.InstallCopyFence(ctx) })
 }
 
+// installMailboxFence installs the mailbox fence and, for partition 0, the control fence, which
+// the model takes as one step.
 func (a *scanArm) installMailboxFence(term int) error {
-	return a.step(term, func(ctx context.Context, acq *scan.Acquisition) error { return acq.InstallMailboxFence(ctx) })
+	return a.step(term, func(ctx context.Context, acq *scan.Acquisition) error {
+		if err := acq.InstallMailboxFence(ctx); err != nil {
+			return err
+		}
+		return acq.InstallControlFence(ctx)
+	})
 }
 
 func (a *scanArm) activate(term int) error {
@@ -490,8 +497,15 @@ func (a *routerArm) installCopyFence(term int) error {
 	return a.step(term, func(ctx context.Context, acq *router.OwnerAcquisition) error { return acq.InstallCopyFence(ctx) })
 }
 
+// installMailboxFence installs the mailbox fence and, for partition 0, the control fence, which
+// the model takes as one step.
 func (a *routerArm) installMailboxFence(term int) error {
-	return a.step(term, func(ctx context.Context, acq *router.OwnerAcquisition) error { return acq.InstallMailboxFence(ctx) })
+	return a.step(term, func(ctx context.Context, acq *router.OwnerAcquisition) error {
+		if err := acq.InstallMailboxFence(ctx); err != nil {
+			return err
+		}
+		return acq.InstallControlFence(ctx)
+	})
 }
 
 func (a *routerArm) activate(term int) error {

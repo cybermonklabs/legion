@@ -152,8 +152,9 @@ type githubDecision struct {
 }
 
 // resumeBackfillAuthority decides the held backfill's repository events with the authority read
-// for them, then finishes the backfill. A source whose first pass after it the read does not hold
-// leaves the backfill held.
+// for them, then finishes the backfill. A source whose first deciding pass after it the read does
+// not hold leaves the backfill held, and the next read goes through the first pass record after
+// the newest one this read holds.
 func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 	h := p.held
 	c, err := readChains(read.Sources, read.RaceWrites)
@@ -170,6 +171,9 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 			return Result{}, err
 		}
 		if !decided {
+			if n := len(c.passes); n > 0 && c.passes[n-1].src.Seq > item.src.Seq {
+				h.pending.PassAfter = max(h.pending.PassAfter, c.passes[n-1].src.Seq)
+			}
 			pending := h.pending
 			return Result{Source: h.source.Position(), Class: h.cls.Class, Pending: &pending}, nil
 		}
@@ -179,18 +183,20 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 }
 
 // authorityAt decides a backfilled repository's event by the authority at its own position, from
-// the chains read for it, beginning at the first pass record after it and the index that pass
-// names. With passes stored in the freshness window before it, it decides by their reads and by
+// the chains read for it, beginning at the first pass record after it that decides it (decidesAt,
+// under the registration's ENVOY_CONTROL identity) and the index that pass names. With deciding
+// passes covering positions in the freshness window before it, it decides by their reads and by
 // the set of its event's repository at its position, which the walk of its key's chain back from
 // the index's record reaches; a key the index does not list has no set. With none there, the first
-// pass after it decides it, by that pass's read and the set the index gives. A record the walk
-// needs that the read does not hold, which its reader proved aged out, and a window before the
+// deciding pass after it decides it, by that pass's read and the set the index gives. A record the
+// walk needs that the read does not hold, which its reader proved aged out, and a window before the
 // source that read proves the stream no longer keeps (Read.FirstStoredAt, Read.ReadAt), withhold
-// the source with a marker. It is false while the read holds no pass after the source.
+// the source with a marker. It is false while the read holds no deciding pass after the source.
 func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubDecision, bool, error) {
 	src := item.src
+	control := p.held.source.ControlStreamID
 	notRetained := githubDecision{reason: WithheldAuthorityNotRetained, marked: true}
-	at := slices.IndexFunc(c.passes, func(pass chainPass) bool { return pass.src.Seq > src.Seq })
+	at := slices.IndexFunc(c.passes, func(pass chainPass) bool { return pass.src.Seq > src.Seq && p.decidesAt(pass, src, control) })
 	if at < 0 {
 		return githubDecision{}, false, nil
 	}
@@ -201,7 +207,7 @@ func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubD
 	}
 	var window []chainPass
 	for _, pass := range c.passes[:at] {
-		if p.within(pass.src.StoredAt, src.StoredAt) {
+		if pass.src.Seq < src.Seq && p.decidesAt(pass, src, control) {
 			window = append(window, pass)
 		}
 	}

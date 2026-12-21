@@ -7,6 +7,8 @@
 package protocol_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -23,8 +25,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// streamA is the identity of the source stream the tests store their records in.
-const streamA = "src-a"
+// streamA is the identity of the source stream the tests store their records in, and controlA
+// that of ENVOY_CONTROL every pass record of theirs names.
+const (
+	streamA  = "src-a"
+	controlA = "control-a"
+)
 
 // t0 is the stored time the tests count their seconds from.
 var t0 = time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
@@ -56,14 +62,14 @@ const (
 // testVisibility is the project visibility reader the tests give the core.
 type testVisibility struct{}
 
-func (testVisibility) Visibility(project string) native.ProjectVisibility {
+func (testVisibility) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
 	switch project {
 	case publicProject:
-		return native.ProjectVisibilityPublic
+		return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic}, nil
 	case unreadProject:
-		return native.ProjectVisibilityUnknown
+		return protocol.ProjectVisibility{}, errors.New("the tests' visibility reader cannot read this project")
 	}
-	return native.ProjectVisibilityPrivate
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 // config is cfg of partition among partitions, with the contracts' native.ScopePermits, which
@@ -90,9 +96,9 @@ func onePartition(t *testing.T, cfg protocol.Config) *protocol.Partition {
 	return p
 }
 
-// source is a stored message of streamA.
+// source is a stored message of streamA, read while ENVOY_CONTROL's identity is controlA.
 func source(seq uint64, subject string, storedAt time.Time) protocol.Source {
-	return protocol.Source{StreamID: streamA, Seq: seq, Subject: subject, StoredAt: storedAt}
+	return protocol.Source{StreamID: streamA, ControlStreamID: controlA, Seq: seq, Subject: subject, StoredAt: storedAt}
 }
 
 // contextHeads is one context's heads as the catch-up service commits them, each stored by the
@@ -483,6 +489,12 @@ func (l *authorityLog) change(seq uint64, storedAt time.Time, owner, repo string
 // index first.
 func (l *authorityLog) pass(seq uint64, storedAt time.Time, read, failed []string) []protocol.Source {
 	l.t.Helper()
+	return l.passShaped(seq, storedAt, read, failed, nil)
+}
+
+// passShaped is pass with shape applied to the pass record before it is encoded, where it is set.
+func (l *authorityLog) passShaped(seq uint64, storedAt time.Time, read, failed []string, shape func(*listenerwire.CatchupPassRecord)) []protocol.Source {
+	l.t.Helper()
 	index := listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}}
 	for _, key := range slices.Sorted(maps.Keys(l.entries)) {
 		index.Keys = append(index.Keys, listenerwire.CatchupAuthorityIndexKey{Key: key, Seq: l.entries[key]})
@@ -493,7 +505,7 @@ func (l *authorityLog) pass(seq uint64, storedAt time.Time, read, failed []strin
 	}
 	indexed := source(seq, native.AuthorityIndexSubject, storedAt)
 	indexed.Data = data
-	pass := passRecordNaming(l.t, seq+1, l.tips[native.AuthorityPassSubject], seq, storedAt, read, failed)
+	pass := passRecordShaped(l.t, seq+1, l.tips[native.AuthorityPassSubject], seq, storedAt, read, failed, shape)
 	l.tips[native.AuthorityPassSubject] = seq + 1
 	l.sources = append(l.sources, indexed, pass)
 	return []protocol.Source{indexed, pass}
@@ -523,8 +535,17 @@ func passRecord(t *testing.T, seq uint64, storedAt time.Time, read, failed []str
 }
 
 // passRecordNaming is partition 0's pass record at seq naming the pass record at predecessor and
-// the index at index, and read projects as succeeded and failed ones as failed.
+// the index at index, and read projects as succeeded and failed ones as failed. It names streamA
+// and controlA as the identities it was computed under, and covers the message just before it,
+// stored at storedAt, as a pass whose reads of Cipher took no time does.
 func passRecordNaming(t *testing.T, seq, predecessor, index uint64, storedAt time.Time, read, failed []string) protocol.Source {
+	t.Helper()
+	return passRecordShaped(t, seq, predecessor, index, storedAt, read, failed, nil)
+}
+
+// passRecordShaped is passRecordNaming's pass record with shape applied to it before it is
+// encoded, where shape is set: a pass that names another identity or covers an older position.
+func passRecordShaped(t *testing.T, seq, predecessor, index uint64, storedAt time.Time, read, failed []string, shape func(*listenerwire.CatchupPassRecord)) protocol.Source {
 	t.Helper()
 	lines := []listenerwire.CatchupPassProject{}
 	for _, project := range read {
@@ -534,7 +555,14 @@ func passRecordNaming(t *testing.T, seq, predecessor, index uint64, storedAt tim
 		lines = append(lines, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassFailed})
 	}
 	slices.SortFunc(lines, func(a, b listenerwire.CatchupPassProject) int { return strings.Compare(a.Project, b.Project) })
-	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{PredecessorSeq: predecessor, AuthorityIndexSeq: index, Projects: lines})
+	rec := listenerwire.CatchupPassRecord{
+		PredecessorSeq: predecessor, AuthorityIndexSeq: index, Projects: lines,
+		ControlStreamID: controlA, NotificationsStreamID: streamA, CoveredSeq: max(seq, 2) - 1, CoveredAt: storedAt,
+	}
+	if shape != nil {
+		shape(&rec)
+	}
+	data, err := listenerwire.EncodeCatchup(rec)
 	if err != nil {
 		t.Fatalf("EncodeCatchup(a pass record): %v", err)
 	}

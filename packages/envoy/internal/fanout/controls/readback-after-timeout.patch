@@ -1,0 +1,20 @@
+Control readback-after-timeout of fanout-v-engine: an unanswered write of a pass, its key records, its
+index or its pass record, is read back, and where it landed the owner takes it as stored and goes on.
+It must fail the timed-out row's schedules, TestATimedOutPassThatLandedLeavesNoLead:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATimedOutPassThatLandedLeavesNoLead)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -915,6 +915,12 @@
+ 	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
+ 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
+ 	}
++	// Control readback-after-timeout: an unanswered write is read back, and where the subject's last
++	// message holds its body, the owner takes it as stored and goes on.
++	if msg, readErr := a.owner.h.client.LastBySubject(ctx, bus.Stream, subject); readErr == nil && bytes.Equal(msg.Data, body) {
++		a.tips[subject] = msg.Sequence
++		return msg.Sequence, nil
++	}
+ 	return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))
+ }
+ 

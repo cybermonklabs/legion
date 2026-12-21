@@ -31,11 +31,12 @@ import (
 
 // Repository authority. Partition 0's owner reads, for each project of its required list, which
 // repositories the project's issues resolve to, from Cipher's GET /v1/project-repositories
-// (wire.ProjectRepositoriesResponse), and stores what it read in ENVOY_NOTIFICATIONS: a record of
-// each repository key whose sets changed, the authority index, and then one pass record naming each
-// project read and each failed (listenerwire's CatchupRepositoryAuthorityRecord,
-// CatchupAuthorityIndex and CatchupPassRecord), which every partition's protocol core applies at
-// their sequences and catch-up's reader reads by sequence.
+// (wire.ProjectRepositoriesResponse), and the project's visibility, from Dispatch's project record,
+// and stores what it read in ENVOY_NOTIFICATIONS: a record of each repository key whose sets
+// changed, the authority index, and then one pass record naming each project read, each failed and
+// each project's visibility (listenerwire's CatchupRepositoryAuthorityRecord, CatchupAuthorityIndex
+// and CatchupPassRecord), which every partition's protocol core applies at their sequences and
+// catch-up's reader reads by sequence.
 
 // The authority writer's times and bounds, each the default of its AuthorityConfig field where it
 // has one.
@@ -70,6 +71,9 @@ type AuthorityConfig struct {
 	CipherAccount ciphertoken.Account
 	// HTTPClient sends the reads; nil is a client with a transport of its own.
 	HTTPClient *http.Client
+	// Visibility reads each project's visibility from Dispatch's project record in each pass, as
+	// fan-out's own Dispatch account (DispatchVisibility); required.
+	Visibility protocol.VisibilityReader
 	// Stored is the last authority partition 0's owner stored for each project, the
 	// FanoutAuthorityState of its key authority.0.<project> of envoy_fanout as the owner's
 	// activation recovered it: the repositories whose set in force names the project
@@ -97,6 +101,12 @@ type AuthorityConfig struct {
 // and a repository of the key it does not list has no set. So acme/a.b and acme/a_b, whose events
 // share one subject and its key, each have a set of their own in one record, and the protocol core
 // decides each event by the set of the repository the event itself names.
+//
+// Beside each project's read, a pass reads the project's visibility from Dispatch's project record
+// (AuthorityConfig.Visibility), under the same bound, and names it in the project's line of the
+// pass record with the revision of the record that set it, the two together as the pass codec
+// requires. A visibility read that fails or reaches its bound fails that project's visibility
+// alone: the line names neither, and the pass goes on.
 //
 // A pass then stores a record of each key whose sets changed, those that only take projects out of
 // a set first; then the authority index, each key with a set in force and the sequence of its
@@ -174,10 +184,21 @@ type AuthorityWriter struct {
 	// proved is whether the writer proved its standing in its term (prove).
 	proved bool
 	// tips is the sequence of the newest message the writer stored on each subject in its term, from
-	// its acknowledgement: the record it stores next there names it, and a read-back after a lost
-	// acknowledgement must find a newer record. A key's subject or the pass subject with none takes
-	// a validation record before its first record.
+	// its acknowledgement: the record it stores next there names it. A key's subject or the pass
+	// subject with none takes a validation record before its first record.
 	tips map[string]uint64
+	// led is whether the writer took over its lead in its term (takeOverLocked). controlTip is the
+	// sequence of the newest message it stored on ControlPassSubject, which its next copy names, and
+	// controlTipped whether it holds one in its term, or since it took ENVOY_CONTROL's identity in
+	// place; controlIdentity is the identity of ENVOY_CONTROL its copies name, and controlReconnects
+	// and controlViolation the storage connection's marks of a writer hold when it last read that
+	// identity (readControlIdentity).
+	led               bool
+	controlTip        uint64
+	controlTipped     bool
+	controlIdentity   string
+	controlReconnects uint64
+	controlViolation  error
 	// entries is each key with a set in force and the sequence of its newest record, which the next
 	// index lists: from the writer's own acknowledgement in its term, or proved by a validation
 	// record of the term.
@@ -238,7 +259,7 @@ func keyOf(repository string) (string, error) {
 
 // AuthorityWriter is partition 0's authority writer (AuthorityWriter). An owner of another
 // partition, and a configuration that names no project, names a project twice, names more than a
-// pass record holds or names no Cipher, refuse it.
+// pass record holds, names no Cipher or names no visibility reader, refuse it.
 func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 	if o.cfg.Partition != 0 {
 		return nil, fmt.Errorf("store: partition %d's owner writes no authority: partition 0's does", o.cfg.Partition)
@@ -253,6 +274,8 @@ func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 		return nil, fmt.Errorf("store: the authority writer's configuration names %d projects, past the %d a pass record names", len(projects), listenerwire.CatchupAuthorityProjectsMax)
 	case cfg.CipherURL == "" || cfg.CipherAccount == nil:
 		return nil, errors.New("store: the authority writer's configuration names no Cipher URL or no account to present to it")
+	case cfg.Visibility == nil:
+		return nil, errors.New("store: the authority writer's configuration names no reader of each project's visibility")
 	case cfg.PassEvery < 0 || cfg.RewriteEvery < 0 || cfg.ReadTimeout < 0:
 		return nil, errors.New("store: an authority writer's interval or read bound is negative")
 	}
@@ -306,12 +329,14 @@ func (a *AuthorityWriter) IndexRefusals() map[string]uint64 {
 // Forget begins a new term of the writer's chains, as a writer hold that gave ENVOY_NOTIFICATIONS
 // a new identity requires: the restore may have lost or replaced the messages its tips, its index
 // entries and its proof name. Its next pass proves its standing again before its first write and
-// stores every set again.
+// stores every set again, and its next copy comes after a new validation record in ENVOY_CONTROL,
+// since every tip is forgotten.
 func (a *AuthorityWriter) Forget() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
 	a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
+	a.controlTip, a.controlTipped = 0, false
 }
 
 // Run runs a pass at once and each PassEvery after, on the owner's clock, until ctx ends or the
@@ -343,24 +368,37 @@ func (a *AuthorityWriter) Run(ctx context.Context) error {
 	}
 }
 
-// Pass runs one authority pass (AuthorityWriter): it proves its standing first in a new term, reads
-// every project, and stores the key records it owes, the index where it owes one, and then the pass
-// record. A write that is refused, or that it can neither store nor read back, discards the pass
-// and is its error. A stopped owner stores nothing and answers its stop.
+// Pass runs one authority pass (AuthorityWriter): in a new term it takes over its lead first
+// (TakeOver) and proves its standing; it reads both stores' identities and ENVOY_NOTIFICATIONS'
+// newest message, the pass's names, before it reads every project; it stores the key records it
+// owes and the index where it owes one, and then the pass, first as its copy in ENVOY_CONTROL and
+// then in ENVOY_NOTIFICATIONS (storePass). A write refused before the copy is stored discards the
+// pass and is its error; a refusal by either fence, a refusal of the pass after its copy and a write
+// of the pass whose outcome is unknown stop the owner. A stopped owner stores nothing and answers
+// its stop.
 func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.owner.Err(); err != nil {
 		return err
 	}
+	if !a.led {
+		if err := a.takeOverLocked(ctx); err != nil {
+			return fmt.Errorf("store: partition 0's authority pass is discarded: the takeover of its lead: %w", err)
+		}
+	}
 	if !a.proved {
 		if err := a.prove(ctx); err != nil {
 			return fmt.Errorf("store: partition 0's authority pass is discarded: the proof of its standing: %w", err)
 		}
 	}
+	names, err := a.readNames(ctx)
+	if err != nil {
+		return fmt.Errorf("store: partition 0's authority pass is discarded: %w", err)
+	}
 	started := a.owner.clock.Now()
 	rewrite := a.rewrittenAt.IsZero() || !started.Before(a.rewrittenAt.Add(a.rewriteEvery/2))
-	answers, errs := a.readEach(ctx)
+	answers, errs, visibilities := a.readEach(ctx)
 	read := make(map[string]bool, len(a.projects))
 	taken := make(map[string][]string, len(a.projects))
 	for i, project := range a.projects {
@@ -388,8 +426,11 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 		}
 	}
 	lines := make([]listenerwire.CatchupPassProject, 0, len(a.projects))
-	for _, project := range a.projects {
+	for i, project := range a.projects {
 		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded}
+		if visibility := visibilities[i]; visibility.Visibility != native.ProjectVisibilityUnknown {
+			line.Visibility, line.VisibilityRevision = visibility.Visibility, &visibility.Revision
+		}
 		if !read[project] {
 			line.Outcome = listenerwire.CatchupPassFailed
 			if last := a.standing[project].lastPass; last > 0 {
@@ -398,8 +439,9 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 		}
 		lines = append(lines, line)
 	}
-	seq, err := a.writeChained(ctx, native.AuthorityPassSubject, func(predecessor uint64) ([]byte, error) {
-		return listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{PredecessorSeq: predecessor, AuthorityIndexSeq: a.index, Projects: lines})
+	seq, err := a.storePass(ctx, listenerwire.CatchupPassRecord{
+		AuthorityIndexSeq: a.index, Projects: lines,
+		ControlStreamID: names.control, NotificationsStreamID: names.notifications, CoveredSeq: names.coveredSeq, CoveredAt: names.coveredAt,
 	})
 	if err != nil {
 		return fmt.Errorf("store: partition 0's authority pass is discarded: its pass record: %w", err)
@@ -411,6 +453,22 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 		a.rewrittenAt = started
 	}
 	return nil
+}
+
+// TakeOver takes over the writer's lead in its term (takeOverLocked) where it has not yet, as its
+// owner's activation does before the partition's first decision, so no source is decided while
+// ENVOY_CONTROL holds a pass ENVOY_NOTIFICATIONS lacks. A stopped owner takes nothing over and
+// answers its stop.
+func (a *AuthorityWriter) TakeOver(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.owner.Err(); err != nil {
+		return err
+	}
+	if a.led {
+		return nil
+	}
+	return a.takeOverLocked(ctx)
 }
 
 // prove takes the writer's standing for its term (AuthorityWriter): it stores a validation record
@@ -747,12 +805,23 @@ func (a *AuthorityWriter) writeChained(ctx context.Context, subject string, enco
 // and the writer stores again, maxAttempts times in all, then answers ErrUndecided, which discards
 // the pass.
 func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.SubjectMessage, error) {
+	return a.validateFrom(ctx, subject, nil)
+}
+
+// validateFrom is validate whose first store expects first, the subject's last message as a read
+// by the guard's reader rule just made answered it, nil for none, in place of a read of its own; a
+// stale first is refused by the store's expectation, and the next attempt reads again.
+func (a *AuthorityWriter) validateFrom(ctx context.Context, subject string, first *tipRead) (*bus.SubjectMessage, error) {
 	var refused bool
 	var refusedLast *bus.SubjectMessage
 	var refusedExpected uint64
 	for range maxAttempts {
-		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject)
-		if err != nil {
+		var msg bus.SubjectMessage
+		var found bool
+		var err error
+		if first != nil {
+			msg, found, first = first.msg, first.found, nil
+		} else if msg, found, err = readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject); err != nil {
 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
 		}
 		if found && refused && validates(msg, refusedExpected) {
@@ -770,7 +839,7 @@ func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.Su
 		if found {
 			last, expected = &msg, msg.Sequence
 		}
-		seq, err := a.owner.storeValidation(ctx, subject, expected)
+		seq, err := a.owner.storeValidation(ctx, bus.Stream, subject, expected)
 		if refused = errors.Is(err, errValidationRefused); refused {
 			refusedLast, refusedExpected = last, expected
 			continue
@@ -809,19 +878,19 @@ func validates(msg bus.SubjectMessage, expected uint64) bool {
 // expectation, or a duplicate answer.
 var errValidationRefused = errors.New("store: the validation record's store proves no tip")
 
-// storeValidation stores a validation record on subject in ENVOY_NOTIFICATIONS: an empty body whose
-// one listenerwire.CatchupAuthorityValidationHeader value is expected (native.FormatSequence),
-// conditional on the subject's own last sequence being expected and on no fence, and carrying no
-// Nats-Msg-Id. It answers the sequence the stream stored it at. A refused expectation and a
-// duplicate answer, which names no store of this publish, are errValidationRefused. A publish with no
-// answer within its wait stops the owner (ErrUnanswered), as a control record's does
-// (fencedControl). A stopped owner stores nothing and answers its stop.
-func (o *Owner) storeValidation(ctx context.Context, subject string, expected uint64) (uint64, error) {
+// storeValidation stores a validation record on subject in stream, ENVOY_NOTIFICATIONS or
+// ENVOY_CONTROL: an empty body whose one listenerwire.CatchupAuthorityValidationHeader value is
+// expected (native.FormatSequence), conditional on the subject's own last sequence being expected
+// and on no fence, and carrying no Nats-Msg-Id. It answers the sequence the stream stored it at. A
+// refused expectation and a duplicate answer, which names no store of this publish, are
+// errValidationRefused. A publish with no answer within its wait stops the owner (ErrUnanswered),
+// as a control record's does (fencedControl). A stopped owner stores nothing and answers its stop.
+func (o *Owner) storeValidation(ctx context.Context, stream, subject string, expected uint64) (uint64, error) {
 	if err := o.Err(); err != nil {
 		return 0, err
 	}
 	header := nats.Header{
-		jetstream.ExpectedStreamHeader:                {bus.Stream},
+		jetstream.ExpectedStreamHeader:                {stream},
 		jetstream.ExpectedLastSubjSeqHeader:           {strconv.FormatUint(expected, 10)},
 		listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(expected)},
 	}
@@ -834,8 +903,8 @@ func (o *Owner) storeValidation(ctx context.Context, subject string, expected ui
 		return 0, o.stop(ErrUnanswered, fmt.Errorf("store the validation record on %s: %w", subject, err))
 	case err != nil:
 		return 0, fmt.Errorf("store the validation record on %s: %w", subject, bus.Reconnecting(err))
-	case ack.Stream != bus.Stream:
-		return 0, fmt.Errorf("the validation record on %s was stored in %s, not %s", subject, ack.Stream, bus.Stream)
+	case ack.Stream != stream:
+		return 0, fmt.Errorf("the validation record on %s was stored in %s, not %s", subject, ack.Stream, stream)
 	case ack.Duplicate:
 		return 0, fmt.Errorf("%w: answered as a duplicate at %d", errValidationRefused, ack.Sequence)
 	}
@@ -845,62 +914,72 @@ func (o *Owner) storeValidation(ctx context.Context, subject string, expected ui
 // write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's under its
 // copy fence (fencedControl), and answers the sequence it is stored at, which becomes the subject's
 // tip. A write the stream refuses is its error, and a refusal by the copy fence stops the owner,
-// but for one fencedControl answers ErrWriteUnavailable, which is its error too. A write whose wait
-// for its answer runs out stops the owner (ErrUnanswered): partition 0 copies no source past a
-// pass that stored nothing, so a write that never answers would leave a live owner copying
-// nothing. A write whose answer did not come for another cause, the connection's loss among them,
-// is read back (readBack): found, it is stored; not found, it is stored again, maxAttempts times in
-// all.
+// but for one fencedControl answers ErrWriteUnavailable, which is its error too, and so is a send
+// nats.go refused while it reconnects, which stored nothing. A write of a pass, its key records,
+// its index and the pass record itself, whose answer does not come stops the owner
+// (ErrUnanswered): it may have stored, and the replica that takes the partition over proves each
+// chain from its tips before it writes, so no pass write is read back.
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
-	var lost error
-	for range maxAttempts {
-		fence, sent, seq, err := a.owner.fencedControl(ctx, subject, body)
-		if !sent {
-			return 0, err
-		}
-		var refusal *jetstream.APIError
-		switch {
-		case err == nil:
-			a.tips[subject] = seq
-			return seq, nil
-		case errors.Is(err, ErrWriteUnavailable):
-			return 0, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err)
-		case timedOut(err):
-			return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))
-		case errors.As(err, &refusal):
-			return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
-		}
-		landed, seq, readErr := a.readBack(ctx, subject, body, fence)
-		if readErr != nil {
-			return 0, fmt.Errorf("the record on %s had no answer (%w), and reading its subject back failed: %w", subject, err, readErr)
-		}
-		if landed {
-			a.tips[subject] = seq
-			return seq, nil
-		}
-		lost = err
+	fence, sent, seq, err := a.owner.fencedControl(ctx, subject, body)
+	if !sent {
+		return 0, err
 	}
-	return 0, fmt.Errorf("the record on %s had no answer and was not stored, %d times: %w", subject, maxAttempts, lost)
+	var refusal *jetstream.APIError
+	switch {
+	case err == nil:
+		a.tips[subject] = seq
+		return seq, nil
+	case errors.Is(err, ErrWriteUnavailable):
+		return 0, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err)
+	case errors.As(err, &refusal):
+		return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
+	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
+		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
+	}
+	return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))
 }
 
 // fencedControl makes one attempt at a control record of the owner's on subject in
 // ENVOY_NOTIFICATIONS, a key's authority record, the authority index, a pass record or a
-// retirement request, conditional on the owner's copy fence as the owner key records it and
-// carrying no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). It reads the fence and writes
-// under the owner's lock, so the owner's own refresh (RefreshFences) never moves the fence in
-// between, and answers the fence the attempt named, whether it sent the record, the sequence the
-// record is stored at, and the publication's error. A stopped owner sends nothing and answers its
-// stop, and so does one whose replica's clock skew holds its writes (ClockSkew.Held), which
-// answers the hold.
+// retirement request, conditional on the owner's copy fence as the owner key records it
+// (fencedWrite).
+func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, bool, uint64, error) {
+	return o.fencedWrite(ctx, o.copyFenceLocked, subject, body)
+}
+
+// copyFenceLocked is the owner's copy fence, which its caller holds o.mu to read.
+func (o *Owner) copyFenceLocked() Fence {
+	f := copyFenceOf(o.cfg.Partition)
+	f.Seq = o.record.CopyFenceSeq
+	return f
+}
+
+// controlFenceLocked is partition 0's owner's control fence, which its caller holds o.mu to read.
+func (o *Owner) controlFenceLocked() Fence {
+	f := controlFenceOf(o.cfg.Partition)
+	if o.record.ControlFenceSeq != nil {
+		f.Seq = *o.record.ControlFenceSeq
+	}
+	return f
+}
+
+// fencedWrite makes one attempt at a write of the owner's on subject, conditional on the fence
+// fenceLocked reads as the owner key records it, the copy fence for a control record in
+// ENVOY_NOTIFICATIONS or partition 0's control fence for a pass copy in ENVOY_CONTROL, and carrying
+// no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). It reads the fence and writes under the
+// owner's lock, so the owner's own refresh (RefreshFences) never moves the fence in between, and
+// answers the fence the attempt named, whether it sent the write, the sequence the write is stored
+// at, and the publication's error. A stopped owner sends nothing and answers its stop, and so does
+// one whose replica's clock skew holds its writes (ClockSkew.Held), which answers the hold.
 //
 // A refusal by the fence, a wrong last sequence (JetStream 10071 or 10164), does not prove that
-// another writer moved the fence, so the owner reads the fence's subject at ENVOY_NOTIFICATIONS'
-// leader (bus.ReadSubjectMessage) before it acts. Another version there, or none, stops the owner
-// (ErrFenceRefused): a later term's version or a restore replaced the owner's, so no control record
-// and no copy of the owner's may follow. The owner's own version sends the record again,
-// maxAttempts sends in all, and past them, or where the read cannot decide, the attempt answers
-// ErrWriteUnavailable with the owner running.
-func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, bool, uint64, error) {
+// another writer moved the fence, so the owner reads the fence's subject at its stream's leader
+// (bus.ReadSubjectMessage) before it acts. Another version there, or none, stops the owner
+// (ErrFenceRefused): a later term's version or a restore replaced the owner's, so no write the
+// fence guards may follow. The owner's own version sends the write again, maxAttempts sends in all,
+// and past them, or where the read cannot decide, the attempt answers ErrWriteUnavailable with the
+// owner running.
+func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subject string, body []byte) (Fence, bool, uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
@@ -909,8 +988,7 @@ func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) 
 	if err := o.cfg.ClockSkew.Held(); err != nil {
 		return Fence{}, false, 0, err
 	}
-	fence := copyFenceOf(o.cfg.Partition)
-	fence.Seq = o.record.CopyFenceSeq
+	fence := fenceLocked()
 	for attempt := 1; ; attempt++ {
 		seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 		if !errors.Is(err, bus.ErrWrongLastSequence) {
@@ -921,7 +999,7 @@ func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) 
 		case errors.Is(readErr, bus.ErrUnreadableSubject):
 			return fence, true, 0, fmt.Errorf("store: %w: %w", ErrWriteUnavailable, keyUnavailable(o.log, fence.Stream, fence.Subject, readErr))
 		case readErr != nil:
-			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the copy fence's read failed: %w", ErrWriteUnavailable, err, readErr)
+			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the fence's read failed: %w", ErrWriteUnavailable, err, readErr)
 		case !o.holdsCopyFenceLocked(read, fence):
 			return fence, true, 0, o.stopLocked(ErrFenceRefused, err)
 		case attempt == maxAttempts:
@@ -940,42 +1018,56 @@ func (o *Owner) holdsCopyFenceLocked(read bus.SubjectMessageRead, f Fence) bool 
 	return err == nil && version.fence.Term == o.term && version.fence.Holder == o.cfg.Holder
 }
 
-// readBack reads the newest message on subject at ENVOY_NOTIFICATIONS' leader, after a write of
-// body under fence whose answer did not come, and reports whether it is that write: body under the
-// same copy fence, stored after the fence's version and after the writer's own tip on the subject;
-// and its sequence.
-func (a *AuthorityWriter) readBack(ctx context.Context, subject string, body []byte, fence Fence) (bool, uint64, error) {
-	msg, err := a.owner.h.client.LastBySubject(ctx, fence.Stream, subject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return false, 0, nil
+// sleep waits retryEvery on the owner's clock, or until ctx ends or the owner stops, and answers
+// the owner's stop, or ctx's error, where either ends it first.
+func (o *Owner) sleep(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(o.ctx, cancel)()
+	err := o.clock.Sleep(ctx, retryEvery)
+	if stop := o.Err(); stop != nil {
+		return stop
 	}
-	if err != nil {
-		return false, 0, err
-	}
-	header := nats.Header(msg.Header)
-	ours := msg.Sequence > fence.Seq && msg.Sequence > a.tips[subject] && bytes.Equal(msg.Data, body) &&
-		header.Get(jetstream.ExpectedLastSubjSeqHeader) == strconv.FormatUint(fence.Seq, 10) &&
-		header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) == fence.Subject
-	return ours, msg.Sequence, nil
+	return err
 }
 
-// readEach reads every project's answer, each on its own and at most authorityReadsAtOnce at once,
-// and returns once every read has ended: each project's repositories and error, in a.projects'
-// order.
-func (a *AuthorityWriter) readEach(ctx context.Context) ([][]string, []error) {
+// readEach reads every project's answer, and beside it the project's visibility, each on its own
+// and at most authorityReadsAtOnce projects at once, and returns once every read has ended: each
+// project's repositories and error, and its visibility (readVisibility), in a.projects' order.
+func (a *AuthorityWriter) readEach(ctx context.Context) ([][]string, []error, []protocol.ProjectVisibility) {
 	answers := make([][]string, len(a.projects))
 	errs := make([]error, len(a.projects))
+	visibilities := make([]protocol.ProjectVisibility, len(a.projects))
 	slots := make(chan struct{}, authorityReadsAtOnce)
 	var reads sync.WaitGroup
 	for i, project := range a.projects {
 		reads.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
+			var visibility sync.WaitGroup
+			visibility.Go(func() { visibilities[i] = a.readVisibility(ctx, project) })
 			answers[i], errs[i] = a.read(ctx, project)
+			visibility.Wait()
 		})
 	}
 	reads.Wait()
-	return answers, errs
+	return answers, errs, visibilities
+}
+
+// readVisibility reads project's visibility from Dispatch's project record
+// (AuthorityConfig.Visibility), bounded by the writer's ReadTimeout. A read that fails or reaches its
+// bound fails that project's visibility alone: it is reported, and answers the zero
+// ProjectVisibility, so the project's line of the pass names no visibility and no revision.
+func (a *AuthorityWriter) readVisibility(ctx context.Context, project string) protocol.ProjectVisibility {
+	ctx, cancel := a.owner.clock.WithTimeout(ctx, a.readTimeout)
+	defer cancel()
+	visibility, err := a.cfg.Visibility.Visibility(ctx, project)
+	if err != nil {
+		a.owner.log.Warn("partition 0's authority pass could not read a project's visibility; the pass names none for it",
+			"project", project, "error", err)
+		return protocol.ProjectVisibility{}
+	}
+	return visibility
 }
 
 // read asks Cipher for project's repositories, bounded by the writer's ReadTimeout, and answers

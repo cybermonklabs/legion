@@ -480,18 +480,19 @@ func (c *chainReader) keyBack(ctx context.Context, key string, from uint64, name
 }
 
 // ReadPass is what the core holds a GitHub source for a pass waits for (protocol.PendingPass), read
-// by sequence at ENVOY_NOTIFICATIONS' leader: the first pass record after the source, proved first
-// by the walk back along the pass chain, the authority index it names, and the record that index
-// names for each of the pending's keys after the source. A stream that holds no pass record after
-// the source yet answers a read that holds none, and the core keeps the source held. A message the
-// read needs that the leader does not answer is the read's error, ErrUndecided among them, and the
-// source stays held until a later read.
+// by sequence at ENVOY_NOTIFICATIONS' leader: the first pass record after the source, or after
+// pending.PassAfter, a pass that decided nothing for it, where that is later, proved first by the
+// walk back along the pass chain, the authority index it names, and the record that index names
+// for each of the pending's keys after the source. A stream that holds no such pass record yet
+// answers a read that holds none, and the core keeps the source held. A message the read needs that
+// the leader does not answer is the read's error, ErrUndecided among them, and the source stays
+// held until a later read.
 func (o *Owner) ReadPass(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
 	c, err := newChainReader(ctx, o, pending.Source.StreamID)
 	if err != nil {
 		return protocol.Read{}, err
 	}
-	pass, rec, found, err := c.firstPassAfter(ctx, pending.After)
+	pass, rec, found, err := c.firstPassAfter(ctx, max(pending.After, pending.PassAfter))
 	if err != nil || !found {
 		return protocol.Read{}, err
 	}

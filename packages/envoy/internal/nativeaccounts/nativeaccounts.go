@@ -58,11 +58,13 @@ var placement = map[string]string{
 	// envoy_context_records sits beside ENVOY_NOTIFICATIONS, whose source stores its heads, until a
 	// case moves it to StoreAccount (Placement).
 	"KV_" + native.ContextRecordsBucket: NotificationsAccount,
+	// ENVOY_CONTROL sits beside ENVOY_NOTIFICATIONS until CopiedLayout names its account.
+	topology.ControlStream: NotificationsAccount,
 }
 
 // AccountOf is the store account that holds stream: ENVOY_MAILBOXES in MailboxesAccount,
-// ENVOY_NOTIFICATIONS and envoy_context_records in NotificationsAccount, envoy_presence in
-// PresenceAccount, and every other store in StoreAccount.
+// ENVOY_NOTIFICATIONS, ENVOY_CONTROL and envoy_context_records in NotificationsAccount,
+// envoy_presence in PresenceAccount, and every other store in StoreAccount.
 func AccountOf(stream string) string {
 	if account, ok := placement[stream]; ok {
 		return account
@@ -265,10 +267,13 @@ func contextSource(placement Placement) []Crossing {
 //     envoy_private_projects;
 //   - and, each an Addition: deletes of single messages of ENVOY_MAILBOXES, by sequence, for the
 //     mailbox-fence versions it replaces, and none of ENVOY_NOTIFICATIONS, whose copy-fence versions
-//     leave by age; and a project's wake on its public lane, PublicWakeLane, and on its private one,
-//     PrivateWakeLane. No crossing carries its publish to the shared wake lane, bus.LegionWakeTopic.
+//     leave by age; a project's wake on its public lane, PublicWakeLane, and on its private one,
+//     PrivateWakeLane; and partition 0's control fence and pass copies in ENVOY_CONTROL,
+//     topology.ControlFanoutPrefix, with the stream's information and the stored-message reads its
+//     leader answers, and none of catch-up's subjects there. No crossing carries its publish to the
+//     shared wake lane, bus.LegionWakeTopic.
 func fanoutCrossings(into string, durables []string, partitions uint32, placement Placement) []Crossing {
-	notifications, mailboxes := bus.Stream, native.MailboxStream
+	notifications, mailboxes, control := bus.Stream, native.MailboxStream, topology.ControlStream
 	contextRecords := "KV_" + native.ContextRecordsBucket
 	state := "KV_" + topology.FanoutStateBucket
 	liveness := "KV_" + topology.FanoutLivenessBucket
@@ -306,6 +311,11 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 		added(from(notifications, OneAnswer,
 			PublicWakeLane,
 			PrivateWakeLane,
+		)),
+		added(from(control, OneAnswer,
+			topology.ControlFanoutPrefix+">",
+			jetStreamAPI+"STREAM.INFO."+control,
+			jetStreamAPI+"STREAM.MSG.GET."+control,
 		)),
 		from(contextRecords, OneAnswer,
 			jetStreamAPI+"STREAM.MSG.GET."+contextRecords,

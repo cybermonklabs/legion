@@ -57,10 +57,10 @@ const (
 // FanoutAuthorityStateMaxBytes bounds one project's authority state by its encoding rather than by
 // a count, and the encoder and the decoder refuse a longer one.
 const (
-	FanoutOwnerMaxBytes          = 381
+	FanoutOwnerMaxBytes          = 418
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 1688
+	FanoutCheckpointMaxBytes     = 1780
 	FanoutNonceMaxBytes          = 74
 	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
@@ -69,7 +69,7 @@ const (
 // FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which the role service
 // reads beside fan-out: 1, the first that ships, and each later change of the codec raises it by
 // one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
-const FanoutCheckpointCodecVersion = 1
+const FanoutCheckpointCodecVersion = 2
 
 // The kinds of wake report on notifications.legion.wake, which the Legion daemon decodes,
 // taking a kind it does not know as no fact. Generated from WAKE_REPORT_KINDS, whose comment says
@@ -111,12 +111,13 @@ type WakeReport struct {
 }
 
 // FanoutOwner is the value of envoy_fanout's owner key owner.<partition>: the partition's owner,
-// its phase, and the sequences of the two fences it installed, which each of its copies, markers
-// and control records names in its publish condition. An owner writes it by compare-and-set on the
-// key's revision, and its state batches carry that revision as their condition. Compatibility: a
-// field added later is optional; a reader keeps each field it does not know in Unknown and writes
-// it back unchanged after its own fields when it writes the record again, and refuses a record that
-// lacks a required field.
+// its phase, and the sequences of the fences it installed, which each of its copies, markers,
+// control records and pass copies names in its publish condition: the copy fence, the mailbox fence
+// and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's
+// revision, and its state batches carry that revision as their condition. Compatibility: a field
+// added later is optional; a reader keeps each field it does not know in Unknown and writes it back
+// unchanged after its own fields when it writes the record again, and refuses a record that lacks a
+// required field.
 type FanoutOwner struct {
 	// The owner's term: one more than the term it took the partition from.
 	Term uint64 `json:"term"`
@@ -130,6 +131,10 @@ type FanoutOwner struct {
 	// The sequence of the owner's mailbox fence in ENVOY_MAILBOXES,
 	// notifications.envoy.mailbox.fence.<partition>; 0 before it is installed.
 	MailboxFenceSeq uint64 `json:"mailbox_fence_seq"`
+	// The sequence of partition 0's owner's control fence in ENVOY_CONTROL,
+	// notifications.envoy.control.fanout.fence.0, which guards its leading pass copies; absent before
+	// it is installed, and for every other partition and the router slot, which hold none.
+	ControlFenceSeq *uint64 `json:"control_fence_seq,omitempty"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -190,13 +195,18 @@ type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS under which the partition read the pass record at
 	// last_pass_seq.
 	PassStreamID string `json:"pass_stream_id,omitempty"`
-	// The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record the partition applied at
-	// or before source_seq, whatever projects it names read or failed; absent before any. The
-	// authority rule holds a GitHub source for the first pass after it only when no pass record was
-	// stored in the 60 seconds before it, so a restart reads this to decide as the owner before it
-	// did.
+	// The identity of ENVOY_CONTROL that the pass record at last_pass_seq names, written with each
+	// checkpoint that records a pass; absent from a checkpoint written before it was declared, whose
+	// recovered pass then decides nothing until the partition applies a pass that decides.
+	PassControlStreamID string `json:"pass_control_stream_id,omitempty"`
+	// The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record that decides at or
+	// before source_seq, one that names both stores' identities the partition's sources were read
+	// under, whatever projects it names read or failed; absent before any. The authority rule holds a
+	// GitHub source for the first pass after it that decides there whenever no deciding pass covered a
+	// position stored in the 60 seconds before it, so a restart reads this to decide as the owner
+	// before it did.
 	LastPassSeq *uint64 `json:"last_pass_seq,omitempty"`
-	// That pass record's stored time.
+	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	LastPassAt time.Time `json:"last_pass_at,omitzero"`
 	// The identity of ENVOY_NOTIFICATIONS of the partition's lowest held source: the lowest hold
 	// position among the partition's held sessions, by sequence under the partition's current identity
@@ -322,7 +332,7 @@ type FanoutAuthorityState struct {
 	// The sequence in ENVOY_NOTIFICATIONS of the last pass record that names the project read; absent
 	// before any.
 	PassSeq *uint64 `json:"pass_seq,omitempty"`
-	// That pass record's stored time, which the authority rule's freshness reads.
+	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	PassAt time.Time `json:"pass_at,omitzero"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
@@ -368,6 +378,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "phase"},
 		{json: "copy_fence_seq", goName: "CopyFenceSeq", kind: fanoutSeq, min: 0},
 		{json: "mailbox_fence_seq", goName: "MailboxFenceSeq", kind: fanoutSeq, min: 0},
+		{json: "control_fence_seq", goName: "ControlFenceSeq", kind: fanoutSeq, min: 1, optional: true},
 	}},
 	"FanoutFence": {fields: []fanoutField{
 		{json: "term", goName: "Term", kind: fanoutSeq, min: 1},
@@ -385,6 +396,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "cut_stream_id", goName: "CutStreamID", kind: fanoutStreamID, optional: true},
 		{json: "cut_seq", goName: "CutSeq", kind: fanoutSeq, min: 0, optional: true},
 		{json: "pass_stream_id", goName: "PassStreamID", kind: fanoutStreamID, optional: true},
+		{json: "pass_control_stream_id", goName: "PassControlStreamID", kind: fanoutStreamID, optional: true},
 		{json: "last_pass_seq", goName: "LastPassSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "last_pass_at", goName: "LastPassAt", kind: fanoutTime, optional: true},
 		{json: "lowest_held_stream_id", goName: "LowestHeldStreamID", kind: fanoutStreamID, optional: true},

@@ -376,12 +376,19 @@ export interface CatchupPassProject {
   readonly outcome: CatchupPassOutcome;
   readonly last_succeeded_seq?: number;
   readonly visibility?: (typeof PROJECT_VISIBILITIES)[number];
+  readonly visibility_revision?: number;
+  readonly fanout_applied_revision?: number;
+  readonly refused_added?: number;
 }
 
 export interface CatchupPassRecord {
   readonly predecessor_seq: number;
   readonly authority_index_seq: number;
   readonly projects: readonly CatchupPassProject[];
+  readonly control_stream_id: string;
+  readonly notifications_stream_id: string;
+  readonly covered_seq: number;
+  readonly covered_at: string;
 }
 
 export interface CatchupAuthorityIndexKey {
@@ -1187,8 +1194,15 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
     onlyWhen(what, out, "named_seq", owner, owner);
   },
   CatchupPassProject(what, out) {
-    const { outcome } = out as Named<"outcome">;
-    onlyWhen(what, out, "last_succeeded_seq", outcome === "failed", false);
+    const line = out as Named<"outcome" | "visibility_revision" | "fanout_applied_revision">;
+    onlyWhen(what, out, "last_succeeded_seq", line.outcome === "failed", false);
+    if (form(out, "visibility", "visibility_revision") === "partial") {
+      fail(what, "visibility and visibility_revision come together");
+    }
+    onlyWhen(what, out, "fanout_applied_revision", "visibility_revision" in out, false);
+    if ((line.fanout_applied_revision as number) > (line.visibility_revision as number)) {
+      fail(what, "fanout_applied_revision is above visibility_revision");
+    }
   },
   CatchupRepositoryAuthorityRecord(what, out) {
     const { repositories } = out as Named<"repositories">;

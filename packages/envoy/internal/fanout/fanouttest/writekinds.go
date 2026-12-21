@@ -6,10 +6,12 @@ import "github.com/sjawhar/envoy/listenerwire"
 // each kind listenerwire.FanoutMarkerKinds names ("<kind> marker") but those of NotWrittenYet, the
 // copy-fence and mailbox-fence records, the control records of ENVOY_NOTIFICATIONS (a key's
 // authority record, the validation record of an authority subject, the authority index, a pass
-// record and an absent context's retirement request), and the registration confirmation, a
-// conditional update of a context's head key in envoy_context_records. Each inventory of write
-// kinds walks it and fails for a kind it has no row for: the id form and condition of each, and
-// its admission class.
+// record and an absent context's retirement request), the registration confirmation, a
+// conditional update of a context's head key in envoy_context_records, and partition 0's writes of
+// ENVOY_CONTROL (its control-fence record, a leading pass copy and the validation record of its
+// pass subject) with the repair copy a takeover stores in ENVOY_NOTIFICATIONS. Each inventory of
+// write kinds walks it and fails for a kind it has no row for: the id form and condition of each,
+// and its admission class. The repair copy is last: its row takes partition 0 over.
 func WriteKinds() []string {
 	kinds := []string{"session copy"}
 	for _, kind := range listenerwire.FanoutMarkerKinds {
@@ -17,7 +19,8 @@ func WriteKinds() []string {
 			kinds = append(kinds, kind+" marker")
 		}
 	}
-	return append(kinds, "copy-fence record", "mailbox-fence record", "authority change", "validation record", "authority index", "pass record", "retirement request", "registration confirmation")
+	return append(kinds, "copy-fence record", "mailbox-fence record", "authority change", "validation record", "authority index", "pass record", "retirement request", "registration confirmation",
+		"control-fence record", "pass copy", "control validation record", "repair copy")
 }
 
 // NotWrittenYet are the marker kinds of listenerwire.FanoutMarkerKinds that no code of fan-out

@@ -2,8 +2,9 @@
 
 // Partition 0's authority writer against Cipher's real broker API, served in this process with a
 // stand-in of Dispatch's read (dispatchRead), so the writer and Cipher's handler share the one
-// declaration of the answer (wire.ProjectRepositoriesResponse); the records it stores are read back
-// at ENVOY_NOTIFICATIONS' leader.
+// declaration of the answer (wire.ProjectRepositoriesResponse), and against a stand-in of
+// Dispatch's project records (fanouttest.ProjectRecords), whose membership answer gives each
+// project's visibility; the records it stores are read back at ENVOY_NOTIFICATIONS' leader.
 
 package store_test
 
@@ -63,22 +64,40 @@ type dispatchRead struct {
 	answers  map[string][]string
 	failing  map[string]bool
 	hanging  map[string]bool
+	holds    map[string]*readHold
 	inFlight int
 	most     int
 	held     []time.Duration
+}
+
+// readHold holds a project's reads until release closes, or each read's context ends; held
+// receives once for each read it holds.
+type readHold struct {
+	held, release chan struct{}
 }
 
 func (d *dispatchRead) Repositories(ctx context.Context, project string) ([]string, error) {
 	d.mu.Lock()
 	d.inFlight++
 	d.most = max(d.most, d.inFlight)
-	answer, failing, hanging := slices.Clone(d.answers[project]), d.failing[project], d.hanging[project]
+	answer, failing, hanging, hold := slices.Clone(d.answers[project]), d.failing[project], d.hanging[project], d.holds[project]
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		d.inFlight--
 		d.mu.Unlock()
 	}()
+	if hold != nil {
+		select {
+		case hold.held <- struct{}{}:
+		default:
+		}
+		select {
+		case <-hold.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	switch {
 	case hanging:
 		start := time.Now()
@@ -93,6 +112,21 @@ func (d *dispatchRead) Repositories(ctx context.Context, project string) ([]stri
 		return []string{}, nil
 	}
 	return answer, nil
+}
+
+// hold holds project's reads from the next read on, each until release, which the test calls
+// once; held receives as each read is held.
+func (d *dispatchRead) hold(project string) (held <-chan struct{}, release func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	h := &readHold{held: make(chan struct{}, 1), release: make(chan struct{})}
+	d.holds[project] = h
+	return h.held, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.holds, project)
+		close(h.release)
+	}
 }
 
 // answer makes project's answer repositories from the next read on, and ends its failure or hang.
@@ -129,11 +163,14 @@ func (d *dispatchRead) reads() (inFlight, most int) {
 // /v1/project-repositories to fan-out as an edge-listener entry of BROKER_NATS_SERVICES that lists
 // projects, read as the broker's start reads one (cipherconfig.ParseNATSServices), with Dispatch's read
 // stood in for, and the account fan-out presents to it: its own projected ServiceAccount token,
-// minted by a local OIDC issuer the broker trusts for its API callers.
+// minted by a local OIDC issuer the broker trusts for its API callers. Beside it, records stands in
+// for Dispatch's project records, whose record of each of projects names it private at revision 1
+// until a test sets another.
 type cipherRig struct {
 	url      string
 	account  staticAccount
 	dispatch *dispatchRead
+	records  *fanouttest.ProjectRecords
 }
 
 // staticAccount is fan-out's account as ciphertoken.Account reads it: one token.
@@ -153,7 +190,7 @@ func startCipher(t *testing.T, projects ...string) *cipherRig {
 	if err != nil {
 		t.Fatalf("parse fan-out's entry of BROKER_NATS_SERVICES: %v", err)
 	}
-	dispatch := &dispatchRead{answers: map[string][]string{}, failing: map[string]bool{}, hanging: map[string]bool{}}
+	dispatch := &dispatchRead{answers: map[string][]string{}, failing: map[string]bool{}, hanging: map[string]bool{}, holds: map[string]*readHold{}}
 	mux := http.NewServeMux()
 	api.Register(mux, api.Deps{
 		Callers: []identity.CallerVerifier{pods.CallerVerifier([]string{cipherAudience})},
@@ -164,17 +201,27 @@ func startCipher(t *testing.T, projects ...string) *cipherRig {
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
+	records := fanouttest.StartProjectRecords(t)
+	for _, project := range projects {
+		records.Set(project, "private", 1)
+	}
 	return &cipherRig{
 		url:      server.URL,
 		account:  staticAccount(issuer.Mint(t, key, issuer.Claims(fanoutAccount, cipherAudience))),
 		dispatch: dispatch,
+		records:  records,
 	}
 }
 
-// authorityWriter is owner's authority writer of projects, reading c, with cfg's other fields.
+// authorityWriter is owner's authority writer of projects, reading c, and each project's
+// visibility from c's project records as fan-out's own Dispatch account where cfg names no reader,
+// with cfg's other fields.
 func authorityWriter(t *testing.T, owner *store.Owner, c *cipherRig, cfg store.AuthorityConfig, projects ...string) *store.AuthorityWriter {
 	t.Helper()
 	cfg.Projects, cfg.CipherURL, cfg.CipherAccount = projects, c.url, c.account
+	if cfg.Visibility == nil {
+		cfg.Visibility = store.NewDispatchVisibility(c.records.URL, staticAccount(fanouttest.ProjectRecordsToken), nil)
+	}
 	a, err := owner.AuthorityWriter(cfg)
 	if err != nil {
 		t.Fatalf("partition 0's authority writer: %v", err)
@@ -455,11 +502,11 @@ func TestEachRepositoryIsRecordedInLowerCaseAndAnAnswerNoRecordCanNameIsRefused(
 // private for every other.
 type publicProjects []string
 
-func (p publicProjects) Visibility(project string) native.ProjectVisibility {
+func (p publicProjects) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
 	if slices.Contains(p, project) {
-		return native.ProjectVisibilityPublic
+		return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic}, nil
 	}
-	return native.ProjectVisibilityPrivate
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 // (m14) acme/site_io belongs to public project A and is listed; acme/site.io is private and in no
@@ -493,13 +540,16 @@ func TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn(t *testing.T
 	requirePass(t, "the pass", records, owner.CopyFence(),
 		[]change{{"acme.site_io", []string{projectA}}},
 		[]listenerwire.CatchupPassProject{read(projectB), read(projectA)})
-	if records[0].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || !records[0].validation {
-		t.Fatalf("the pass's first message is on %s, a validation record: %t; want the validation record on the key's subject", records[0].msg.Subject, records[0].validation)
+	if records[0].msg.Subject != native.AuthorityPassSubject || !records[0].validation {
+		t.Fatalf("the pass's first message is on %s, a validation record: %t; want the term's validation record on the pass subject, which its takeover stores first", records[0].msg.Subject, records[0].validation)
 	}
-	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](records[1].msg.Data)
-	want := listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: records[0].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site_io", Projects: []string{projectA}}}}
-	if err != nil || records[1].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || fmt.Sprint(rec) != fmt.Sprint(want) {
-		t.Fatalf("the key's record is %+v on %s (%v), want %+v on the key's subject", rec, records[1].msg.Subject, err, want)
+	if records[1].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || !records[1].validation {
+		t.Fatalf("the pass's second message is on %s, a validation record: %t; want the validation record on the key's subject", records[1].msg.Subject, records[1].validation)
+	}
+	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](records[2].msg.Data)
+	want := listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: records[1].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site_io", Projects: []string{projectA}}}}
+	if err != nil || records[2].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || fmt.Sprint(rec) != fmt.Sprint(want) {
+		t.Fatalf("the key's record is %+v on %s (%v), want %+v on the key's subject", rec, records[2].msg.Subject, err, want)
 	}
 	for _, record := range records {
 		stored = append(stored, w.storedSource(t, record.msg.Sequence))
@@ -594,6 +644,125 @@ func TestAFailedAndAHangingProjectReadFailOnlyThemselves(t *testing.T) {
 	requirePass(t, "a pass in which P01's read fails and P02's hangs", w.authorityRecords(t, after), owner.CopyFence(),
 		[]change{{"acme.pub", []string{"P03"}}},
 		[]listenerwire.CatchupPassProject{failedSince("P01", first), failedSince("P02", first), read("P03")})
+}
+
+// requireVisibilities fails the test unless records end in a pass record whose lines name each
+// project's visibility and its revision as want writes them: each project, then its visibility and
+// "at" the revision, or (none) for a line that names neither, then "; ".
+func requireVisibilities(t *testing.T, what string, records []authorityRecord, want string) {
+	t.Helper()
+	if len(records) == 0 || records[len(records)-1].pass == nil {
+		t.Fatalf("%s: the records are %+v, want a pass record last", what, records)
+	}
+	got := ""
+	for _, line := range records[len(records)-1].pass.Projects {
+		got += line.Project + " "
+		switch {
+		case line.Visibility == native.ProjectVisibilityUnknown && line.VisibilityRevision == nil:
+			got += "(none)"
+		case line.VisibilityRevision == nil:
+			got += string(line.Visibility) + " at no revision"
+		default:
+			got += fmt.Sprintf("%s at %d", line.Visibility, *line.VisibilityRevision)
+		}
+		got += "; "
+	}
+	if got != want {
+		t.Errorf("%s: the pass record names the visibilities %s, want %s", what, got, want)
+	}
+}
+
+// Dispatch's membership answer gives a project's visibility and the revision of the record that set
+// it (store.DispatchVisibility), read as fan-out's own account: public and private as they are,
+// closing, and a word the reader does not know, as private. A 503, a project Dispatch does not hold
+// and an account Dispatch refuses are each the read's error.
+func TestDispatchsMembershipAnswerGivesEachProjectsVisibilityAndItsRevision(t *testing.T) {
+	records := fanouttest.StartProjectRecords(t)
+	records.Set("PUB", "public", 3)
+	records.Set("PRIV", "private", 5)
+	records.Set("CLOSING", "closing", 8)
+	records.Set("ODD", "secret", 13)
+	records.Set("DOWN", "public", 21)
+	records.Fail("DOWN")
+	reader := store.NewDispatchVisibility(records.URL, staticAccount(fanouttest.ProjectRecordsToken), nil)
+	for _, row := range []struct {
+		project string
+		want    protocol.ProjectVisibility
+	}{
+		{"PUB", protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic, Revision: 3}},
+		{"PRIV", protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: 5}},
+		{"CLOSING", protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: 8}},
+		{"ODD", protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: 13}},
+	} {
+		if got, err := reader.Visibility(testwait.Context(t), row.project); err != nil || got != row.want {
+			t.Errorf("the read of %s = %+v, %v; want %+v", row.project, got, err, row.want)
+		}
+	}
+	for _, project := range []string{"DOWN", "NONE"} {
+		if got, err := reader.Visibility(testwait.Context(t), project); err == nil {
+			t.Errorf("the read of %s = %+v; want its error", project, got)
+		}
+	}
+	stranger := store.NewDispatchVisibility(records.URL, staticAccount("another-account"), nil)
+	if got, err := stranger.Visibility(testwait.Context(t), "PUB"); err == nil {
+		t.Errorf("the read of PUB as an account Dispatch refuses = %+v; want its error", got)
+	}
+}
+
+// A project whose record Dispatch names closing, while its switch to private runs, is named private
+// at its record's revision in its line of the pass, beside a public project named public.
+func TestAClosingProjectIsNamedPrivateInItsPassLine(t *testing.T) {
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01", "P02")
+	cipher.dispatch.answer("P01", "acme/one")
+	cipher.dispatch.answer("P02", "acme/two")
+	cipher.records.Set("P01", "closing", 9)
+	cipher.records.Set("P02", "public", 2)
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01", "P02")
+
+	after := w.lastSeq(t)
+	pass(t, a)
+	requireVisibilities(t, "the pass while P01 is closing", w.authorityRecords(t, after), "P01 private at 9; P02 public at 2; ")
+}
+
+// Each pass reads each project's visibility from Dispatch's project record and names it in the
+// project's line of the pass record, at the revision of the record that set it: P01 public at 3, P02
+// private at 5 and P03 public at 1. A project whose read of Dispatch is answered 503, P01, and one
+// whose read reaches the writer's bound, P02, fail their own visibility alone: the next pass is
+// stored, each project's read of Cipher succeeds, and their lines name no visibility and no revision
+// while P03's names private at 2, as Dispatch's record now gives it. Once Dispatch answers again,
+// giving P01 private at 4 and P02 public at 6, the pass after names them so.
+func TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt(t *testing.T) {
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01", "P02", "P03")
+	cipher.dispatch.answer("P01", "acme/one")
+	cipher.dispatch.answer("P02", "acme/two")
+	cipher.dispatch.answer("P03", "acme/three")
+	cipher.records.Set("P01", "public", 3)
+	cipher.records.Set("P02", "private", 5)
+	cipher.records.Set("P03", "public", 1)
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{ReadTimeout: time.Second}, "P01", "P02", "P03")
+	after := w.lastSeq(t)
+	pass(t, a)
+	requireVisibilities(t, "the first pass", w.authorityRecords(t, after), "P01 public at 3; P02 private at 5; P03 public at 1; ")
+
+	cipher.records.Fail("P01")
+	cipher.records.Hang("P02")
+	cipher.records.Set("P03", "private", 2)
+	after = w.lastSeq(t)
+	pass(t, a)
+	records := w.authorityRecords(t, after)
+	requirePass(t, "a pass in which P01's visibility read fails and P02's hangs", records, owner.CopyFence(),
+		nil, []listenerwire.CatchupPassProject{read("P01"), read("P02"), read("P03")})
+	requireVisibilities(t, "a pass in which P01's visibility read fails and P02's hangs", records, "P01 (none); P02 (none); P03 private at 2; ")
+
+	cipher.records.Set("P01", "private", 4)
+	cipher.records.Set("P02", "public", 6)
+	after = w.lastSeq(t)
+	pass(t, a)
+	requireVisibilities(t, "the pass once Dispatch answers again", w.authorityRecords(t, after), "P01 private at 4; P02 public at 6; P03 private at 2; ")
 }
 
 // A pass reads its projects at most eight at once, each bounded by five seconds: twelve projects
@@ -864,9 +1033,9 @@ func TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt
 	first := w.authorityRecords(t, after)
 	requirePass(t, "the term's first pass", first, a.CopyFence(), []change{{"acme.pub", []string{"P01"}}}, []listenerwire.CatchupPassProject{read("P01")})
 	pub := native.AuthorityRecordPrefix + "acme.pub"
-	if len(first) != 5 || !first[0].validation || first[0].msg.Subject != pub || first[0].names != 0 || first[1].names != first[0].msg.Sequence ||
-		!first[3].validation || first[3].msg.Subject != native.AuthorityPassSubject || first[3].names != 0 || first[4].names != first[3].msg.Sequence {
-		t.Fatalf("the term's first pass stored %+v, want acme.pub's validation record naming none, its record naming that, the index, the pass subject's validation record naming none and the pass record naming that", first)
+	if len(first) != 5 || !first[0].validation || first[0].msg.Subject != native.AuthorityPassSubject || first[0].names != 0 ||
+		!first[1].validation || first[1].msg.Subject != pub || first[1].names != 0 || first[2].names != first[1].msg.Sequence || first[4].names != first[0].msg.Sequence {
+		t.Fatalf("the term's first pass stored %+v, want the pass subject's validation record naming none, which its takeover stores first, acme.pub's validation record naming none, its record naming that, the index, and the pass record naming the pass subject's validation record", first)
 	}
 
 	cipher.dispatch.answer("P01", "acme/pub", "acme/two")
@@ -889,7 +1058,7 @@ func TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt
 		t.Fatalf("recorded %d answers to the read of acme.pub's last message, want one", len(older))
 	}
 	newer := w.publishMsg(t, &natsgo.Msg{Subject: pub, Data: mustCatchup(t, listenerwire.CatchupRepositoryAuthorityRecord{
-		PredecessorSeq: first[1].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "pub", Projects: []string{"P01"}}},
+		PredecessorSeq: first[2].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "pub", Projects: []string{"P01"}}},
 	})})
 	stale := proxy.StaleAnswers(get, fanouttest.LastRead(pub), 1, older[0])
 	writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{}, "P01")
@@ -1204,9 +1373,9 @@ func unreadableNext(t *testing.T, proxy *testnats.Proxy, subject string) *testna
 func (w *world) passRecord(t *testing.T, names uint64) uint64 {
 	t.Helper()
 	index := w.publishMsg(t, &natsgo.Msg{Subject: native.AuthorityIndexSubject, Data: mustCatchup(t, listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}})})
-	return w.publishMsg(t, &natsgo.Msg{Subject: native.AuthorityPassSubject, Data: mustCatchup(t, listenerwire.CatchupPassRecord{
+	return w.publishMsg(t, &natsgo.Msg{Subject: native.AuthorityPassSubject, Data: mustCatchup(t, fanouttest.NamedPass(t, w.ops, listenerwire.CatchupPassRecord{
 		PredecessorSeq: names, AuthorityIndexSeq: index, Projects: []listenerwire.CatchupPassProject{read(project)},
-	})})
+	}))})
 }
 
 // passPending is a pass the core holds a source at after for (protocol.PendingPass), waiting for
@@ -1248,9 +1417,10 @@ func requireRaceWrite(t *testing.T, what string, got protocol.Read, err error, r
 // that record is never complete and B's pass answers store.ErrClaimUnavailable, storing nothing
 // past its own validation record there. Once the reads are answered, the proof walks past the race
 // write to S: B's pass stores acme/pub's set again and its index lists acme.pub. Its one scan is of
-// acme.pub, for the record that expects 0; its validation record on the pass subject expects A's
-// last pass record, which stands as stored on this stream, which denies deletes and per-message
-// TTLs: one reading of the stream filtered to the pass subject, and no scan of it.
+// acme.pub, for the record that expects 0; its validation record on the pass subject, which its
+// takeover stores before its first pass, expects A's last pass record, which stands as stored on
+// this stream, which denies deletes and per-message TTLs: one reading of the stream filtered to the
+// pass subject over both passes, and no scan of it.
 func TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARaceWrite(t *testing.T) {
 	w := startWorld(t)
 	ctx := testnats.Context(t)
@@ -1265,18 +1435,18 @@ func TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARace
 	cipher.dispatch.fail("P01")
 	writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{}, "P01")
 	unanswered := unreadableNext(t, proxy, pub)
+	passScans, passReadings := scansOf(proxy, native.AuthorityPassSubject), readingsOf(proxy, native.AuthorityPassSubject)
 	after := w.lastSeq(t)
 	err := writerB.Pass(ctx)
 	unanswered.Release()
 	if !errors.Is(err, store.ErrClaimUnavailable) || b.Err() != nil {
 		t.Fatalf("B's pass while acme.pub's scans answer no message = %v, owner's stop %v; want store.ErrClaimUnavailable and no stop", err, b.Err())
 	}
-	if records := w.authorityRecords(t, after); len(records) != 1 || !records[0].validation || records[0].msg.Subject != pub || records[0].names != race {
-		t.Fatalf("B's unavailable pass stored %+v, want only its validation record on acme.pub, naming the race write at %d", records, race)
+	if records := w.authorityRecords(t, after); len(records) != 2 || !takeoverValidation(records[0]) || !records[1].validation || records[1].msg.Subject != pub || records[1].names != race {
+		t.Fatalf("B's unavailable pass stored %+v, want its takeover's validation record on the pass subject and then only its validation record on acme.pub, naming the race write at %d", records, race)
 	}
 
-	pubScans, passScans := scansOf(proxy, pub), scansOf(proxy, native.AuthorityPassSubject)
-	passReadings := readingsOf(proxy, native.AuthorityPassSubject)
+	pubScans := scansOf(proxy, pub)
 	after = w.lastSeq(t)
 	pass(t, writerB)
 	requirePass(t, "B's pass over the race write", w.authorityRecords(t, after), b.CopyFence(),
@@ -1288,7 +1458,7 @@ func TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARace
 		t.Errorf("B's pass scanned the pass subject %d times, want none: its validation record there expects A's last pass record", n)
 	}
 	if n := len(passReadings.Answers()); n != 1 {
-		t.Errorf("B's pass read the stream filtered to the pass subject %d times, want once, for its validation record there", n)
+		t.Errorf("B's passes read the stream filtered to the pass subject %d times, want once, for its validation record there", n)
 	}
 }
 
@@ -1375,13 +1545,19 @@ func TestAValidationRecordExpectingNothingWhoseScanFallsShortStoresNothingOverIt
 	if !errors.Is(err, store.ErrClaimUnavailable) || owner.Err() != nil {
 		t.Fatalf("a pass whose record expecting nothing cannot be checked = %v, owner's stop %v; want store.ErrClaimUnavailable and no stop", err, owner.Err())
 	}
-	if records := w.authorityRecords(t, after); len(records) != 1 || !records[0].validation || records[0].msg.Subject != pub || records[0].names != 0 {
-		t.Fatalf("the unavailable pass stored %+v, want only its validation record on acme.pub, expecting nothing", records)
+	if records := w.authorityRecords(t, after); len(records) != 2 || !takeoverValidation(records[0]) || !records[1].validation || records[1].msg.Subject != pub || records[1].names != 0 {
+		t.Fatalf("the unavailable pass stored %+v, want its takeover's validation record on the pass subject and then only its validation record on acme.pub, expecting nothing", records)
 	}
 	if count, _ := guardSeries(t, registry, bus.Stream); count != 1 {
 		t.Fatalf("the unreadable series of %s under writer %s is %d, want 1", bus.Stream, guardWriter, count)
 	}
 	pass(t, a)
+}
+
+// takeoverValidation reports whether rec is the validation record a takeover stores on the pass
+// subject before its term's first pass.
+func takeoverValidation(rec authorityRecord) bool {
+	return rec.validation && rec.msg.Subject == native.AuthorityPassSubject
 }
 
 // A scan lets messages age out at its front. On a stream whose age is 8 s, the pass subject holds

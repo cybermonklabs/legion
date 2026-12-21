@@ -1,0 +1,17 @@
+Control lead-control-failure-ignored of fanout-v-engine: a copy ENVOY_CONTROL refuses is ignored, and the
+pass is stored in ENVOY_NOTIFICATIONS without it.
+It must fail the failure row, TestAFailedControlStoreWriteStopsTheOwner:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestAFailedControlStoreWriteStopsTheOwner)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -153,7 +153,8 @@
+ 				return err
+ 			}
+ 		case errors.As(err, &refusal):
+-			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
++			// Control lead-control-failure-ignored: a refused copy is ignored, and the pass goes on.
++			return nil
+ 		default:
+ 			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
+ 		}

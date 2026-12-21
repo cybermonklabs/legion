@@ -1330,15 +1330,29 @@ type CatchupPassProject struct {
 	// The project's visibility, public or private, as Dispatch's project record gave it in this pass;
 	// absent where that read failed.
 	Visibility native.ProjectVisibility `json:"visibility,omitempty"`
+	// The revision of Dispatch's project record that gave visibility, which only rises; present
+	// exactly when visibility is.
+	VisibilityRevision *uint64 `json:"visibility_revision,omitempty"`
+	// The highest visibility revision of the project that every fan-out partition applies, never above
+	// visibility_revision; absent until every partition applies one, and on a line with no
+	// visibility_revision.
+	FanoutAppliedRevision *uint64 `json:"fanout_applied_revision,omitempty"`
+	// How many of the project's added repository keys the pass refused because the authority index
+	// would pass CatchupAuthorityIndexKeysMax keys; absent reads as 0.
+	RefusedAdded *uint64 `json:"refused_added,omitempty"`
 }
 
 // CatchupPassRecord is an authority pass record on notifications.envoy.authority.pass, which
-// fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq;
-// protocol 3 added predecessor_seq. Compatibility: it carries protocol, CatchupRecordProtocol or
-// the protocol its shape names, and a decoder refuses another protocol and a field it does not
-// know, as native's presence, position and transfer decoders do; a record that gains a field takes
-// a new protocol version, which may require that field, since a decoder of an earlier protocol
-// refuses the record.
+// fan-out's owner of partition 0 stores after each pass, and its leading copy on
+// notifications.envoy.control.fanout.pass in ENVOY_CONTROL, stored first with the same fields but
+// predecessor_seq, which there names the message before it on that subject of ENVOY_CONTROL.
+// Protocol 2 added authority_index_seq; protocol 3 added predecessor_seq; protocol 4 added
+// control_stream_id, notifications_stream_id, covered_seq and covered_at; protocol 5 added each
+// project line's visibility_revision, fanout_applied_revision and refused_added. Compatibility: it
+// carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses
+// another protocol and a field it does not know, as native's presence, position and transfer
+// decoders do; a record that gains a field takes a new protocol version, which may require that
+// field, since a decoder of an earlier protocol refuses the record.
 type CatchupPassRecord struct {
 	// The sequence in ENVOY_NOTIFICATIONS of the message stored just before this record on the pass
 	// subject, a pass record or a validation record (CatchupAuthorityValidationHeader), as the
@@ -1350,6 +1364,17 @@ type CatchupPassRecord struct {
 	// Each project of the pass once, in ascending order of project: at most
 	// CatchupAuthorityProjectsMax, the bound of an authority record's projects.
 	Projects []CatchupPassProject `json:"projects"`
+	// The identity of ENVOY_CONTROL the pass was computed under, read from its stream metadata at its
+	// leader.
+	ControlStreamID string `json:"control_stream_id"`
+	// The identity of ENVOY_NOTIFICATIONS the pass was computed under, read from its stream metadata
+	// at its leader.
+	NotificationsStreamID string `json:"notifications_stream_id"`
+	// The sequence of ENVOY_NOTIFICATIONS' newest message, read at its leader before the pass's reads
+	// of Cipher started.
+	CoveredSeq uint64 `json:"covered_seq"`
+	// The time ENVOY_NOTIFICATIONS stored the message at covered_seq.
+	CoveredAt time.Time `json:"covered_at"`
 }
 
 // CatchupAuthorityIndexKey is one key of the authority index and the sequence of its newest
@@ -1975,11 +2000,18 @@ var catchupShapes = map[string]catchupShape{
 		{json: "outcome", goName: "Outcome", kind: catchupEnum, list: "pass_outcome"},
 		{json: "last_succeeded_seq", goName: "LastSucceededSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 		{json: "visibility", goName: "Visibility", kind: catchupEnum, list: "project_visibility", optional: true},
+		{json: "visibility_revision", goName: "VisibilityRevision", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
+		{json: "fanout_applied_revision", goName: "FanoutAppliedRevision", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
+		{json: "refused_added", goName: "RefusedAdded", kind: catchupCount, min: 0, max: 400, optional: true},
 	}},
-	"CatchupPassRecord": {kind: catchupRecord, protocol: 3, fields: []catchupField{
+	"CatchupPassRecord": {kind: catchupRecord, protocol: 5, fields: []catchupField{
 		{json: "predecessor_seq", goName: "PredecessorSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "authority_index_seq", goName: "AuthorityIndexSeq", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupPassProject"}, minItems: 0, maxItems: 256, unique: true, sorted: true, by: "project"},
+		{json: "control_stream_id", goName: "ControlStreamID", kind: catchupStreamID},
+		{json: "notifications_stream_id", goName: "NotificationsStreamID", kind: catchupStreamID},
+		{json: "covered_seq", goName: "CoveredSeq", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "covered_at", goName: "CoveredAt", kind: catchupTime},
 	}},
 	"CatchupAuthorityIndexKey": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "key", goName: "Key", kind: catchupSubject},

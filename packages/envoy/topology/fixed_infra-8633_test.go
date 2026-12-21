@@ -9,12 +9,13 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Declared, the table production provisions, names neither of fan-out's stores, so production
-// provisions none of them until their capacity rows exist; each is a bucket of fan-out's own, with
+// Declared, the table production provisions, names none of fan-out's stores, so production
+// provisions none of them until their capacity rows exist; each is a store of fan-out's own, with
 // a source that names where its settings come from and no sized limit.
 func TestFanoutFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 	t.Parallel()
@@ -26,7 +27,14 @@ func TestFanoutFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 		}
 		fixed[store.Name()] = true
 	}
-	for _, name := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness"} {
+	control := topology.ControlFixedSettings()
+	if control.Stream == nil || control.Bucket != nil || control.Owner != "INFRA-8633" || !strings.HasPrefix(control.Source, "dispatch://") || control.Limit != nil {
+		t.Errorf("ENVOY_CONTROL's fixed declaration has bucket %v, stream %v, owner %q, source %q and limit %v; want a stream owned by INFRA-8633 with a dispatch:// source and no sized limit",
+			control.Bucket, control.Stream, control.Owner, control.Source, control.Limit)
+	} else {
+		fixed[control.Name()] = true
+	}
+	for _, name := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "ENVOY_CONTROL"} {
 		if !fixed[name] {
 			t.Fatalf("the fixed declarations name %v, want %s among them", fixed, name)
 		}
@@ -75,6 +83,38 @@ func TestFanoutStateFixedSettingsContract(t *testing.T) {
 	}
 	if got := store.Config(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the state bucket's stream is %+v, want %+v", got, want)
+	}
+}
+
+// ENVOY_CONTROL captures notifications.envoy.control.> alone, keeps each message 48 hours, below
+// ENVOY_NOTIFICATIONS' 72, refuses deletes, purges and per-message TTLs, so only age takes a
+// message from it, and discards new, so a write refused for room is made again once room returns;
+// it is a three-copy stream on file storage with no byte limit of its own, which the provisioning
+// table's row gives it, and no consumer.
+func TestControlFixedSettingsContract(t *testing.T) {
+	t.Parallel()
+	store := topology.ControlFixedSettings()
+	want := nats.StreamConfig{
+		Name:       "ENVOY_CONTROL",
+		Subjects:   []string{"notifications.envoy.control.>"},
+		Retention:  nats.LimitsPolicy,
+		MaxAge:     48 * time.Hour,
+		Duplicates: 2 * time.Minute,
+		Discard:    nats.DiscardNew,
+		DenyDelete: true,
+		DenyPurge:  true,
+		Storage:    nats.FileStorage,
+		Replicas:   3,
+	}
+	if store.Stream == nil || len(store.Consumers) != 0 || store.AllowAtomic || store.AllowMsgTTL {
+		t.Fatalf("ENVOY_CONTROL's fixed settings are %+v with consumers %+v, atomic publishes %t and per-message TTLs %t, want a stream, no consumer, false and false",
+			store.Stream, store.Consumers, store.AllowAtomic, store.AllowMsgTTL)
+	}
+	if got := store.Config(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ENVOY_CONTROL's stream is %+v, want %+v", got, want)
+	}
+	if notifications := contracts.DeliveryDuplicateWindow; store.Config().MaxAge >= notifications {
+		t.Fatalf("ENVOY_CONTROL keeps a message %v, want less than ENVOY_NOTIFICATIONS' %v", store.Config().MaxAge, notifications)
 	}
 }
 

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -20,10 +21,21 @@ type Scope struct {
 	Projects    []string
 }
 
-// VisibilityReader reads a project's visibility for the scope predicate, answering
-// native.ProjectVisibilityUnknown when it cannot read it.
+// VisibilityReader reads a project's visibility from Dispatch's project record: the core reads it
+// for the scope predicate, and partition 0's authority writer for each project's line of its pass
+// record. A read that fails answers its error, which the core takes as
+// native.ProjectVisibilityUnknown and the writer as a line that names no visibility.
 type VisibilityReader interface {
-	Visibility(project string) native.ProjectVisibility
+	Visibility(ctx context.Context, project string) (ProjectVisibility, error)
+}
+
+// ProjectVisibility is one read of a project's visibility: native.ProjectVisibilityPublic or
+// native.ProjectVisibilityPrivate, a project the record names closing, or by a word the reader does
+// not know, read as private; and the revision of the project record that set it, 0 where the record
+// names none.
+type ProjectVisibility struct {
+	Visibility native.ProjectVisibility
+	Revision   uint64
 }
 
 // ScopePermits is the contracts' predicate of what a token answer's scope permits a copy to

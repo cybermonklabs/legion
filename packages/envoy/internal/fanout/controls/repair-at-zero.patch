@@ -1,0 +1,39 @@
+Control repair-at-zero of fanout-v-engine: a lead over an empty pass subject is repaired expecting
+sequence 0.
+It must fail the cut row's fifth schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst$/^an_empty_pass_subject_beside_a_copy_after_an_older_restore$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -310,8 +310,7 @@
+ 		return leadBehind
+ 	case s.n != nil && sameDecided(s.c.rec, s.n.rec):
+ 		return leadZero
+-	case s.r == nil:
+-		return leadBroken
++	// Control repair-at-zero: a lead over an empty pass subject is repaired expecting sequence 0.
+ 	case s.first, s.prev != nil && s.prev.rec.ControlStreamID != s.control, s.prev != nil && s.n != nil && sameDecided(s.prev.rec, s.n.rec):
+ 		return leadOne
+ 	}
+@@ -572,7 +571,11 @@
+ // is its error.
+ func (a *AuthorityWriter) repair(ctx context.Context, s leadState) (bool, error) {
+ 	rec := s.c.rec
+-	rec.PredecessorSeq = s.r.Sequence
++	var r uint64
++	if s.r != nil {
++		r = s.r.Sequence
++	}
++	rec.PredecessorSeq = r
+ 	body, err := listenerwire.EncodeCatchup(rec)
+ 	if err != nil {
+ 		return false, err
+@@ -581,7 +584,7 @@
+ 		if err := a.owner.Err(); err != nil {
+ 			return false, err
+ 		}
+-		seq, err := a.owner.h.client.PublishIfLastSubjectSequence(ctx, bus.Stream, bus.SubjectWrite{Subject: native.AuthorityPassSubject, Data: body}, "", s.r.Sequence)
++		seq, err := a.owner.h.client.PublishIfLastSubjectSequence(ctx, bus.Stream, bus.SubjectWrite{Subject: native.AuthorityPassSubject, Data: body}, "", r)
+ 		var refusal *jetstream.APIError
+ 		switch {
+ 		case err == nil:

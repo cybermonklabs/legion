@@ -1,0 +1,23 @@
+Control damage-cleared-by-record-read of fanout-v-engine: DamageCleared reads the record a broken lead names,
+which loads, and releases the hold.
+It must fail the ahead row's hold part, TestAControlStoreMoreThanOnePassAheadStopsTheOwnerWithTheDamageAlert:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAControlStoreMoreThanOnePassAheadStopsTheOwnerWithTheDamageAlert$/^two_passes_ahead$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -1030,13 +1030,8 @@
+ // place of a read of the record, reading only and writing no validation record (leadCleared): the
+ // record it names loads, and only the lead's end releases the hold.
+ func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) (bool, error) {
+-	if damaged.Kind == DamageLead {
+-		cleared, err := leadCleared(ctx, &bus.Client{Conn: conn})
+-		if err != nil {
+-			return false, fmt.Errorf("store: compare ENVOY_CONTROL's lead again: %w", err)
+-		}
+-		return cleared, nil
+-	}
++	// Control damage-cleared-by-record-read: a broken lead's hold reads the record it names, which
++	// loads, and releases.
+ 	_, err := (&bus.Client{Conn: conn}).MessageAt(ctx, damaged.Stream, damaged.Seq)
+ 	switch {
+ 	case err == nil:

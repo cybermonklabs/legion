@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 
@@ -99,11 +100,15 @@ func (p *Partition) permits(st ContextState, project, subject string) bool {
 }
 
 // permitsScope asks the contracts' predicate whether scope permits a copy of project and subject,
-// with the project's visibility from the reader; a copy of no project has no visibility to read.
+// with the project's visibility from the reader, unknown where its read fails; a copy of no project
+// has no visibility to read.
 func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
 	visibility := native.ProjectVisibilityUnknown
 	if project != "" {
-		visibility = p.cfg.Visibility.Visibility(project)
+		// The core decides with no context of its own: the reader bounds its own read.
+		if read, err := p.cfg.Visibility.Visibility(context.Background(), project); err == nil {
+			visibility = read.Visibility
+		}
 	}
 	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
 }

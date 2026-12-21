@@ -89,6 +89,53 @@ func FanoutLivenessFixedSettings() Store {
 	}
 }
 
+// ControlStream is ENVOY_CONTROL, which holds partition 0's control fence and the leading copy of
+// each of its pass records, on ControlFanoutPrefix, and catch-up's witness and visibility records
+// beside them, every subject under ControlSubjects.
+const ControlStream = "ENVOY_CONTROL"
+
+// ControlSubjects is ENVOY_CONTROL's one subject filter, which ENVOY_NOTIFICATIONS' explicit
+// subject list leaves out, and ControlFanoutPrefix the part of it fan-out writes: its control
+// fence, notifications.envoy.control.fanout.fence.0, and its pass copies,
+// notifications.envoy.control.fanout.pass.
+const (
+	ControlSubjects     = "notifications.envoy.control.>"
+	ControlFanoutPrefix = "notifications.envoy.control.fanout."
+)
+
+// controlAge is ENVOY_CONTROL's age: a catch-up confirmation lives at least 24 hours plus its
+// read bounds, and the pass copy it names must outlive it, while it stays below
+// ENVOY_NOTIFICATIONS' 72 hours, so the stream never holds a copy its pass outlived there.
+const controlAge = 48 * time.Hour
+
+// ControlFixedSettings declares ControlStream without capacity: ControlSubjects on file storage at
+// three replicas, ENVOY_NOTIFICATIONS' own, each message kept controlAge, deletes, purges and
+// per-message TTLs refused, so only age takes a message from it, and discard new, so a write
+// refused for room stores nothing and is made again once room returns, as ENVOY_NOTIFICATIONS'
+// are. No write of fan-out's there carries a Nats-Msg-Id, so its duplicate window is nats-server's
+// default. It is not a row of Declared: its byte limit is the provisioning table's row, sized from
+// fan-out's pass copies, validation records and control-fence versions over controlAge and from
+// catch-up's records (FanoutPersistedKinds), so production provisions none of it until that row
+// exists. Each call returns fresh values, which a caller may change.
+func ControlFixedSettings() Store {
+	return Store{
+		Stream: &nats.StreamConfig{
+			Name:       ControlStream,
+			Subjects:   []string{ControlSubjects},
+			Retention:  nats.LimitsPolicy,
+			MaxAge:     controlAge,
+			Duplicates: 2 * time.Minute,
+			Discard:    nats.DiscardNew,
+			DenyDelete: true,
+			DenyPurge:  true,
+			Storage:    nats.FileStorage,
+			Replicas:   3,
+		},
+		Owner:  "INFRA-8633",
+		Source: "dispatch://INFRA-8633/artifact/plan-md, task f-lead (ENVOY_CONTROL: notifications.envoy.control.>, deletes, purges and per-message TTLs refused, discard new, ENVOY_NOTIFICATIONS' replicas and placement, a 48-hour age below ENVOY_NOTIFICATIONS' 72); capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+	}
+}
+
 // fanoutNotificationsStream is ENVOY_NOTIFICATIONS, which holds fan-out's sources, its copy fences
 // and its control records. internal/bus names it, and this package cannot import internal/bus.
 const fanoutNotificationsStream = "ENVOY_NOTIFICATIONS"
@@ -139,7 +186,26 @@ const (
 	// version for each daily refresh in 72 hours, three, and one for each owner term the slot began
 	// in 72 hours, T, each kept until ENVOY_NOTIFICATIONS' age, since no write deletes one.
 	FanoutPerCopyFenceWrite FanoutCount = "3 + T: copy-fence versions per partition and for the router slot over 72 hours"
+	// FanoutPerControlFenceWrite is partition 0's control-fence versions, counted as the copy
+	// fence's are with ENVOY_CONTROL's 48 hours in place of 72: one for each daily refresh, two,
+	// one for each owner term of partition 0 over the busiest 48 hours, T, and F for each of 48
+	// hours, each kept until ENVOY_CONTROL's age, since no write deletes one.
+	FanoutPerControlFenceWrite FanoutCount = "2 + T + F × 48 h: control-fence versions of partition 0 over 48 hours"
+	// FanoutPerControlPass is one leading pass copy for each pass of partition 0's authority
+	// writer, one each 30 seconds, over ENVOY_CONTROL's 48 hours.
+	FanoutPerControlPass FanoutCount = "5,760: pass copies, one each 30 seconds over 48 hours"
+	// FanoutPerControlValidation is V: one validation record on ENVOY_CONTROL's pass subject in
+	// each owner term of partition 0, and one for each change of ENVOY_CONTROL's identity its owner
+	// takes in place, over 48 hours.
+	FanoutPerControlValidation FanoutCount = "V: owner terms of partition 0 and in-place identity changes of ENVOY_CONTROL over 48 hours"
 )
+
+// passRecordMaxBytes is the pass codec's encoded maximum at protocol 5,
+// listenerwire.CatchupPassRecord with CatchupAuthorityProjectsMax project lines, both identities at
+// their longest, every sequence and both revisions at their largest and refused_added at
+// CatchupAuthorityIndexKeysMax, measured by
+// TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor.
+const passRecordMaxBytes = 53350
 
 // FanoutPersistedKind is one row of fan-out's persisted-kind inventory, with the counts and byte
 // bound from which its store's row in the provisioning table is sized.
@@ -172,9 +238,10 @@ type FanoutPersistedKind struct {
 // context's state, each project's authority state on each partition, each nonce key, and the
 // router slot's owner key and checkpoint; in FanoutLivenessBucket each partition's key and the
 // router slot's; both fences of each partition and the router slot's copy fence; mailbox markers
-// in ENVOY_MAILBOXES; and authority records and pass records, each beside the validation records of
-// its subject, the authority index and owners' retirement requests in ENVOY_NOTIFICATIONS. Each
-// call returns fresh values, which a caller may change.
+// in ENVOY_MAILBOXES; authority records and pass records, each beside the validation records of
+// its subject, the authority index and owners' retirement requests in ENVOY_NOTIFICATIONS; and
+// partition 0's control fence and its pass copies, beside the validation records of their subject,
+// in ENVOY_CONTROL. Each call returns fresh values, which a caller may change.
 func FanoutPersistedKinds() []FanoutPersistedKind {
 	return []FanoutPersistedKind{
 		{
@@ -254,7 +321,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Store: fanoutNotificationsStream, Form: native.AuthorityPassSubject, Count: FanoutPerWrite,
 			Counts:     map[string]FanoutCount{"record": FanoutPerWrite, "validation record": FanoutPerPartitionZeroTermSubject},
 			Unresolved: "the pass subject's validation records over 72 hours, one in each owner term of partition 0 and each writer hold that gives ENVOY_NOTIFICATIONS a new identity: the deciding run's takeovers of partition 0 and the in-place restores are unmeasured",
-			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 26,981 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
+			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 53,350 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
 		},
 		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityIndexSubject, Count: FanoutPerWrite,
@@ -264,6 +331,15 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		{
 			Store: fanoutNotificationsStream, Form: "notifications.envoy.retire.<partition>", Count: FanoutPerWrite, MaxBytes: listenerwire.CatchupOwnerRetirementRequestMaxBytes,
 			Source: "listenerwire.CatchupOwnerRetirementRequest at CatchupOwnerRetirementRequestMaxBytes, measured by TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes; one request for each context of a session absent past the 72-hour absence bound, and again each hour in which no retirement lands while the session stays absent, each kept for ENVOY_NOTIFICATIONS' age",
+		},
+		{
+			Store: ControlStream, Form: ControlFanoutPrefix + "fence.0", Count: FanoutPerControlFenceWrite, MaxBytes: listenerwire.FanoutFenceMaxBytes,
+			Source: "listenerwire.FanoutFence at FanoutFenceMaxBytes; partition 0's control fence, which keeps each version with no TTL until ENVOY_CONTROL's 48-hour age deletes it: one from each daily refresh (store.FenceRefreshEvery), one from each owner term's install, and F, as the copy fence's term counts it; T, the owner terms of partition 0 over the busiest 48 hours, and F are unmeasured: the deciding run's takeovers of partition 0 and deployment rollouts",
+		},
+		{
+			Store: ControlStream, Form: ControlFanoutPrefix + "pass", Count: FanoutPerWrite, MaxBytes: passRecordMaxBytes,
+			Counts: map[string]FanoutCount{"pass copy": FanoutPerControlPass, "validation record": FanoutPerControlValidation},
+			Source: "a pass copy is listenerwire.CatchupPassRecord at its encoded maximum, 53,350 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor, one for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence (listenerwire.CatchupAuthorityValidationHeader), one in each owner term of partition 0 and one for each in-place change of ENVOY_CONTROL's identity; each kept for ENVOY_CONTROL's 48-hour age; V is unmeasured: the deciding run's takeovers of partition 0 and the in-place restores of ENVOY_CONTROL",
 		},
 	}
 }

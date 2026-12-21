@@ -63,8 +63,8 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 
 type privateProjects struct{}
 
-func (privateProjects) Visibility(string) native.ProjectVisibility {
-	return native.ProjectVisibilityPrivate
+func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 func newWorld(t *testing.T, arm string, expires bool) *world {
@@ -93,7 +93,7 @@ func newWorld(t *testing.T, arm string, expires bool) *world {
 		_ = json.NewEncoder(out).Encode(wire.ProjectRepositoriesResponse{Project: r.URL.Query().Get("project"), Repositories: []string{"proof/owned"}})
 	}))
 	t.Cleanup(server.Close)
-	w.authority = store.AuthorityConfig{Projects: []string{"INFRA"}, CipherURL: server.URL, CipherAccount: bearer("test"), PassEvery: time.Hour}
+	w.authority = store.AuthorityConfig{Projects: []string{"INFRA"}, CipherURL: server.URL, CipherAccount: bearer("test"), Visibility: privateProjects{}, PassEvery: time.Hour}
 	return w
 }
 
@@ -263,6 +263,9 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 		}
 		if partition != store.RouterSlot && boundary >= 3 {
 			if err := c.InstallMailboxFence(w.ctx()); err != nil {
+				w.t.Fatal(err)
+			}
+			if err := c.InstallControlFence(w.ctx()); err != nil {
 				w.t.Fatal(err)
 			}
 		}

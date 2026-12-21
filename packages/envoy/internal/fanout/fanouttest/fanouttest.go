@@ -49,6 +49,12 @@ type Options struct {
 	// NotificationsAllowMsgTTL makes ENVOY_NOTIFICATIONS allow a per-message TTL (Nats-TTL), for a
 	// case of a reader that must refuse a stream whose messages can leave other than by age.
 	NotificationsAllowMsgTTL bool
+	// ControlMaxBytes is ENVOY_CONTROL's byte limit, which a test of a full control store sets
+	// small; 0 for none, as its fixed settings declare none (LiftControlByteLimit).
+	ControlMaxBytes int64
+	// ControlAge is ENVOY_CONTROL's age, which a test of a pass copy that ages out sets short; 0 for
+	// its fixed settings' own.
+	ControlAge time.Duration
 }
 
 // declared are the stores Stores makes, in the order it makes them, with options applied:
@@ -57,6 +63,8 @@ type Options struct {
 //     (nativeaccounts.NotificationsSubjects), its 72-hour age and duplicate window, discard new,
 //     three file copies and a stream identity of its own; it refuses deletes and purges, so only age
 //     takes a message from it, and per-message TTLs, so no writer's Nats-TTL is stored there.
+//   - ENVOY_CONTROL, as topology.ControlFixedSettings declares it, with a stream identity, and a
+//     duplicate window no longer than an age the options shorten.
 //   - ENVOY_MAILBOXES, as topology.MailboxFixedSettings declares it, with a stream identity.
 //   - envoy_fanout and its liveness bucket, as topology.FanoutStateFixedSettings and
 //     topology.FanoutLivenessFixedSettings declare them.
@@ -86,6 +94,11 @@ func declared(options Options) []topology.Store {
 		Owner:  "test fixture",
 		Source: "internal/bus's stream with the native control families and the private wake lane the provisioning table's row of ENVOY_NOTIFICATIONS adds",
 	}
+	control := topology.ControlFixedSettings()
+	control.Stream.MaxBytes = options.ControlMaxBytes
+	control.Stream.MaxAge = cmp.Or(options.ControlAge, control.Stream.MaxAge)
+	control.Stream.Duplicates = min(control.Stream.Duplicates, control.Stream.MaxAge)
+	control.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.MaxBytes = options.MailboxesMaxBytes
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
@@ -101,6 +114,7 @@ func declared(options Options) []topology.Store {
 	}
 	return []topology.Store{
 		notifications,
+		control,
 		mailboxes,
 		state,
 		topology.FanoutLivenessFixedSettings(),

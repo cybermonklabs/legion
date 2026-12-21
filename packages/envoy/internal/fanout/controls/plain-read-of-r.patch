@@ -1,0 +1,24 @@
+Control plain-read-of-r of fanout-v-engine: the takeover reads R by a plain message get, without the
+guard's reads, so a "no message" answer over a listed pass subject reads as an empty subject.
+It must fail the cut row's fourth schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst$/^a_read_of_R_listed_and_unreadable$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -447,9 +447,14 @@
+ 	errs := make([]error, 3)
+ 	var reads sync.WaitGroup
+ 	reads.Go(func() { s.notifications, errs[0] = StreamRecords(a.owner.h.client).Read(ctx, bus.Stream) })
++	// Control plain-read-of-r: R is read by a plain message get, without the guard's reads, so a
++	// "no message" answer over a listed subject reads as an empty subject.
+ 	reads.Go(func() {
+-		if r, found, errs[1] = readLast(ctx, a.owner.h, a.owner.log, bus.Stream, native.AuthorityPassSubject, native.AuthorityPassSubject); errs[1] != nil {
+-			errs[1] = fmt.Errorf("read the last message on %s for the takeover: %w", native.AuthorityPassSubject, errs[1])
++		var err error
++		r, err = a.owner.h.client.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
++		found = err == nil
++		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
++			errs[1] = err
+ 		}
+ 	})
+ 	reads.Go(func() { reader, errs[2] = newChainReader(ctx, a.owner, "") })

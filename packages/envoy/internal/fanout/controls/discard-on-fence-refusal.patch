@@ -1,0 +1,48 @@
+Control discard-on-fence-refusal of fanout-v-engine: the copy is written conditional on the control
+fence with no stop, so a refusal by the fence discards the pass and the old holder keeps running.
+It must fail the failure row's fence schedule, TestAFailedControlStoreWriteStopsTheOwner:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAFailedControlStoreWriteStopsTheOwner$/^fence$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -132,32 +132,15 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	for waited := false; ; waited = true {
+-		fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.controlFenceLocked, ControlPassSubject, body)
+-		if !sent {
+-			return err
+-		}
+-		var refusal *jetstream.APIError
+-		switch {
+-		case err == nil:
+-			a.controlTip = seq
+-			return nil
+-		case errors.Is(err, ErrWriteUnavailable):
+-			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
+-		case refusedForRoom(err):
+-			if !waited {
+-				a.owner.log.Warn("ENVOY_CONTROL refused partition 0's pass copy for room; the owner stores it again each retry interval and keeps its term",
+-					"term", a.owner.term, "fence", fence.Seq, "error", err)
+-			}
+-			if err := a.owner.sleep(ctx); err != nil {
+-				return err
+-			}
+-		case errors.As(err, &refusal):
+-			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
+-		default:
+-			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
+-		}
++	// Control discard-on-fence-refusal: the copy is written conditional on the control fence with
++	// no stop, and any refusal, the fence's among them, discards the pass while the owner goes on.
++	fence := a.owner.ControlFence()
++	seq, err := a.owner.h.client.PublishIfLastSubjectSequence(ctx, topology.ControlStream, bus.SubjectWrite{Subject: ControlPassSubject, Data: body}, fence.Subject, fence.Seq)
++	if err != nil {
++		return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
+ 	}
++	a.controlTip = seq
++	return nil
+ }
+ 
+ // writePass stores rec on the pass subject of ENVOY_NOTIFICATIONS, naming the writer's tip there
