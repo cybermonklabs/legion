@@ -387,7 +387,7 @@ MODULES = {
         "Cores.Daemon.TableRules",
     ],
     "Cores.Daemon.TableTechnicalRead": [
-        "Cores.Daemon.Table",
+        "Cores.Daemon.Workflow",
     ],
     "Cores.Daemon.TableWire": [
         "Cores.Codec",

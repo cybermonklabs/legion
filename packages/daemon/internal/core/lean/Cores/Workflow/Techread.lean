@@ -10,14 +10,14 @@ def technicalReadOwedFor (s : State) (t : Task) (row : Row) (pr : PullRequest) :
   !s.outOfWorkflow && standing t == Reviewing && reviewedConflictingHead row pr &&
     !owedMergeForward s pr Reviewing
 
-def technicalReadOwed (s : State) (t : Task) (row : Row) : Bool :=
+abbrev technicalReadOwed (s : State) (t : Task) (row : Row) : Bool :=
   technicalReadOwedFor s t row s.pullRequest
 
 def deferredStuck (pr : PullRequest) (row : Row) : DeferredStuck :=
   { repo := pr.repo, number := pr.number, head := pr.head, record := row.record, version := row.version }
 
 def technicalReadSubject (issue task : String) (place : Int64) : String :=
-  s!"{issue}/{task}/{place.toInt}/technical-read"
+  s!"{issue}/{task}/{place}/technical-read"
 
 def technicalReadRef (issue : String) (row : Row) : WorkPoint :=
   ⟨ObligationTechnicalRead, technicalReadSubject issue row.task row.place, row.decision.deferred.episode⟩
