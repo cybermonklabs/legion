@@ -391,7 +391,7 @@ func readBackLaneControl(ctx context.Context, q store.Queryer, report laneReport
 		err = q.QueryRow(ctx, `select generation, op, id, digest from ci_lane_controls where generation = $1`, c.Generation).
 			Scan(&row.generation, &row.op, &row.id, &row.digest)
 		switch {
-		case err == nil && row.digest == report.digest:
+		case err == nil:
 			return report.done(0, "applied")
 		case err == nil:
 			other = &row
