@@ -23,6 +23,10 @@ Each item below names an input and its default, then what it means.
 
   the git repository `--build-from` takes its worktree of that commit from, for a tree extracted without its history (a build Job's)
 
+- `DELIVERY_INTENTS_E2E_EVIDENCE_DIR` — unset
+
+  when set, save the Dispatch server log as `dispatch.log` in this directory, on a pass or failure; the run fails if it cannot save the log
+
 Neither port is an input.
 The listener serves on a port the kernel chose, held from that choice until it serves on it (`lib/rig.sh`'s `start_held`), and the server's port is one keeper's for the whole run (`keep_port`):
 each of the nine or so starts the driver makes serves on a copy of that one listening socket (`held-port.py exec --from`, `DISPATCH_LISTEN_FD`), so no other process can take the port between two servers.
@@ -63,7 +67,11 @@ Each item below names a case and how it is driven, then what each session's cons
 
   one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending` (R5)
 
-- `message-direct-killed` — the same, with the server `SIGKILL`ed on its answer and started again
+- `message-direct-during-registration` — the driver leaves a direct message pending, restarts Dispatch with PostgreSQL holding its admission lock, then sends a second direct message to the retained listening socket before releasing the lock
+
+  no send before admission, then one copy of each message for `dintents-a`, none for `dintents-b`, and the second create answers `sent` within its normal wait
+
+- `message-direct-killed` — the person sends a direct message to `dintents-a`; the driver kills and restarts the server after the create answers
 
   one copy for `dintents-a`:
   the copy the killed process relayed is not sent a second time

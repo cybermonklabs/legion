@@ -167,6 +167,13 @@ cleanup() {
       -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       echo "the run's database $database was not dropped" >&2
   fi
+  if [ -n "$work" ] && [ -n "${DELIVERY_INTENTS_E2E_EVIDENCE_DIR:-}" ] && [ -f "$work/logs/dispatch.log" ]; then
+    if ! mkdir -p "$DELIVERY_INTENTS_E2E_EVIDENCE_DIR" ||
+      ! cp "$work/logs/dispatch.log" "$DELIVERY_INTENTS_E2E_EVIDENCE_DIR/dispatch.log"; then
+      echo "FAIL evidence: could not save the Dispatch server log" >&2
+      rc=1
+    fi
+  fi
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"

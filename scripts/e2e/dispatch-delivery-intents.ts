@@ -294,15 +294,15 @@ function startTimeOf(pid: number): string {
   return fields[19] ?? "";
 }
 
-/** Starts envoy-dispatch with the script's environment and `extra` over it, and returns once it
- *  answers /healthz with its NATS up. Every process of the run appends to one log.
+/** Starts envoy-dispatch with the script's environment and `extra` over it.
+ *  Every process of the run appends to one log.
  *
  *  It is started through lib/held-port.py, which hands it a copy of the one listening socket the
  *  script's keeper holds for the run as descriptor 3 (DISPATCH_LISTEN_FD) and then execs it in
  *  its own process, so the pid below is the server's own and the port survives every restart.
  *  `--pass` names each variable of the environment the script wrote, so the server's environment
  *  is that and the descriptor's variable and nothing a python3 wrapper may have added. */
-async function startDispatch(extra: Record<string, string> = {}): Promise<void> {
+function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
   const log = openSync(dispatchLogFile, "a");
   const env = { ...dispatchEnv, ...extra };
   const started = Bun.spawn(
@@ -325,6 +325,12 @@ async function startDispatch(extra: Record<string, string> = {}): Promise<void> 
   // a line.
   writeFileSync(`${dispatchPidFile}.tmp`, `${started.pid} ${startTimeOf(started.pid)}\n`);
   renameSync(`${dispatchPidFile}.tmp`, dispatchPidFile);
+  return started;
+}
+
+/** Starts Dispatch and waits until /healthz reports that NATS is up. */
+async function startDispatch(extra: Record<string, string> = {}): Promise<void> {
+  const started = spawnDispatch(extra);
   const deadline = Date.now() + healthyWaitMs;
   for (;;) {
     if (started.exitCode !== null || started.signalCode !== null) {
@@ -562,6 +568,28 @@ async function awaitPublisher(publishing: boolean): Promise<void> {
       );
     }
     await Bun.sleep(200);
+  }
+}
+
+/** The single-key advisory lock the server takes before admitting a process (processes.registryLock). */
+const registryLock = 0x4450524f43524547n;
+
+/** Waits until PostgreSQL sees the held registry lock or a process waiting to take it. */
+async function awaitRegistryLock(granted: boolean): Promise<void> {
+  const deadline = Date.now() + publisherHoldWaitMs;
+  while (
+    psql(
+      `select exists (select 1 from pg_locks where locktype = 'advisory' and objsubid = 1 ` +
+        `and database = (select oid from pg_database where datname = current_database()) ` +
+        `and classid = ${registryLock >> 32n}::oid and objid = ${registryLock & 0xffffffffn}::oid ` +
+        `and granted = ${granted})`,
+      "read the registry lock"
+    ) !== "t"
+  ) {
+    if (Date.now() >= deadline) {
+      throw new Error(`the registry lock has no ${granted ? "holder" : "waiter"}`);
+    }
+    await Bun.sleep(20);
   }
 }
 
@@ -858,6 +886,62 @@ await runCase("message-direct", async () => {
   note(countsLine(marker));
   if (state !== "sent") return `expected the create to answer the attempt sent, read ${state}`;
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
+});
+
+// The first create is queued on the retained socket while the restarted process is waiting to
+// register. A message from before the restart gives the outbox work at boot. Sending it before
+// admission, or backing it off when the relay is not ready, both violate the startup order.
+await runCase("message-direct-during-registration", async () => {
+  const pending = markerFor("message-before-registration");
+  const marker = markerFor("message-direct-during-registration");
+  takeOutboxHold();
+  try {
+    await awaitPublisher(false);
+    const state = deliveryState(await agentMessage(sessionA, pending));
+    if (state !== "pending") return `expected the held create to answer pending, read ${state}`;
+    await killDispatch();
+  } finally {
+    releaseOutboxHold();
+  }
+
+  const admission = Bun.spawn(["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1"], {
+    stdin: "pipe",
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  const logStart = readFileSync(dispatchLogFile, "utf8").length;
+  let create: Promise<PromiseSettledResult<unknown>[]> | undefined;
+  let earlyRelay = false;
+  try {
+    admission.stdin.write(`select pg_advisory_lock(${registryLock});\n`);
+    await admission.stdin.flush();
+    await awaitRegistryLock(true);
+    spawnDispatch({});
+    await awaitRegistryLock(false);
+    create = Promise.allSettled([agentMessage(sessionA, marker)]);
+    // Give the pre-registration relay time for its first retry. The registry lock, not this
+    // observation window, keeps the new process from registering.
+    const deadline = Date.now() + 2_000;
+    while (countOf(sessionA, pending) === 0 && Date.now() < deadline) await Bun.sleep(20);
+    earlyRelay = countOf(sessionA, pending) !== 0;
+  } finally {
+    await admission.stdin.end();
+    if ((await admission.exited) !== 0) throw new Error("psql did not release the registry lock");
+  }
+  const [answer] = (await create) ?? [];
+  if (answer?.status === "rejected") throw answer.reason;
+  const state = deliveryState(answer?.value);
+  const startupLog = readFileSync(dispatchLogFile, "utf8").slice(logStart);
+  const startupRefusal = startupLog.includes("the API server is not registered yet");
+  note(`the first create queued before registration answered ${state}`);
+  if (state !== "sent") return `expected the queued create to answer sent, read ${state}`;
+  if (earlyRelay || startupRefusal) return "the outbox tried to send before registration";
+  await settledCopies(pending, { [sessionA]: 1, [sessionB]: 0 }, 0);
+  await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
+  return (
+    copiesDiffer(pending, { [sessionA]: 1, [sessionB]: 0 }) ??
+    copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 })
+  );
 });
 
 // The same send with the process SIGKILLed on its answer: the copy it relayed is not sent again.

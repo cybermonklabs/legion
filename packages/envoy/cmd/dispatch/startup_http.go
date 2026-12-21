@@ -27,7 +27,6 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	postSystemMessage := &state.postSystemMessage
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
@@ -58,8 +57,6 @@ func (state *startupState) prepareServer() {
 		waitIntakes()
 		os.Exit(1)
 	}
-	postSystemMessage.Store(&background.PostSystemMessage)
-	state.relayIntent.Store(&background.RelayIntent)
 	// Every registration on the process's one LISTEN hub has been made now - the loops' wakes,
 	// the document rooms' room sync and, in routes.New above, the API's handler for the relay's
 	// settle notices - so the hub dials and LISTENs on all of them here. A registration after
@@ -277,8 +274,8 @@ func (state *startupState) serve() {
 	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
 	// (pglisten.Hub.Wake).
 	state.startEmbeddingQueue()
-	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop, whose goroutines prepareServer started, begin.
+	// The registry admitted this process. The outbox, keyword fill and coverage counts now run,
+	// and the HTTP server can serve.
 	close(serving)
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
