@@ -328,12 +328,12 @@ func r4TextTreeFills(ctx context.Context, q r4FactReader) (string, error) {
 // it empties its tables and writes its cursor row again at no event, with a new token (empty,
 // :694-703 at W and :698-707 at B and H), and forgets the server's horizon (:246 at W, :247 at B
 // and H), whose next observation a second or more after its last write writes event_horizon again
-// (events/horizon.go:839 and persistHorizonSQL :183-188 at all three); until then the row's safe_at
-// is no created_at of the log. Each of those writes lands in whichever window is open when the fill
-// next wakes. The reading is empty once the fill's cursor stands at the newest event with the
-// created_at the log holds there, and event_horizon's safe_at is the created_at of the event at its
-// safe, as the table guard reads that row (identifierEventHorizonViolations); a table without its
-// row owes nothing.
+// (its persist step and persistHorizonSQL, events/horizon.go:839 and :183-188 at W, :877 and :193-198
+// at B and H); until then the row's safe_at is no created_at of the log. Each of those writes lands in
+// whichever window is open when the fill next wakes. The reading is empty once the fill's cursor
+// stands at the newest event with the created_at the log holds there, and event_horizon's safe_at is
+// the created_at of the event at its safe, as the table guard reads that row
+// (identifierEventHorizonViolations); a table without its row owes nothing.
 func r4EventLogResetOwed(ctx context.Context, q r4FactReader) (string, error) {
 	var cursor, safe *int64
 	var newest int64

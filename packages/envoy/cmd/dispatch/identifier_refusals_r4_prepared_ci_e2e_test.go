@@ -551,8 +551,8 @@ const r4PreparedCILease = "ci-reconcile"
 
 // r4PreparedAwaitCIStart waits until s's process has registered and logged its CI reconcile loop's
 // first tick, which comes as the loop starts (DISPATCH_TEST_CI_RECONCILE_AT_START) and, the stack
-// holding the loop's lease, is a skip (duty/exclusive.go:336 at W 6cece6d2, B 9021eea7 and H), and
-// answers the instance the process registered under (identifierStackProcessOf), under which
+// holding the loop's lease, is a skip (duty/exclusive.go:336 at W 6cece6d2, :335 at B da72fb0f and
+// H), and answers the instance the process registered under (identifierStackProcessOf), under which
 // each of its passes records its counts (ci_reconcile_passes.instance).
 func r4PreparedAwaitCIStart(t *testing.T, s *r4PreparedStack) string {
 	t.Helper()

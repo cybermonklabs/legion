@@ -489,11 +489,11 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 // r4OnePass drives exactly one pass of a leased loop whose lease its stack holds as it holds every
 // idle duty's (holdIdleDuties), through the loop's own ticks: drive gives the lease back on the
 // stack's lease connection, the loop's next tick takes it and runs the pass, and inPass, which the
-// case calls from a stand-in that pass reads, queues the stack's take of the lease again before
-// the stand-in answers, so the lease comes back to the stack as that pass gives it up and every
-// later tick is skipped. A tick takes the lease with pg_try_advisory_lock and skips its pass while
-// another session holds it (duty/exclusive.go:55 and :336 at W 6cece6d2, B 9021eea7 and H), and a
-// waiting pg_advisory_lock is granted as the holder gives the lock up, ahead of any later try.
+// case calls from a stand-in that pass reads, queues the stack's take of the lease again before the
+// stand-in answers, so the lease comes back to the stack as that pass gives it up and every later
+// tick is skipped. A tick takes the lease with pg_try_advisory_lock and skips its pass while another
+// session holds it (duty/exclusive.go:55 and :336 at W 6cece6d2, :54 and :335 at B da72fb0f and H),
+// and a waiting pg_advisory_lock is granted as the holder gives the lock up, ahead of any later try.
 type r4OnePass struct {
 	stack *identifierRoleStack
 	lease string
@@ -3858,12 +3858,12 @@ func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool)
 }
 
 // identifierOwnTextTree reports whether row is a text_trees row the request added for a text an own
-// row holds (texts): its key is the text's address as that build computes it, the sum
-// pmdoc.TextSum, the mode, and pmdoc.DisplayTreeVersion, and its tree is pmdoc.DisplayTreeToStore of
-// the text in that mode (texttrees/texttrees.go:149-153 and the insert at :201-206 at B 9021eea7
-// and H, :158-162 and :210-215 at W 6cece6d2). B's and H's pmdoc differ only in a move of the
-// lone-CR helpers and both stand at DisplayTreeVersion 10 (pmdoc/display_tree_version.go:30), so
-// this package's reading is theirs; W's version 8 is not, and no row of it is own here.
+// row holds (texts): its key is the text's address as that build computes it, the sum pmdoc.TextSum,
+// the mode, and pmdoc.DisplayTreeVersion, and its tree is pmdoc.DisplayTreeToStore of the text in
+// that mode (texttrees/texttrees.go:149-153, and the insert storeTreesQuery at :225-230, run at :217,
+// at B da72fb0f and H; :158-162 and :210-215 at W 6cece6d2). B's and H's pmdoc differ only in a move
+// of the lone-CR helpers and both stand at DisplayTreeVersion 10 (pmdoc/display_tree_version.go:30),
+// so this package's reading is theirs; W's version 8 is not, and no row of it is own here.
 func identifierOwnTextTree(row identifierChangedRow, texts map[string]bool) bool {
 	if row.table != "text_trees" || row.before != nil || row.after == nil {
 		return false
