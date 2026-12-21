@@ -79,10 +79,18 @@ func TestLiteralBranchSuffixClassifiesAsBranch(t *testing.T) {
 func TestSegmentsRefuse(t *testing.T) {
 	for _, path := range []string{
 		"/a%5Cb", "/a%5cb", `/a\b`, "/a/%2E%2E/b", "/a/%2e/b", "/a/../b", "/a/./b", "/contents/a%2F..%2Fb", "/branches/a%2F%2Fb", "/branches/%2Fa", "/branches/a%2F", "/branches/%252F", "/branches/a%2", "/branches/x/", "/branches//x", "/", "branches/x", "/branches/x?q=1", "/branches/x#f",
+		"/a/.;/b", "/a/..;x/b", "/a/%2e%2e;x/b", "/a/..%3Bx/b", "/contents/a%2F..%3bx%2Fb",
 	} {
 		if got, err := Segments(path); err == nil {
 			t.Errorf("Segments(%q) = %q, want a refusal", path, got)
 		}
+	}
+}
+
+func TestSegmentsKeepNonDotParameters(t *testing.T) {
+	got, err := Segments("/contents/file.txt%3Bx")
+	if want := []string{"contents", "file.txt;x"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("Segments = %q, %v; want %q", got, err, want)
 	}
 }
 

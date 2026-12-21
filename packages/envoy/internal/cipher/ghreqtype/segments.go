@@ -19,7 +19,9 @@ func Segments(rawPath string) ([]string, error) {
 			return nil, errPath
 		}
 		for part := range strings.SplitSeq(segment, "/") {
-			if part == "" || part == "." || part == ".." {
+			// A server can strip path parameters before resolving dot segments.
+			before, _, _ := strings.Cut(part, ";")
+			if part == "" || before == "." || before == ".." {
 				return nil, errPath
 			}
 		}
