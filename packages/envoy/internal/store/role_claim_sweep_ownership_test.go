@@ -98,7 +98,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if holder := holderOf(reg, role); holder != session {
 			t.Fatalf("the view names %q the holder of %s after %s's own claim write, want %s", holder, role, session, session)
 		}
-		if err := reg.removeInterestTopics(context.Background(), session, []string{contracts.RoleTopicPrefix + role}); err != nil {
+		if err := reg.removeInterestTopics(context.Background(), session, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 			t.Fatalf("take %s's topic off %s's record: %v", role, session, err)
 		}
 	}
@@ -109,7 +109,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		const session = "ses_sweep_own_write"
 		claimAndDropTheTopic(t, session, ownWrite)
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s): %v", session, err)
 		}
 		// The watcher has delivered nothing of this role, so a sweep reading the roles from the
@@ -134,7 +134,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 			t.Fatalf("the view names %q the holder of %s, want the stale %s: the gate did not hold the delivery and the case tests nothing", holder, takenBefore, session)
 		}
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s): %v", session, err)
 		}
 		// The read the sweep makes before each release names the holder, and it is not this
@@ -168,7 +168,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 			}
 		}})
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s) lost its conditional delete to a claim that landed under it: %v, want the loss read as the race it is", session, err)
 		}
 		if _, deletes := counting.callsOn(takenDuring); deletes != 1 {
@@ -286,7 +286,7 @@ func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.
 		hook, takenRevision := landClaimUnderTheFirstDelete(t, rawRoles, taken)
 		countRoleBucketCalls(t, reg, &sweepRoleKeyValue{beforeFirstDelete: hook})
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s) lost its conditional delete to a claim that landed under it: %v, want the loss read as the race it is", session, err)
 		}
 		assertTheNewHoldersClaimStands(t, rawRoles, taken, takenRevision())
@@ -345,7 +345,7 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 	}
 	waitForHeld(t, reg, session, held, unnamed)
 
-	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
+	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 		t.Fatalf("a second process's deregistration of %s: %v", session, err)
 	}
 	assertRoleHolder(t, reg, held, session)
@@ -359,7 +359,7 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 		t.Fatalf("register %s's interests again: %v", session, err)
 	}
 	waitForHeld(t, reg, session, held, unnamed)
-	if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("the holder's own deregistration of %s: %v", session, err)
 	}
 	assertRoleHolder(t, reg, held, "")

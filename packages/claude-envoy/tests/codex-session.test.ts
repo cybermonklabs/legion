@@ -14,6 +14,7 @@ import type {
   RenderInboundResult,
 } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -580,6 +581,7 @@ describe("the Codex live view", () => {
   // view takes the subject again a second later (`../src/control-subscription`), and takes nothing
   // for an id it moved off, or once it stopped, while that retake waits.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
+    useRowGuard(15_000)
     const nats = new FakeNats()
     const stream = startCodexAgentStream({ connection: nats, sessionId: "s15", warn: () => {} })
     const subject = agentStreamControlSubject("s15")

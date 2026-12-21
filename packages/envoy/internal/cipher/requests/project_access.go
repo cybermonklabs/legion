@@ -33,10 +33,7 @@ import (
 // route that names a record or grant for a person, meet it too when Dispatch cannot say whether
 // that person may see the row (maySeeRecord, which reads the projects its reason's issue keys
 // name): nothing is decided or written and the request stays pending. An approver's list never
-// fails with it; it leaves that one row out (logRowUnanswered). A request, approval or release of
-// a GitHub profile in the project form meets it when the broker could not read which repositories
-// the issues of the requesting credential's projects resolve to (readProjectRepositories): its
-// reader failed, or the broker holds none.
+// fails with it; it leaves that one row out (logRowUnanswered).
 var ErrProjectAccessUnavailable = errors.New("the broker could not ask Dispatch about the project of a requested secret")
 
 // errProjectNotNamed is stillAllowed's refusal of a granted name whose private project the
@@ -135,14 +132,15 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 }
 
 // credentialProjects is the person a credential acts for and the projects it names: a person's
-// session names the projects its enrollment recorded, and so does a person's pod while
-// BROKER_POD_OPERATORS still maps its account to its person (personPodGrant, unmappedPersonPod),
-// since it named them when it enrolled as that session does and was checked against that person
-// (enroll.Service.Create); a pod of no person names the one project its operator's entry maps its
-// service account to, checked against that entry's person, and so does a person's pod the setting
-// no longer maps, which acts for no person — but only while that entry names the issuer whose
-// token enrolled the pod (exchange.Set.Listed, oidc.NamesIssuer), since the same account name in
-// another cluster is another ServiceAccount, whose token the exchange refuses too. The enrollment
+// session names the projects its enrollment recorded, and so does a person's pod while it acts for
+// its person (personPodGrant, unmappedPersonPod: BROKER_POD_OPERATORS still maps its account to
+// them, or its role namespace's roster group still admits them), since it named them when it
+// enrolled as that session does and was checked against that person (enroll.Service.Create); a
+// pod of no person names the one project its operator's entry maps its service account to,
+// checked against that entry's person, and so does a person's pod that acts for no person now —
+// but only while that entry names the issuer whose token enrolled the pod (exchange.Set.Listed,
+// oidc.NamesIssuer), since the same account name in another cluster is another ServiceAccount,
+// whose token the exchange refuses too. The enrollment
 // records that issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers, oidc.IssuerName):
 // one recording none was enrolled before enrollments recorded one, under the first issuer, and a
 // URL the setting no longer holds is no issuer's, so such a pod names no project. A machine's own

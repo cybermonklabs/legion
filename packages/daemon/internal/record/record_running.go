@@ -52,7 +52,8 @@ import (
 // name no agent; StepRunClaim supplies their role claim. A reader that goes from
 // a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
 // the claim it runs on. Busy-agent readers check both the logical agent and the actual claim —
-// workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters (Store.AgentWaiters).
+// the workflow core's busy read (core/workflow's agentBusy) and its agent waits, and the agent
+// waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
 // session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
 // OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
@@ -76,6 +77,10 @@ type RunningStep struct {
 	Agent       claim.Agent
 	RunsAsAgent claim.Agent
 	Held        bool
+	// AgentWaitEffect is positive where the workflow core owns this step's wait for its agent
+	// (pods.RunningRow.AgentWaitEffect); the legacy hand-on skips such a step but keeps it as a
+	// FIFO blocker. Zero for a legacy wait or a step that waits for nothing.
+	AgentWaitEffect int64
 }
 
 // RunningOf is the running steps of an issue standing where stands says (Issue.Running) from the
@@ -153,7 +158,7 @@ func standsAtStep(p phase.Phase) bool {
 // it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	place := TaskPlace{Kind: row.Kind, Position: row.Position}
-	step := RunningStep{Task: row.Task, Place: place, At: place}
+	step := RunningStep{Task: row.Task, Place: place, At: place, AgentWaitEffect: row.AgentWaitEffect}
 	switch row.Kind {
 	case PlaceRetro:
 		step.Phase = phase.Retro

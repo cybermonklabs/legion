@@ -1,6 +1,7 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "sandbox",
@@ -12,6 +13,7 @@ go_library(
         "clients.go",
         "drift.go",
         "end_reading.go",
+        "gateway_class.go",
         "ghcredential.go",
         "gitorigin.go",
         "install.go",
@@ -24,6 +26,7 @@ go_library(
         "names.go",
         "observe.go",
         "operatorpod.go",
+        "origin_held.go",
         "plugins.go",
         "podcontract.go",
         "podimage.go",
@@ -70,6 +73,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/equality",
+        "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/meta",
         "@io_k8s_apimachinery//pkg/api/resource",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
@@ -83,6 +87,7 @@ go_library(
         "@io_k8s_apimachinery//pkg/watch",
         "@io_k8s_client_go//dynamic",
         "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//kubernetes/scheme",
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
         "@io_k8s_client_go//tools/cache",
@@ -106,7 +111,7 @@ go_test(
         "cleanup_test.go",
         "client_rate_test.go",
         "comparison_rows_test.go",
-        "controller_only_exchange_test.go",
+        "controller_owner_upgrade_test.go",
         "controller_test.go",
         "deployment_roles_test.go",
         "dispatch_broker_test.go",
@@ -116,10 +121,12 @@ go_test(
         "drift_launch_env_test.go",
         "drift_launch_test.go",
         "drift_test.go",
-        "eviction_doc_test.go",
         "exchange_identity_test.go",
         "experiments_test.go",
         "fixture_env_test.go",
+        "gateway_class_launch_test.go",
+        "gateway_class_template_test.go",
+        "gateway_class_write_test.go",
         "ghcredential_test.go",
         "ghmanaged_test.go",
         "ghrefused_test.go",
@@ -155,7 +162,6 @@ go_test(
         "live_app_test.go",
         "live_cache_pure_test.go",
         "live_cache_test.go",
-        "live_cache_unit_test.go",
         "live_displaced_test.go",
         "live_install_test.go",
         "live_lifecycle_test.go",
@@ -166,7 +172,6 @@ go_test(
         "live_previous_test.go",
         "live_secrets_pure_test.go",
         "live_secrets_test.go",
-        "live_secrets_unit_test.go",
         "live_sessions_test.go",
         "live_setup_pure_test.go",
         "live_setup_test.go",
@@ -186,6 +191,7 @@ go_test(
         "omp_session_test.go",
         "one_container_test.go",
         "operatorpod_test.go",
+        "origin_held_test.go",
         "out_of_memory_test.go",
         "overlay_holding_test.go",
         "plain_cause_test.go",
@@ -203,7 +209,6 @@ go_test(
         "probe_test.go",
         "prober_test.go",
         "reap_guard_test.go",
-        "reclaim_doc_test.go",
         "refresh_overtaken_test.go",
         "relaunch_test.go",
         "repocache_test.go",
@@ -247,9 +252,12 @@ go_test(
         "LEGION_TEST_UV",
     ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # resources:memory: its processes held 1,859 MB at once (run 50601219288's test-x86_64 (10),
+    # its leg's `ci-leg: machine` line at 08:34:56Z), with a tenth more (INFRA-6469).
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2100",
         "x86_64",
     ],  # keep
     deps = [
@@ -272,6 +280,7 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
@@ -291,7 +300,6 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testdoc",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
@@ -343,22 +351,4 @@ go_test(
 required_cases_check(
     name = "memory_guard_kill_retry_check",
     cases = "memory-guard-kill-retry.json",
-)
-
-# Job test-arm64: the control patches of controller-exchange.sh that mutate this package, each
-# applied to a copy of it and the copy compiled (bazel/controls.bzl).
-# keep
-go_control_test(
-    name = "control_controller_exchange_all_pods",
-    driver = "//scripts:e2e/controller-exchange.sh",
-    library = ":sandbox",
-    patch = "//scripts:e2e/testdata/controller-exchange-all-pods.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_controller_exchange_controller_shared",
-    driver = "//scripts:e2e/controller-exchange.sh",
-    library = ":sandbox",
-    patch = "//scripts:e2e/testdata/controller-exchange-controller-shared.patch",
 )

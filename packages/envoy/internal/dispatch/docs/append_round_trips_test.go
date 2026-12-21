@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -534,7 +535,7 @@ func appendXidWindowFailure(trips []roundTrip) string {
 			continue
 		}
 		for _, sql := range trip.sql {
-			if storetest.XidAssigningSQL(sql) && writing < 0 {
+			if xidwindowtest.XidAssigningSQL(sql) && writing < 0 {
 				writing = index
 			}
 			if oneLineSQL(sql) == "commit" {
@@ -606,7 +607,7 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 	}
 }
 
-// What storetest.XidAssigningSQL takes for a statement that assigns a transaction id, and what
+// What xidwindowtest.XidAssigningSQL takes for a statement that assigns a transaction id, and what
 // it does not: the rule appendXidWindowFailure judges an append's queued statements by, which
 // stands in for the xid rig over a transaction the rig sees nothing of (room_appends.go's
 // appendRoomTx). The two an append's own writes do not cover are the pg_current_xact_id() an
@@ -631,8 +632,8 @@ func TestXidAssigningSQLKnowsWhatTakesATransactionId(t *testing.T) {
 		`begin`:                                                       false,
 		`commit`:                                                      false,
 	} {
-		if got := storetest.XidAssigningSQL(sql); got != want {
-			t.Errorf("storetest.XidAssigningSQL(%q) = %v, want %v", sql, got, want)
+		if got := xidwindowtest.XidAssigningSQL(sql); got != want {
+			t.Errorf("xidwindowtest.XidAssigningSQL(%q) = %v, want %v", sql, got, want)
 		}
 	}
 }

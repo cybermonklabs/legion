@@ -348,7 +348,7 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	records := record.NewStore()
 	// The clock is read when a released claim's issue has left the workflow: whether a retro after
 	// its close still holds the pod is judged at the outbox's moment (retroHoldsClaim).
-	runner := &outbox{pool: pool, records: records, trees: outboxTreeStore(t, pool), project: "legion", log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, records: records, trees: outboxTreeStore(t, pool), project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	base := time.Now().UTC().Add(-time.Hour)
 	pauseOf := func(began, ended time.Time) int64 {
 		t.Helper()

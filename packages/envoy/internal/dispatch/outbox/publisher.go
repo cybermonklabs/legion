@@ -1341,11 +1341,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
 	if _, collecting := look.(*wanted); !collecting {
-		ownerTopic := item.item.Topic
-		d.add(ownerTopic, "publish owner topic", ownerTopic)
-		// A row without a stored project still reaches its legacy issue topic.
-		if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-			subject := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+		for _, subject := range OwnerSubjects(event, item.item) {
 			d.add(subject, "publish owner topic", subject)
 		}
 	}
@@ -1926,6 +1922,25 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 	return delivered
 }
 
+// Envelope is the envelope the outbox publishes event under on its owner subjects (envelope),
+// slug naming the document of a document's event. A reader of the bus that must be handed what
+// the outbox sends, the event store's tests (internal/dispatch/telemetry), builds it here rather
+// than copy the outbox's rule.
+func Envelope(event model.Event, slug string) (contracts.Envelope, error) {
+	return envelope(event, slug)
+}
+
+// OwnerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
+// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
+// names its project, the project's form of the issue's subject too. A row without a stored
+// project still reaches its legacy issue topic.
+func OwnerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+	}
+	return []string{item.Topic}
+}
+
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
 // event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
 // reader following its owner topic. A reader takes it as the whole answer, where `notify` says
@@ -2083,33 +2098,14 @@ func payloadStrings(payload any, key string) []string {
 	return found
 }
 
-// askAnswerText renders an ask's answer as one line: the text alone, the selected options
-// alone, or "<options> - <text>" when a human did both (the same rendering the TS delivery uses).
+// askAnswerText is the answer an ask.answered event's payload carries, as its one line
+// (model.AskAnswer.Line): the labels it selected, then its text. The payload's answer is read
+// for those two fields alone, by the readers every payload field goes through (payloadStrings,
+// payloadString), so a label that is no string and a text that is none read as absent, as a
+// payload written before a field existed reads; Line reads an empty text as none.
 func askAnswerText(payload any) string {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return ""
-	}
-	answer, ok := values["answer"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	var selected []string
-	if options, ok := answer["selected"].([]any); ok {
-		for _, option := range options {
-			if label, ok := option.(string); ok {
-				selected = append(selected, label)
-			}
-		}
-	}
-	text, _ := answer["text"].(string)
-	joined := strings.Join(selected, ", ")
-	switch {
-	case text == "":
-		return joined
-	case joined == "":
-		return text
-	default:
-		return joined + " - " + text
-	}
+	values, _ := payload.(map[string]any)
+	answer := values["answer"]
+	written := payloadString(answer, "text")
+	return model.AskAnswer{Selected: payloadStrings(answer, "selected"), Text: &written}.Line()
 }

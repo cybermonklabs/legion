@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -279,7 +280,7 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token := secondAgentToken(t, issue, role)
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -334,7 +335,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-		ProductionCheckBound: 48 * time.Hour}, quietLogger())
+		ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 	const root, child = "LEGION-207", "LEGION-209"
 	parent := root
 	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -408,7 +409,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownM, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	ownM, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create own claim: %v", err)
 	}
@@ -416,13 +417,13 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 		t.Fatalf("retire own claim: %v", err)
 	}
 	second := secondAgentToken(t, child, claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create second claim: %v", err)
 	}
 	removals := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool, root), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}}
+		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	payload := record.WorkspaceRemove{Linger: 4, Tree: root}
 	err = runner.removeWorkspace(ctx, mustOutboxRow(t, child, payload, now), payload)
 	if !errors.Is(err, wait.ErrWaiting) {
@@ -458,7 +459,7 @@ func retireUnstartedReachesSecondClaim(t *testing.T) {
 	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
 	machines := make(map[claim.Token]*supervise.Machine, 2)
 	for _, token := range []claim.Token{own, second} {
-		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create the claim %s: %v", token, err)
@@ -472,7 +473,7 @@ func retireUnstartedReachesSecondClaim(t *testing.T) {
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		}}}
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Phase: phase.Reviewing,
 		Entry: 1, Task: "Review.", Generation: 1, Agent: earlierAgent}, time.Now())
 	row.ID = 90
@@ -561,7 +562,7 @@ func armBackstopsReachesSecondClaim(t *testing.T) {
 	r := newPauseRig(t)
 	_, second := twoReleasedImplementers(t, r)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	issue, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
@@ -622,7 +623,7 @@ func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
 	rig := newCopyRig(t, copyIssue, "a")
 	sup := rig.runner.supervisor
 	own := mustClaimToken(t, copyIssue.Key, claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: copyIssue.Tree, Issue: copyIssue.Key,
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: copyIssue.Tree, Issue: copyIssue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the own claim %s: %v", own, err)
 	}

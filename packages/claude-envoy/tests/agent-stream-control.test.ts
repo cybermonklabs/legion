@@ -1,4 +1,4 @@
-import { describe, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -18,6 +18,7 @@ import {
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -58,6 +59,10 @@ const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
 const TURN = "bridge-turn"
 const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 const interruptRequest = (turnId = TURN) =>
   ({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }) as const
@@ -371,6 +376,10 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   } finally {
     live.runner.stop()
     live.mod.close()
+    // The router records the Send's row in a write this row does not await, and that write makes
+    // the row's directory again where it is gone (`writeAtomicStateFile`): it settles before the
+    // directory's `afterEach` removes it.
+    await router.idle()
   }
 })
 
@@ -3111,7 +3120,14 @@ test("a row that arrives twice is read once", async () => {
   live.runner.stop()
 })
 
+// A control subscription can end while the connection stays up (the server refused it): the view
+// takes the subject again a second later (`../src/control-subscription`), and takes nothing for an
+// id it moved off, or once it stopped, while that retake waits. The retake's wait is a timer, so
+// the row holds it on the fake clock and moves the clock across it itself; the file's afterEach
+// puts the real clock back.
 test("a control subscription that ends on a live connection is taken again a second later, and not after a clear or a stop", async () => {
+  useRowGuard(15_000)
+  jest.useFakeTimers()
   const live = running()
   const subject = agentStreamControlSubject(SESSION)
   const cleared = agentStreamControlSubject(CLEARED)
@@ -3124,25 +3140,31 @@ test("a control subscription that ends on a live connection is taken again a sec
   await settle()
   expect(takes(subject)).toBe(1)
 
-  const endedAt = performance.now()
   live.nats.failSubscription(subject, refusal)
-  await waitFor(async () => takes(subject) === 2, "the control subject taken again")
-  expect(performance.now() - endedAt).toBeGreaterThanOrEqual(900)
+  await settle()
+  jest.advanceTimersByTime(999)
+  await settle()
+  expect(takes(subject)).toBe(1)
+  jest.advanceTimersByTime(1)
+  await settle()
+  expect(takes(subject)).toBe(2)
   expect(live.nats.liveSubscriptions(subject)).toBe(1)
 
   live.nats.failSubscription(subject, refusal)
-  await Bun.sleep(100)
+  await settle()
   live.mod.moveSession(CLEARED)
   await settle()
   expect(takes(cleared)).toBe(1)
-  await Bun.sleep(1_500)
+  jest.advanceTimersByTime(1_500)
+  await settle()
   expect(takes(subject)).toBe(2)
   expect(takes(cleared)).toBe(1)
 
   live.nats.failSubscription(cleared, refusal)
-  await Bun.sleep(100)
+  await settle()
   live.runner.stop()
-  await Bun.sleep(1_500)
+  jest.advanceTimersByTime(1_500)
+  await settle()
   expect(takes(cleared)).toBe(1)
   expect(live.nats.liveSubscriptions(cleared)).toBe(0)
 }, 15_000)
@@ -4854,6 +4876,72 @@ function liveWithHeldDiscovery(configDir: string) {
   return { found, live }
 }
 
+/** Holds each restore's read of the response bodies until `release`. A restore opens the transcript
+ *  twice (`claude-transcript.ts`): to index it, then to read the bodies it draws
+ *  (`withMessageBodies`), which it reads whatever rows the transcript holds, so the hold needs no
+ *  response row. While the transcript does not change, every second open of `path` is a restore's
+ *  read of the bodies, and it waits. `held` counts the restores waiting; `restore` lets them on and
+ *  puts `open` back. */
+function holdRestoreBodies(path: string) {
+  let opens = 0
+  let held = 0
+  const bodies = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === path && typeof args[1] === "number" && ++opens % 2 === 0) {
+      held += 1
+      await bodies.promise
+    }
+    return realOpen(...args)
+  })
+  return {
+    held: () => held,
+    release: () => bodies.resolve(),
+    restore: () => {
+      bodies.resolve()
+      spy.mockRestore()
+    },
+  }
+}
+
+/** `count` response rows of the step open at the time, `<prefix>-0` onward, as the mod reports them. */
+function stepRows(prefix: string, count: number) {
+  return Array.from({ length: count }, (_, row) => responseRow(`${prefix}-${row}`, "An answer."))
+}
+
+/** Waits until the plugin has written the identity of the row `uuid` to `identities`. */
+function identityNoted(identities: string, uuid: string) {
+  return waitFor(
+    async () => (await identityPlaces(identities, [uuid])).length > 0,
+    `${uuid}'s identity`,
+  )
+}
+
+/** The warning of the live view's bound dropping its note of the row `uuid` of step `turn:0`. */
+function droppedNoteWarning(uuid: string): string {
+  return `the live view noted more than ${AGENT_STREAM_SEEN_ROWS_MAX} rows while the restore of the transcript applies and dropped its note that row ${uuid} is step turn:0: if the restore drew that row under its transcript key, that copy stays beside the step`
+}
+
+/** The restored copy of the step's row, drawn under its transcript key before the step was known. */
+const RESTORED_COPY = "a:native:msg_answer-row"
+
+/** Asserts the replay's `frames` hold `want`. A replay that holds the restored copy beside the
+ *  live step fails as the defect it is: the response shows under its transcript identity beside
+ *  the live one, once as the copy and once as the step. */
+function expectTheStepOnce(
+  frames: readonly AgentStreamFrame[],
+  want: { at: number; id: string }[],
+): void {
+  const shown = idsAndPlaces(frames)
+  const ids = new Set(shown.map(({ id }) => id))
+  if (ids.has(RESTORED_COPY) && ids.has("a:turn:0")) {
+    throw new Error(
+      `the response shows under its transcript identity beside the live one: ${RESTORED_COPY} beside a:turn:0 in ${JSON.stringify(shown)}`,
+    )
+  }
+  expect(shown).toEqual(want)
+}
+
 /** The conversation once a step's row is in the transcript: the step shows once, as itself. */
 const STEP_ONCE = [
   { at: 1_000, id: "e:ready" },
@@ -4972,6 +5060,152 @@ test("a watch while the follower first reads the transcript, after a step's row 
   } finally {
     reads.resolve()
     opens.mockRestore()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// The step's first snapshot can reach this process after a restore drew the step's row as well: no
+// step was known yet, so the restore drew the row under its own transcript key. Once the row's
+// report names the step, the step's frame supersedes that copy (`supersedes`), and the ring keeps
+// the step alone. A response the restore drew that is no step of this process's, an earlier
+// process's row, keeps its place.
+test("a restore that drew a step's row before the step was reported keeps the step once its row names it", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  const earlier = { at: 2_000, id: "a:native:msg_old-row" }
+  try {
+    await appendFile(
+      path,
+      responseLine("old-row", "ready", 2_000, "An earlier answer.") +
+        responseLine("answer-row", "old-row", 5_100, "An answer."),
+    )
+    await live.control(SESSION, watchRequest)
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.early")).frames)).toEqual([
+      { at: 1_000, id: "e:ready" },
+      earlier,
+      { at: 5_100, id: RESTORED_COPY },
+    ])
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      responseRow("answer-row", "An answer."),
+      stepAt("turn", "An answer.", 5_000, true),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+      "the row's identity",
+    )
+    // The row's identity is noted as the mod's report of the row is handled, and the step's frame
+    // supersedes the copy in that same handling, so the replay after it shows the step once.
+    expectTheStepOnce((await replayOf(live, "_INBOX.named")).frames, [
+      { at: 1_000, id: "e:ready" },
+      earlier,
+      { at: 5_000, id: "a:turn:0" },
+    ])
+    found()
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
+      "the follower's place for the row",
+    )
+    expectTheStepOnce((await replayOf(live, "_INBOX.live")).frames, [
+      { at: 1_000, id: "e:ready" },
+      earlier,
+      { at: 5_000, id: "a:turn:0" },
+    ])
+  } finally {
+    found()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// The step's report can come while the restore that read its row is still applying: the restore
+// reads the transcript, then reads the response bodies again before it draws them. A step named
+// in that window is superseded once the restore has drawn the copy.
+test("a step reported while a restore of its row is applying keeps the step once the restore has applied", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  const hold = holdRestoreBodies(path)
+  try {
+    await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
+    await live.control(SESSION, watchRequest)
+    await waitFor(async () => hold.held() === 1, "the restore's read of the response bodies")
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      responseRow("answer-row", "An answer."),
+      stepAt("turn", "An answer.", 5_000, true),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+      "the row's identity",
+    )
+    hold.release()
+    // The replay is answered once the restore the watch began has applied, which supersedes the
+    // copy for the step noted while it was applying.
+    expectTheStepOnce((await replayOf(live, "_INBOX.applied")).frames, [
+      { at: 1_000, id: "e:ready" },
+      { at: 5_000, id: "a:turn:0" },
+    ])
+  } finally {
+    hold.restore()
+    found()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// Set-up: one more step row than the bound is noted before any restore, then one more than the
+// bound while a held restore applies. Why only the rows noted while it applies are kept:
+// `RestoreAttempt.notedSteps` in agent-stream-runner.ts.
+test("a step noted while a restore applies is warned of when the bound drops it, and steps noted before the restore are not kept", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  const hold = holdRestoreBodies(path)
+  try {
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      ...stepRows("before", AGENT_STREAM_SEEN_ROWS_MAX + 1),
+    )
+    await identityNoted(identities, `before-${AGENT_STREAM_SEEN_ROWS_MAX}`)
+    expect(live.warnings).toEqual([])
+    await live.control(SESSION, watchRequest)
+    await waitFor(async () => hold.held() === 1, "the restore's read of the response bodies")
+    live.mod.push(...stepRows("during", AGENT_STREAM_SEEN_ROWS_MAX + 1))
+    await identityNoted(identities, `during-${AGENT_STREAM_SEEN_ROWS_MAX}`)
+    expect(live.warnings).toEqual([droppedNoteWarning("during-0")])
+  } finally {
+    hold.restore()
+    found()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// Set-up: a held restore notes 10 step rows; a swap of the connection gives that restore up; a
+// watch on the new connection begins another restore, held the same way, which notes one more step
+// row than the bound. Why the second restore keeps none of the first one's notes:
+// `RestoreAttempt.notedSteps` in agent-stream-runner.ts.
+test("a restore begun after one that was given up starts with none of its notes", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  const hold = holdRestoreBodies(path)
+  try {
+    live.mod.push(stepAt("turn", "A draft.", 5_000, false))
+    await live.control(SESSION, watchRequest)
+    await waitFor(async () => hold.held() === 1, "the first restore's read of the response bodies")
+    live.mod.push(...stepRows("given-up", 10))
+    await identityNoted(identities, "given-up-9")
+    const swapped = new FakeNats()
+    live.runner.useConnection(swapped)
+    await settle()
+    swapped.emit(agentStreamControlSubject(SESSION), JSON.stringify(watchRequest))
+    await waitFor(async () => hold.held() === 2, "the second restore's read of the response bodies")
+    live.mod.push(...stepRows("second", AGENT_STREAM_SEEN_ROWS_MAX + 1))
+    await identityNoted(identities, `second-${AGENT_STREAM_SEEN_ROWS_MAX}`)
+    expect(live.warnings).toEqual([droppedNoteWarning("second-0")])
+  } finally {
+    hold.restore()
+    found()
     live.runner.stop()
     live.mod.close()
   }

@@ -24,8 +24,8 @@ func TestHandoffCompleteTakesNoPullRequestOfAFork(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 1)
-	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1})
+	written := implementer.report("implement", 1)
+	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
 
 	at, row, pr := handoffRecord(t, h, "LEGION-208")
 	if recorder.Code != http.StatusConflict {
