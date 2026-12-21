@@ -15,7 +15,7 @@ import (
 )
 
 type planItem struct {
-	store.OwnerItem
+	docs.OwnerItem
 	Kind  string               `json:"kind" enum:"owner,legion"`
 	Steps *[]model.PlannedStep `json:"steps,omitempty"`
 }
@@ -71,7 +71,7 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 	if err != nil {
 		return issueItems{}, err
 	}
-	owners, err := store.ReadOwnerItems(ctx, tx, issue)
+	owners, err := docs.ReadOwnerItems(ctx, tx, issue)
 	if err != nil {
 		return issueItems{}, err
 	}
@@ -97,7 +97,7 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 				title = task.Task
 			}
 			answer.Items = append(answer.Items, planItem{
-				OwnerItem: store.OwnerItem{ItemID: id, Issue: issue, BlockID: block, Title: title},
+				OwnerItem: docs.OwnerItem{ItemID: id, Issue: issue, BlockID: block, Title: title},
 				Kind:      "legion", Steps: &task.Planned,
 			})
 		}

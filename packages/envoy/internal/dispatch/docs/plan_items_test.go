@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -35,7 +36,7 @@ func TestOwnerItemBrowserVersionKeepsWaitThroughRemovalAndRestoration(t *testing
 	waiting.Revision++
 	waiting.State = "waiting"
 	waiting.HolderSession = "wait-holder"
-	waiting.WaitsOn = &store.OwnerItemWait{Kind: "issue", Ref: "CORE-2"}
+	waiting.WaitsOn = &OwnerItemWait{Kind: "issue", Ref: "CORE-2"}
 	waiting.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
 	waiting.UpdatedBy = alice
 	checkAt := waiting.UpdatedAt.Add(time.Hour)
@@ -146,7 +147,7 @@ func TestOwnerItemSyncDoesNotRestoreASelectedLegionTask(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	replaceOwnerPlan(t, service, plan, alice, ownerPlanB)
 	replaceOwnerPlan(t, service, plan, alice, ownerPlanA+"\n"+ownerPlanB)
-	items, err := store.ReadOwnerItems(ctx, database.Pool, "CORE-1")
+	items, err := ReadOwnerItems(ctx, database.Pool, "CORE-1")
 	if err != nil || len(items) != 1 || items[0].BlockID != "b" {
 		t.Fatalf("owner items after removing and restoring a Legion block = %+v, %v; want only b", items, err)
 	}
@@ -174,15 +175,15 @@ func TestOwnerItemVersionUsesPlanRoleBeforeLegacySlug(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1`, legacy).Scan(&version); err != nil || version != 2 {
 		t.Fatalf("legacy document version = %d, %v; want 2", version, err)
 	}
-	items, err := store.ReadOwnerItems(ctx, database.Pool, "CORE-1")
+	items, err := ReadOwnerItems(ctx, database.Pool, "CORE-1")
 	if err != nil || len(items) != 1 || items[0].BlockID != "a" || items[0].RemovedAt != nil || items[0].Revision != 1 {
 		t.Fatalf("owner items after settling the legacy document = %+v, %v; want only a at revision 1", items, err)
 	}
 }
 
-func readPlanOwnerItem(t *testing.T, database *store.Store, block string) store.OwnerItem {
+func readPlanOwnerItem(t *testing.T, database *store.Store, block string) OwnerItem {
 	t.Helper()
-	items, err := store.ReadOwnerItems(context.Background(), database.Pool, "CORE-1")
+	items, err := ReadOwnerItems(context.Background(), database.Pool, "CORE-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func readPlanOwnerItem(t *testing.T, database *store.Store, block string) store.
 		}
 	}
 	t.Fatalf("no owner item for %q: %+v", block, items)
-	return store.OwnerItem{}
+	return OwnerItem{}
 }
 
 func replaceOwnerPlan(t *testing.T, service *Service, plan string, actor model.Actor, markdown string) {
@@ -213,7 +214,7 @@ func replaceOwnerPlan(t *testing.T, service *Service, plan string, actor model.A
 	}
 }
 
-func savePlanOwnerItem(t *testing.T, database *store.Store, item store.OwnerItem, expected int64, want bool) {
+func savePlanOwnerItem(t *testing.T, database *store.Store, item OwnerItem, expected int64, want bool) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -224,7 +225,7 @@ func savePlanOwnerItem(t *testing.T, database *store.Store, item store.OwnerItem
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(item.Issue)); err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := store.SaveOwnerItem(ctx, tx, item, expected); err != nil || saved != want {
+	if saved, err := SaveOwnerItem(ctx, tx, item, expected); err != nil || saved != want {
 		t.Fatalf("save %+v at revision %d = %t, %v; want %t", item, expected, saved, err, want)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -251,4 +252,67 @@ func syncPlanOwnerItems(t *testing.T, database *store.Store, selected *workflows
 		t.Fatal(err)
 	}
 	return titles
+}
+
+func TestOwnerItemWriteComparesRevisionAndRetainsHistory(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('PLAN', 'Plans', 'alice');
+		insert into issues (key, project_key, number, title, rank, created_by)
+		values ('PLAN-1', 'PLAN', 1, 'Owner items', 'U', '{"kind":"user","id":"alice"}');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.IssueOwner("PLAN-1")); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	writer := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: "alice-session"}}
+	if err := reconcileOwnerItems(ctx, tx, "PLAN-1", map[string]string{"a": "Name the work"}, nil, at, writer); err != nil {
+		t.Fatal(err)
+	}
+	items, err := ReadOwnerItems(ctx, tx, "PLAN-1")
+	if err != nil || len(items) != 1 || items[0].Revision != 1 {
+		t.Fatalf("read initial item = %+v, %v; want revision 1", items, err)
+	}
+	next := items[0]
+	next.Revision = 2
+	next.UpdatedAt = at.Add(time.Second)
+	next.UpdatedBy = writer
+	next.State = OwnerItemWaiting
+	next.HolderSession = "alice-session"
+	next.WaitsOn = &OwnerItemWait{Kind: "issue", Ref: "PLAN-2"}
+	checkAt := at.Add(time.Hour)
+	next.CheckAt = &checkAt
+	if saved, err := SaveOwnerItem(ctx, tx, next, 1); err != nil || !saved {
+		t.Fatalf("save current revision = %t, %v; want success", saved, err)
+	}
+	if saved, err := SaveOwnerItem(ctx, tx, next, 1); err != nil || saved {
+		t.Fatalf("save stale revision = %t, %v; want refusal", saved, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var historyCount int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from plan_owner_item_history where item_id = $1`, next.ItemID).Scan(&historyCount); err != nil || historyCount != 2 {
+		t.Fatalf("history count = %d, %v; want creation and one change", historyCount, err)
+	}
+	var historyAt time.Time
+	var session, holder, state string
+	if err := database.Pool.QueryRow(ctx, `
+		select changed_at, actor->'act'->>'session', item->>'holder_session', item->>'state'
+		from plan_owner_item_history where item_id = $1 and revision = 2
+	`, next.ItemID).Scan(&historyAt, &session, &holder, &state); err != nil {
+		t.Fatal(err)
+	}
+	if !historyAt.Equal(next.UpdatedAt) || session != "alice-session" || holder != "alice-session" || state != "waiting" {
+		t.Fatalf("history = %v, actor session %q, holder %q, state %q", historyAt, session, holder, state)
+	}
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -31,24 +30,24 @@ type planUpdateInput struct {
 }
 
 type planItemChange struct {
-	ItemID        string                  `json:"item_id,omitempty"`
-	BlockID       string                  `json:"block_id,omitempty"`
-	Revision      int64                   `json:"revision"`
-	State         *store.OwnerItemState   `json:"state,omitempty" enum:"open,waiting,done,dropped"`
-	HolderSession *string                 `json:"holder_session,omitempty"`
-	WaitsOn       *store.OwnerItemWait    `json:"waits_on,omitempty"`
-	CheckAt       *time.Time              `json:"check_at,omitempty"`
-	EvidenceURL   *string                 `json:"evidence_url,omitempty"`
-	Reason        *string                 `json:"reason,omitempty"`
-	DecidedBy     *store.OwnerItemRequest `json:"decided_by,omitempty"`
-	RequestedBy   *store.OwnerItemRequest `json:"requested_by,omitempty"`
+	ItemID        string                 `json:"item_id,omitempty"`
+	BlockID       string                 `json:"block_id,omitempty"`
+	Revision      int64                  `json:"revision"`
+	State         *docs.OwnerItemState   `json:"state,omitempty" enum:"open,waiting,done,dropped"`
+	HolderSession *string                `json:"holder_session,omitempty"`
+	WaitsOn       *docs.OwnerItemWait    `json:"waits_on,omitempty"`
+	CheckAt       *time.Time             `json:"check_at,omitempty"`
+	EvidenceURL   *string                `json:"evidence_url,omitempty"`
+	Reason        *string                `json:"reason,omitempty"`
+	DecidedBy     *docs.OwnerItemRequest `json:"decided_by,omitempty"`
+	RequestedBy   *docs.OwnerItemRequest `json:"requested_by,omitempty"`
 }
 
 type planUpdateChange struct {
-	ItemID   string          `json:"item_id"`
-	Revision int64           `json:"revision"`
-	From     store.OwnerItem `json:"from"`
-	To       store.OwnerItem `json:"to"`
+	ItemID   string         `json:"item_id"`
+	Revision int64          `json:"revision"`
+	From     docs.OwnerItem `json:"from"`
+	To       docs.OwnerItem `json:"to"`
 }
 
 type planUpdatePayload struct {
@@ -134,7 +133,7 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 	if _, err := docs.SyncOwnerItems(ctx, tx, issue, selected); err != nil {
 		return model.Event{}, err
 	}
-	items, err := store.ReadOwnerItems(ctx, tx, issue)
+	items, err := docs.ReadOwnerItems(ctx, tx, issue)
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -191,7 +190,7 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 		payload.Changes = append(payload.Changes, planUpdateChange{ItemID: next.ItemID, Revision: next.Revision, From: previous, To: next})
 	}
 	for _, change := range payload.Changes {
-		saved, err := store.SaveOwnerItem(ctx, tx, change.To, change.From.Revision)
+		saved, err := docs.SaveOwnerItem(ctx, tx, change.To, change.From.Revision)
 		if err != nil {
 			return model.Event{}, err
 		}
@@ -215,28 +214,28 @@ func hasLegionItemID(legion map[string]string, itemID string) bool {
 	return ok && legion[task] == itemID
 }
 
-func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.Actor, writer planItemWriter, previous store.OwnerItem, change planItemChange, now time.Time) (store.OwnerItem, error) {
+func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.Actor, writer planItemWriter, previous docs.OwnerItem, change planItemChange, now time.Time) (docs.OwnerItem, error) {
 	next := previous
 	if change.State != nil {
 		next.State = *change.State
 	}
 	if !writer.All && next.HolderSession == "" {
 		if change.HolderSession != nil && *change.HolderSession != writer.Session {
-			return store.OwnerItem{}, errorf(apicode.PlanItemWriter, "an unheld item can only be taken by the writing session")
+			return docs.OwnerItem{}, errorf(apicode.PlanItemWriter, "an unheld item can only be taken by the writing session")
 		}
 		next.HolderSession = writer.Session
 	}
 	if change.HolderSession != nil {
 		next.HolderSession = *change.HolderSession
 		if next.HolderSession != "" && !text.IsSessionID(next.HolderSession) {
-			return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "holder_session is not a session ID")
+			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "holder_session is not a session ID")
 		}
 	}
 	if change.WaitsOn != nil {
 		wait := *change.WaitsOn
 		ref, err := s.planWaitRef(ctx, tx, viewer, wait.Kind, wait.Ref)
 		if err != nil {
-			return store.OwnerItem{}, err
+			return docs.OwnerItem{}, err
 		}
 		wait.Ref = ref
 		next.WaitsOn = &wait
@@ -252,31 +251,31 @@ func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.A
 		next.Reason = *change.Reason
 	}
 	if change.DecidedBy != nil {
-		next.DecidedBy = &store.OwnerItemDecision{Person: model.CanonicalLogin(change.DecidedBy.Person), Link: change.DecidedBy.Link}
+		next.DecidedBy = &docs.OwnerItemDecision{Person: model.CanonicalLogin(change.DecidedBy.Person), Link: change.DecidedBy.Link}
 	}
 	if change.RequestedBy != nil {
 		request := *change.RequestedBy
 		request.Person = model.CanonicalLogin(request.Person)
 		if request.Person == "" || !planItemLink(request.Link) {
-			return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "requested_by needs a person and a link to their request")
+			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "requested_by needs a person and a link to their request")
 		}
 		next.RequestedBy = &request
 	}
 	if next.State != "waiting" {
 		if change.WaitsOn != nil || change.CheckAt != nil {
-			return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "waits_on and check_at are only for waiting items")
+			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "waits_on and check_at are only for waiting items")
 		}
 		next.WaitsOn, next.CheckAt = nil, nil
 	}
 	if next.State != "done" {
 		if change.EvidenceURL != nil {
-			return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "evidence_url is only for done items")
+			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "evidence_url is only for done items")
 		}
 		next.EvidenceURL = ""
 	}
 	if next.State != "dropped" {
 		if change.Reason != nil || change.DecidedBy != nil {
-			return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "reason and decided_by are only for dropped items")
+			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "reason and decided_by are only for dropped items")
 		}
 		next.Reason, next.DecidedBy = "", nil
 	}
@@ -284,15 +283,15 @@ func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.A
 	case "open":
 	case "waiting":
 		if next.WaitsOn == nil || next.CheckAt == nil || next.CheckAt.IsZero() || next.CheckAt.After(now.Add(24*time.Hour)) {
-			return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a waiting item needs waits_on and a check_at no more than 24 hours ahead")
+			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a waiting item needs waits_on and a check_at no more than 24 hours ahead")
 		}
 	case "done":
 		if !planItemLink(next.EvidenceURL) {
-			return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a done item needs a link to its evidence")
+			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a done item needs a link to its evidence")
 		}
 	case "dropped":
 		if strings.TrimSpace(next.Reason) == "" || next.DecidedBy == nil || next.DecidedBy.Person == "" || !planItemLink(next.DecidedBy.Link) {
-			return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a dropped item needs a reason, a decider and a link to the decision")
+			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a dropped item needs a reason, a decider and a link to the decision")
 		}
 		if change.DecidedBy != nil || change.RequestedBy != nil {
 			decision := *next.DecidedBy
@@ -300,14 +299,14 @@ func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.A
 			if next.RequestedBy != nil && decision.Person == next.RequestedBy.Person {
 				confirmed, err := s.planDecisionAuthored(ctx, tx, viewer, decision)
 				if err != nil {
-					return store.OwnerItem{}, err
+					return docs.OwnerItem{}, err
 				}
 				decision.Confirmed = confirmed
 			}
 			next.DecidedBy = &decision
 		}
 	default:
-		return store.OwnerItem{}, errorf(apicode.PlanUpdateInput, "state must be open, waiting, done or dropped")
+		return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "state must be open, waiting, done or dropped")
 	}
 	next.Revision++
 	next.UpdatedAt = now
@@ -321,7 +320,7 @@ func planItemLink(link string) bool {
 		(parsed.Scheme == "https" || parsed.Scheme == "http" || parsed.Scheme == "dispatch")
 }
 
-func (s *server) planWaitRef(ctx context.Context, tx pgx.Tx, viewer model.Actor, kind store.OwnerItemWaitKind, raw string) (string, error) {
+func (s *server) planWaitRef(ctx context.Context, tx pgx.Tx, viewer model.Actor, kind docs.OwnerItemWaitKind, raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 	switch kind {
 	case "time":
@@ -366,7 +365,7 @@ func (s *server) planWaitRef(ctx context.Context, tx pgx.Tx, viewer model.Actor,
 	return "", errorf(apicode.PlanUpdateInput, "waits_on must name an ask, issue or pull request, or use check_at alone for a time wait")
 }
 
-func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer model.Actor, decision store.OwnerItemDecision) (bool, error) {
+func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer model.Actor, decision docs.OwnerItemDecision) (bool, error) {
 	ref, ok := text.ParseRef(decision.Link, s.deps.Origins)
 	if !ok {
 		return false, nil

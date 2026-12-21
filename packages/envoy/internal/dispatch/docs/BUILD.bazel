@@ -80,6 +80,7 @@ go_library(
         "mutation.go",
         "new_document.go",
         "node_version_source.go",
+        "owner_item_rows.go",
         "page_update_check.go",
         "pending_author_rows.go",
         "pending_authors.go",

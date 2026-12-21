@@ -1,14 +1,14 @@
-package store
+package docs
 
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type OwnerItemState string
@@ -64,34 +64,8 @@ type OwnerItem struct {
 	UpdatedBy     model.Actor        `json:"updated_by,omitzero"`
 }
 
-// IssueParentDepthCap bounds recursive issue-parent walks even when a concurrent reparent leaves a cycle.
-const IssueParentDepthCap = 32
-
-var LegionManagedStatusSQL = LegionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
-
-// LegionWalkSQL also accepts a proposed starting row for advice computed before that row is written.
-func LegionWalkSQL(start string) string {
-	return `with recursive chain as (
-		select s.key, s.parent_key, s.labels collate "C" as labels, s.project_key, s.depth from (` + start + `) s
-		union
-		select p.key, p.parent_key, p.labels collate "C", c.project_key, c.depth + 1
-		from issues p join chain c on p.key = c.parent_key and p.project_key = c.project_key
-		where c.depth < ` + strconv.Itoa(IssueParentDepthCap) + `
-	) select exists (
-		select 1 from chain c, unnest(c.labels) as label where lower(label collate "C") = 'legion'
-	)`
-}
-
-func IsLegionManaged(ctx context.Context, q Queryer, issue string) (bool, error) {
-	var managed bool
-	if err := q.QueryRow(ctx, LegionManagedStatusSQL, issue).Scan(&managed); err != nil {
-		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", issue, err)
-	}
-	return managed, nil
-}
-
 // ReadOwnerItems includes removed items; only superseded incarnations stay in history alone.
-func ReadOwnerItems(ctx context.Context, q Queryer, issue string) ([]OwnerItem, error) {
+func ReadOwnerItems(ctx context.Context, q store.Queryer, issue string) ([]OwnerItem, error) {
 	rows, err := q.Query(ctx, `
 		select item_id::text, issue_key, block_id, title, state, holder_session, waits_on, check_at,
 			evidence_url, reason, decided_by, requested_by, revision, removed_at, updated_at, updated_by
@@ -139,17 +113,17 @@ func SaveOwnerItem(ctx context.Context, tx pgx.Tx, item OwnerItem, expectedRevis
 	return tag.RowsAffected() == 1, nil
 }
 
-func ReconcileOwnerItems(ctx context.Context, tx pgx.Tx, issue string, titles map[string]string, selected []string, at time.Time, actor model.Actor) error {
-	return RunWrite(ctx, tx, func(b *WriteBatch) error {
-		QueueOwnerItems(b, issue, titles, selected, at, actor)
+func reconcileOwnerItems(ctx context.Context, tx pgx.Tx, issue string, titles map[string]string, selected []string, at time.Time, actor model.Actor) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueOwnerItems(b, issue, titles, selected, at, actor)
 		return nil
 	})
 }
 
-// QueueOwnerItems keeps tombstones for later restoration. Once Legion takes a block id, an old
+// queueOwnerItems keeps tombstones for later restoration. Once Legion takes a block id, an old
 // owner item for it must not return when Legion stops selecting it; only a live block can make a
 // new owner item then. A removed terminal item likewise cannot lend its identity to new work.
-func QueueOwnerItems(b *WriteBatch, issue string, titles map[string]string, selected []string, at time.Time, actor model.Actor) {
+func queueOwnerItems(b *store.WriteBatch, issue string, titles map[string]string, selected []string, at time.Time, actor model.Actor) {
 	ids, words := make([]string, 0, len(titles)), make([]string, 0, len(titles))
 	for id, title := range titles {
 		ids = append(ids, id)

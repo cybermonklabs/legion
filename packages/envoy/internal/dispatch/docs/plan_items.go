@@ -43,7 +43,7 @@ func SyncOwnerItems(ctx context.Context, tx pgx.Tx, issue string, selected *work
 	}
 	ids := selectedPlanIDs(selected)
 	if len(versions) == 0 {
-		return nil, store.ReconcileOwnerItems(ctx, tx, issue, nil, ids, time.Now(), SettlementActor)
+		return nil, reconcileOwnerItems(ctx, tx, issue, nil, ids, time.Now(), SettlementActor)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		queueOwnerPlanVersions(b, issue, artifactID, versions, ids)
@@ -179,7 +179,7 @@ func readOwnerPlanVersions(ctx context.Context, q store.Queryer, issue, artifact
 
 func queueOwnerPlanVersions(b *store.WriteBatch, issue, artifactID string, versions []ownerPlanVersion, selected []string) {
 	for _, version := range versions {
-		store.QueueOwnerItems(b, issue, version.titles, selected, version.at, version.actor)
+		queueOwnerItems(b, issue, version.titles, selected, version.at, version.actor)
 	}
 	latest := versions[len(versions)-1]
 	if latest.advance {
