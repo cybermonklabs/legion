@@ -36,6 +36,11 @@ pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daem
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
+consumer_names: fixed                  # how the daemon names its durable consumers: fixed (the default,
+                                       # legion-go-<project>-<kind>) or fresh (a new name at each creation,
+                                       # selected by the daemon's intake_consumers table). Set fresh once the
+                                       # operator's consumer-names cutover is done: fixed then stops at its start
+                                       # or at its next NATS reconnect
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
@@ -80,8 +85,10 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # its phase's task again; 30 by default, and a value under 6 is
 #                                      # refused, since a healthy worker that has not completed its phase
 #                                      # stays quiet for 5 minutes before its own reminder comes again
-# worker_background_hours: 4           # age of a running activity report or a turn/send hold on
-#                                      # working-copy adoption before the daemon tells the architect.
+# worker_background_hours: 4           # how long a session may report background work running in
+#                                      # every report since it began, or a turn/send hold on
+#                                      # working-copy adoption may last, before the daemon tells the
+#                                      # architect. A report that nothing runs ends that count.
 #                                      # The notice does not release the hold. Default 4.
 #                                      # The value must exceed worker_silence_minutes.
 
@@ -114,6 +121,11 @@ projects:
   #                                    # and what a project that names no key gets) runs the check
   #                                    # as the tester; off opens none. The key decides the checks
   #                                    # opened after a load, never one already open
+  #   review_on_github: approve        # optional: the review this project's reviewer submits on
+  #                                    # GitHub: approve (the default), whose APPROVE or
+  #                                    # REQUEST_CHANGES decides its review round, or comment, a
+  #                                    # COMMENT that decides nothing; this release refuses
+  #                                    # comment until the reviewer's completion carries its verdict
   #   commit_issue_trailer_repos: [acme/widgets] # optional: the repositories whose commits carry
   #                                    # their issue key, as the Dispatch: <KEY> trailer the pane's
   #                                    # jj appends, so a squash landing the branch carries the key.

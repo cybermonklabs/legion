@@ -2,10 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // 0071 makes an agent's session a third artifact owner. Every artifact written before it keeps its
@@ -82,16 +81,16 @@ func TestMigrate0071AddressesAnAgentsArtifactsAndKeepsEveryOtherRefKey(t *testin
 		"an empty session":        `insert into artifacts (session_id, slug, name, kind, created_by) values ('', 'd', 'd', 'file', '{}')`,
 	} {
 		_, err := store.Pool.Exec(ctx, insert)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "artifacts_one_owner" {
+		state := ReadSQLState(err)
+		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "artifacts_one_owner" {
 			t.Errorf("%s: %v, want artifacts_one_owner to refuse it", name, err)
 		}
 	}
 	_, err := store.Pool.Exec(ctx, `
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ('01a1058e-f14f', 'shot-png', 'other.png', 'image', '{}')`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName != "artifacts_ref_key_key" {
+	state := ReadSQLState(err)
+	if !state.Is(pgerrcode.UniqueViolation) || state.PgError().ConstraintName != "artifacts_ref_key_key" {
 		t.Errorf("a second agent/01a1058e-f14f/shot-png: %v, want artifacts_ref_key_key to refuse it", err)
 	}
 }
