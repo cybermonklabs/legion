@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 go_library(
