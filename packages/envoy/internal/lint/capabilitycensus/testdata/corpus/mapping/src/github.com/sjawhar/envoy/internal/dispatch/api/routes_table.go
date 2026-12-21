@@ -187,6 +187,14 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/mapping/comment-artifact-title", Handler: s.handleCommentArtifactTitle, Versions: onlyV2}
 })
 
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/mapping/handed-rank", Handler: s.handleHandedRank, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/mapping/handed-rank-of", Handler: s.handleHandedRankOf, Versions: onlyV2}
+})
+
 type goingToolRoute struct {
 	Method, Pattern string
 }
@@ -231,4 +239,6 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_mapping_one_row_edited":         {{Method: http.MethodPost, Pattern: "/api/v2/mapping/one-row-edited"}},
 	"dispatch_mapping_comment_artifact":       {{Method: http.MethodPost, Pattern: "/api/v2/mapping/comment-artifact"}},
 	"dispatch_mapping_comment_artifact_title": {{Method: http.MethodPost, Pattern: "/api/v2/mapping/comment-artifact-title"}},
+	"dispatch_mapping_handed_rank":            {{Method: http.MethodPost, Pattern: "/api/v2/mapping/handed-rank"}},
+	"dispatch_mapping_handed_rank_of":         {{Method: http.MethodPost, Pattern: "/api/v2/mapping/handed-rank-of"}},
 }

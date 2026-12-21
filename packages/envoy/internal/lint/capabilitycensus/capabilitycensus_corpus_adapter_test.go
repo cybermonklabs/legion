@@ -43,6 +43,7 @@ func (table corpusTable) census(pins string) Census {
 			census.OneRow[name][hash] = OneRowStop{Reason: reason}
 		}
 	}
+	census.Built = table.built
 	for name, how := range table.statusReaders {
 		census.StatusReaders[name] = statusReaderOf(how)
 	}

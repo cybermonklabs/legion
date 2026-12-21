@@ -381,8 +381,10 @@ type corpusTable struct {
 	// sites are the site stops, by function and code; literals the literal stops.
 	sites    map[string]map[string]corpusCount
 	literals []corpusLiteral
-	// oneRow are the one-row stops (r3-sink), by function and statement hash, each with its reason.
+	// oneRow are the one-row stops (r3-sink), by function and statement hash, each with its reason;
+	// built the built-statement stops, by function and the hash of the code that builds the statement.
 	oneRow map[string]map[string]string
+	built  map[string]map[string]string
 	// statusAnswerers name each function that answers a code's status (r3-sink), with its reason;
 	// statusReaders each function outside the module and how it reads its status ("argument 2",
 	// "404", "412 416"); noStatus each function outside the module that writes no status; and
@@ -812,6 +814,23 @@ var corpusRows = []corpusRow{
 	// A judge that reads a row and then the row keyed from it reaches both reads' 404s.
 	{task: "r3-sink", kind: "mapping", form: "admitted-judge-reads-row-keyed-from-its-read", check: ckAdmitted},
 	{task: "r3-sink", kind: "mapping", form: "judge-skips-row-keyed-from-its-read", check: ckRule},
+	// A one-row stop is keyed at the function that runs the QueryRow, and holds the Scan of a helper
+	// it hands the row to; the same handoff of a row that can be missing reports.
+	{task: "r3-sink", kind: "mapping", form: "admitted-one-row-row-handed-to-helper", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "one-row-row-handed-no-stop", check: ckRule},
+	// builtsql: statements built at run time, held by a hash of the code that builds them.
+	{task: "r3-sink", kind: "builtsql", form: "admitted-built-stop-pinned", check: ckAdmitted},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-edited", check: ckStop},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-const-edited", check: ckStop},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-filter-from-request", check: ckStop},
+	{task: "r3-sink", kind: "builtsql", form: "admitted-built-stop-filter-from-callers", check: ckAdmitted},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-limit-from-request", check: ckStop},
+	// A builder's parameters bind to the followed call's arguments; only the stopped function's own
+	// parameters go to its callers.
+	{task: "r3-sink", kind: "builtsql", form: "admitted-built-builder-stored-as-func-value", check: ckAdmitted},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-argument-edited", check: ckStop},
+	{task: "r3-sink", kind: "builtsql", form: "admitted-built-builder-takes-stopped-parameter", check: ckAdmitted},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-takes-request-parameter", check: ckStop},
 	{task: "r3-sink", kind: "mapping", form: "errnorows-tested-with-equality", check: ckRule},
 	{task: "r3-sink", kind: "mapping", form: "errnorows-tested-with-condition", check: ckRule},
 	// layers: one ordered layer table (route_layers.go) that routeLayers wraps from and judgeStep
@@ -959,6 +978,23 @@ var corpusTables = map[string]corpusTable{
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
+	"builtsql": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		built: map[string]map[string]string{
+			"api.readBuiltPinned":   {"9d15bee3c1d96a6e": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readBuiltEdited":   {"70c1208ceec642b7": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readBuiltConst":    {"d9eea5bb61113fcb": "the subselect answers one row, and the constant's limit 1 keeps it"},
+			"api.readFilterRequest": {"0000000000000000": "count(*) answers one row whatever the filter"},
+			"api.readFilterCallers": {"5bcb2929e7c8d566": "count(*) answers one row whatever the filter"},
+			"api.readLimitRequest":  {"0000000000000000": "the subselect answers one row under a limit of at least 1"},
+			"api.readLimitOne":      {"0000000000000000": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readLimitArgument": {"0000000000000000": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readCountWhere":    {"0000000000000000": "count(*) answers one row whatever the condition"},
+			"api.readCountWhereOf":  {"0000000000000000": "count(*) answers one row whatever the condition"},
+		},
+	},
 	"sinkstore": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
@@ -1103,6 +1139,7 @@ var corpusTables = map[string]corpusTable{
 		oneRow: map[string]map[string]string{
 			"api.readOneRowPinned": {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
 			"api.readOneRowEdited": {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
+			"api.readHandedRank":   {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
 		},
 		sites: map[string]map[string]corpusCount{
 			"api.server.handleInline23505": {"PROJECT_EXISTS": {count: 1,

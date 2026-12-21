@@ -132,6 +132,8 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/mapping/one-row-edited", (*server).judgeOneRowEdited)
 	declareCapabilityJudge("POST /api/v2/mapping/comment-artifact", (*server).judgeCommentArtifact)
 	declareCapabilityJudge("POST /api/v2/mapping/comment-artifact-title", (*server).judgeCommentArtifactTitle)
+	declareCapabilityJudge("POST /api/v2/mapping/handed-rank", (*server).judgeHandedRank)
+	declareCapabilityJudge("POST /api/v2/mapping/handed-rank-of", (*server).judgeHandedRankOf)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

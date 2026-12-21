@@ -32,6 +32,8 @@ var _ = capabilityMatrixStates{
 	"api.readCommentArtifact":   {noFixture: "a rule of the corpus's mapping tree"},
 	"api.readArtifactName":      {noFixture: "a rule of the corpus's mapping tree"},
 	"api.readArtifactTitle":     {noFixture: "a rule of the corpus's mapping tree"},
+	"api.readHandedRankOf":      {noFixture: "a rule of the corpus's mapping tree"},
+	"api.scanRankOf":            {noFixture: "a rule of the corpus's mapping tree"},
 	"api.readHidden":            {noFixture: "a rule of the corpus's mapping tree"},
 	"api.readTitleEqual":        {noFixture: "a rule of the corpus's mapping tree"},
 	"api.readTitleUnless":       {noFixture: "a rule of the corpus's mapping tree"},
