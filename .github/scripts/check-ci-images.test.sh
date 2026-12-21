@@ -149,7 +149,7 @@ fixture() {
     "$root/packages/envoy/internal/eventstoreimage" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
-    "$root/tools/quality/internal/tools" "$root/bazel/images"
+    "$root/packages/envoy/scripts" "$root/tools/quality/internal/tools" "$root/bazel/images"
   git init -q -b main "$root"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
@@ -295,6 +295,19 @@ YAML
 # shellcheck shell=bash
 compose_2_12_image=$REGISTRY@$NATS
 container=\$(docker create "\$compose_2_12_image")
+YAML
+  # The shape of the real dev-postgres.sh: its container's image is a variable the same file
+  # assigns a literal reference to.
+  cat > "$root/packages/envoy/scripts/dev-postgres.sh" <<YAML
+#!/usr/bin/env bash
+image="$REGISTRY@$NATS"
+docker run -d --name dispatch-pg "\$image" >/dev/null
+YAML
+  # The shape IMAGE_FROM covers in the real dev-postgres.runtime.test.sh: the image of the
+  # container it creates itself, the loaded tag its target's env passes.
+  cat > "$root/packages/envoy/scripts/dev-postgres.runtime.test.sh" <<YAML
+#!/usr/bin/env bash
+docker run -d --name dispatch-pg-rt-old "\$loaded" >/dev/null
 YAML
   # The real lib's kind_sandbox_on_kind runs the kind proofs' driver containers on kind_busybox,
   # which the same file assigns.

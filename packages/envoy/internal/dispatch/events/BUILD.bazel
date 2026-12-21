@@ -6,6 +6,7 @@ go_library(
         "broker.go",
         "horizon.go",
         "horizon_sharing.go",
+        "horizon_writers.go",
         "identity.go",
         "observer.go",
         "owner_rows.go",
