@@ -148,6 +148,72 @@ func TestOneAdoptionOfAnIssueRunsAtATime(t *testing.T) {
 	}
 }
 
+// The first adoption can release the clone while its prompt's turn starts before its
+// acknowledgement. A task waiting to adopt another copy must still go without waiting for that
+// turn to end.
+func TestAnAdoptionOfAnotherCopyGoesWhenATurnStartsBeforeAcknowledgement(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	gate := rig.gateAdoptions()
+	rig.sup.deps.Timeouts.RPC = stepRecordsWait
+	woken, retry := make(chan struct{}), make(chan struct{})
+	var firstWake sync.Once
+	rig.sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
+		if _, ok := ev.(supervise.IssueTurnEnded); ok {
+			firstWake.Do(func() {
+				close(woken)
+				select {
+				case <-retry:
+				case <-t.Context().Done():
+				}
+			})
+		}
+	}
+	gated := newGatedPrompt()
+	implementer, writing := rig.ready(claim.RoleImplementer, gated)
+	testerConn := fake.NewConn()
+	tester, waiting := rig.ready(claim.RoleTester, testerConn)
+	deliver := func(token claim.Token, machine *supervise.Machine, p phase.Phase, id, branch, message string) {
+		t.Helper()
+		if err := machine.Handle(rig.ctx, supervise.RequestDeliver{Claim: token, Task: message,
+			ID: id, Phase: p, Generation: 1, Branch: branch}); err != nil {
+			t.Fatalf("deliver %s: %v", id, err)
+		}
+	}
+	const holderID, nextID = "outbox:1", "outbox:2"
+	deliver(implementer, writing, phase.Implementing, holderID, "legion/LEGION-209.b", "implement task b")
+	testwait.Receive(t, "task b's adoption at the runtime", gate.entered)
+	deliver(tester, waiting, phase.Testing, nextID, "legion/LEGION-209.c", "test task c")
+	close(gate.release)
+	testwait.Receive(t, "the adoption release waking task c", woken)
+	testwait.Receive(t, "task b's prompt awaiting acknowledgement", gated.entered)
+	if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer, DeliveryID: holderID}); err != nil {
+		t.Fatalf("start task b's turn before acknowledging its prompt: %v", err)
+	}
+	if v := writing.View(); v.State != supervise.StateWorking || !v.SendInFlight {
+		t.Fatalf("task b's claim is %s with send in flight %v, want a turn before acknowledgement", v.State, v.SendInFlight)
+	}
+	close(retry)
+	drain := func(what string) {
+		t.Helper()
+		drained := make(chan struct{})
+		rig.sup.drained(tester, drained)
+		testwait.Receive(t, what, drained)
+	}
+	drain("task c to handle the adoption release")
+	close(gated.release)
+	writing.Wait()
+
+	if v := writing.View(); v.State != supervise.StateWorking || v.SendInFlight || v.AgentCopy != "legion/LEGION-209.b" {
+		t.Fatalf("task b's claim is %s in %q with send in flight %v, want its acknowledged turn still open", v.State, v.AgentCopy, v.SendInFlight)
+	}
+	drain("task c to handle events posted by the acknowledgement")
+	waiting.Wait()
+	if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test task c" {
+		t.Fatalf("task c's prompts = %+v after task b acknowledged its prompt in a different copy, want task c's prompt without ending task b's turn", prompts)
+	}
+}
+
 // repositorySpecs launches each claim on the repository of its issue, which its launch records as
 // the repository its process works (supervise.Claim.WorkingRepository).
 type repositorySpecs map[string]ghrepo.Repository
