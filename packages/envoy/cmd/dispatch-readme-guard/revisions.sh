@@ -15,16 +15,14 @@
 #   <out>/mods/<module key>/packages/envoy/go.mod and go.sum, the files a module tree is read from:
 #                              trees whose go.mod and go.sum are the same share one module tree.
 #
-# It picks the revisions as the guard does (main.go, check and changeSteps). On a run that checks a
-# merged range (REGISTRY_MODE=merged-range) with entries, the revisions below and at each
-# first-parent entry of base..HEAD that edits the README and changes more than the README, whatever
-# the README reads at HEAD: an entry whose edit a later entry puts back is judged, and built, all
-# the same, and a range in which no entry touches the README writes none. On every other run, one
-# change, and on a merged range with no entry: none where the README is unchanged between the change
-# base, LEGION_BASE_SHA, and the working tree, and the base otherwise. The working tree's own server
-# is the go_binary Bazel builds from the workspace, so no revision here stands for it. The guard
-# looks each revision up by its commit and fails, naming it, where this repository holds no build
-# of it.
+# It picks the revisions as the guard does (main.go, check and changeSteps). A merged range
+# judges each first-parent entry separately, or each pull request of an integration merge from
+# its merge base with what lies below it. Only a change that edits the README beside other files
+# needs the builds on both sides. A later entry that puts the README back does not erase an
+# earlier edit. On every other run, one change, and on a merged range with no entry: none where
+# the README is unchanged between LEGION_BASE_SHA and the working tree, and the base otherwise.
+# The working tree's server is the go_binary Bazel builds from the workspace. The guard fails if
+# this repository holds no build of a revision it needs.
 #
 # Each tree is read from the checkout's objects with a read-tree of an index of its own into a
 # scratch work tree: git fetches the blobs a blobless checkout lacks in one batch, as a checkout
@@ -87,9 +85,23 @@ differs() {
 }
 
 revisions=()
+# add_change <before> [<after>]: declare the builds a change needs; no after means the working tree.
+add_change() {
+  local before=$1 changed
+  shift
+  if differs "$before" "$@"; then
+    changed=$("${git[@]}" diff --name-only "$before" "$@" --) ||
+      fail "could not list the files changed from $before"
+    if [ "$changed" != "$readme" ]; then
+      revisions+=("$before")
+      [ "$#" -eq 0 ] || revisions+=("$1")
+    fi
+  fi
+}
+
 entries=()
 if [ "${REGISTRY_MODE:-}" = merged-range ]; then
-  listed=$("${git[@]}" rev-list --first-parent --reverse "$base..HEAD") ||
+  listed=$("${git[@]}" rev-list --first-parent --reverse --parents "$base..HEAD") ||
     fail "could not list the entries of $base..HEAD"
   [ -z "$listed" ] || mapfile -t entries <<< "$listed"
 fi
@@ -99,15 +111,45 @@ if [ "${#entries[@]}" -eq 0 ]; then
 else
   before=$base
   for i in "${!entries[@]}"; do
-    entry=${entries[$i]}
-    to=("$entry")
-    [ "$i" -lt $((${#entries[@]} - 1)) ] || to=()
-    if differs "$before" "${to[@]}"; then
-      changed=$("${git[@]}" diff --name-only "$before" "${to[@]}" --) ||
-        fail "could not list the files entry $entry changes"
-      if [ "$changed" != "$readme" ]; then
-        revisions+=("$before")
-        [ "${#to[@]}" -eq 0 ] || revisions+=("$entry")
+    read -r -a fields <<< "${entries[$i]}"
+    entry=${fields[0]}
+    members=()
+    if [ "${#fields[@]}" -ge 4 ]; then
+      for parent in "${fields[@]:2}"; do
+        status=0
+        "${git[@]}" merge-base --is-ancestor "$parent" "$base" || status=$?
+        case $status in
+          0) ;;
+          1) members+=("$parent") ;;
+          *) fail "could not read whether $base holds $parent" ;;
+        esac
+      done
+    fi
+    if [ "${#members[@]}" -eq 0 ]; then
+      if [ "$i" -lt $((${#entries[@]} - 1)) ]; then
+        add_change "$before" "$entry"
+      else
+        add_change "$before"
+      fi
+    else
+      first=${fields[1]}
+      for member in "${members[@]}"; do
+        below=("$first" "$base")
+        if [ "${#members[@]}" -gt 1 ]; then
+          held=$("${git[@]}" rev-list "$member" "^$first") ||
+            fail "could not list the commits $member holds that $first lacks"
+          for other in "${members[@]}"; do
+            if [ "$other" != "$member" ] && [[ $'\n'$held$'\n' == *$'\n'"$other"$'\n'* ]]; then
+              below+=("$other")
+            fi
+          done
+        fi
+        member_base=$("${git[@]}" merge-base "$member" "${below[@]}") ||
+          fail "could not find where $member leaves the commits below it"
+        add_change "$member_base" "$member"
+      done
+      if [ "$i" -eq $((${#entries[@]} - 1)) ]; then
+        add_change "$entry"
       fi
     fi
     before=$entry

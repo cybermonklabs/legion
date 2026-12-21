@@ -148,8 +148,8 @@ def github_targets():
     )
 
     # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
-    # histories.
-    harness_test(
+    # histories, the workflow with the declared yq.
+    tool_harness_test(
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
@@ -159,6 +159,7 @@ def github_targets():
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/main-bypass-check.yaml",
         ],
+        tools = ["yq"],
     )
 
     # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,

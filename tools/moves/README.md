@@ -377,9 +377,15 @@ It compares the generated tree with the head, excluding the map's own registry d
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
-On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
+On a merge group and on the merge bot's staging push of a group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
+A merge that integrates several pull requests at once (`jj new main A B C`) is checked one pull request at a time, as the merge train lands them.
+The parents beside the first that the base's history does not hold are taken in parent order, a pull request stacked on another of them after the one it holds.
+Each is merged as `git merge` merges, onto the merge's first parent with the ones before it merged in, and that merge is checked against the commit it was merged onto, as the pull request's own run checks its merge onto its base.
+A pull request that adds a map is refused where its merge, or the merge of a pull request it is stacked on, conflicts.
+The merge itself must hold what its pull requests merged in that order make, on every path the registry or one of their maps' writes selects, so an edit made in the merge commit is refused there.
+A merge whose other parents are all in the base's history, a merge of `main`, is checked against its first parent.
 A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
