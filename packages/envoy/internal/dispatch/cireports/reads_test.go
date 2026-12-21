@@ -1,6 +1,7 @@
 package cireports
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -101,5 +102,56 @@ func TestEvidenceAtKeepsTheStagingReportMembers(t *testing.T) {
 	}
 	if reached, found, err := GroupReachedTargets(t.Context(), database.Pool, run, citarget.GroupMember{Number: 30, Head: otherCommit}); err != nil || found || len(reached) != 0 {
 		t.Fatalf("stale head read %v (found=%t, err=%v), want no selection", reached, found, err)
+	}
+}
+
+func TestOrdinaryReadsKeepTheirAnswerAcrossStagingMemberRollout(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const label = "//x:y"
+	report := targetReport(widgets, headCommit, 201, "staging", "", label)
+	selection := selectionHeader(widgets, headCommit, "", 202)
+	for _, header := range []*citarget.Header{&report.Header, &selection} {
+		header.EventName, header.Ref = "push", "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+	}
+	appended(t, database, report)
+	selected(t, database, selection, baseCommit, []citarget.SelectedTarget{{Label: label, Selected: true, Tags: []string{}}})
+	type snapshot struct {
+		evidence citarget.Evidence
+		state    citarget.Answer
+		reports  []TargetReport
+	}
+	read := func() snapshot {
+		t.Helper()
+		evidence, _, err := EvidenceAt(t.Context(), database.Pool, widgets, headCommit, label)
+		if err != nil || len(evidence.Reports) != 1 || len(evidence.Selections) != 1 {
+			t.Fatalf("ordinary evidence %+v, error %v; want one report and selection", evidence, err)
+		}
+		state := requireState(t, database, widgets, headCommit, citarget.Selector{Target: label}, citarget.StatePass)
+		reports, err := TargetReportsAt(t.Context(), database.Pool, widgets, headCommit, label)
+		if err != nil || len(reports) != 1 {
+			t.Fatalf("ordinary reports %+v, error %v; want one report", reports, err)
+		}
+		return snapshot{evidence, state, reports}
+	}
+	before := read()
+	for _, stmt := range []string{
+		`update ci_target_reports set header=header||jsonb_build_object('members',$1::jsonb) where commit_sha=$2`,
+		`update ci_selection_reports set header=header||jsonb_build_object('members',$1::jsonb) where commit_sha=$2`,
+	} {
+		tag, err := database.Pool.Exec(t.Context(), stmt, `[{"number":30,"head":"`+baseCommit+`"}]`, headCommit)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("adopting member metadata updated %d reports, error %v; want one", tag.RowsAffected(), err)
+		}
+	}
+	after := read()
+	for _, members := range [][]citarget.GroupMember{after.evidence.Reports[0].Members, after.evidence.Selections[0].Members, after.reports[0].Members} {
+		if !slices.Equal(members, []citarget.GroupMember{{Number: 30, Head: baseCommit}}) {
+			t.Fatalf("read members %+v, want #30 at %s", members, baseCommit)
+		}
+	}
+	after.evidence.Reports[0].Members, after.evidence.Selections[0].Members, after.reports[0].Members = nil, nil, nil
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("ordinary read changed across member rollout:\nbefore: %+v\nafter: %+v", before, after)
 	}
 }

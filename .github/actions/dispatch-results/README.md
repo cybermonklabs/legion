@@ -137,13 +137,15 @@ Where Dispatch does not serve a report's route yet, its router answers `404 NO_R
 
 ## The selection report
 
-On a pull request or a merge bot staging push that selected a test, the `targets` job writes `selection-snapshot.json` to the `ci-targets` artifact.
+On a pull request that selected a test, the `targets` job writes `selection-snapshot.json` to the `ci-targets` artifact.
 The snapshot holds the test targets and their tags.
 `reached` lists the targets the run selected, and `not_selected` lists the remaining targets.
 The snapshot names the commit the run tested, its base, the configuration, and the check run of the `targets` job that wrote it.
 The `selection-report` job downloads the file in the same run and attempt.
-For a staging push, `ci-report` reads the `Merge-bot-member` lines of the tested commit.
-It adds those pull request numbers and heads to each target report and selection report.
+On a merge bot staging push, the repository variable `DISPATCH_GROUP_MEMBERS` must be `true` for `targets` to write the snapshot and for `selection-report` to relay it.
+When the variable is `true`, `ci-report` reads the `Merge-bot-member` lines of the tested commit and adds the pull request numbers and heads to both kinds of report.
+When the variable is unset or not `true`, staging target reports keep their ordinary shape.
+Enable the variable only after the stage witnesses are recorded and every serving Dispatch can store the members. Disable it before you roll Dispatch back to a reader that cannot store them.
 `ci-ok` does not wait for `selection-report`.
 The selection and target reports let the merge bot read the results for each member separately.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.

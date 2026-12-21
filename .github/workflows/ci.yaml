@@ -78,6 +78,7 @@ permissions:
 # why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
+  DISPATCH_GROUP_MEMBERS: ${{ vars.DISPATCH_GROUP_MEMBERS }}
 
 jobs:
   # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces.
@@ -209,7 +210,7 @@ jobs:
             base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
             .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "${DISPATCH_GROUP_MEMBERS:-}" = true ]; then
             impacted=(--base "$(cat "$RUNNER_TEMP/ci-targets/base.txt")")
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
@@ -234,7 +235,7 @@ jobs:
   # why: .github/actions/dispatch-results/README.md#the-selection-report
   selection-report:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request' || (github.event_name == 'push' && vars.DISPATCH_GROUP_MEMBERS == 'true')) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:

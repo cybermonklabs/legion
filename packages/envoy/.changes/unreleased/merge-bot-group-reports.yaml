@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Staging commits name each pull request and its exact head. With the repository variable
+  `DISPATCH_GROUP_MEMBERS=true`, CI includes those members in staging target and selection
+  reports. Dispatch stores the members beside the verified run and can read the evidence
+  for one member at its staged head. The variable is off by default.
+time: 2026-12-21T11:06:06Z
+custom:
+  Issue: pr11586

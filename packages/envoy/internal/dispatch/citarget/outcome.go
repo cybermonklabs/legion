@@ -40,7 +40,7 @@ type Selector struct {
 	Target, Test, Config string
 }
 
-// Header contains verified run facts. None of these fields is caller authority.
+// Header keeps the independently verified run identity and the report's validated metadata.
 type Header struct {
 	ID                 string        `json:"id"`
 	Repository         string        `json:"repository"`
@@ -81,8 +81,6 @@ type Selection struct {
 	Commit        string           `json:"commit"`
 	Configuration string           `json:"configuration"`
 	CheckRunID    int64            `json:"check_run_id"`
-	RunID         int64            `json:"run_id,omitempty"`
-	RunAttempt    int64            `json:"run_attempt,omitempty"`
 	Members       []GroupMember    `json:"members,omitempty"`
 	Targets       []SelectedTarget `json:"targets"`
 }

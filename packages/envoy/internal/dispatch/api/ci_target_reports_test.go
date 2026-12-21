@@ -121,8 +121,8 @@ func TestAPushRunOnTheMergeBotsBranchIsAdmitted(t *testing.T) {
 	}
 }
 
-func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
-	t.Parallel()
+func storeStagingReportPair(t *testing.T, members []citarget.GroupMember) *actionsResultsRig {
+	t.Helper()
 	rig := newActionsResultsRig(t)
 	commit := actionsStagingCommit
 	rig.github.workflows[commit][actionsCIWorkflowPath] = actionsCIWorkflow + reportRelayJobs
@@ -131,12 +131,13 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 	rig.github.reportJobs = map[int64]reportJobFixture{
 		reportTargetsCheckRun: {runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: commit},
 	}
-	members := []citarget.GroupMember{{Number: 30, Head: actionsPullHead}, {Number: 12, Head: actionsOtherCommit}}
 	report := targetReportBody(commit)
-	report["members"] = members
 	selection := selectionReportBody(commit, commit, "")
-	selection["members"] = members
 	selection["reached"], selection["not_selected"] = []string{reportedTarget}, []string{}
+	if len(members) != 0 {
+		report["members"] = members
+		selection["members"] = members
+	}
 	for _, row := range []struct {
 		path string
 		body map[string]any
@@ -148,6 +149,14 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 		token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("push", actionsStagingRef, commit, row.job))
 		assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, row.path, row.body, token))
 	}
+	return rig
+}
+
+func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
+	t.Parallel()
+	members := []citarget.GroupMember{{Number: 30, Head: actionsPullHead}, {Number: 12, Head: actionsOtherCommit}}
+	rig := storeStagingReportPair(t, members)
+	commit := actionsStagingCommit
 	response := rig.asPerson(t, http.MethodGet, targetReportPath+"?"+url.Values{"commit": {commit}, "target": {reportedTarget}}.Encode(), nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read staging reports: %d %s", response.Code, response.Body.String())
@@ -167,6 +176,21 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 		if err != nil || !found || !slices.Equal(reached, []string{reportedTarget}) {
 			t.Fatalf("member %+v reached %v (found=%t, error=%v), want only %s", member, reached, found, err, reportedTarget)
 		}
+	}
+}
+
+func TestPreviousProducerReportsDoNotProveStagingMembers(t *testing.T) {
+	t.Parallel()
+	rig := storeStagingReportPair(t, nil)
+	run := cireports.GroupRun{Repository: actionsRepository, Commit: actionsStagingCommit, ID: reportProbeRunID, Attempt: 1}
+	member := citarget.GroupMember{Number: 30, Head: actionsPullHead}
+	evidence, _, err := cireports.GroupEvidenceAt(t.Context(), rig.database.Pool, run, member, reportedTarget)
+	if err != nil || len(evidence.Reports) != 0 || len(evidence.Selections) != 0 {
+		t.Fatalf("previous producer proved member %+v: evidence %+v, error %v", member, evidence, err)
+	}
+	reached, found, err := cireports.GroupReachedTargets(t.Context(), rig.database.Pool, run, member)
+	if err != nil || found || len(reached) != 0 {
+		t.Fatalf("previous producer's reached set = %v, found %t, error %v; want no member selection", reached, found, err)
 	}
 }
 

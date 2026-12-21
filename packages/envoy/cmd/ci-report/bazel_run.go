@@ -211,7 +211,7 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 
 // stagingMembers reads the tested commit, not the working tree or a caller's snapshot.
 func stagingMembers(report bazelReport) ([]citarget.GroupMember, error) {
-	if report.getenv("GITHUB_EVENT_NAME") != "push" ||
+	if report.getenv("DISPATCH_GROUP_MEMBERS") != "true" || report.getenv("GITHUB_EVENT_NAME") != "push" ||
 		!strings.HasPrefix(report.getenv("GITHUB_REF"), "refs/heads/automation/merge-bot/") {
 		return nil, nil
 	}
