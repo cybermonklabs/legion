@@ -32,8 +32,7 @@ go_test(
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]) + [
-        # The proxy's name tests drive every row of refs' name table (proxyNameCases).
-        "//packages/envoy/internal/dispatch/refs:reads_contracts",  # keep
+        "//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json",  # keep
     ],
     embed = [":githubapi"],
     # TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer records its hold in

@@ -1,57 +1,25 @@
 package githubapi
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// repositoryNameTable is the JSON copy of @legion/contracts' GITHUB_REPOSITORY_NAMES, which
-// refs' TestSharedRepositoryNameTable holds ParseGitHubRepo to. The target names it in its data
-// through refs' reads_contracts.
-const repositoryNameTable = "../refs/testdata/github-repository-names.json"
-
 // proxyNameCases is each name the proxy's name tests drive: the rows of the shared table
-// (githubtest.NameCases), then every row of repositoryNameTable, refused where refs must refuse
-// it. Reading refs' own table means a class of names it gains reaches the proxy too, rather than
-// waiting for a row copied by hand. A read of it with no accepted or no refused row proves
-// nothing about one side of the rule, and fails.
+// (githubtest.NameCases), then every row of refs' repository name table, the JSON copy of
+// @legion/contracts' GITHUB_REPOSITORY_NAMES that refs' TestSharedRepositoryNameTable holds
+// ParseGitHubRepo to, refused where refs must refuse it. Reading refs' own table means a class of
+// names it gains reaches the proxy too, rather than waiting for a row copied by hand. The target
+// names the file in its data.
 func proxyNameCases(t *testing.T) []githubtest.NameCase {
 	t.Helper()
-	raw, err := os.ReadFile(repositoryNameTable)
-	if err != nil {
-		t.Fatalf("read %s: %v", repositoryNameTable, err)
-	}
-	var rows []struct {
-		Value      string `json:"value"`
-		Repository *struct {
-			Owner string `json:"owner"`
-			Name  string `json:"name"`
-		} `json:"repository"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&rows); err != nil {
-		t.Fatalf("parse %s: %v", repositoryNameTable, err)
-	}
 	cases := githubtest.NameCases(t)
-	accepted, refused := 0, 0
-	for _, row := range rows {
-		if row.Repository == nil {
-			refused++
-		} else {
-			accepted++
-		}
+	for _, row := range githubtest.RepositoryNames(t, "../refs/testdata/github-repository-names.json") {
 		cases = append(cases, githubtest.NameCase{Raw: row.Value, Refused: row.Repository == nil})
-	}
-	if accepted == 0 || refused == 0 {
-		t.Fatalf("UNKNOWN: %s holds %d accepted and %d refused rows, and needs at least one of each", repositoryNameTable, accepted, refused)
 	}
 	return cases
 }
@@ -81,6 +49,9 @@ func TestTheProxyRefusesEveryNameTheSharedRuleRefusesBeforeAnyTokenLookup(t *tes
 			if lookups := fake.lookedUp(); lookups != 0 {
 				t.Errorf("made %d token lookups, want 0", lookups)
 			}
+			if reads := fake.seen(); len(reads) != 0 {
+				t.Errorf("GitHub saw %q, want no request", reads)
+			}
 		})
 	}
 }
@@ -88,12 +59,10 @@ func TestTheProxyRefusesEveryNameTheSharedRuleRefusesBeforeAnyTokenLookup(t *tes
 // Each name the shared rule accepts passes the proxy as it was asked: its installation is looked
 // up and GitHub is read at that name, not refused or answered with another error.
 func TestEachAcceptedNameOfTheSharedTablePassesTheProxy(t *testing.T) {
-	accepted := 0
 	for _, name := range proxyNameCases(t) {
 		if name.Refused {
 			continue
 		}
-		accepted++
 		t.Run(name.Raw, func(t *testing.T) {
 			client, fake := newProxyRig(t)
 			fake.installations[name.Raw] = 11
@@ -109,8 +78,5 @@ func TestEachAcceptedNameOfTheSharedTablePassesTheProxy(t *testing.T) {
 				t.Errorf("GitHub reads %q, want one starting %q", reads, want)
 			}
 		})
-	}
-	if accepted == 0 {
-		t.Fatal("the name tables hold no accepted name")
 	}
 }

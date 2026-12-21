@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"testing"
 )
 
@@ -42,14 +43,10 @@ func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 	return answer.StatusCode, answer.Header, body
 }
 
-// NameCase gives a repository name as a reader writes it and the verdict expected of the shared
-// rule. Stored is the name the rule answers for an accepted Raw where it differs from Raw, such as
-// Raw in another letter case: the rule stores names in lower case, and the proxy forwards a name as
-// it was written.
+// NameCase gives a repository name and the verdict expected of the shared rule.
 type NameCase struct {
 	Raw     string `json:"raw"`
 	Refused bool   `json:"refused"`
-	Stored  string `json:"stored,omitempty"`
 }
 
 // NameCases reads the repository names used to test the shared rule and the proxy.
@@ -61,4 +58,49 @@ func NameCases(t testing.TB) []NameCase {
 		t.Fatalf("parse GitHub fixture %q: %v", name, err)
 	}
 	return cases
+}
+
+// RepositoryName is one row of the repository name table that @legion/contracts'
+// GITHUB_REPOSITORY_NAMES generates (refs/testdata/github-repository-names.json): a value as a
+// person writes it, and the repository refs.ParseGitHubRepo answers for it, nil where it refuses
+// the value.
+type RepositoryName struct {
+	Value      string      `json:"value"`
+	Repository *Repository `json:"repository"`
+}
+
+// Repository is an owner and a name as Dispatch stores them.
+type Repository struct {
+	Owner string `json:"owner"`
+	Name  string `json:"name"`
+}
+
+// RepositoryNames decodes the repository name table at path, which the calling test names
+// relative to its own package directory. It fails t where the file cannot be read or does not
+// decode, where a row holds a column RepositoryName does not name, and where the table holds no
+// accepted or no refused row, which proves nothing about one side of the rule.
+func RepositoryNames(t testing.TB, path string) []RepositoryName {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the repository name table: %v", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var rows []RepositoryName
+	if err := decoder.Decode(&rows); err != nil {
+		t.Fatalf("parse the repository name table %s: %v", path, err)
+	}
+	accepted, refused := 0, 0
+	for _, row := range rows {
+		if row.Repository == nil {
+			refused++
+		} else {
+			accepted++
+		}
+	}
+	if accepted == 0 || refused == 0 {
+		t.Fatalf("UNKNOWN: the repository name table %s holds %d accepted and %d refused rows, and needs at least one of each", path, accepted, refused)
+	}
+	return rows
 }

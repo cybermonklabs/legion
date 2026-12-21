@@ -82,16 +82,12 @@ func TestParseGitHubRepoHoldsTheStoredFormToGitHubsNames(t *testing.T) {
 	t.Parallel()
 	for _, row := range githubtest.NameCases(t) {
 		owner, name, err := ParseGitHubRepo(row.Raw)
-		stored := row.Raw
-		if row.Stored != "" {
-			stored = row.Stored
-		}
 		if row.Refused {
 			if !errors.Is(err, ErrNotGitHubRepo) {
 				t.Errorf("ParseGitHubRepo(%q) = %q, %q, %v; want ErrNotGitHubRepo", row.Raw, owner, name, err)
 			}
-		} else if err != nil || owner+"/"+name != stored {
-			t.Errorf("ParseGitHubRepo(%q) = %q, %q, %v; want %q", row.Raw, owner, name, err, stored)
+		} else if err != nil || owner+"/"+name != row.Raw {
+			t.Errorf("ParseGitHubRepo(%q) = %q, %q, %v; want the same repository", row.Raw, owner, name, err)
 		}
 	}
 

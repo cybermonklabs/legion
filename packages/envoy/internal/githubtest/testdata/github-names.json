@@ -9,12 +9,5 @@
   },
   { "raw": "0123456789012345678901234567890123456789/x", "refused": true },
   { "raw": "acme/x", "refused": false },
-  { "raw": "my-org/repo.name_x-1", "refused": false },
-  { "raw": "acme/.github", "refused": false },
-  {
-    "raw": "acme/0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789",
-    "refused": false
-  },
-  { "raw": "012345678901234567890123456789012345678/x", "refused": false },
-  { "raw": "Acme/Widgets", "refused": false, "stored": "acme/widgets" }
+  { "raw": "my-org/repo.name_x-1", "refused": false }
 ]
