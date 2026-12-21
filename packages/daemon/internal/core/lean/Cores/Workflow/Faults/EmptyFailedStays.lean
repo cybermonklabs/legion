@@ -54,10 +54,11 @@ theorem refutes : ¬ ValidReportAdvances staysOnEmpty := by
   intro h
   obtain ⟨hv, ha, hnl, hf, he, -⟩ := own_step_runs_again
   obtain ⟨-, -, -, -, -, -, -, -, -, -, hrep, hplant⟩ := stays_differs
+  have hG : grouped (Case.task integration tReport) = false := by decide +kernel
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h24, _⟩ :=
-    h.at integration 200 tReport
+    h.at integration 200 tReport hG
   obtain ⟨pre, hS, hR⟩ := h24 hv ha hnl hf he
-  obtain ⟨pre0, hS0, hR0⟩ := clause_emptyFailedAttest hv ha hnl hf he
+  obtain ⟨pre0, hS0, hR0⟩ := clause_emptyFailedAttest hG hv ha hnl hf he
   have hu := SettleAttest.entry_unique hR hR0
   obtain ⟨x, xs, hx⟩ := List.exists_cons_of_ne_nil (returnsFrom_ne rfl hR)
   obtain ⟨m, hm⟩ := settle_grows pre
