@@ -342,6 +342,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		}
 	})
 	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
+	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
 }
 
 // Branch placement is independent of whether another pull request is open.
