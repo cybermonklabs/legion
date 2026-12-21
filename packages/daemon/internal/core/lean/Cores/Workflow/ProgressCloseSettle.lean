@@ -658,10 +658,11 @@ theorem staleGateInput_at_missing {s : State} {t a b : Task} {i : Nat}
       ⟨t, ht, by
         have pos : decide (t.«at» < Int64.ofNat t.line.length) = true := decide_eq_true hpos
         simp only [gatePassed, pos, hoff, hread, hstale, Bool.not_false, Bool.true_and]⟩)
-  rcases hPassed with h | h <;>
-    simp only [staleGateInput, staleGateInputWith, taskOf_mem hN hb, h, hMerge, hHead, hw,
-      bne_iff_ne, beq_iff_eq, TaskPassed, TaskDone, Bool.true_or, Bool.or_true, Bool.not_false,
-      Bool.true_and, decide_true, ↓reduceIte]
+  have usable : (b.state == TaskPassed || b.state == TaskDone) = true := by
+    rcases hPassed with h | h <;> simp [h]
+  have head : (b.passedHead != "") = true := bne_iff_ne.mpr hHead
+  simp only [staleGateInput, staleGateInputWith, taskOf_mem hN hb, usable, hMerge, head, hw,
+    Bool.not_false, Bool.true_and, ↓reduceIte]
 
 theorem staleGateOrdinal_at_missing {s : State} {t a b : Task} {i : Nat}
     (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) (hb : b ∈ s.tasks)
@@ -1248,7 +1249,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     · have eligible := (hIn w hw (List.mem_append_right _ hwi)).1
       rw [inputPassed_eq_of_not_merges (input_not_merges hI ht hw (List.mem_append_right _ hwi))] at eligible
       rw [eligible] at hsp
-      exact Bool.true_ne_false hsp
+      exact absurd hsp (by decide)
   have hACZ : attesterCovered Z.s t = true := by
     cases hc : attesterCovered Z.s t
     · exfalso
@@ -1276,13 +1277,13 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
             · have hFw : Finished w = false := by
                 cases h : Finished w
                 · rfl
-                · rw [stepsPassed_of_finished h] at hsp; exact Bool.true_ne_false hsp
+                · rw [stepsPassed_of_finished h] at hsp; exact absurd hsp (by decide)
               have hpInput := (inputPassed_eq_of_not_merges (input_not_merges hI hu hw' (List.mem_append_right _ hwi))).trans hsp
               have hWuw : WaitsFor S u w := WaitsFor.input hw' (List.mem_append_right _ hwi) (Or.inl hpInput) hFw
               have hnaw : ¬ Attesting w := by
                 intro haw
                 rcases haw with hp | ⟨-, hwa⟩
-                · rw [stepsPassed_of_passed hp] at hsp; exact Bool.true_ne_false hsp
+                · rw [stepsPassed_of_passed hp] at hsp; exact absurd hsp (by decide)
                 · obtain ⟨-, -, -, -, -, hgw', -, -, -⟩ := carried_of_inv hI hw'
                   obtain ⟨w', hw'', hid', himpw⟩ := implInput_task hI hwi
                   have : w' = w := C5Frames.eq_of_ids_nodup hN hw'' hw' (hid'.trans rfl)
