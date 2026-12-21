@@ -78,13 +78,20 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 	if err != nil {
 		return nil, err
 	}
+	controlIdentity, err := nativeChangeID()
+	if err != nil {
+		return nil, err
+	}
 	notifications := topology.Store{Stream: &nats.StreamConfig{
 		Name:      bus.Stream,
 		Subjects:  nativeaccounts.NotificationsSubjects(),
 		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
 		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
+		DenyDelete: true, DenyPurge: true,
 		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
 	}}
+	control := topology.ControlFixedSettings()
+	control.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: controlIdentity}
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: mailboxIdentity}
 	mailboxes.Stream.MaxBytes = limits.Mailboxes
@@ -106,7 +113,7 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 	contextConfig := (topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.ContextRecordsBucket, History: 1, Storage: nats.FileStorage, Replicas: 3}}).Config()
 	contextConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: contextIdentity}
 	contextRecords := topology.Store{Stream: &contextConfig}
-	stores := []topology.Store{notifications, mailboxes,
+	stores := []topology.Store{notifications, control, mailboxes,
 		state, topology.FanoutLivenessFixedSettings(),
 		presence, positions, topology.TransfersFixedSettings(),
 		contextRecords,
