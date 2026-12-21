@@ -1,0 +1,3 @@
+{"id":{"label":"//packages/envoy:smoke_image_notices"},"execution":"executed"}
+{"id":{"label":"//packages/envoy/internal/smoke:smoke_test"},"execution":"executed"}
+{"id":{"label":"//packages/envoy/infra/host:host_pulumilive_test"},"execution":"executed"}

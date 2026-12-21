@@ -1,0 +1,40 @@
+{
+  "route": "github-rate",
+  "payload": {
+    "scope_kind": "installation",
+    "scope_id": "171974194",
+    "app_id": 5341305,
+    "installation_id": 171974194,
+    "account": "theorem-labs",
+    "deployment": "box-lnx-7",
+    "project": "LINUX",
+    "program": "legion-daemon",
+    "process": "box-lnx-7/4242",
+    "process_started_at": "2026-12-17T08:00:00Z",
+    "seq": 1,
+    "read_at": "2026-12-18T11:00:30Z",
+    "previous_read_at": null,
+    "leaving": false,
+    "windows": [
+      {
+        "resource": "core",
+        "limit": 15000,
+        "remaining": 14800,
+        "used": 200,
+        "reset": "2026-12-18T11:41:56Z"
+      }
+    ],
+    "callers": [
+      { "caller": "token_mint", "calls": [] },
+      {
+        "caller": "tree_wait_rules",
+        "calls": [{ "resource": "core", "status_class": "304", "count": 4 }]
+      },
+      {
+        "caller": "workflow_reads",
+        "calls": [{ "resource": "core", "status_class": "2xx", "count": 9 }]
+      }
+    ],
+    "holds_set": []
+  }
+}

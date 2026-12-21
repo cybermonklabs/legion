@@ -71,6 +71,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
