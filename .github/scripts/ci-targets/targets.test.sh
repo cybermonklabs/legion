@@ -228,7 +228,8 @@ GRAPH = {
         "tags": ["x86_64", "merge-group-excluded", "release-comparison"]},
     "//packages/dispatch:e2e_cross_build_previous": {
         "kind": "sh_test",
-        "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "release-comparison"],
+        "tags": ["x86_64", "exclusive", "release-comparison"],
+        "env_inherit": ["DISPATCH_NEWEST_RELEASE_COMMIT"],
         "data": [E2E_DATA]},
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test": {"kind": "sh_test", "tags": ["x86_64"]},
     "//packages/dispatch:e2e_full_shard_1": {"kind": "sh_test",
@@ -740,6 +741,10 @@ class Routes(unittest.TestCase):
         self.assertEqual(graph.select("release", event="workflow_dispatch", ref="refs/tags/v1").returncode, 0, graph.stderr)
         self.assertSelected(graph, [], ["//packages/dispatch:e2e_cross_build_previous",
                                         "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"], [])
+        browser = self.leg_of(graph, "test-x86_64", "//packages/dispatch:e2e_cross_build_previous")
+        self.assertIn("DISPATCH_NEWEST_RELEASE_COMMIT", browser["env_inherit"])
+        self.assertFalse(browser["dispatch_host"], browser)
+        self.assertFalse(browser["dispatch_build_cache"], browser)
         wrong = dict(GRAPH)
         wrong["//a:arm_test"] = {"kind": "go_test", "tags": ["release-comparison"]}
         refused = Graph(wrong)
@@ -1506,8 +1511,7 @@ class Legs(unittest.TestCase):
                 self.assertEqual(entry["bun_checkout"], bool(labels & {"//a:api_test", "//b:wrapped_test"}), entry)
                 self.assertEqual(entry["playwright"], bool(labels & set(BROWSER + [
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"])), entry)
-                self.assertEqual(entry["dispatch_host"], bool(labels & {
-                    "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
+                self.assertEqual(entry["dispatch_host"], "//packages/dispatch:e2e_ask_card" in labels, entry)
                 self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
@@ -1539,11 +1543,11 @@ class Legs(unittest.TestCase):
 
     def test_dispatch_build_cache_follows_only_selected_rules_declared_inheritance(self):
         cache = "DISPATCH_BUILD_CACHE"
-        consumers = ["//packages/dispatch:e2e_multiprocess",
-                     "//packages/dispatch:e2e_cross_build_previous",
-                     "//packages/dispatch:e2e_cross_build_first_rollout",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"]
-        nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
+        consumers = ["//packages/dispatch:e2e_multiprocess"]
+        nonconsumers = ["//packages/dispatch:e2e_cross_build_previous",
+                        "//packages/dispatch:e2e_cross_build_first_rollout",
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
                         "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
                         "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
         fixture = {label: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": [cache]}

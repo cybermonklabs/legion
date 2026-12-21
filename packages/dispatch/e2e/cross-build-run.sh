@@ -3,51 +3,42 @@
 # :e2e_cross_build_first_rollout): cross-build.multiprocess against an earlier build's server and
 # dashboard as Dispatch B.
 #
-#   e2e/cross-build-run.sh <previous|first-rollout>
+#   e2e/cross-build-run.sh <previous|first_rollout>
 #
-# The earlier build is the directory DISPATCH_PREVIOUS_BUILD or DISPATCH_FIRST_ROLLOUT_BUILD names
-# where the caller sets it, and passes it, with FIRST_ROLLOUT_COMMIT, by --test_env. Where it is
-# unset, as in ci.yaml's test-x86_64 legs, the target prepares the build itself into its own
-# $TEST_TMPDIR with
-# packages/envoy/scripts/dispatch-build-prepare.sh (a verified copy of a DISPATCH_BUILD_CACHE entry,
-# else the build), and reads the first-rollout commit from that script's pin, so no other test has
-# to run first and no two targets share a directory.
-#
-# The run writes its Playwright output under e2e/test-results/<target> (--output, which Playwright
-# resolves from this package): a run empties its output directory when it starts, so a shared one
-# would lose the other target's artifacts.
+# The test declares the earlier release's directory and names its runfiles path in
+# BUN_RUNNER_RUNFILE_ONLY_EARLIER_BUILD. It supplies its expected first-rollout commit from the
+# pin; a previous comparison in CI checks its build against the commit the leg resolved.
 #
 # Its Chromium preloads e2e/chromium-netlink.c, as every Chromium of the browser suite does
 # (e2e/chromium-network.ts), so an address another container adds to the machine fails none of its
 # pages' requests.
 #
-# Run from packages/dispatch, as the targets run it (bazel/sh/checkout.sh --in packages/dispatch).
+# Run from packages/dispatch (bazel/bun/runner.sh), after the built-inputs wrapper.
 set -euo pipefail
 
 case "${1:-}" in
-previous) variable=DISPATCH_PREVIOUS_BUILD target=e2e_cross_build_previous ;;
-first-rollout) variable=DISPATCH_FIRST_ROLLOUT_BUILD target=e2e_cross_build_first_rollout ;;
+previous) variable=DISPATCH_PREVIOUS_BUILD expected=${DISPATCH_NEWEST_RELEASE_COMMIT:-} ;;
+first_rollout)
+  variable=DISPATCH_FIRST_ROLLOUT_BUILD
+  expected=${DISPATCH_E2E_FIRST_ROLLOUT_COMMIT:?the target must declare the first-rollout commit}
+  ;;
 *)
-  echo "usage: e2e/cross-build-run.sh <previous|first-rollout>" >&2
+  echo "usage: e2e/cross-build-run.sh <previous|first_rollout>" >&2
   exit 2
   ;;
 esac
-build=$1
-prepare=../envoy/scripts/dispatch-build-prepare.sh
 
-dir=${!variable:-}
-if [[ -z "$dir" ]]; then
-  : "${TEST_TMPDIR:?e2e/cross-build-run.sh prepares its build under TEST_TMPDIR, which Bazel sets, unless $variable names one}"
-  dir=$TEST_TMPDIR/dispatch-$build
-  "$prepare" prepare "$build" "$dir"
+: "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_EARLIER_BUILD:?the target must declare an earlier Dispatch build}"
+: "${PGBIN:?the postgresql_server tool must supply PGBIN}"
+dir=$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_EARLIER_BUILD
+commit=$(<"$dir/COMMIT")
+if [[ -n "$expected" && "$commit" != "$expected" ]]; then
+  echo "cross-build-run: Dispatch B is $commit, expected $expected" >&2
+  exit 1
 fi
+export "$variable=$dir"
+export DISPATCH_E2E_PG_BIN=$PGBIN
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"
 export DISPATCH_E2E_WEB_DIST_B="$dir/web"
-if [[ "$build" == first-rollout ]]; then
-  # The run holds Dispatch B to this commit and to a fleet whose lowest schema version is 0
-  # (e2e/first-rollout.ts).
-  commit=${FIRST_ROLLOUT_COMMIT:-}
-  [[ -n "$commit" ]] || commit=$("$prepare" resolve first-rollout)
-  export DISPATCH_E2E_FIRST_ROLLOUT_COMMIT="$commit"
-fi
-exec bun run e2e:multiprocess:run -- --output "e2e/test-results/$target" cross-build.multiprocess
+output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
+exec bun run e2e:multiprocess:run -- --output "${output:-e2e/test-results/e2e_cross_build_$1}" cross-build.multiprocess

@@ -1,9 +1,7 @@
 # The earlier Dispatch builds the two-build tests pin by commit, one NAME=value a line. Three readers
 # take them from here, so all name the same build:
-# - packages/envoy/scripts/dispatch-build-prepare.sh, which the targets that build from git history
-#   run (the cross-build pair and the multiprocess target of //packages/dispatch, and the two
-#   builders of this package), and which .github/scripts/ci-leg.sh prepare runs to resolve the
-#   newest release;
+# - packages/envoy/scripts/dispatch-build-prepare.sh, which :e2e_multiprocess uses to prepare an
+#   earlier build and which .github/scripts/ci-leg.sh prepare uses to resolve the newest release;
 # - the steps with id `builds` of .github/workflows/ci.yaml and of .github/workflows/ci-caches.yaml's
 #   dispatch-builds job, which run `dispatch-build-prepare.sh resolve` to key each build's cache entry;
 # - @dispatch_build_pins (bazel/dispatch_pins.bzl), through which this package's BUILD file fetches

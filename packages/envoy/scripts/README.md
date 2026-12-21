@@ -2297,16 +2297,13 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 ## dispatch-build-prepare.sh and the two-build scenarios
 
-A two-build target of `//packages/envoy/cmd/dispatch` reads each earlier Dispatch build as a Bazel
-output it holds, so no test has to run before another and none shares a directory with another.
-`dispatch-build-prepare.sh` resolves the releases from git history, and prepares a build in a
-directory of its caller's own for the targets that build from history (the cross-build pair and
-the multiprocess target of `//packages/dispatch`, and this package's two builders):
+The Go and browser cross-build comparisons read earlier Dispatch builds as Bazel outputs, so no
+test has to run before another. `dispatch-build-prepare.sh` resolves releases from git history
+for CI and prepares the one earlier build that `//packages/dispatch:e2e_multiprocess` reads:
 
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
@@ -2317,10 +2314,9 @@ prepares them. `resolve` prints the full sha with `build-dispatch-build.sh --res
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
-incomplete; with no such entry it builds. `builder` is the step of
-`//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
-run from the checkout, never a runfiles copy. A CI leg fetches the history before its tests
-(`.github/scripts/fetch-main-history.sh`) and pins `origin/main` to `LEGION_BASE_SHA`.
+incomplete; with no such entry it builds. Both commands run from the checkout, never a runfiles
+copy. A CI leg fetches the history before its tests (`.github/scripts/fetch-main-history.sh`) and
+pins `origin/main` to `LEGION_BASE_SHA`.
 Each command locks the repository's common directory and reads one snapshot of origin's release-tag
 refs with `git ls-remote --refs`. With `LEGION_BASE_SHA` set, it uses that commit as the release
 base and never fetches main. Otherwise it also reads origin's main and fetches it, if needed, into
@@ -2357,8 +2353,8 @@ script or the tools change. The fetch is an action, not a repository rule, for t
 holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
 the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release` and `:dispatch_base_release` are
-the releases. `:dispatch_newest_release` is the newest-release scenario's: the release
-`NEWEST_RELEASE_COMMIT` of `@dispatch_build_pins` names, which no line of the pins file holds. A CI
+the releases. `:dispatch_newest_release`, shared by the Go newest-release and browser previous
+comparisons, uses the commit that `NEWEST_RELEASE_COMMIT` in `@dispatch_build_pins` names. A CI
 leg whose part holds a test that inherits `DISPATCH_NEWEST_RELEASE_COMMIT` resolves it with
 `dispatch-build-prepare.sh resolve previous` and passes it in
 `--repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=<sha>` (`.github/scripts/ci-leg.sh` prepare); with the
@@ -2396,9 +2392,9 @@ build, run in the sandbox with a Postgres server of their own, and are cacheable
 `dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
 the one a release dispatch names), which it holds as `:dispatch_newest_release`, holds the rest the
 same way, runs in the sandbox with a Postgres server of its own, and is cacheable too, keyed also by
-that release's commit; it runs in the schedule and the release route. The two builders
-(`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
-reads, so they run there too.
+that release's commit; it runs in the schedule and the release route. The browser previous
+comparison also runs in merge groups and shares that build; the browser first-rollout comparison
+uses `:dispatch_first_rollout_release`.
 
 ## build-released-scalar-client.sh
 

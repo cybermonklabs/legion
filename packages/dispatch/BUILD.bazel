@@ -1,4 +1,5 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
@@ -1308,21 +1309,16 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# Job test-x86_64: its two browser targets, which run cross-build.multiprocess against an earlier
-# build (e2e/cross-build-run.sh): the directory DISPATCH_PREVIOUS_BUILD or
-# DISPATCH_FIRST_ROLLOUT_BUILD names where the caller built it
-# (packages/envoy/scripts/build-dispatch-build.sh), else a build
-# each prepares under its own $TEST_TMPDIR (//packages/envoy/scripts:dispatch_build_prepare; the
-# previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Declaring them over
-# :e2e_harness_data puts the web app, contracts, envoy-client and Dispatch server into their graph, so a
-# dashboard or e2e change selects them. exclusive runs each alone in its leg. A Playwright run
-# empties its output directory when it starts (e2e/playwright.config.ts's outputDir,
-# e2e/test-results), so each writes under a directory of its own beneath it (--output, which
-# Playwright resolves from this package, the target's working directory).
+# Job test-x86_64: the two host browser comparisons declare both builds. The previous run shares
+# :dispatch_newest_release with the Go comparison (including a release dispatch's explicit
+# previous commit); the first-rollout run shares the pinned build with the Go gate. Each starts
+# its own PostgreSQL and Chromium and writes its traces to the test's undeclared outputs.
+# merge-group-placement keeps these comparisons out of pull requests, not the release route.
 [
-    step_test(
-        name = "e2e_cross_build_%s" % build.replace("-", "_"),
+    bun_script_test(
+        name = "e2e_cross_build_" + build,
         timeout = "long",
+        before = _HOST_BROWSER_BEFORE,
         command = [_RUN_IDENTITY] + _BUILT + [
             "e2e/cross-build-run.sh",
             build,
@@ -1330,31 +1326,37 @@ bun_script_test(
         data = _BUILT_DATA + [
             _RUN_IDENTITY_DATA,
             ":e2e_harness_data",
-            "//packages/envoy/scripts:dispatch_build_prepare",
-        ] + ["e2e/cross-build.multiprocess.e2e.ts"],
+            "e2e/cross-build.multiprocess.e2e.ts",
+            earlier,
+        ],
         deadline = 1800,
         directory = "packages/dispatch",
+        env = dict(env, BUN_RUNNER_RUNFILE_ONLY_EARLIER_BUILD = "$(rlocationpath %s)" % earlier),
         env_inherit = _CI_IDENTITY + inherit + [
-            "DISPATCH_BUILD_CACHE",
-            "DISPATCH_E2E_PG_CONNECTIONS",
-            "DISPATCH_E2E_PG_IMAGE",
-            "LEGION_BASE_SHA",
-            "HOME",
+            "LANG",
+            "LC_ALL",
         ],
+        overlay = API_GENERATED,
         tags = [
             "exclusive",
-            "leg-prepare:dispatch-host",
-            "no-sandbox",
+            "merge-group-placement",
             "release-comparison",
-            "requires-network",
             "x86_64",
         ],
+        tools = _HOST_BROWSER_TOOLS,
     )
-    for build, inherit in [
-        ("first-rollout", []),
+    for build, earlier, env, inherit in [
+        (
+            "first_rollout",
+            "//packages/envoy/scripts:dispatch_first_rollout_release",
+            {"DISPATCH_E2E_FIRST_ROLLOUT_COMMIT": PINS["FIRST_ROLLOUT_COMMIT"]},
+            [],
+        ),
         (
             "previous",
-            ["TWO_BUILDS_PREVIOUS"],
+            "//packages/envoy/scripts:dispatch_newest_release",
+            {},
+            ["DISPATCH_NEWEST_RELEASE_COMMIT"],
         ),
     ]
 ]

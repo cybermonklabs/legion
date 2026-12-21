@@ -1462,8 +1462,9 @@ With `--test_output=errors` in `.bazelrc`, a passing target's output is absent f
 A failed target's complete log appears there.
 
 For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
-The cross-build labels `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`.
-Their complete logs are retained in the same layout.
+The cross-build targets `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`, in merge groups, daily runs and the release comparison.
+They use the same declared historical builds as the Go comparisons and start the declared Chromium and PostgreSQL, as `e2e_verified_github` does. The previous comparison uses the release selected by CI, or the pinned previous release outside CI unless you pass `--repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=<full-commit>`.
+Their logs and Playwright traces are retained in the same layout.
 
 The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
 Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
