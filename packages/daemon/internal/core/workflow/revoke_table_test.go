@@ -7,7 +7,8 @@ import (
 )
 
 // The table of the revoke rule, field for field the Lean copy's Witnesses/RevokeInputs and the
-// restated Witnesses/DoneInputs.
+// restated Witnesses/DoneInputs, but for the rows of inputs on main and of a revoked input done
+// again, which attester_done_inputs_test.go holds.
 
 func inputsIn(aState, cState TaskState, aPull, cPull string) State {
 	s := integrationOverDone(TaskDone)
@@ -63,30 +64,6 @@ func TestRevokeTable_VerifyingInputRevoked(t *testing.T) {
 	wantWaiting(t, got, effects, "t", 1)
 }
 
-func TestRevokeTable_OnMainInputSkipped(t *testing.T) {
-	start := inputsIn(TaskDone, TaskDone, PullRequestMerged, "")
-	got, effects := Step(start, NewReport(200, failsAC()))
-	if a := taskIn(t, got, "a"); a.State != TaskDone || a.Pass != 0 {
-		t.Errorf("input a is %s, pass %d; want it left done: its own pull request merged, so its work is on main", a.State, a.Pass)
-	}
-	wantRevoked(t, got, effects, "c")
-	wantWaiting(t, got, effects, "t", 1)
-}
-
-func TestRevokeTable_AllOnMainRefused(t *testing.T) {
-	start := inputsIn(TaskDone, TaskDone, PullRequestMerged, PullRequestMerged)
-	got, effects := Step(start, NewReport(200, failsAC()))
-	want := start
-	want.LastEffect = start.LastEffect + 1
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refused failure changed the state; want it as it was but for LastEffect")
-	}
-	if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 ||
-		effects[0].Refuse.Code != "FAILED_INPUTS_ON_MAIN" {
-		t.Errorf("effects %+v, want one refusal 409 FAILED_INPUTS_ON_MAIN", effects)
-	}
-}
-
 func TestRevokeTable_W1RevokesItsDoneInput(t *testing.T) {
 	report := attesterFail("b", cTester, 2, "b1", []Input{{Key: "a", Head: "a1"}}, []string{"a"})
 	got, effects := Step(plannerThenTester(), NewReport(200, report))
@@ -106,19 +83,6 @@ func TestRevokeTable_PassedAndDoneInputsReturn(t *testing.T) {
 	wantRevoked(t, got, effects, "a")
 	wantRevoked(t, got, effects, "c")
 	wantWaiting(t, got, effects, "t", 1)
-}
-
-func TestRevokeTable_DoneAgainOnlyThroughFinishAttested(t *testing.T) {
-	revoked, _ := Step(inputsIn(TaskDone, TaskDone, "", ""), NewReport(200, failsA()))
-	pass := Report{Key: "a-pass", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 2,
-		Commit: "a2", Summary: "fixed", Body: `{"head":"a2"}`, Record: "rec-a", Version: 1, Session: "s-impl"}
-	got, _ := Step(revoked, NewReport(400, pass))
-	if a := taskIn(t, got, "a"); a.State != TaskPassed || a.PassedHead != "a2" {
-		t.Errorf("input a is %s at head %s after its pass, want passed at a2, done only once finishAttested finds it attested", a.State, a.PassedHead)
-	}
-	if x := taskIn(t, got, "t"); x.Wait != WaitJoin || x.JoinAttempt != 2 {
-		t.Errorf("attester t waits for %q, join attempt %d; want it rejoined, attempt 2", x.Wait, x.JoinAttempt)
-	}
 }
 
 // revokeWithD is Main9982.lean's integration: integrationOverDone with a's own pull request in state
