@@ -1131,10 +1131,11 @@ func fatal(err error) {
 
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
-// configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins and policy-head subcommands must
-// not. All five open the store here, so each subcommand reaches the same database and signs in to
-// it the same way as the server.
+// configuration before the database is opened, and keys the store's policy head by the broker cfg
+// configures (policyBroker). It migrates nothing: the server migrates after this, and the
+// end-sessions, versions, revoke-dispatch-signins and policy-head subcommands must not. All five
+// open the store here, so each subcommand reaches the same database and signs in to it the same
+// way as the server, and the server and policy-head read the same head.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	mint, err := databaseSignIn(ctx, cfg)
 	if err != nil {
@@ -1148,7 +1149,19 @@ func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the database: %w", err)
 	}
+	st.PolicyBroker = policyBroker(cfg)
 	return st, nil
+}
+
+// policyBroker keys the policy head of the broker cfg configures (store.Store.PolicyBroker): the
+// origin of its BROKER_PUBLIC_URL, as a stored record's aud is compared with that address
+// (record.VerifyStoredRequestObject). So the replicas of one broker share a head, and a broker of
+// another address on the same database, which decides, reuses and releases nothing this one
+// signed, keeps its own, whatever its policy configuration. It is "" for a cfg with no public URL,
+// a subcommand's that reads no head.
+func policyBroker(cfg config.Config) string {
+	origin, _ := record.Origin(cfg.PublicURL)
+	return origin
 }
 
 // databaseSignIn is the minter of cfg's database: for an IAM-form BROKER_DATABASE_URL, the RDS IAM

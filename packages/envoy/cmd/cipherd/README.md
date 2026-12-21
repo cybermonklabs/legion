@@ -246,7 +246,12 @@ For the first fence rollout, when the running broker exports nothing, the old de
 image's on the old settings file.
 `policy-config` opens no database, network connection or credential and binds nothing.
 
-Before serving, the broker commits its complete observed policy under one database head.
+Before serving, the broker commits its complete observed policy under its own policy head, keyed by
+the origin of its `BROKER_PUBLIC_URL` as configured (`policy_heads`, migration `0067_policy_heads`).
+The replicas of one broker share that head; a broker of another address on the same database keeps
+its own, since it decides, reuses and releases nothing signed for this one's address, so two such
+brokers start and serve whatever their policy configurations.
+Each revision records the broker whose head committed it (`policy_revisions.broker`).
 The head binds each profile generation to the exact profile-file and configuration digests;
 a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
 Only a successful complete full load may activate a greater generation, including a rollback.
@@ -255,7 +260,8 @@ Each adoption writes `broker: policy revision` with one `identity` field holding
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.
 The committing transaction writes one `policy.changed` audit row per served name whose effective
-owner, tier, requesters, max-grant or judge changed; the first revision writes none.
+owner, tier, requesters, max-grant or judge changed; the first revision of a head writes none, and
+two brokers that see one change each write its rows under their own revisions.
 Creation, terminal policy decisions and releases record their captured revision as a decimal string;
 existing request rows stay null, and successful reuse keeps the original decision revision.
 The head orders observed snapshots, not provider writes, so an older store observation can commit.
@@ -264,10 +270,10 @@ On Google that costs two metadata reads per differing source, in addition to the
 While replicas disagree, the head can alternate with each catch-up operation and each flip is audited.
 Google states no maximum convergence time; the driver's six-hour `ListLag` is its chosen anchor window.
 
-Every decision, reuse and release runs in a transaction that reads the policy head for share before
-it decides or writes, compares its revision, profile generation and both digests with the set the
-operation captured, and holds the lock through its writes; a grant end the policy calls for commits
-under it or not at all.
+Every decision, reuse and release runs in a transaction that reads this broker's policy head for
+share before it decides or writes, compares its revision, profile generation and both digests with
+the set the operation captured, and holds the lock through its writes; a grant end the policy calls
+for commits under it or not at all.
 The sweep's denial on a broker with `BROKER_SIGNIN=off` is such a decision too, recording its
 revision on each request it denies.
 A process that finds the head moved loads once and runs the operation again; one still behind, or
@@ -286,19 +292,21 @@ but not that bound.
 `broker_policy_age_seconds` reports that validation's age, or `NaN` when it is not this process's
 revision or cannot be read.
 
-`envoy-broker policy-head` reads that head and its revision in one read-only transaction and
-prints the head's identity on one RFC 8785 line, the object a `broker: policy revision` line
-holds as its `identity` field: `identity_version` 1, `revision`, `snapshot_digest`,
-`profile_generation`, `profile_file_digest`, `configuration_digest`, `descriptor_version`, and
-`validated_revision` and `validated_at`, the shared full-validation observation, an RFC 3339 UTC
-time, both null when no observation matches the head.
+`envoy-broker policy-head` reads the head of the broker at `BROKER_PUBLIC_URL` and its revision in
+one read-only transaction and prints the head's identity on one RFC 8785 line, the object a
+`broker: policy revision` line holds as its `identity` field: `identity_version` 1, `revision`,
+`snapshot_digest`, `profile_generation`, `profile_file_digest`, `configuration_digest`,
+`descriptor_version`, and `validated_revision` and `validated_at`, the shared full-validation
+observation, an RFC 3339 UTC time, both null when no observation matches the head.
 `revision`, `profile_generation` and `validated_revision` are base-10 strings, so the whole bigint
 range stays exact.
-It reads no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`) and signs in to the
-database as the broker does, as `revoke-dispatch-signins` does, so it needs no new grant; it binds
-no listener and applies no migration.
-A `BROKER_DATABASE_URL` that reader refuses exits 2 before anything connects; a database error, or
-a database with no head, exits 3, saying which, and names the URL only as `redact.URL` prints it.
+It reads no broker setting but `BROKER_DATABASE_URL` and `BROKER_PUBLIC_URL`
+(`config.LoadPolicyHead`) and signs in to the database as the broker does, as
+`revoke-dispatch-signins` does, so it needs no new grant; it binds no listener and applies no
+migration.
+A `BROKER_DATABASE_URL` or `BROKER_PUBLIC_URL` that reader refuses exits 2 before anything
+connects; a database error, or a database with no head of that broker, exits 3, saying which, and
+names the URL only as `redact.URL` prints it.
 `envoy-broker policy-head --against <identity file>` first holds the file, before any database
 read, to exactly the nine members with their types: a missing, extra or mistyped member, a bigint
 that is not a base-10 string from 0 through 9223372036854775807 with no sign and no leading zero,

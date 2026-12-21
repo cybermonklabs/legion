@@ -18,10 +18,11 @@ import (
 )
 
 // Revisions is the committed policy revision store a bound Current reads and commits through:
-// in the broker, internal/cipher/store's Store on its Postgres pool. Each read and the commit
-// take a pool connection of their own and hold none past their return.
+// in the broker, internal/cipher/store's Store on its Postgres pool, which holds the head of this
+// process's broker (store.Store.PolicyBroker) beside any other broker's on the same database. Each
+// read and the commit take a pool connection of their own and hold none past their return.
 type Revisions interface {
-	// PolicyHead reads the committed head and its stored snapshot in one statement; a database
+	// PolicyHead reads the committed head and its stored snapshot in one statement; a broker
 	// whose first complete load has not committed answers Revision zero.
 	PolicyHead(context.Context) (policyrev.Head, error)
 	// PolicyIdentity is PolicyHead without the stored snapshot: the identity and the

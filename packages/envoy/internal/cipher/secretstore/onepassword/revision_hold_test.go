@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // TestHeldReadsDoNotTakeTurnsCommittingTwoViews: two brokers share one database, so one request
@@ -223,7 +222,7 @@ func (r *budgetRig) rounds(t *testing.T, brokers []broker, name string, n int) {
 // serving requires each broker to serve name at tier under owner, at the committed head's revision.
 func (r *budgetRig) serving(t *testing.T, brokers []broker, name, tier, owner string) {
 	t.Helper()
-	head, err := store.ReadPolicyHead(context.Background(), r.pool)
+	head, err := r.st.PolicyHead(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +260,7 @@ func (r *budgetRig) revisionCounts(t *testing.T) (revisions, rows int) {
 // observation (policyrev.Head.ValidatedRevision and ValidatedAt).
 func (r *budgetRig) validation(t *testing.T) (revision, validated int64, at time.Time) {
 	t.Helper()
-	head, err := store.ReadPolicyHead(context.Background(), r.pool)
+	head, err := r.st.PolicyHead(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

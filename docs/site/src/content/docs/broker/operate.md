@@ -2116,9 +2116,11 @@ removed `airlock-check` is refused naming `profiles check`, anything else is ref
 line, and `envoy-broker` with no argument serves. The first three and `policy-head` read the
 broker's database, sign in to it as the server does, and bind no listener. `end-sessions` and
 `versions` read the broker's settings, so either runs in any one-off process of the image that has
-what the serving broker has, all three items below. `revoke-dispatch-signins` and `policy-head`
-read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so either needs the
-first item alone, signing in by RDS IAM token or by password as that item says:
+what the serving broker has, all three items below. `revoke-dispatch-signins` reads no broker
+setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so it needs the first item alone, and
+`policy-head` reads that and the serving broker's `BROKER_PUBLIC_URL` (`config.LoadPolicyHead`),
+which names the broker whose head it prints; each signs in by RDS IAM token or by password as the
+first item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -3019,11 +3021,13 @@ secrets a vault of their own, and grant writes to it to the people who manage th
 
 A profiles file carries a top-level `generation`, an integer literal from 0 through
 9223372036854775807, PostgreSQL's bigint maximum. A file that writes none is generation 0, the
-legacy baseline, so the file a deployment runs today keeps its meaning unchanged. One generation
-names one file and one policy configuration: a changed file, a changed configuration, and earlier
-content restored all take a greater generation, and a generation never moves back. `null`, a
-negative number, a string, a fraction, an exponent and a number past the maximum are refused naming
-the field.
+legacy baseline, so the file a deployment runs today keeps its meaning unchanged. For one broker,
+the pods of one `BROKER_PUBLIC_URL`, one generation names one file and one policy configuration: a
+changed file, a changed configuration, and earlier content restored all take a greater generation,
+and a generation never moves back. A broker of another address that shares the database keeps a
+policy head of its own ([The committed policy head](#the-committed-policy-head)), so it may run
+another file or another configuration at any generation. `null`, a negative number, a string, a
+fraction, an exponent and a number past the maximum are refused naming the field.
 
 The pull-request gate runs `profiles check` with both files and both configurations:
 
@@ -3073,15 +3077,25 @@ file.
 
 ### The committed policy head
 
-`envoy-broker policy-head` reads the head the brokers committed and its revision in one read-only
-transaction and prints the head's identity on one RFC 8785 line, the object each
+Each broker keeps a policy head of its own in the database, keyed by the origin of its
+`BROKER_PUBLIC_URL` as configured, the address a stored record's audience is compared with: the
+pods of one address share that head, and a broker of another address that shares the database,
+such as the new broker of a move between brokers, keeps its own. A broker decides, reuses and
+releases only what is signed for its own address, so no operation of one ever needs the other's
+head, and two such brokers start and serve whatever their profiles files and policy configurations.
+Each revision records the broker whose head committed it (`policy_revisions.broker`), and each
+broker writes `policy.changed` rows for a change it commits, under its own revisions.
+
+`envoy-broker policy-head` reads the head of the broker at `BROKER_PUBLIC_URL` and its revision in
+one read-only transaction and prints the head's identity on one RFC 8785 line, the object each
 `broker: policy revision` line holds as its `identity` field: `identity_version` 1, `revision`,
 `snapshot_digest`, `profile_generation`, `profile_file_digest`, `configuration_digest`,
 `descriptor_version`, and `validated_revision` and `validated_at`, the shared full-validation
 observation, an RFC 3339 UTC time, both null when no observation matches the head. `revision`,
 `profile_generation` and `validated_revision` are base-10 strings, so the whole bigint range stays
-exact. It reads no setting but `BROKER_DATABASE_URL` and signs in as `revoke-dispatch-signins` does
-([Running a subcommand](#running-a-subcommand)), so it needs no new grant.
+exact. It reads no setting but `BROKER_DATABASE_URL` and `BROKER_PUBLIC_URL`, the serving broker's,
+and signs in as `revoke-dispatch-signins` does ([Running a subcommand](#running-a-subcommand)), so
+it needs no new grant.
 
 ```sh
 envoy-broker policy-head >head.json
@@ -3095,8 +3109,9 @@ pair are local to a database and to time, so it prints them beside the result an
 them: a database holding the same snapshot under another revision number passes. Before it reads
 the database it holds the file to exactly the nine members with their types, and a missing, extra
 or mistyped member, an `identity_version` newer than the image's own, or a file that is not JSON
-exits 2 naming the fault; so does a `BROKER_DATABASE_URL` the broker refuses. A database error, or a
-database with no head, exits 3, saying which, in words that name the URL only as `redact.URL`
+exits 2 naming the fault; so does a `BROKER_DATABASE_URL` or a `BROKER_PUBLIC_URL` the broker
+refuses. A database error, or a database with no head of that broker, exits 3, saying which, in
+words that name the URL only as `redact.URL`
 prints it. For exits 0 and 1 it prints one RFC 8785 line holding `comparison` (`full`), `result`
 (`equal` or `differs`), `differs` (the sorted names of the content members that differ, empty when
 equal), `reference` (the identity from the file, byte for byte) and `head` (the database's
@@ -3110,7 +3125,7 @@ Each pod serves the policy of the revision it last adopted, and every person, ju
 decision, the sweep's denial on a broker with `BROKER_SIGNIN=off`
 ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)), every reuse of a live grant and
 every release (`Values`, `ValuesNarrowed` and the airlock's) runs only under the committed head.
-Its transaction reads the policy head for share before it decides or writes, compares its
+Its transaction reads its broker's policy head for share before it decides or writes, compares its
 revision, profile generation, file digest and configuration digest with the set the operation
 captured when it started, and holds that lock through its writes, so a revision commit waits for
 it and it never decides under a policy the head
@@ -3161,6 +3176,12 @@ file unchanged at generation 0, on every pod; only once no older image runs, a p
 generation 1. A new pod checks its generation and its first complete load against the head before
 it serves, and an equal generation with other bytes fails its start; recover by deploying the
 corrected content, or the earlier content, at a greater generation. No pod ever lowers the head.
+
+The release that keys a head by its broker leaves the one head of the releases before it,
+`policy_head`, as it is, for the pods of an earlier release still serving during the roll. A pod of
+this release commits to its broker's own head from its first load, so while the roll runs the old
+pods and the new pods each fence under a head of their own. Roll it with the profiles file and the
+policy settings unchanged, and change either only once no pod of an earlier release runs.
 
 ## Changing the proxy's hosts
 

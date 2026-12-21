@@ -111,7 +111,7 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 			} else if !errors.Is(err, want) {
 				t.Fatalf("commit error = %v, want %v", err, want)
 			}
-			head, err := store.ReadPolicyHead(t.Context(), st.Pool)
+			head, err := st.PolicyHead(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,14 +134,14 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 }
 
 // TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted: a fenced transaction's
-// head read (store.SharePolicyHead) that queues behind a commit of the next revision, which holds
-// the head for update as CommitPolicyRevision does, answers that revision whole once the commit
-// lands: its revision, snapshot digest, profile generation, file and configuration digests and
-// descriptor version beside the validation pair. Under READ COMMITTED a statement that takes the
-// share lock and reads the revision row in one join re-reads the locked head row after its wait
-// but keeps the revision row it read before it, so the join answers the new revision with no row
-// of it: an empty digest and generation 0, which the fence refuses as a generation this process
-// cannot reach.
+// head read (store.Store.SharePolicyHead) that queues behind a commit of the next revision, which
+// holds the head for update as CommitPolicyRevision does, answers that revision whole once the
+// commit lands: its revision, snapshot digest, profile generation, file and configuration digests
+// and descriptor version beside the validation pair. Under READ COMMITTED a statement that takes
+// the share lock and reads the revision row in one join re-reads the locked head row after its
+// wait but keeps the revision row it read before it, so the join answers the new revision with no
+// row of it: an empty digest and generation 0, which the fence refuses as a generation this
+// process cannot reach.
 func TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
@@ -158,7 +158,7 @@ func TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted(t *tes
 		t.Fatalf("begin the commit of the next revision: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `select 1 from policy_head where singleton for update`); err != nil {
+	if _, err := holder.Exec(ctx, `select 1 from policy_heads where broker=$1 for update`, st.PolicyBroker); err != nil {
 		t.Fatalf("lock the head as a commit does: %v", err)
 	}
 	var second int64
@@ -167,7 +167,7 @@ func TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted(t *tes
 		values ('second',2,'file','configuration',1,'{}') returning revision`).Scan(&second); err != nil {
 		t.Fatalf("insert the next revision: %v", err)
 	}
-	if _, err := holder.Exec(ctx, `update policy_head set revision=$1 where singleton`, second); err != nil {
+	if _, err := holder.Exec(ctx, `update policy_heads set revision=$1 where broker=$2`, second, st.PolicyBroker); err != nil {
 		t.Fatalf("move the head to the next revision: %v", err)
 	}
 	type headRead struct {
@@ -179,7 +179,7 @@ func TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted(t *tes
 		var read headRead
 		read.err = pgx.BeginFunc(ctx, st.Pool, func(tx pgx.Tx) error {
 			var err error
-			read.head, err = store.SharePolicyHead(ctx, tx)
+			read.head, err = st.SharePolicyHead(ctx, tx)
 			return err
 		})
 		answered <- read
@@ -228,7 +228,7 @@ func TestACommitBehindAnotherCommitReadsTheHeadItLeft(t *testing.T) {
 				t.Fatalf("begin the other commit: %v", err)
 			}
 			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-			if _, err := holder.Exec(ctx, `select 1 from policy_head where singleton for update`); err != nil {
+			if _, err := holder.Exec(ctx, `select 1 from policy_heads where broker=$1 for update`, st.PolicyBroker); err != nil {
 				t.Fatalf("lock the head as a commit does: %v", err)
 			}
 			switch row {
@@ -239,11 +239,11 @@ func TestACommitBehindAnotherCommitReadsTheHeadItLeft(t *testing.T) {
 					values ('second',0,'','configuration',1,'{}') returning revision`).Scan(&second); err != nil {
 					t.Fatalf("insert the next revision: %v", err)
 				}
-				if _, err := holder.Exec(ctx, `update policy_head set revision=$1 where singleton`, second); err != nil {
+				if _, err := holder.Exec(ctx, `update policy_heads set revision=$1 where broker=$2`, second, st.PolicyBroker); err != nil {
 					t.Fatalf("move the head to the next revision: %v", err)
 				}
 			case "validated":
-				if _, err := holder.Exec(ctx, `update policy_head set validated_at=$1 where singleton`, start.Add(time.Minute)); err != nil {
+				if _, err := holder.Exec(ctx, `update policy_heads set validated_at=$1 where broker=$2`, start.Add(time.Minute), st.PolicyBroker); err != nil {
 					t.Fatalf("stamp a later validation of the head: %v", err)
 				}
 			}
@@ -275,5 +275,81 @@ func TestACommitBehindAnotherCommitReadsTheHeadItLeft(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestEachBrokerOnOneDatabaseCommitsUnderAHeadOfItsOwn: two brokers of two addresses
+// (store.Store.PolicyBroker) on one database each commit their first revision at profile
+// generation 0, under two configurations: the second's is not refused as the one head's other
+// configuration, and it moves only its own head, with no policy.changed row, since it is that
+// head's first revision. Each revision records the broker whose head committed it. A commit of
+// one broker neither waits for a transaction that holds the other's head for update, as a commit
+// does, nor moves it: the first broker's next revision commits over its own head.
+func TestEachBrokerOnOneDatabaseCommitsUnderAHeadOfItsOwn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	first := storetest.Open(t)
+	first.PolicyBroker = "https://first.example"
+	second := &store.Store{Pool: first.Pool, PolicyBroker: "https://second.example"}
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	key := map[string]policyrev.Fields{"KEY": {Owner: "ada@example.com", Tier: "agent", MaxGrant: "1h"}}
+	firstHead, err := first.CommitPolicyRevision(ctx, revisionCandidate(t, 0, "first", true, start, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := first.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a commit of the first broker: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select 1 from policy_heads where broker=$1 for update`, first.PolicyBroker); err != nil {
+		t.Fatalf("lock the first broker's head as a commit does: %v", err)
+	}
+	candidate := revisionCandidate(t, 0, "second", true, start, key)
+	candidate.ConfigurationDigest = "another configuration"
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	secondHead, err := second.CommitPolicyRevision(bounded, candidate)
+	if err != nil {
+		t.Fatalf("the second broker's first commit, of another configuration, while the first broker's head is held for update: %v", err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if secondHead.Revision == firstHead.Revision || secondHead.ConfigurationDigest != candidate.ConfigurationDigest {
+		t.Fatalf("the second broker's head is %+v; want a revision of its own, of its own configuration, beside the first's %d", secondHead, firstHead.Revision)
+	}
+	for _, broker := range []struct {
+		st   *store.Store
+		want policyrev.Head
+	}{{first, firstHead}, {second, secondHead}} {
+		got, err := broker.st.PolicyIdentity(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Revision != broker.want.Revision || got.ConfigurationDigest != broker.want.ConfigurationDigest {
+			t.Errorf("the head of %s is revision %d of %s; want its own commit, revision %d of %s", broker.st.PolicyBroker, got.Revision, got.ConfigurationDigest, broker.want.Revision, broker.want.ConfigurationDigest)
+		}
+		var recorded string
+		if err := first.Pool.QueryRow(ctx, `select broker from policy_revisions where revision=$1`, broker.want.Revision).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		if recorded != broker.st.PolicyBroker {
+			t.Errorf("revision %d records the broker %q; want %q, whose head committed it", broker.want.Revision, recorded, broker.st.PolicyBroker)
+		}
+	}
+	var changes int
+	if err := first.Pool.QueryRow(ctx, `select count(*) from audit where kind='policy.changed'`).Scan(&changes); err != nil {
+		t.Fatal(err)
+	}
+	if changes != 0 {
+		t.Fatalf("two first revisions wrote %d policy.changed rows; want none", changes)
+	}
+	next, err := first.CommitPolicyRevision(ctx, revisionCandidate(t, firstHead.Revision, "first-next", true, start.Add(time.Minute), key))
+	if err != nil {
+		t.Fatalf("the first broker's next commit, over its own head: %v", err)
+	}
+	if next.Revision <= secondHead.Revision {
+		t.Fatalf("the first broker's next revision is %d; want one after the second broker's %d", next.Revision, secondHead.Revision)
 	}
 }

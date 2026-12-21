@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -29,13 +30,28 @@ var identityMemberNames = []string{"configuration_digest", "descriptor_version",
 // againstArg is policy-head's --against as a command line writes it.
 const againstArg = "--" + policyHeadAgainstFlag
 
-// headRun runs the built broker's `policy-head` with args and BROKER_DATABASE_URL as its whole
-// environment, the one setting the subcommand reads; an empty databaseURL leaves it unset.
+// headPublicURL is the BROKER_PUBLIC_URL headRun gives policy-head: the address
+// configurationBrokerEnv gives a broker it boots, whose head a seeded store commits to as well
+// (openHeadStore).
+const headPublicURL = "http://127.0.0.1:0"
+
+// headRun is headRunAt for the broker at headPublicURL.
 func headRun(t *testing.T, bin, databaseURL string, args ...string) (int, string, string) {
+	t.Helper()
+	return headRunAt(t, bin, databaseURL, headPublicURL, args...)
+}
+
+// headRunAt runs the built broker's `policy-head` with args and BROKER_DATABASE_URL and
+// BROKER_PUBLIC_URL as its whole environment, the two settings the subcommand reads; an empty
+// databaseURL or publicURL leaves that setting unset.
+func headRunAt(t *testing.T, bin, databaseURL, publicURL string, args ...string) (int, string, string) {
 	t.Helper()
 	var env []string
 	if databaseURL != "" {
-		env = []string{"BROKER_DATABASE_URL=" + databaseURL}
+		env = append(env, "BROKER_DATABASE_URL="+databaseURL)
+	}
+	if publicURL != "" {
+		env = append(env, "BROKER_PUBLIC_URL="+publicURL)
 	}
 	return runBinary(t, bin, env, append([]string{policyHeadCommand}, args...)...)
 }
@@ -84,7 +100,7 @@ func seedHead(t *testing.T, first int64, candidates ...policyrev.Candidate) (str
 // left (store.CommitPolicyRevision).
 func commitRevisions(t *testing.T, st *store.Store, candidates ...policyrev.Candidate) {
 	t.Helper()
-	head, err := store.ReadPolicyHead(context.Background(), st.Pool)
+	head, err := st.PolicyHead(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,14 +112,23 @@ func commitRevisions(t *testing.T, st *store.Store, candidates ...policyrev.Cand
 	}
 }
 
-// openHeadStore opens the database at databaseURL, closed when t ends.
+// openHeadStore opens the database at databaseURL as the broker at headPublicURL opens it, keyed
+// by that broker's head (policyBroker), closed when t ends.
 func openHeadStore(t *testing.T, databaseURL string) *store.Store {
+	t.Helper()
+	return openHeadStoreAt(t, databaseURL, headPublicURL)
+}
+
+// openHeadStoreAt opens the database at databaseURL as the broker at publicURL opens it, keyed by
+// that broker's head (policyBroker), closed when t ends.
+func openHeadStoreAt(t *testing.T, databaseURL, publicURL string) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	st.PolicyBroker = policyBroker(config.Config{PublicURL: publicURL})
 	return st
 }
 
@@ -116,14 +141,15 @@ type headRow struct {
 	ValidatedAt                                                                         *time.Time
 }
 
-// readHeadRow reads the head from table, policy_head or the table a probe moved it to, and its
-// revision, from st by SQL of the test's own rather than the subcommand's reader.
+// readHeadRow reads st's broker's head from table, policy_heads or the table a probe moved it to,
+// and its revision, from st by SQL of the test's own rather than the subcommand's reader.
 func readHeadRow(t *testing.T, st *store.Store, table string) headRow {
 	t.Helper()
 	var row headRow
 	err := st.Pool.QueryRow(context.Background(), `select h.revision::text, r.snapshot_digest,
 		r.profile_generation::text, r.profile_file_digest, r.configuration_digest, r.descriptor_version,
-		h.validated_revision::text, h.validated_at from `+table+` h join policy_revisions r on r.revision = h.revision`).Scan(
+		h.validated_revision::text, h.validated_at from `+table+` h join policy_revisions r on r.revision = h.revision
+		where h.broker = $1`, st.PolicyBroker).Scan(
 		&row.Revision, &row.SnapshotDigest, &row.ProfileGeneration, &row.ProfileFileDigest, &row.ConfigurationDigest,
 		&row.DescriptorVersion, &row.ValidatedRevision, &row.ValidatedAt)
 	if err != nil {
@@ -220,7 +246,7 @@ func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 			}
 		}
 
-		row := readHeadRow(t, openHeadStore(t, database), "policy_head")
+		row := readHeadRow(t, openHeadStore(t, database), "policy_heads")
 		if row.ValidatedRevision == nil || *row.ValidatedRevision != row.Revision || row.ValidatedAt == nil {
 			t.Fatalf("the boot left the head %+v, want a full validation of its own revision", row)
 		}
@@ -282,39 +308,73 @@ func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 }
 
 // TestPolicyHeadRefusesADatabaseWithNoHead: an empty database, migrated with no revision
-// committed, exits 3 saying that no head exists, with --against too, and an unreachable database
-// exits 3; neither prints an identity or a receipt. A BROKER_DATABASE_URL that config.LoadDatabase
-// refuses (none, the removed password placeholder, an RDS IAM URL that verifies no host) and an
-// argument beside the flags exit 2, before any connection.
+// committed, exits 3 saying that no head exists, with --against too, and so does a database whose
+// one head is another broker's, which policy-head names by its address; an unreachable database
+// exits 3; none prints an identity or a receipt. A BROKER_DATABASE_URL or a BROKER_PUBLIC_URL
+// that config.LoadPolicyHead refuses (none, the removed password placeholder, an RDS IAM URL that
+// verifies no host; no address, an address with a path) and an argument beside the flags exit 2,
+// before any connection.
 //
 // Control: print a zero identity and exit 0 for a database with no head, and the empty rows fail.
 func TestPolicyHeadRefusesADatabaseWithNoHead(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 	empty := storetest.URL(t)
+	othersHead, _ := seedHead(t, 1, fixtureRevision(0, "ada@example.com", time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)))
 	unreachable := "postgres://broker@" + testport.Refused(t) + "/broker?sslmode=disable"
 	reference := writeTempFile(t, "identity.json", []byte(`{"configuration_digest":"sha256:cc","descriptor_version":1,"identity_version":1,"profile_file_digest":"sha256:bb","profile_generation":"0","revision":"1","snapshot_digest":"sha256:aa","validated_at":null,"validated_revision":null}`+"\n"))
 	for _, row := range []struct {
-		name, databaseURL string
-		args              []string
-		exit              int
-		says              string
+		name, databaseURL, publicURL string
+		args                         []string
+		exit                         int
+		says                         string
 	}{
-		{"an empty database", empty, nil, exitUnknown, "no policy head"},
-		{"an empty database against a file", empty, []string{againstArg, reference}, exitUnknown, "no policy head"},
-		{"an unreachable database", unreachable, nil, exitUnknown, "connect to Postgres"},
-		{"an unreachable database against a file", unreachable, []string{againstArg, reference}, exitUnknown, "connect to Postgres"},
-		{"no BROKER_DATABASE_URL", "", nil, 2, "BROKER_DATABASE_URL is required"},
-		{"the removed password placeholder", "postgres://broker:${BROKER_DATABASE_PASSWORD}@" + testport.Refused(t) + "/broker", nil, 2, "names the removed ${BROKER_DATABASE_PASSWORD} placeholder"},
-		{"an RDS IAM URL that verifies no host", "postgres://agent_secrets_broker@" + rdsTestHost + ":5432/agent_secrets?sslmode=require", nil, 2, "BROKER_DATABASE_URL signs in to " + rdsTestHost + " by RDS IAM token"},
-		{"an argument", empty, []string{"extra"}, 2, "usage: broker policy-head"},
+		{"an empty database", empty, headPublicURL, nil, exitUnknown, "no policy head"},
+		{"an empty database against a file", empty, headPublicURL, []string{againstArg, reference}, exitUnknown, "no policy head"},
+		{"another broker's head alone", othersHead, "http://localhost:0", nil, exitUnknown, "no policy head of the broker at BROKER_PUBLIC_URL http://localhost:0"},
+		{"an unreachable database", unreachable, headPublicURL, nil, exitUnknown, "connect to Postgres"},
+		{"an unreachable database against a file", unreachable, headPublicURL, []string{againstArg, reference}, exitUnknown, "connect to Postgres"},
+		{"no BROKER_DATABASE_URL", "", headPublicURL, nil, 2, "BROKER_DATABASE_URL is required"},
+		{"the removed password placeholder", "postgres://broker:${BROKER_DATABASE_PASSWORD}@" + testport.Refused(t) + "/broker", headPublicURL, nil, 2, "names the removed ${BROKER_DATABASE_PASSWORD} placeholder"},
+		{"an RDS IAM URL that verifies no host", "postgres://agent_secrets_broker@" + rdsTestHost + ":5432/agent_secrets?sslmode=require", headPublicURL, nil, 2, "BROKER_DATABASE_URL signs in to " + rdsTestHost + " by RDS IAM token"},
+		{"no BROKER_PUBLIC_URL", empty, "", nil, 2, "BROKER_PUBLIC_URL is required"},
+		{"a BROKER_PUBLIC_URL with a path", empty, "https://broker.example/head", nil, 2, "BROKER_PUBLIC_URL must be an absolute URL with no path"},
+		{"an argument", empty, headPublicURL, []string{"extra"}, 2, "usage: broker policy-head"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			code, stdout, stderr := headRun(t, binary, row.databaseURL, row.args...)
+			code, stdout, stderr := headRunAt(t, binary, row.databaseURL, row.publicURL, row.args...)
 			if code != row.exit || stdout != "" || !strings.Contains(stderr, row.says) {
 				t.Fatalf("policy-head %v = exit %d, stdout %q, stderr %q; want exit %d, nothing on stdout and %q", row.args, code, stdout, stderr, row.exit, row.says)
 			}
 		})
+	}
+}
+
+// TestPolicyHeadPrintsTheHeadOfTheBrokerItNames: on a database where two brokers of two addresses
+// each committed a head of their own, at generations 4 and 5, policy-head prints the head of the
+// broker whose BROKER_PUBLIC_URL it is given, and each one's revision is its own.
+//
+// Control: read the head of one key whatever the address, and the second broker's row prints
+// generation 4.
+func TestPolicyHeadPrintsTheHeadOfTheBrokerItNames(t *testing.T) {
+	t.Parallel()
+	binary := buildBroker(t)
+	start := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	database, _ := seedHead(t, 1, fixtureRevision(4, "ada@example.com", start))
+	const other = "http://localhost:0"
+	commitRevisions(t, openHeadStoreAt(t, database, other), fixtureRevision(5, "ada@example.com", start))
+	for _, row := range []struct {
+		publicURL, generation, revision string
+	}{{headPublicURL, `"4"`, `"1"`}, {other, `"5"`, `"2"`}} {
+		code, stdout, stderr := headRunAt(t, binary, database, row.publicURL)
+		if code != 0 || stderr != "" {
+			t.Fatalf("policy-head at %s = exit %d, stderr %q; want exit 0", row.publicURL, code, stderr)
+		}
+		members := identityObject(t, stdout)
+		if string(members["profile_generation"]) != row.generation || string(members["revision"]) != row.revision {
+			t.Errorf("policy-head at %s printed generation %s at revision %s; want that broker's head, generation %s at revision %s",
+				row.publicURL, members["profile_generation"], members["revision"], row.generation, row.revision)
+		}
 	}
 }
 
@@ -403,8 +463,8 @@ func TestPolicyHeadComparesContentNotTheRevisionNumber(t *testing.T) {
 }
 
 // TestPolicyHeadWritesNothing: a run with and without --against leaves the head and its validation
-// pair as they were, and reads them in a read-only transaction: once the database's policy_head is
-// a view whose rows write to a probe table, the run's read fails with PostgreSQL's
+// pair as they were, and reads them in a read-only transaction: once the database's policy_heads
+// is a view whose rows write to a probe table, the run's read fails with PostgreSQL's
 // read_only_sql_transaction (SQLSTATE 25006), exits 3 with no receipt, and the probe table stays
 // empty.
 //
@@ -415,12 +475,12 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 	binary := buildBroker(t)
 	start := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	database, st := seedHead(t, 1, fixtureRevision(3, "ada@example.com", start))
-	before := readHeadRow(t, st, "policy_head")
+	before := readHeadRow(t, st, "policy_heads")
 	reference := writeTempFile(t, "identity.json", []byte(printedHead(t, binary, database)))
 	if code, _, stderr := headRun(t, binary, database, againstArg, reference); code != 0 {
 		t.Fatalf("policy-head --against its own head = exit %d, stderr %q; want 0", code, stderr)
 	}
-	if after := readHeadRow(t, st, "policy_head"); after.Revision != before.Revision || *after.ValidatedRevision != *before.ValidatedRevision ||
+	if after := readHeadRow(t, st, "policy_heads"); after.Revision != before.Revision || *after.ValidatedRevision != *before.ValidatedRevision ||
 		!after.ValidatedAt.Equal(*before.ValidatedAt) {
 		t.Fatalf("the head was %+v (validated at %s) before the runs and %+v (validated at %s) after; want it unchanged",
 			before, before.ValidatedAt, after, after.ValidatedAt)
@@ -432,8 +492,8 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 			insert into head_read_probe values (now());
 			return true;
 		end $$;
-		alter table policy_head rename to policy_head_row;
-		create view policy_head as select * from policy_head_row where head_read_probe();`); err != nil {
+		alter table policy_heads rename to policy_heads_row;
+		create view policy_heads as select * from policy_heads_row where head_read_probe();`); err != nil {
 		t.Fatalf("install the write probe on the head read: %v", err)
 	}
 	code, stdout, stderr := headRun(t, binary, database)
@@ -444,7 +504,7 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 	if err := st.Pool.QueryRow(context.Background(), `select count(*) from head_read_probe`).Scan(&wrote); err != nil || wrote != 0 {
 		t.Fatalf("the probe wrote %d rows (%v) in the head read's transaction, want none", wrote, err)
 	}
-	if after := readHeadRow(t, st, "policy_head_row"); !after.ValidatedAt.Equal(*before.ValidatedAt) {
+	if after := readHeadRow(t, st, "policy_heads_row"); !after.ValidatedAt.Equal(*before.ValidatedAt) {
 		t.Fatalf("validated_at moved from %s to %s", before.ValidatedAt, after.ValidatedAt)
 	}
 }

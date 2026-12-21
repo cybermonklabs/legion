@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -185,9 +186,9 @@ func loaderSecrets() *memory.Store {
 		policytest.TypeSecret(appSecret, "shared", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 }
 
-// configurationBoot is one boot of the broker from cfg on a database of its own, as main builds
-// it: the policy its loader's first load published (policyLoader), and the request machine over
-// that policy (newRequestMachine).
+// configurationBoot is one boot of the broker from cfg, as main builds it: its store keyed by the
+// broker cfg configures (policyBroker), the policy its loader's first load published
+// (policyLoader), and the request machine over that policy (newRequestMachine).
 type configurationBoot struct {
 	cfg     config.Config
 	st      *store.Store
@@ -195,12 +196,25 @@ type configurationBoot struct {
 	machine *requests.Machine
 }
 
-// bootConfiguration boots cfg over loaderSecrets, with appSecret's own profile as the profiles
-// file, and fails t unless the head the first load commits carries the digest of
-// cfg.PolicyConfiguration (policy.Configuration.Descriptor), which it answers beside the boot.
+// bootConfiguration is bootConfigurationOn a database of its own.
 func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, string) {
 	t.Helper()
-	st, secretStore := storetest.Open(t), loaderSecrets()
+	return bootConfigurationOn(t, cfg, storetest.URL(t))
+}
+
+// bootConfigurationOn boots cfg on the database at databaseURL over loaderSecrets, with
+// appSecret's own profile as the profiles file, and fails t unless the head the first load commits
+// carries the digest of cfg.PolicyConfiguration (policy.Configuration.Descriptor), which it
+// answers beside the boot.
+func bootConfigurationOn(t *testing.T, cfg config.Config, databaseURL string) (configurationBoot, string) {
+	t.Helper()
+	st, err := store.Open(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	st.PolicyBroker = policyBroker(cfg)
+	secretStore := loaderSecrets()
 	profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile(appSecret)))
 	current, err := policy.NewCurrent(t.Context(), policyLoader(cfg, st, secretStore, profiles, metrics.New(), nil, secrets.GitHubApp{}), time.Hour)
 	if err != nil {
@@ -381,5 +395,58 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 				t.Fatalf("with %s changed, the head carries the changed configuration's digest and %s is %s, want %s", row.input, row.subject, got, row.changed)
 			}
 		})
+	}
+}
+
+// TestTwoBrokersOnOneDatabaseEachAnswerTheGitHubFieldByTheirOwnLists boots two brokers of two
+// BROKER_PUBLIC_URLs on one database, as main boots each (bootConfigurationOn): both name appSecret
+// in BROKER_GITHUB_APP_FIELD_SECRETS, and the first names loaderPerson in
+// BROKER_GITHUB_APP_FIELD_REQUESTERS while the second names nobody, as a deployment's two brokers
+// do while it moves its callers from the first to the second. Both boots commit a head of their
+// own, each of its own configuration's digest, and the second's commit leaves the first's head as
+// it was. Each request machine then answers a session of loaderPerson asking for appSecret through
+// the github_app field under its own head and by its own lists: the first grants it, and the second
+// refuses it by its requesters, as each does on a database of its own
+// (TestTheBootServesUnderItsConfigurationsDigest).
+func TestTwoBrokersOnOneDatabaseEachAnswerTheGitHubFieldByTheirOwnLists(t *testing.T) {
+	t.Parallel()
+	settings := map[string]string{
+		"BROKER_DATABASE_URL":             "postgres://unused",
+		"BROKER_SECRETS_STORE":            memory.Name,
+		"BROKER_SECRETS_PREFIX":           policytest.Prefix,
+		"BROKER_MEMORY_SECRETS_FILE":      "/fixture/values-never-opened.json",
+		"BROKER_SERVICES":                 loaderWorker + "=system:serviceaccount:fixture:worker",
+		"BROKER_SIGNIN":                   "off",
+		"BROKER_GITHUB_APP_FIELD_SECRETS": appSecret,
+	}
+	load := func(publicURL, requesters string) config.Config {
+		values := maps.Clone(settings)
+		values["BROKER_PUBLIC_URL"], values["BROKER_GITHUB_APP_FIELD_REQUESTERS"] = publicURL, requesters
+		cfg, err := config.Load(func(name string) string { return values[name] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	database := storetest.URL(t)
+	first, firstDigest := bootConfigurationOn(t, load("http://127.0.0.1:0", loaderPerson), database)
+	firstHead := first.current.Get().Head
+	second, secondDigest := bootConfigurationOn(t, load("http://localhost:0", ""), database)
+	secondHead := second.current.Get().Head
+	if firstDigest == secondDigest || firstHead.Revision == secondHead.Revision {
+		t.Fatalf("the two brokers committed revisions %d and %d of digests %s and %s; want a revision of each one's own, of its own configuration",
+			firstHead.Revision, secondHead.Revision, firstDigest, secondDigest)
+	}
+	if head, err := first.st.PolicyIdentity(t.Context()); err != nil || head.Revision != firstHead.Revision || head.ConfigurationDigest != firstDigest {
+		t.Fatalf("after the second broker's boot the first broker's head is %+v (%v); want its own revision %d of %s", head, err, firstHead.Revision, firstDigest)
+	}
+	for _, broker := range []struct {
+		name string
+		boot configurationBoot
+		want string
+	}{{"the first broker", first, "granted"}, {"the second broker", second, "refused by the requesters"}} {
+		if got := gitHubFieldOutcome(t, broker.boot); got != broker.want {
+			t.Errorf("%s answers the github_app field for %s: %s; want %s", broker.name, appSecret, got, broker.want)
+		}
 	}
 }

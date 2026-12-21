@@ -3390,9 +3390,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	// publicURL is BROKER_PUBLIC_URL parsed, held to an absolute URL with no path here and to an
 	// http or https scheme by Load's last check.
-	publicURL, parseErr := url.Parse(cfg.PublicURL)
-	if parseErr != nil || publicURL.Scheme == "" || publicURL.Host == "" || publicURL.Path != "" {
-		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an absolute URL with no path: %q", redact.URL(cfg.PublicURL))
+	publicURL, err := publicURLForm(cfg.PublicURL)
+	if err != nil {
+		return Config{}, err
 	}
 	// Optional, and still held to its form when it is given: a page the broker cannot build an
 	// absolute URL for is a verification_uri no machine could follow, which is worse than the
@@ -3827,9 +3827,52 @@ func Load(getenv func(string) string) (Config, error) {
 	// approval.New refuses any other scheme too, but a broker with BROKER_SIGNIN=off builds no
 	// page, so the rule is held here. It is Load's last check, so every other refusal comes first,
 	// in the order it always did, and only a configuration the page would have refused is refused
-	// here. The scheme alone is printed: it holds no credential.
+	// here.
+	if err := publicURLScheme(publicURL); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// publicURLForm parses BROKER_PUBLIC_URL and holds it to an absolute URL with no path, quoting it
+// as redact.URL prints it.
+func publicURLForm(value string) (*url.URL, error) {
+	publicURL, err := url.Parse(value)
+	if err != nil || publicURL.Scheme == "" || publicURL.Host == "" || publicURL.Path != "" {
+		return nil, fmt.Errorf("BROKER_PUBLIC_URL must be an absolute URL with no path: %q", redact.URL(value))
+	}
+	return publicURL, nil
+}
+
+// publicURLScheme holds BROKER_PUBLIC_URL, parsed, to http or https. The scheme alone is printed:
+// it holds no credential.
+func publicURLScheme(publicURL *url.URL) error {
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
-		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
+		return fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
+	}
+	return nil
+}
+
+// LoadPolicyHead is LoadDatabase with BROKER_PUBLIC_URL beside it, refused as Load refuses it: the
+// two settings that say which database holds a broker's policy head and which head of it is that
+// broker's, since each broker sharing a database keeps a head of its own, keyed by its address
+// (store.Store.PolicyBroker). It is what cmd/cipherd's policy-head runs on. Every other field is
+// its zero value.
+func LoadPolicyHead(getenv func(string) string) (Config, error) {
+	cfg, err := LoadDatabase(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.PublicURL = getenv("BROKER_PUBLIC_URL")
+	if err := requiredSetting("BROKER_PUBLIC_URL", cfg.PublicURL); err != nil {
+		return Config{}, err
+	}
+	publicURL, err := publicURLForm(cfg.PublicURL)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := publicURLScheme(publicURL); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }

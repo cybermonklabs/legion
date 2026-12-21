@@ -40,6 +40,13 @@ var migrationFiles embed.FS
 type Store struct {
 	Pool *pgxpool.Pool
 
+	// PolicyBroker keys the policy head this process reads and commits (policy_revisions.go): the
+	// origin of its BROKER_PUBLIC_URL, which cmd/cipherd sets once after Open and before the first
+	// policy load. Every broker that shares the database keeps a head of its own, since each
+	// decides, reuses and releases only what is signed for its own address. Empty is the key of a
+	// store that names no broker, a test's one broker.
+	PolicyBroker string
+
 	// locking is the lock discipline migrate applies the broker's migrations under
 	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, the budget its
 	// timed-out attempts at its step on the version table and the pauses between them may spend,

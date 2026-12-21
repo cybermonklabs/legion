@@ -45,14 +45,16 @@ const PolicyAgeLimit = 600 * time.Second
 // for it.
 var errPolicyBehind = errors.New("the committed policy head is ahead of the set this operation captured")
 
-// fence reads the policy head for share in tx (store.SharePolicyHead): the first read of Create's
-// transaction and of each one beginFenced begins, the sweep's denial on a broker with
-// BROKER_SIGNIN=off (denyUndecidable) among them, and in a decision's transaction the read between
-// its state read and its scope compare. It holds the operation to set, the one set it captured at
-// its start: the head's revision, profile generation, profile-file digest and configuration digest
-// must be the set's (Set.Head). The share lock holds until tx ends, so no revision commits under
-// the operation's writes, and a commit waits for them. aged is an approval or a release, which
-// also needs the head's shared full-validation observation (PolicyAgeLimit).
+// fence reads this broker's policy head for share in tx (store.Store.SharePolicyHead, keyed by
+// Store.PolicyBroker): the first read of Create's transaction and of each one beginFenced begins,
+// the sweep's denial on a broker with BROKER_SIGNIN=off (denyUndecidable) among them, and in a
+// decision's transaction the read between its state read and its scope compare. It holds the
+// operation to set, the one set it captured at its start: the head's revision, profile
+// generation, profile-file digest and configuration digest must be the set's (Set.Head). The share
+// lock holds until tx ends, so no revision commits under the operation's writes, and a commit
+// waits for them. aged is an approval or a release, which also needs the head's shared
+// full-validation observation (PolicyAgeLimit). Another broker sharing the database keeps a head
+// of its own: everything this one fences is signed for this broker's address alone.
 //
 // It answers nil when the operation may go on, errPolicyBehind when one catch-up load can bring
 // this process to the head (a newer revision of this process's own generation, file and
@@ -62,7 +64,7 @@ var errPolicyBehind = errors.New("the committed policy head is ahead of the set 
 // profile file and configuration never reach, and an observation PolicyAgeLimit old or older, which
 // refuses without a load.
 func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bool) error {
-	head, err := store.SharePolicyHead(ctx, tx)
+	head, err := m.Store.SharePolicyHead(ctx, tx)
 	if err != nil {
 		return err
 	}

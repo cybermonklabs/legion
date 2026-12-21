@@ -95,7 +95,7 @@ func NextGeneration(t testing.TB, current *policy.Current, file string) string {
 // publishes, and answers that head. It fails nothing itself, for a hook that runs off the test's
 // goroutine: a load that commits no new revision is its error.
 func CommitThrough(ctx context.Context, st *store.Store, ahead *policy.Current, change func()) (policyrev.Head, error) {
-	before, err := store.ReadPolicyIdentity(ctx, st.Pool)
+	before, err := st.PolicyIdentity(ctx)
 	if err != nil {
 		return policyrev.Head{}, err
 	}
@@ -103,7 +103,7 @@ func CommitThrough(ctx context.Context, st *store.Store, ahead *policy.Current, 
 	if err := ahead.Refresh(ctx); err != nil {
 		return policyrev.Head{}, err
 	}
-	head, err := store.ReadPolicyIdentity(ctx, st.Pool)
+	head, err := st.PolicyIdentity(ctx)
 	if err != nil {
 		return policyrev.Head{}, err
 	}

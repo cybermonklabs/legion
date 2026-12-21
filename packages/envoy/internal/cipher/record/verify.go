@@ -57,19 +57,19 @@ func VerifyStoredRequestObject(compact, audience, edgeAudience string, skew time
 // proof names from an address's scheme and host alone. Anything else, a URL with another path
 // among it, is the same as nothing.
 func SameOrigin(a, b string) bool {
-	x, ok := origin(a)
+	x, ok := Origin(a)
 	if !ok {
 		return false
 	}
-	y, ok := origin(b)
+	y, ok := Origin(b)
 	return ok && x == y
 }
 
 // defaultPorts are the ports an origin leaves out, by scheme, each with its colon.
 var defaultPorts = map[string]string{"http": ":80", "https": ":443"}
 
-// origin is raw's scheme and host as SameOrigin compares them, and whether raw has an origin.
-func origin(raw string) (string, bool) {
+// Origin is raw's scheme and host as SameOrigin compares them, and whether raw has an origin.
+func Origin(raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	// url.Parse lowers the scheme itself.
 	if err != nil || defaultPorts[u.Scheme] == "" || u.Host == "" || (u.Path != "" && u.Path != "/") {

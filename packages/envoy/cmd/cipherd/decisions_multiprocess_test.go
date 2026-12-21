@@ -48,6 +48,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -69,6 +70,10 @@ const (
 	// nineHours is the lifetime, in seconds, a long grant's request signs.
 	nineHours = 9 * 60 * 60
 )
+
+// fleetPolicyBroker keys the fleet's one policy head: the key main gives each process's store
+// (policyBroker) for fleetPublicURL.
+var fleetPolicyBroker = policyBroker(config.Config{PublicURL: fleetPublicURL})
 
 // fleetSecret is one secret of a fleet's memory store: the name a session asks for, its owner and
 // tier tags, any other tags, and its value. Its store name is the name's slug under the prefix
@@ -447,11 +452,11 @@ type fleetHead struct {
 	validatedAt       *time.Time
 }
 
-// head reads the committed head.
+// head reads the fleet's committed head.
 func (f *fleet) head(t *testing.T) fleetHead {
 	t.Helper()
 	var h fleetHead
-	if err := f.conn.QueryRow(context.Background(), `select revision, validated_revision, validated_at from policy_head`).
+	if err := f.conn.QueryRow(context.Background(), `select revision, validated_revision, validated_at from policy_heads where broker=$1`, fleetPolicyBroker).
 		Scan(&h.revision, &h.validatedRevision, &h.validatedAt); err != nil {
 		t.Fatalf("read the policy head: %v", err)
 	}
@@ -899,7 +904,7 @@ func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 		requireAge(replica, 0, "at the start,")
 	}
 
-	if _, err := f.conn.Exec(context.Background(), `update policy_head set validated_at = validated_at - interval '300 seconds'`); err != nil {
+	if _, err := f.conn.Exec(context.Background(), `update policy_heads set validated_at = validated_at - interval '300 seconds' where broker=$1`, fleetPolicyBroker); err != nil {
 		t.Fatalf("move the observation back: %v", err)
 	}
 	for _, replica := range replicas {
@@ -954,7 +959,7 @@ func TestTheBrokerFleetUsesSharedFullValidation(t *testing.T) {
 	}
 	loads, lines := listings(t, follower), len(adoptions(t, follower))
 
-	if _, err := f.conn.Exec(context.Background(), `update policy_head set validated_at = validated_at - interval '11 minutes'`); err != nil {
+	if _, err := f.conn.Exec(context.Background(), `update policy_heads set validated_at = validated_at - interval '11 minutes' where broker=$1`, fleetPolicyBroker); err != nil {
 		t.Fatalf("age the observation: %v", err)
 	}
 	if answer := follower.release(t, session, grant); !policyStale(answer.Status, answer.Code) || answer.Values != nil {
@@ -1393,7 +1398,7 @@ func TestTheBrokerFleetRetainsTheHeldValueBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the head's holder: %v", err)
 	}
-	if _, err := holder.Exec(context.Background(), `select 1 from policy_head where singleton for update`); err != nil {
+	if err := holder.QueryRow(context.Background(), `select 1 from policy_heads where broker=$1 for update`, fleetPolicyBroker).Scan(new(int)); err != nil {
 		t.Fatalf("hold the policy head: %v", err)
 	}
 	seen = len(stand.Requests())

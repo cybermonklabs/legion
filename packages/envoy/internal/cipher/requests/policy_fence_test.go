@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -104,7 +103,7 @@ func rebind(t *testing.T, m *Machine, loader policy.Loader) {
 // headOf is the committed head as m's database holds it.
 func headOf(t *testing.T, m *Machine) policyrev.Head {
 	t.Helper()
-	head, err := store.ReadPolicyIdentity(t.Context(), m.Store.Pool)
+	head, err := m.Store.PolicyIdentity(t.Context())
 	if err != nil {
 		t.Fatalf("read the policy head: %v", err)
 	}
@@ -1221,7 +1220,7 @@ func heldHead(t *testing.T, m *Machine) (holder pgx.Tx, waiting func() uint32) {
 		t.Fatalf("begin the head's holder: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(t.Context(), `select 1 from policy_head where singleton for update`); err != nil {
+	if _, err := tx.Exec(t.Context(), `select 1 from policy_heads where broker=$1 for update`, m.Store.PolicyBroker); err != nil {
 		t.Fatalf("hold the policy head: %v", err)
 	}
 	return tx, func() uint32 { return storetest.AwaitLockWaiters(t, m.Store.Pool, tx, 1)[0] }
@@ -1398,7 +1397,7 @@ func TestOperationsBehindOneRevisionTakeOneCatchUpLoad(t *testing.T) {
 		t.Fatalf("begin the head's holder: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(t.Context(), `select 1 from policy_head where singleton for update`); err != nil {
+	if _, err := holder.Exec(t.Context(), `select 1 from policy_heads where broker=$1 for update`, m.Store.PolicyBroker); err != nil {
 		t.Fatalf("hold the policy head: %v", err)
 	}
 	const releases = 3
@@ -1470,10 +1469,10 @@ func TestAFenceBehindACommitReadsTheHeadItLeft(t *testing.T) {
 				t.Fatalf("begin the other pod's commit: %v", err)
 			}
 			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-			if _, err := holder.Exec(t.Context(), `select 1 from policy_head where singleton for update`); err != nil {
+			if _, err := holder.Exec(t.Context(), `select 1 from policy_heads where broker=$1 for update`, m.Store.PolicyBroker); err != nil {
 				t.Fatalf("hold the policy head: %v", err)
 			}
-			if _, err := holder.Exec(t.Context(), `update policy_head set validated_at = validated_at + interval '1 second' where singleton`); err != nil {
+			if _, err := holder.Exec(t.Context(), `update policy_heads set validated_at = validated_at + interval '1 second' where broker=$1`, m.Store.PolicyBroker); err != nil {
 				t.Fatalf("stamp the head's validation: %v", err)
 			}
 			answered := onItsOwn(act)

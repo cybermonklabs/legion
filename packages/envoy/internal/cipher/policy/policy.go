@@ -20,13 +20,14 @@
 //     without asking, is human tier to that session: it asks its owner, or anyone for a shared
 //     secret, and a service's own secret is refused.
 //
-// A bound Current commits each complete observed snapshot before publishing it. Postgres orders
+// A bound Current commits each complete observed snapshot before publishing it, to the policy head
+// of its broker (policy.Revisions; the store keys it by the broker's address). Postgres orders
 // these commits, including profile generations and the canonical boot configuration; it does not
 // order the secret store's writes. List and Describe can both return older metadata on Google
 // Secret Manager. A stale observed view can therefore commit as another revision, indistinguishable
 // from a console rollback. Each committed change of a served name's owner, tier, requesters,
-// max-grant or judge writes one policy.changed row across the fleet, not one row per provider edit.
-// Unseen intermediate edits cannot be recovered.
+// max-grant or judge writes one policy.changed row across the pods of one broker, not one row per
+// provider edit. Unseen intermediate edits cannot be recovered.
 //
 // A full load re-describes its local reread anchors and each source whose listing differs from
 // the head, including additions, removals and refusals, before rebuilding the configured set.

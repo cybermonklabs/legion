@@ -178,7 +178,7 @@ func (b *heldBroker) holdHead(t *testing.T) (letGo func()) {
 		t.Fatalf("begin the head's holder: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(t.Context(), `select 1 from policy_head where singleton for update`); err != nil {
+	if _, err := tx.Exec(t.Context(), `select 1 from policy_heads where broker=$1 for update`, b.st.PolicyBroker); err != nil {
 		t.Fatalf("hold the policy head: %v", err)
 	}
 	return func() {

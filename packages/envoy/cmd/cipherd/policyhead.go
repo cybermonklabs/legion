@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -51,11 +50,13 @@ type policyHeadReceipt struct {
 	Head       policy.HeadIdentity `json:"head"`
 }
 
-// runPolicyHead runs `policy-head`: it reads the committed policy head and its revision in one
-// read-only transaction and prints the head's identity (policy.HeadIdentity) on one RFC 8785
-// line. It signs in as the broker signs in to its database, through config.LoadDatabase and
-// BROKER_DATABASE_URL, the one setting it reads, and openStore, as revoke-dispatch-signins does;
-// it binds no listener and migrates nothing.
+// runPolicyHead runs `policy-head`: it reads the committed policy head of the broker at
+// BROKER_PUBLIC_URL and its revision in one read-only transaction and prints the head's identity
+// (policy.HeadIdentity) on one RFC 8785 line. Each broker that shares a database keeps a head of
+// its own, keyed by that address (policyBroker), so it reads the head of the broker whose address
+// it is given. It signs in as the broker signs in to its database, through config.LoadPolicyHead,
+// which reads BROKER_DATABASE_URL and BROKER_PUBLIC_URL and nothing else, and openStore, as
+// revoke-dispatch-signins does; it binds no listener and migrates nothing.
 //
 // With --against it first reads the identity file, before any database read, and holds it to
 // the object it prints (policy.ParseHeadIdentity). It compares the content members
@@ -64,11 +65,11 @@ type policyHeadReceipt struct {
 // content members that differ, reference the file's text, and head the database's identity. It
 // exits 0 when they are equal and 1 naming each one that differs; exit 1 means only that.
 //
-// A usage error, a BROKER_DATABASE_URL that config.LoadDatabase refuses, in its words, which quote
-// no URL, and an identity file that is not the identity exit 2 before any connection. A database
-// error, or a database with no head, exits 3 (exitUnknown), saying which and naming the database
-// as BROKER_DATABASE_URL and the URL as redact.URL prints it. Neither exit prints an identity or a
-// receipt.
+// A usage error, a BROKER_DATABASE_URL or BROKER_PUBLIC_URL that config.LoadPolicyHead refuses, in
+// its words, which quote no credential, and an identity file that is not the identity exit 2
+// before any connection. A database error, or a database with no head of that broker, exits 3
+// (exitUnknown), saying which and naming the database as BROKER_DATABASE_URL and the URL as
+// redact.URL prints it. Neither exit prints an identity or a receipt.
 func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("broker "+policyHeadCommand, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -98,7 +99,7 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 		}
 		reference = data
 	}
-	cfg, err := config.LoadDatabase(os.Getenv)
+	cfg, err := config.LoadPolicyHead(os.Getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", policyHeadCommand, err)
 		return 2
@@ -110,7 +111,7 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return exitUnknown
 	}
 	if head.Revision == 0 {
-		fmt.Fprintf(stderr, "%s: %s: the database holds no policy head: no broker has committed a complete policy load to it\n", policyHeadCommand, database)
+		fmt.Fprintf(stderr, "%s: %s: the database holds no policy head of the broker at BROKER_PUBLIC_URL %s: that broker has committed no complete policy load to it\n", policyHeadCommand, database, redact.URL(cfg.PublicURL))
 		return exitUnknown
 	}
 	identity := policy.NewHeadIdentity(head)
@@ -159,9 +160,10 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 	return 1
 }
 
-// readCommittedHead opens the database cfg names as the broker does (openStore) and reads the
-// head's identity and its revision in one read-only transaction (store.ReadPolicyIdentity), which
-// can neither write nor refresh the validation pair: a head with no revision answers Revision zero.
+// readCommittedHead opens the database cfg names as the broker does (openStore), keyed by cfg's
+// broker, and reads that broker's head's identity and its revision in one read-only transaction
+// (store.Store.ReadPolicyIdentity), which can neither write nor refresh the validation pair: a
+// head with no revision answers Revision zero.
 func readCommittedHead(ctx context.Context, cfg config.Config) (policyrev.Head, error) {
 	st, err := openStore(ctx, cfg)
 	if err != nil {
@@ -171,7 +173,7 @@ func readCommittedHead(ctx context.Context, cfg config.Config) (policyrev.Head, 
 	var head policyrev.Head
 	err = pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		head, err = store.ReadPolicyIdentity(ctx, tx)
+		head, err = st.ReadPolicyIdentity(ctx, tx)
 		return err
 	})
 	if err != nil {

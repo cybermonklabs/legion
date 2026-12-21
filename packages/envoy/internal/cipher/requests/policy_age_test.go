@@ -213,7 +213,7 @@ func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T)
 			fake.Advance(specAge)
 			if failure == "failed_commit" {
 				if _, err := m.Store.Pool.Exec(t.Context(), `create function refuse_head_stamp() returns trigger language plpgsql as $$ begin raise exception 'fixture: the head''s update is refused'; end $$;
-					create trigger refuse_head_stamp before update on policy_head for each row execute function refuse_head_stamp()`); err != nil {
+					create trigger refuse_head_stamp before update on policy_heads for each row execute function refuse_head_stamp()`); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -234,7 +234,7 @@ func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T)
 				t.Fatalf("the refused approval listed the store %d times; want no load", got)
 			}
 			if failure == "failed_commit" {
-				if _, err := m.Store.Pool.Exec(t.Context(), `drop trigger refuse_head_stamp on policy_head`); err != nil {
+				if _, err := m.Store.Pool.Exec(t.Context(), `drop trigger refuse_head_stamp on policy_heads`); err != nil {
 					t.Fatal(err)
 				}
 			}

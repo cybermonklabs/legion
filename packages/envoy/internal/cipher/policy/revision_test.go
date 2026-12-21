@@ -70,7 +70,7 @@ func (r *revisionRig) current() *policy.Current {
 }
 func (r *revisionRig) head() policyrev.Head {
 	r.t.Helper()
-	h, err := store.ReadPolicyHead(r.t.Context(), r.st.Pool)
+	h, err := r.st.PolicyHead(r.t.Context())
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1552,7 +1552,7 @@ func TestThePublishedSetNeverMovesBackwards(t *testing.T) {
 			if three.Revision <= two.Revision || published.Head.Revision != three.Revision {
 				t.Fatalf("P publishes revision %d at head %d after revision %d; want it at the third revision", published.Head.Revision, three.Revision, two.Revision)
 			}
-			if _, err := r.st.Pool.Exec(t.Context(), `update policy_head set revision=$1, validated_revision=$1, validated_at=$2 where singleton`, two.Revision, two.ValidatedAt); err != nil {
+			if _, err := r.st.Pool.Exec(t.Context(), `update policy_heads set revision=$1, validated_revision=$1, validated_at=$2 where broker=$3`, two.Revision, two.ValidatedAt, r.st.PolicyBroker); err != nil {
 				t.Fatal(err)
 			}
 			view.Listed, view.Described = atTwo, make(map[string]secretstore.Listing, len(atTwo))
