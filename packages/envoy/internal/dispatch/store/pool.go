@@ -950,7 +950,7 @@ var graphQLLaneNames = [...]string{"targeted", "bulk"}
 // RegisterGitHubGraphQLMetrics exposes observations of a full lane at connection acquisition.
 func (p *Pool) RegisterGitHubGraphQLMetrics(registry *metrics.Registry) {
 	waits := registry.NewCounter("envoy_dispatch_github_graphql_pool_waits_total",
-		"GraphQL requests that needed a connection while every connection in their lane was held by another installation.")
+		"GraphQL requests that found all connections in their lane checked out before acquisition.")
 	for _, name := range graphQLLaneNames {
 		waits.Add(0, [2]string{"lane", name})
 	}
@@ -959,19 +959,16 @@ func (p *Pool) RegisterGitHubGraphQLMetrics(registry *metrics.Registry) {
 	p.mu.Unlock()
 }
 
-func (p *Pool) noteGraphQLPoolWait(ctx context.Context, lane int, size int32, installation int64) {
+func (p *Pool) noteGraphQLPoolWait(ctx context.Context, lane int, installation int64) {
 	p.mu.Lock()
-	if slices.Contains(p.githubGraphQLHolders[lane][:size], 0) {
-		p.mu.Unlock()
-		return
-	}
 	holders, waits := p.githubGraphQLHolders[lane], p.githubGraphQLWaits
 	p.mu.Unlock()
 	name := graphQLLaneNames[lane]
 	if waits != nil {
 		waits.Inc([2]string{"lane", name})
 	}
-	slog.WarnContext(ctx, "dispatch: GitHub GraphQL lane is full", "lane", name, "installation", installation, "holding_installations", holders[:size])
+	active := slices.DeleteFunc(holders[:], func(id int64) bool { return id == 0 })
+	slog.WarnContext(ctx, "dispatch: GitHub GraphQL lane is full", "lane", name, "installation", installation, "holding_installations", active)
 }
 
 func (p *Pool) trackGraphQLConnection(lane int, installation int64) int {
@@ -1032,11 +1029,13 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 	if err != nil {
 		return nil, err
 	}
-	lane, size := graphQLTargetedLane, p.sizes.GitHubGraphQLTargeted
+	lane := graphQLTargetedLane
 	if bulk {
-		lane, size = graphQLBulkLane, p.sizes.GitHubGraphQLBulk
+		lane = graphQLBulkLane
 	}
-	p.noteGraphQLPoolWait(ctx, lane, size, installation)
+	if stats := pool.Stat(); stats.AcquiredConns() >= stats.MaxConns() {
+		p.noteGraphQLPoolWait(ctx, lane, installation)
+	}
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
