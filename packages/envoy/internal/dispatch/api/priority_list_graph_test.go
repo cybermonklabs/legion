@@ -23,6 +23,7 @@ const (
 	listGraphUnadvancedParent = "PRD01-1"
 	listGraphIssues           = 32
 	listGraphAdvancing        = 24
+	listGraphRankFilter       = "advances=" + listGraphLargest + "&open=true&status=in_progress"
 	listGraphLargestTotal     = 16
 	listGraphLargestOpen      = 13
 )
@@ -69,7 +70,7 @@ var listGraphFilters = []struct {
 	{"advances=none&advances=any", listGraphIssues},
 	{"advances=" + listGraphGone, 0},
 	{"advances=no-such-priority", 0},
-	{"advances=" + listGraphLargest + "&open=true&status=in_progress", 2},
+	{listGraphRankFilter, 2},
 	{"advances=none&project=PRD03", 3},
 	{"advances=any&label=alpha&priority=2", 2},
 	{"advances=" + listGraphLargest + "&parent=" + listGraphParent, 7},
@@ -192,12 +193,15 @@ func writeListGraph(ctx context.Context, t *testing.T, database *store.Store) er
 	// Roots, children and grandchildren. PRD01-6 restates its parent's priority; PRD02-2
 	// states another while inheriting PRD02-3's. PRD02-1 has a parent in another project:
 	// priority membership crosses that edge, but component ownership stops there.
+	// The in-progress pair PRD01-5 and PRD01-10 must sort by rank, not key or creation time.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, status, parent_key, labels, priority,
 		                    repo, created_by, created_at, updated_at, closed_at, rank, last_seq)
 		select k, split_part(k, '-', 1), split_part(k, '-', 2)::int, k, status, parent, labels, priority,
-		       repo, $2::jsonb, $1::timestamptz, $1 + updated * interval '1 minute',
-		       $1 + closed * interval '1 minute', k, case when k = 'PRD01-12' then 1 else 0 end
+		       repo, $2::jsonb, $1::timestamptz + case when k = 'PRD01-5' then interval '1 minute' else interval '0' end,
+		       $1 + updated * interval '1 minute', $1 + closed * interval '1 minute',
+		       case k when 'PRD01-5' then '00000001' when 'PRD01-10' then '00000002' else k end,
+		       case when k = 'PRD01-12' then 1 else 0 end
 		from (values
 		  ('PRD01-1', 'todo', null, array[]::text[], null::int, null::text, 5, null::int),
 		  ('PRD01-2', 'backlog', 'PRD01-1', array['Alpha'], 0, null, 15, null),

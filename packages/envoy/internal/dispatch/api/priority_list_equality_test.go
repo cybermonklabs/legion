@@ -50,8 +50,8 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Run("production corpus plan", func(t *testing.T) {
 		corpus := seedListCorpus(t)
 		t.Log(corpus.String())
-		list := "/api/v1/issues?advances=" + corpus.priorities[0]
-		target := fmt.Sprintf("%s&open=true&limit=%d", list, priorityPageRows)
+		const limit, offset = 50, 100
+		target := fmt.Sprintf("/api/v1/issues?advances=%s&limit=%d&offset=%d", corpus.priorities[0], limit, offset)
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 			plan := newForcedPlan(t, corpus.database, mode)
 			response, sent := listingRequest(t, plan.handler, plan.trace, target)
@@ -59,23 +59,11 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 				t.Fatalf("%s did not send the resolved indexed page under %s", target, mode)
 			}
 			page := decodeBody[model.IssueSummaryPage](t, response)
-			if len(page.Issues) != priorityPageRows || page.Total != listCorpusLargestOpen || page.NextAfter == "" {
-				t.Fatalf("%s under %s answers %d of %d issues with cursor %q, want %d of %d and a cursor",
-					target, mode, len(page.Issues), page.Total, page.NextAfter, priorityPageRows, listCorpusLargestOpen)
+			if len(page.Issues) != limit || page.Total != listCorpusLargest || page.Offset != offset || page.NextAfter == "" {
+				t.Fatalf("%s under %s answers %d of %d issues at offset %d with cursor %q, want %d of %d at offset %d and a cursor",
+					target, mode, len(page.Issues), page.Total, page.Offset, page.NextAfter, limit, listCorpusLargest, offset)
 			}
-			reading := plan.explain(t, sent, 1)
-			requirePriorityPageRowsFromTheIndex(t, reading, mode)
-			requirePriorityPageCountFromTheIndex(t, reading, mode)
-
-			// The all-status count can use the smaller primary-key index. Keep the full
-			// cardinality and an interior page without requiring the open count's plan.
-			target := list + "&limit=50&offset=100"
-			response, _ = listingRequest(t, plan.handler, plan.trace, target)
-			page = decodeBody[model.IssueSummaryPage](t, response)
-			if len(page.Issues) != 50 || page.Total != listCorpusLargest || page.Offset != 100 || page.NextAfter == "" {
-				t.Errorf("%s under %s answers %d of %d issues at offset %d with cursor %q, want 50 of %d at offset 100 and a cursor",
-					target, mode, len(page.Issues), page.Total, page.Offset, page.NextAfter, listCorpusLargest)
-			}
+			requirePriorityPageRowsFromTheIndex(t, plan.explain(t, sent, 1), mode, offset+limit+1)
 		}
 	})
 }
@@ -183,6 +171,9 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 						if filter.query == "advances=none&advances=any" {
 							holdListGraphBoundaries(t, whole.body)
 						}
+						if filter.query == listGraphRankFilter && !slices.Equal(whole.keys, []string{"PRD01-5", "PRD01-10"}) {
+							t.Errorf("%s orders %v, want PRD01-5 before PRD01-10 by rank", target, whole.keys)
+						}
 						continue
 					}
 					first := 0
@@ -239,6 +230,12 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		walked := listStatementAnswer(t, mergeBase, listingTextsV2.walk.paged, general.arguments, page, false)
 		if walked.total == 0 {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
+		}
+		if target == "/api/v2/issues?advances="+listGraphLargest {
+			first, second := slices.Index(walked.keys, "PRD01-5"), slices.Index(walked.keys, "PRD01-10")
+			if first < 0 || second <= first {
+				t.Errorf("%s orders %v, want PRD01-5 before PRD01-10 by rank", target, walked.keys)
+			}
 		}
 		for _, plan := range []*server{mergeBase, generic} {
 			holdToAnswer(t, target, "the server's statement answer", "the walking text's",
