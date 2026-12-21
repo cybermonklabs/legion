@@ -89,10 +89,8 @@ func partialWriteRecipients(ctx context.Context) {
 	}
 }
 
-// markPartial marks the audience the capture names as unknown (partialWriteRecipients). It takes
-// the capture's lock in a method of the capture's own type, so the mention sender's lock-site guard
-// (TestTheLockSiteListNamesTheSendersLocks), which reads the package with each import a stub, can
-// read the type of the value whose mu it selects.
+// markPartial marks the audience the capture names as unknown (partialWriteRecipients), under the
+// capture's lock.
 func (capture *writeEventCapture) markPartial() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
@@ -643,8 +641,8 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
 		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
-			where `+rootFilter+` and root.target = 'session:' || $2
-		`, id, event.Actor.ID)
+			where `+rootFilter+`
+		`, id)
 		if err != nil {
 			return err
 		}

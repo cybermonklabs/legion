@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -30,6 +31,9 @@ const (
 	// it ("plain"): the processes the build rows (build_test.go) start, whose TestBuildChild builds
 	// hello.
 	buildChildEnv = "CMDTEST_BUILD_CHILD"
+	// leaderChildEnv makes TestAGroupLeaderEndsWithTheTestProcessThatStartedIt's copy of this test
+	// binary start the leader and write its pid to the file the variable names.
+	leaderChildEnv = "CMDTEST_LEADER_CHILD"
 )
 
 // TestMain runs this binary as the held-port child where heldPortChildEnv is set, and runs the
@@ -237,6 +241,78 @@ func TestStartThenRunsAfterExitBeforeExited(t *testing.T) {
 	}
 }
 
+// cleanupRecorder is t with each Cleanup kept for the row to run itself and each Errorf recorded
+// rather than failing t, so a row reads what a test's end did and how long it took.
+type cleanupRecorder struct {
+	testing.TB
+	cleanups []func()
+	errors   []string
+}
+
+func (r *cleanupRecorder) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
+
+func (r *cleanupRecorder) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+// end runs the kept cleanups, the last one registered first, as a test's end does.
+func (r *cleanupRecorder) end() {
+	for i := len(r.cleanups) - 1; i >= 0; i-- {
+		r.cleanups[i]()
+	}
+}
+
+// The end of a test that sees no exit of its process after its kill does not wait for good: after
+// stopWait, a second kill and secondKillWait more, it fails the test naming the process's pid and
+// command, with every goroutine's stack, and returns. Here the process is a shell that exits at
+// once and leaves a sleep holding its output, so the process's wait, which reads that output to its
+// end, returns only when the sleep ends. The sleep is in no group the process leads, so neither
+// kill reaches it.
+func TestATestsEndThatSeesNoExitFailsNamingTheProcess(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "holder.pid")
+	const name = "the shell whose child holds its output"
+	cmd := exec.Command("sh", "-c", `sleep 600 & echo $! >"$1"`, "sh", pidFile)
+	recorder := &cleanupRecorder{TB: t}
+	process := StartThen(recorder, name, cmd, nil)
+	holder := testwait.Until(t, "the shell to write its sleep's pid", func() (int, bool) {
+		b, err := os.ReadFile(pidFile)
+		if err != nil || !strings.HasSuffix(string(b), "\n") {
+			return 0, false
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		return pid, err == nil && pid > 0
+	})
+	// No sleep outlives this test, whatever the row finds.
+	t.Cleanup(func() { _ = syscall.Kill(holder, syscall.SIGKILL) })
+	began := time.Now()
+	recorder.end()
+	if took := time.Since(began); took < stopWait+secondKillWait {
+		t.Errorf("the test's end returned after %s, before its waits of %s and %s had passed", took, stopWait, secondKillWait)
+	}
+	if len(recorder.errors) != 1 {
+		t.Fatalf("the test's end recorded %d failures, want 1: %q", len(recorder.errors), recorder.errors)
+	}
+	failure := recorder.errors[0]
+	for _, want := range []string{fmt.Sprintf("%s (pid %d, %s)", name, cmd.Process.Pid, cmd), "goroutine ", "os/exec.(*Cmd).Wait("} {
+		if !strings.Contains(failure, want) {
+			t.Errorf("the failure does not say %q:\n%s", want, failure)
+		}
+	}
+	if said, _, _ := strings.Cut(failure, "every goroutine:"); strings.Contains(said, "process group") {
+		t.Errorf("the failure says a process group was killed, but the shell leads none: %s", said)
+	}
+	select {
+	case <-process.Exited:
+		t.Fatal("Exited closed while the sleep still held the shell's output")
+	default:
+	}
+	if err := syscall.Kill(holder, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill the sleep %d holding the shell's output: %v", holder, err)
+	}
+	testwait.Receive(t, "Exited once the sleep holding the shell's output was killed", process.Exited)
+}
+
 // waitGiveUpChildEnv tells a copy of this test binary that it runs a row's child (runFailingChild):
 // the copy runs only the row -test.run names, so the variable selects that row's child part alone.
 const waitGiveUpChildEnv = "CMDTEST_WAIT_GIVE_UP_CHILD"
@@ -323,4 +399,120 @@ func TestWaitForOutputFailsAtItsCallersLineWhenTheProcessExitsFirst(t *testing.T
 	if !want.MatchString(text) {
 		t.Fatalf("the child's failure names no line of cmdtest_test.go, its caller's file; its output:\n%s", text)
 	}
+}
+
+// A process that leads a process group of its own ends at its test's end with what it started that
+// is still in that group. A merge-window worker's git push whose request was cancelled is killed
+// alone (exec.CommandContext), and the git receive-pack it started keeps writing into the test's
+// origin while t.TempDir removes it ("unlinkat .../r.git: directory not empty", broad run
+// 20261218T221335Z-1cffec897e3f-396b); the kill of the worker alone at the test's end leaves it
+// running too. Here the leader is a shell whose child, the writer, keeps appending to a file in the
+// leader's test's own directory: the kill of the shell alone leaves the writer running. The writer's
+// output goes to /dev/null, as receive-pack's goes to its push and not to the worker's output, so
+// the wait for the leader's output ends once the leader has exited.
+func TestATestsEndKillsWhatIsLeftInTheProcessGroupItsProcessLeads(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "writer.pid")
+	var writer int
+	t.Run("leader", func(t *testing.T) {
+		dir := t.TempDir()
+		cmd := exec.Command("sh", "-c", `while :; do date >>"$1/log"; sleep 0.01; done >/dev/null 2>&1 & echo $! >"$2"; wait`, "sh", dir, pidFile)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		Start(t, "the group leader", cmd)
+		writer = testwait.Until(t, "the group leader to write its writer's pid", func() (int, bool) {
+			b, err := os.ReadFile(pidFile)
+			if err != nil || !strings.HasSuffix(string(b), "\n") {
+				return 0, false
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			return pid, err == nil && pid > 0
+		})
+	})
+	// No writer outlives this test, whatever the row finds.
+	t.Cleanup(func() { _ = syscall.Kill(writer, syscall.SIGKILL) })
+	testwait.Until(t, fmt.Sprintf("the writer %d its group leader started to end with the leader's test", writer), func() (string, bool) {
+		return processEnded(writer)
+	})
+}
+
+// A process that leads a process group of its own and exits by itself takes with it what it
+// started that is still in that group, as it does at its test's end: here the leader is a shell
+// that starts the writer and exits at once, before the test ends.
+func TestAGroupLeaderThatExitsTakesWhatIsLeftInItsGroup(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "writer.pid")
+	cmd := exec.Command("sh", "-c", `while :; do date >>"$1/log"; sleep 0.01; done >/dev/null 2>&1 & echo $! >"$2"`, "sh", dir, pidFile)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	leader := Start(t, "the group leader", cmd)
+	leader.WaitExit(t, "it started the writer")
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("the writer's pid file holds %q: %v", b, err)
+	}
+	// No writer outlives this test, whatever the row finds.
+	t.Cleanup(func() { _ = syscall.Kill(writer, syscall.SIGKILL) })
+	testwait.Until(t, fmt.Sprintf("the writer %d to end with its group leader, which exited", writer), func() (string, bool) {
+		return processEnded(writer)
+	})
+}
+
+// A process that leads a process group of its own does not get the signal a terminal sends its
+// test process's group, a Ctrl-C, and a test process that a signal or a -timeout panic ends runs
+// none of its cleanups. So the leader ends with the test process that started it: here a copy of
+// this test binary starts the leader and is then killed, with SIGKILL, which no process can catch.
+func TestAGroupLeaderEndsWithTheTestProcessThatStartedIt(t *testing.T) {
+	t.Parallel()
+	if file := os.Getenv(leaderChildEnv); file != "" {
+		cmd := exec.Command("sleep", "3600")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		leader := Start(t, "the group leader", cmd)
+		if err := os.WriteFile(file, []byte(strconv.Itoa(leader.Cmd.Process.Pid)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {} // until the row kills this copy
+	}
+	pidFile := filepath.Join(t.TempDir(), "leader.pid")
+	child := exec.Command(os.Args[0], "-test.run=^TestAGroupLeaderEndsWithTheTestProcessThatStartedIt$", "-test.timeout=2m")
+	child.Env = append(os.Environ(), leaderChildEnv+"="+pidFile)
+	copyOfTests := Start(t, "the copy of this test binary", child)
+	leader := testwait.Until(t, "the copy to write its leader's pid", func() (int, bool) {
+		b, err := os.ReadFile(pidFile)
+		if err != nil || !strings.HasSuffix(string(b), "\n") {
+			return 0, false
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		return pid, err == nil && pid > 0
+	})
+	// No leader outlives this test, whatever the row finds.
+	t.Cleanup(func() { _ = syscall.Kill(leader, syscall.SIGKILL) })
+	if err := copyOfTests.Cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	copyOfTests.WaitExit(t, "SIGKILL")
+	testwait.Until(t, fmt.Sprintf("the leader %d to end with the copy that started it", leader), func() (string, bool) {
+		return processEnded(leader)
+	})
+}
+
+// processEnded says whether the process pid has ended: no process has its pid, or it is a zombie
+// that has not been waited for yet, as an orphan is until its new parent waits for it.
+func processEnded(pid int) (string, bool) {
+	if err := syscall.Kill(pid, 0); err != nil {
+		return fmt.Sprintf("signal 0 to %d: %v", pid, err), true
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return fmt.Sprintf("%d takes signal 0, and its state is unread: %v", pid, err), false
+	}
+	// The state follows the command name's closing parenthesis and a space.
+	text := string(stat)
+	if i := strings.LastIndexByte(text, ')'); i >= 0 && i+2 < len(text) && text[i+2] == 'Z' {
+		return fmt.Sprintf("%d is a zombie", pid), true
+	}
+	return fmt.Sprintf("%d runs: %s", pid, text), false
 }

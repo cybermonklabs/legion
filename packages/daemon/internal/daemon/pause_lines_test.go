@@ -51,7 +51,7 @@ func pauseLines() []pauseLine {
 				}
 				return r, func(st *store.Store) error {
 						r.pauses.store = st
-						return r.pauses.askBootStops(r.ctx, held)
+						return r.pauses.askBootStops(r.ctx, held, plan{}.claimCall)
 					},
 					func() bool { return len(r.stops(held.ID, claim.RoleImplementer)) == 1 }
 			}},
@@ -67,7 +67,7 @@ func pauseLines() []pauseLine {
 				}
 				return r, func(st *store.Store) error {
 						r.pauses.store = st
-						return r.pauses.askBootStops(r.ctx, held)
+						return r.pauses.askBootStops(r.ctx, held, plan{}.claimCall)
 					},
 					func() bool {
 						return r.count(`select count(*) from outbox where payload->>'op' = 'pause_stop' and next_at > now()`) == 0
@@ -81,7 +81,7 @@ func pauseLines() []pauseLine {
 				// No machine of the tester: its stop row ends failed.
 				sup, _ := r.supervisor()
 				runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, project: "legion",
-					dispatchProject: "LEGION", log: r.pauses.log, now: time.Now}
+					dispatchProject: "LEGION", log: r.pauses.log, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 				row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue, Role: claim.RoleTester,
 					Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
 				return r, func(st *store.Store) error {

@@ -86,13 +86,6 @@ func (s TaskScope) workPhase() phase.Phase {
 	return s.walk.workPhase(s.issue)
 }
 
-// stepIsOf says whether the step s's task stands at is role's to report on, where the phase alone
-// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
-// role of a running step there (RunsAt) works it. At every other phase it answers true.
-func (s TaskScope) stepIsOf(role claim.Role) bool {
-	return s.at() != phase.Step || s.issue.RunsAt(phase.Step, role)
-}
-
 // reviewerRunsAt says whether the reviewer's step of this task runs at p. At a join, the task's
 // own plan row determines whether the reviewer has reported or waits; this does not depend on the
 // aggregate issue phase. Outside a join, the task's running-step rows determine the answer.
@@ -108,20 +101,6 @@ func (s TaskScope) reviewerRunsAt(p phase.Phase) bool {
 	return slices.ContainsFunc(s.issue.Running, func(step record.RunningStep) bool {
 		return step.Task == s.walk.Task && step.Phase == p && step.Role == claim.RoleReviewer
 	})
-}
-
-// stepOfClaimAgent finds the running step of this task served by agent in the fresh running-step
-// read. Engine.running fills RunsAsAgent from each open run, including migrated unnamed steps.
-func (s TaskScope) stepOfClaimAgent(running []record.RunningStep, agent claim.Agent) (record.RunningStep, bool) {
-	if agent == "" {
-		return record.RunningStep{}, false
-	}
-	for _, step := range running {
-		if step.Task == s.walk.Task && step.RunsAsAgent == agent {
-			return step, true
-		}
-	}
-	return record.RunningStep{}, false
 }
 
 // joinsReview says whether s's task stands at a join that holds the reviewer's step
@@ -651,15 +630,6 @@ func tokenAgent(token claim.Token) claim.Agent {
 	return agent
 }
 
-// factAgent is the agent a fact of role's claim token is of: the agent token names (tokenAgent),
-// and role's own where it names none: a fact built without its claim is of the role's own.
-func factAgent(role claim.Role, token claim.Token) claim.Agent {
-	if agent := tokenAgent(token); agent != "" {
-		return agent
-	}
-	return claim.Agent(role)
-}
-
 // factClaim is the claim a fact of role's claim token is of on issue, as a run names it
 // (record.Run.Claim): token where it names an agent (tokenAgent), and role's own token
 // (claim.NewToken) where it names none, a fact built without its claim; none where issue names no
@@ -944,17 +914,19 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 // the run s holds, else the latest run of its task's place at its generation, open or ended
 // (record.Store.PullRequestOfLatestRun), none where that run names none; before that place has a
 // run, the stored task's own (record.Store.PullRequestOfTask); and for a scope with no task row,
-// the issue's merge pull request.
+// the issue's merge pull request. A run that began before a correction moved the issue can name a
+// pull request of the repository the issue left, which is none of the issue's (issuesOwn).
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	switch {
 	case s.run != (record.StepRef{}):
-		return e.store.PullRequestOfRun(ctx, tx, s.run)
+		pr, err := e.store.PullRequestOfRun(ctx, tx, s.run)
+		return e.issuesOwn(s, pr), err
 	case s.taskID == (record.TaskID{}):
 		return e.store.MergePullRequest(ctx, tx, s.issue.Key)
 	}
 	pr, ran, err := e.store.PullRequestOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
 	if err != nil || ran {
-		return pr, err
+		return e.issuesOwn(s, pr), err
 	}
 	return e.store.PullRequestOfTask(ctx, tx, s.taskID)
 }
@@ -966,7 +938,7 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // sign_off route's judgement, SignOffRefusal, and the merge-state read after a reviewer's
 // completion, askMergeState).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	pr, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	pr, ran, err := e.runPullRequestRow(ctx, tx, s)
 	switch {
 	case err != nil || ran:
 		return pr, err
@@ -980,18 +952,32 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 // such a run: the run s holds (record.Store.PullRequestRowOfRun), else the latest run of s's task
 // at its place, open or ended, of its generation (record.Store.PullRequestRowOfLatestRun). A run
 // that names no pull request is still the applicable run, true with no row, whose readers never
-// rank the task's branch again. A scope with no task row and a place with no run of that
+// rank the task's branch again, and so is a run that names a pull request its issue left behind on
+// another repository (issuesOwn). A scope with no task row and a place with no run of that
 // generation yet answer false, where a caller keeps the lookup it makes before the task's first
 // run.
-func runPullRequestRow(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
+func (e *Engine) runPullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
 	switch {
 	case s.run != (record.StepRef{}):
-		pr, err := store.PullRequestRowOfRun(ctx, tx, s.run)
-		return pr, true, err
+		pr, err := e.store.PullRequestRowOfRun(ctx, tx, s.run)
+		return e.issuesOwn(s, pr), true, err
 	case s.taskID == (record.TaskID{}):
 		return nil, false, nil
 	}
-	return store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
+	pr, ran, err := e.store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
+	return e.issuesOwn(s, pr), ran, err
+}
+
+// issuesOwn is pr, the pull request a run of s's task names, where it is the issue's, and nil
+// where the issue left it behind on another repository (LeftBehind): a run that began before a
+// correction moved the issue names the pull request of the repository it left, whose close or
+// merge the workflow writes on its row alone and which no reader of the issue's work takes as the
+// issue's.
+func (e *Engine) issuesOwn(s TaskScope, pr *record.PullRequest) *record.PullRequest {
+	if pr != nil && e.LeftBehind(&s.issue, pr) {
+		return nil
+	}
+	return pr
 }
 
 // ownAmong is the pull request among prs, the rows of the issue's tasks
@@ -999,7 +985,7 @@ func runPullRequestRow(ctx context.Context, store record.Store, tx pgx.Tx, s Tas
 // (runPullRequestRow), nil where the run names none or prs holds none of it; where s has no run,
 // the first row of s's task (pullRequestOfTaskIn).
 func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []record.PullRequest) (*record.PullRequest, error) {
-	own, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	own, ran, err := e.runPullRequestRow(ctx, tx, s)
 	switch {
 	case err != nil:
 		return nil, err

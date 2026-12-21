@@ -4,9 +4,8 @@
 // - the items the stand-in Dispatch serves, in the answers route's own shape (`List`, `itemRows` and
 //   `place` in packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go), which the
 //   stand-in serves as they are, filtering nothing;
-// - the list each request must carry, from main's renderer (`renderSessionAnswers`) over the same
-//   response with only the gated messages' blocks taken out, and main's rule for when a request
-//   appends a list (`sessionAnswersChanged` over the read's words);
+// - the initial list and subsequent updates each request should carry, compared with the
+//   stand-in's response and the takes the scenario has driven;
 // - the lists and the new input a request carries, read off the provider payload;
 // - the session file's records, read as the host wrote them.
 import { randomUUID } from "node:crypto";
@@ -20,6 +19,7 @@ import {
   SESSION_ANSWERS_WINDOW_MS,
   sessionAnswersChanged,
   sessionAnswersWindow,
+  sessionAnswersWords,
 } from "@legion/envoy-client/session-answers";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { ownMessages, type Request } from "@legion/pi-shared/test/omp-harness";
@@ -378,6 +378,8 @@ function gatedItem(item: RouteItem, gated: ReadonlySet<string>): boolean {
  *  model holds main's bytes, not this build's. */
 const MAIN_REPLACES =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+const UPDATE =
+  "These items add to or update earlier lists. For each item, its latest version is current; other earlier items remain current unless withdrawn.\nThis read succeeded; it replaces earlier read-failure lines.";
 
 /** A message's text blocks as a request carries them: the stand-in model takes text only
  *  (`input: [text]`, `writeStandinProfile`), and the binary sends such a model a message's text
@@ -386,21 +388,29 @@ function asCarried(blocks: readonly string[]): string {
   return blocks.join("\n");
 }
 
+function renderServed(served: Served) {
+  return renderSessionAnswers(served.response.items, {
+    now: windowEnd(served),
+    total: served.response.total,
+    asOf: served.asOf,
+  });
+}
+
 /**
  * The list message a request decided on `served` carries with the messages `gated` names left
  * out: main's list of the same response, block for block, without the gated messages' blocks, and
- * nothing else changed, followed by the sentence main appends after every list (`MAIN_REPLACES`),
+ * nothing else changed, followed by the full-list or update notice,
  * as the request carries the two (`asCarried`). Every other item keeps its words and place, the
  * header and the left-out line stay as main wrote them, and an item main's cap left out stays
  * out. Undefined where main's list is none. The fixtures write no blank line inside an item, so
  * main's blocks are its text's paragraphs; one that does is refused.
  */
-export function expectedListBlock(served: Served, gated: ReadonlySet<string>): string | undefined {
-  const main = renderSessionAnswers(served.response.items, {
-    now: windowEnd(served),
-    total: served.response.total,
-    asOf: served.asOf,
-  });
+export function expectedListBlock(
+  served: Served,
+  gated: ReadonlySet<string>,
+  notice = MAIN_REPLACES
+): string | undefined {
+  const main = renderServed(served);
   if (main.text === undefined) return undefined;
   const paragraphs = main.text.split("\n\n");
   const tail = paragraphs.length - 1 - main.shown.length;
@@ -415,7 +425,7 @@ export function expectedListBlock(served: Served, gated: ReadonlySet<string>): s
     return item !== undefined && gatedItem(item, gated) ? [] : [paragraphs[index + 1] as string];
   });
   const list = [paragraphs[0] as string, ...kept, ...paragraphs.slice(1 + main.shown.length)];
-  return asCarried([list.join("\n\n"), MAIN_REPLACES]);
+  return asCarried([list.join("\n\n"), notice]);
 }
 
 /** The read's words (`sessionAnswersWords`) and window start for `served` with the messages `gated`
@@ -430,31 +440,62 @@ function expectedWords(
   );
 }
 
-/**
- * The lists each request of one session carries, request by request. A request appends a list
- * when its read's words show something the newest list appended did not, as main appends one
- * (`sessionAnswersChanged`), and carries every list appended before at its place. The messages a
- * request gates are left out of every list it carries: a list appended before keeps its bytes
- * unless it holds such a message. Holds no list for a request whose read gave none.
- */
+/** The expected answers history on the delivery path, with takes supplied by each scenario. */
 export class ListHistory {
-  readonly #lists: { readonly served: Served; readonly gated: ReadonlySet<string> }[] = [];
+  readonly #lists: {
+    readonly served: Served;
+    readonly gated: ReadonlySet<string>;
+    readonly shown: readonly RouteItem[];
+    readonly notice: string;
+  }[] = [];
   #words: readonly string[] | undefined;
 
   /** The list messages a request decided on `served`, with the messages `gated` names left out,
    *  carries, oldest first, each as the request carries it (`expectedListBlock`). */
   carried(served: Served, gated: ReadonlySet<string>): string[] {
-    const block = expectedListBlock(served, gated);
+    const known = new Set(
+      this.#lists.flatMap((list) =>
+        sessionAnswersWords(list.shown.filter((item) => !gatedItem(item, gated)))
+      )
+    );
+    const delta = this.#lists.length > 0;
+    const delivered = served.response.items;
+    const items = delta
+      ? delivered.filter(
+          (item) =>
+            !gatedItem(item, gated) && !sessionAnswersWords([item]).some((word) => known.has(word))
+        )
+      : delivered;
+    const expected = {
+      ...served,
+      response: {
+        ...served.response,
+        items,
+        total: served.response.total - delivered.length + items.length,
+      },
+    };
+    const rendered = renderServed(expected);
     const next = expectedWords(served, gated);
     if (
-      block !== undefined &&
+      rendered.text !== undefined &&
       (this.#words === undefined || sessionAnswersChanged(this.#words, next.words, next.since))
     ) {
-      this.#lists.push({ served, gated: new Set(gated) });
+      const shown = items.filter(
+        (item) =>
+          !gatedItem(item, gated) &&
+          rendered.shown.some(({ id, kind }) => id === item.id && kind === item.kind)
+      );
+      this.#lists.push({
+        served: expected,
+        gated: new Set(gated),
+        shown,
+        notice: delta ? UPDATE : MAIN_REPLACES,
+      });
       this.#words = next.words;
     }
     return this.#lists.map(
-      (list) => expectedListBlock(list.served, new Set([...list.gated, ...gated])) ?? ""
+      (list) =>
+        expectedListBlock(list.served, new Set([...list.gated, ...gated]), list.notice) ?? ""
     );
   }
 }

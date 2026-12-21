@@ -35,7 +35,7 @@ func noticeRecipients(t *testing.T, rig *idleRig) *outboxPublisher {
 	rig.runner.notices = publisher
 	architect := mustClaimToken(t, rig.issue.Tree, claim.RoleArchitect)
 	if _, held := rig.sup.Machine(architect); !held {
-		if _, _, err := rig.sup.Create(context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: rig.issue.Tree,
+		if _, _, err := createPinnedForTest(t, rig.sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Tree, Role: claim.RoleArchitect, State: supervise.StateWorking}, ""); err != nil {
 			t.Fatalf("create the architect of %s: %v", rig.issue.Tree, err)
 		}
@@ -214,7 +214,7 @@ func noticeRunner(t *testing.T, rig *podUpdateRig, publisher *holderPublisher) *
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
 	publisher.holds(legionController, "ses_controller")
 	return &outbox{pool: rig.pool, records: rig.records, project: podUpdateProject, dispatchProject: "LEGION", supervisor: rig.sup,
-		trees: rig.st, notices: publisher, dispatch: &roleHoldersDispatch{}, log: quietLogger(), now: time.Now}
+		trees: rig.st, notices: publisher, dispatch: &roleHoldersDispatch{}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // runNotices runs each outbox row of ids through runner's executor, under a lease of its own, as

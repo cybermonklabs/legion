@@ -117,6 +117,17 @@ image_rule() {
     "$1" "${4:-.}" "$2" "$3"
 }
 
+# image_rule_words <label> <directory> <word>...: the line streamed_jsonproto prints for an image
+# target whose command is `docker buildx build` and then the words, run in <directory>, each word
+# quoted as the macro quotes it.
+image_rule_words() {
+  local label=$1 directory=$2 words='' word
+  shift 2
+  for word in docker buildx build "$@"; do words+=",\"'$word'\""; done
+  printf '{"type":"RULE","rule":{"name":"%s","attribute":[{"name":"args","stringListValue":["--in","%s","--"%s]}]}}\n' \
+    "$label" "$directory" "$words"
+}
+
 run_check() {
   local root=$1
   set +e
@@ -449,12 +460,13 @@ check "no image build at all fails" "$(is "$status" 1)"
 check "says it proves nothing" "$(contains "$out" 'proves nothing')"
 
 echo "case: a called workflow is covered by its caller's trigger and the gates of the call"
+# Use a synthetic path so these generic caller cases do not claim a production workflow's pinned gates.
 callers() {
   local root=$1
   sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
     "$root/.github/workflows/image.yaml"
-  cat > "$root/.github/workflows/release.yaml" <<YAML
-name: Release
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
 on:
   push:
     branches: [main]
@@ -471,13 +483,13 @@ root=$(fixture called-green)
 callers "$root"
 run_check "$root"
 check "a caller whose push covers every input passes" "$(is "$status" 0)"
-check "names the caller and its job" "$(contains "$out" 'release.yaml on.push.paths (jobs.image)')"
+check "names the caller and its job" "$(contains "$out" 'caller.yaml on.push.paths (jobs.image)')"
 
 # The calling job is gated by the jobs it needs as well as by its own if:: a gate that admits no
 # push leaves the caller's push owing nothing.
 root=$(fixture called-transitive-gate)
 callers "$root"
-python3 - "$root/.github/workflows/release.yaml" <<'PYEOF'
+python3 - "$root/.github/workflows/caller.yaml" <<'PYEOF'
 import sys
 path = sys.argv[1]
 text = open(path).read()
@@ -493,21 +505,21 @@ open(path, "w").write(text)
 PYEOF
 run_check "$root"
 check "a gate the calling job inherits through needs: reaches the call" "$(is "$status" 0)"
-check "names the job it came from" "$(contains "$out" 'release.yaml on.push.paths: not checked, since jobs.gatekeeper.if admits no push run')"
+check "names the job it came from" "$(contains "$out" 'caller.yaml on.push.paths: not checked, since jobs.gatekeeper.if admits no push run')"
 
 echo "case: a gate on a job's output fails, rather than reading as ungated"
 root=$(fixture called-output-gate)
 callers "$root"
-sed -i 's|^  image:$|&\n    if: needs.setup.outputs.image == '"'"'true'"'"'|' "$root/.github/workflows/release.yaml"
+sed -i 's|^  image:$|&\n    if: needs.setup.outputs.image == '"'"'true'"'"'|' "$root/.github/workflows/caller.yaml"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "quotes the term" "$(contains "$out" "jobs.image builds or calls an image, and its if: is narrowed by \`needs.setup.outputs.image == 'true'\`")"
 
 echo "case: a workflow_call input tested == '' is a call mode, not a path filter"
-# call_modes <root> <docker job if line> <calling job if line> [extra release.yaml on: line]:
+# call_modes <root> <docker job if line> <calling job if line> [extra caller.yaml on: line]:
 # makes image.yaml a called workflow declaring one workflow_call input, mode, beside a
 # pull_request trigger of its own, whose paths drop the dist the .dockerignore drops so they match
-# only files the build reads, and adds a release.yaml whose push covers everything and calls it
+# only files the build reads, and adds a caller.yaml whose push covers everything and calls it
 # twice, the way release.yaml calls worker-image.yaml: build with mode unset, then attest with
 # mode: attest. An empty line argument leaves that if: out.
 call_modes() {
@@ -539,8 +551,8 @@ jobs:
           context: .
           file: docker/Dockerfile
 YAML
-  cat > "$root/.github/workflows/release.yaml" <<YAML
-name: Release
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
 on:
   push:
     branches: [main]
@@ -564,15 +576,15 @@ call_modes "$root" "if: inputs.mode == ''" ""
 run_check "$root"
 check "a build job gated on its own workflow's workflow_call input passes" "$(is "$status" 0)"
 check "the called workflow's own trigger is still checked" "$(contains "$out" 'against .github/workflows/image.yaml on.pull_request.paths$')"
-check "and so is the call that leaves the input unset" "$(contains "$out" 'against .github/workflows/release.yaml on.push.paths (jobs.build)$')"
-check "and the call that sets it" "$(contains "$out" 'against .github/workflows/release.yaml on.push.paths (jobs.attest)$')"
+check "and so is the call that leaves the input unset" "$(contains "$out" 'against .github/workflows/caller.yaml on.push.paths (jobs.build)$')"
+check "and the call that sets it" "$(contains "$out" 'against .github/workflows/caller.yaml on.push.paths (jobs.attest)$')"
 
 root=$(fixture call-mode-narrow-caller)
 call_modes "$root" "if: inputs.mode == ''" ""
-sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/release.yaml"
+sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/caller.yaml"
 run_check "$root"
 check "a call-mode gate does not excuse a caller's narrow push" "$(is "$status" 1)"
-check "  which is named" "$(contains "$out" 'release.yaml on.push.paths (jobs.build) does not cover')"
+check "  which is named" "$(contains "$out" 'caller.yaml on.push.paths (jobs.build) does not cover')"
 
 root=$(fixture call-mode-case)
 call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\"" ""
@@ -913,12 +925,12 @@ called_draft() {
   root=$(fixture "$1")
   callers "$root"
   sed -i 's|^  docker:$|&\n    if: "!github.event.pull_request.draft"|' "$root/.github/workflows/image.yaml"
-  on_pull_request "$root/.github/workflows/release.yaml" "${2:-}"
+  on_pull_request "$root/.github/workflows/caller.yaml" "${2:-}"
   run_check "$root"
 }
 called_draft draft-called-default-types
 check "a called draft-gated build whose caller's pull_request lacks ready_for_review is refused" "$(is "$status" 1)"
-check "  and names the caller's trigger" "$(contains "$out" 'release.yaml on.pull_request, which runs it, does not list ready_for_review')"
+check "  and names the caller's trigger" "$(contains "$out" 'caller.yaml on.pull_request, which runs it, does not list ready_for_review')"
 called_draft draft-called-with-ready "$with_ready"
 check "a called draft-gated build whose caller's pull_request lists ready_for_review passes" "$(is "$status" 0)"
 
@@ -2397,14 +2409,14 @@ echo "case: a called workflow whose job builds and then runs a step of its own"
 # build, and the caller's pull request trigger owes the suite's files.
 root=$(fixture called-builds-only)
 callers "$root"
-sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/release.yaml"
+sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/caller.yaml"
 run_check "$root"
 check "a caller's pull request trigger of a workflow that only builds is held to the files the build reads" "$(is "$status" 1)"
-check "  and names a file no build reads" "$(contains "$out" 'release.yaml on.pull_request.paths (jobs.image) matches .*, which no image build reads')"
+check "  and names a file no build reads" "$(contains "$out" 'caller.yaml on.pull_request.paths (jobs.image) matches .*, which no image build reads')"
 
 root=$(fixture called-does-more)
 callers "$root"
-sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/release.yaml"
+sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/caller.yaml"
 printf '      - run: echo test\n' >> "$root/.github/workflows/image.yaml"
 run_check "$root"
 check "a caller of a workflow whose job does more is left alone" "$(is "$status" 0)"
@@ -2686,20 +2698,44 @@ check "  each named" "$(contains "$out" '^//docker:image: its data hold the 6 fi
 check "  the other's data left out of each target's" \
   "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image))')"
 
-echo "case: the Bazel pins and the step's runner are no input of the build"
+echo "case: the Bazel pins, the step's runner and a module tree's tools are no input of the build"
 # A step_test with a deadline holds its runner, bazel/sh/checkout.sh, in its data (deadline_test
-# puts its src there), as every test holds the Bazel pins: the query of the data leaves both out.
+# puts its src there), as every test holds the Bazel pins, and a declared module tree the build
+# reads as a named context brings the downloader and the check its own action runs: the query of
+# the data leaves the four out.
 root=$(fixture image-target-runner)
 run_check "$root"
 check "passes" "$(is "$status" 0)"
-check "  the query leaves the pins and the runner out of the data" \
-  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh)))')"
+check "  the query leaves the pins, the runner and the module tree's tools out of the data" \
+  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh)))')"
 
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)
 image_rule //image:image Dockerfile . image > "$root/.standin/rules.jsonl"
 run_check "$root"
 check "--in image with --file Dockerfile and the context . passes" "$(is "$status" 0)"
+
+echo "case: a named build context reads from the target's runfiles, or is refused"
+# A runfile is a file or tree the target's data or deps hold, which Bazel keys (the merge window
+# image's module tree); a directory of the checkout is a tree no data declare, so a change to it
+# would start no build of the image.
+root=$(fixture image-target-named-context)
+image_rule_words //image:image image --build-context 'tree=$${TEST_SRCDIR}/$${TREE}' --file Dockerfile . \
+  > "$root/.standin/rules.jsonl"
+run_check "$root"
+check "a context from \$\${TEST_SRCDIR} passes" "$(is "$status" 0)"
+check "  and the target's data are still read" "$(contains "$out" '^//image:image: its data hold')"
+for context in tree=packages/app --build-context=tree=packages/app 'tree=$${TEST_SRCDIR}/../packages/app' \
+  tree=docker-image://ghcr.io/cybermonklabs/legion/ci; do
+  case $context in
+    --build-context=*) words=("$context") ;;
+    *) words=(--build-context "$context") ;;
+  esac
+  image_rule_words //image:image image "${words[@]}" --file Dockerfile . > "$root/.standin/rules.jsonl"
+  run_check "$root"
+  check "${words[*]} fails" "$(is "$status" 1)"
+  check "  naming the context" "$(contains "$out" "::error:://image:image passes \`--build-context ${context#--build-context=}\`, a tree its build reads that is no runfile of the target")"
+done
 
 echo "case: an image target whose data miss a file its build reads"
 root=$(fixture image-target-missing)

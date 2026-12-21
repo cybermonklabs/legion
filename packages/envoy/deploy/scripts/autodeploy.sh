@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps the devbox Dispatch on the newest main commit with a published image.
+# Keeps the devbox Dispatch on the newest main commit whose image is `latest`.
 set -euo pipefail
 
 POLL="${POLL:-300}"
@@ -457,14 +457,30 @@ schema_label() {
 }
 
 newest_published_main() {
-  local sha
+  local sha latest_sha
   jj -R "$REPO" git fetch >/dev/null 2>&1
+  # Follow `latest`: release-envoy-listener.yaml annotates it with the commit SHA it promotes,
+  # and moves it only for commits whose tree was tested by a passing CI run.
+  # imagetools' template reads the index's org.opencontainers.image.revision annotation,
+  # which `docker manifest inspect` drops. Send diagnostics to the deployer's original stdout
+  # (fd 3) without polluting the commit ID run_once captures.
+  if ! latest_sha=$(timeout 60 docker buildx imagetools inspect \
+    --format '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}' "$IMAGE:latest" 2>/dev/null); then
+    log "could not read latest image" >&3
+    return 1
+  fi
+  if [[ -z "$latest_sha" ]]; then
+    log "latest image has no readable revision annotation" >&3
+    return 1
+  fi
+  # Verify the revision is on main's history.
   while IFS= read -r sha; do
-    if timeout 60 docker manifest inspect "$IMAGE:$sha" >/dev/null 2>&1; then
-      printf '%s\n' "$sha"
+    if [[ "$sha" == "$latest_sha" ]]; then
+      printf '%s\n' "$latest_sha"
       return 0
     fi
   done < <(jj -R "$REPO" log -r 'ancestors(main@origin, 30)' --no-graph -T 'commit_id ++ "\n"')
+  log "latest image revision does not match any of the last 30 main commits" >&3
   return 1
 }
 
@@ -524,7 +540,7 @@ rollback() {
 # roll_back_or_stop answers a deploy of $sha that failed. It restores $previous only while the
 # schema is still the one $previous runs against. A failed image may have migrated before it failed,
 # and an image older than its database's schema can write what the newer release fails to read
-# (packages/envoy/cmd/dispatch/README.md, "Database migrations"). So it stops $sha first and
+# (packages/envoy/internal/dispatch/store/README.md). So it stops $sha first and
 # confirms the stop, then reads the schema, so nothing $sha runs can move it after the read. Once the
 # set of applied migrations has changed, or the stop or the read fails, it starts nothing and fails,
 # for an operator to recover forward. It compares the whole set, not max(version): a migration
@@ -698,8 +714,6 @@ run_once() {
       log "main has a newer published image: $sha (deployed $deployed)"
       deploy "$sha" "$deployed" "${recorded#=}"
     fi
-  else
-    log "no published image among the last 30 main commits"
   fi
 }
 

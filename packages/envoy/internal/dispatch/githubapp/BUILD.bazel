@@ -26,6 +26,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/clock",
@@ -36,7 +37,6 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/internal/serverwait",
         "@com_github_google_go_github_v93//github",
         "@org_golang_x_sync//singleflight",
     ],
@@ -49,6 +49,7 @@ go_test(
         "branch_test.go",
         "cancel_client_test.go",
         "check_run_test.go",
+        "client_catalog_fresh_test.go",
         "client_statuses_test.go",
         "client_test.go",
         "close_token_test.go",
@@ -67,7 +68,6 @@ go_test(
         "limit_record_context_test.go",
         "limits_classify_test.go",
         "limits_test.go",
-        "merge_base_test.go",
         "native_receipts_test.go",
         "objects_test.go",
         "pages_test.go",
@@ -78,6 +78,7 @@ go_test(
         "repository_token_cancel_test.go",
         "request_counter_test.go",
         "request_endpoint_test.go",
+        "sha256_commits_test.go",
         "shared_fetch_deadline_test.go",
         "shown_body_test.go",
         "shown_err_test.go",
@@ -105,4 +106,11 @@ go_test(
         "@com_github_google_go_github_v93//github",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# The nested models command validates this path in the committed manifest.
+# keep
+exports_files(
+    ["client.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

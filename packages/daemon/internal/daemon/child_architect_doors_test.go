@@ -95,12 +95,20 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			t.Fatalf("seed the claim %s: %v", c.Token, err)
 		}
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	// The rig's runtime builds the workflow core as the daemon does (workflowCore), and its outbox
+	// tells the core each owed start it delivers or is done with (owedDelivered), as the daemon's
+	// outbox does (workflowRuntime.newOutbox): every start of a step is the core's to owe, so a rig
+	// whose outbox told the core nothing would leave each owe standing for good, and the core would
+	// answer a later start of that task at that place "already owed".
+	answers := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), answers.workflowCore)
 	admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
-	answers := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
+	answers.engine, answers.handlers = engine, handlers
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Store = st
+	// The supervisor reads the claims store as the daemon's does, so a retired claim it evicts is
+	// built again from its row when a start names it (Supervisor.MachineOf).
+	sup.store, sup.deps.Store = st, st
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
@@ -112,12 +120,13 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
-			dispatch: client, notices: published, handlers: handlers, now: time.Now,
+			dispatch: client, notices: published, handlers: handlers, now: time.Now, owedDelivered: answers.owedTaskDelivered,
 			acts: outboxActs{
 				provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 				},
 			},
+			corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }
@@ -141,6 +150,13 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
+}
+
+// complete is a phase worker's completion as the completion route applies it (applyCompletion):
+// through the runner first, then the mirror, the engine and admission, keyed by its id.
+func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
+	r.t.Helper()
+	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
 }
 
 // written is a route of the daemon's own write of the child's status in Dispatch — an architect's
@@ -367,7 +383,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			rig := newChildArchitectRig(t)
 			rig.put(rig.member(parent, doorRoot, phase.Implementing, "in_progress", "T"))
 			holdSlot(t, rig.pool, parent)
-			held, _, err := rig.sup.Create(rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
+			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
 				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
 			if err != nil {

@@ -100,6 +100,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
 	"POST /api/v1/definitions",
+	// A read sent as a POST: it answers the delivery rank of issues of several projects and
+	// writes nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/delivery-rank",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
 	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
@@ -153,6 +156,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	// own word that an answer given for them was right, which no proposed operation may give.
 	"PUT /api/v1/asks/{id}/agreement",
 	"PUT /api/v1/asks/{id}/asked-of",
+	// The Legion daemon's attestation record, which its session alone writes, as it alone writes the
+	// step records below: no agent's command makes it.
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/role-holders",

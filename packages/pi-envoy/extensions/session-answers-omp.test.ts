@@ -31,8 +31,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 
 // What people wrote to a session, on every request of the real Oh My Pi's main loop
-// (src/session-answers-context.ts), and on none of the other requests its
-// `context` handler runs for: a side turn, the handoff prompt and a remote compaction's request.
+// (src/session-answers-context.ts); on a side turn and the handoff, the lists the main loop sent,
+// where they went, with no read; and on no remote compaction's request.
 // Oh My Pi keeps nothing a `context` handler returns, so what reaches the model, where the list
 // sits and where the binary puts its cache anchors can only be read off the requests it sends. One
 // stand-in is the model gateway, the Envoy listener and Dispatch, whose answers route serves a list
@@ -217,6 +217,31 @@ function messagesOf(request: Request): unknown[] {
   return ownMessages(request.body);
 }
 
+/** A request's messages exactly as the binary sent them, the host's date/cwd reminders included:
+ *  what a prefix comparison reads, since a reminder that differs changes the cached prefix too. */
+function sentMessagesOf(request: Request): unknown[] {
+  const { body } = request;
+  if (typeof body !== "object" || body === null || !("messages" in body)) return [];
+  return Array.isArray(body.messages) ? body.messages : [];
+}
+
+/**
+ * Checks that `later` begins with every message `earlier` sent, the same content once the cache
+ * anchors are set aside (`bare`), the date/cwd reminders included: the prefix `later` reads from
+ * the provider's cache. The control: the same comparison fails when one reminder differs, so the
+ * check cannot pass a prefix whose reminder changed.
+ */
+function expectRepeats(earlier: readonly unknown[], later: readonly unknown[]): void {
+  expect(earlier.length).toBeGreaterThan(0);
+  const kept = later.slice(0, earlier.length);
+  expect(bare(kept)).toBe(bare(earlier));
+  const keptText = JSON.stringify(kept);
+  const reminder = /Today: \d{4}-\d{2}-\d{2}/.exec(keptText)?.[0];
+  expect(reminder).toBeDefined();
+  const changed: unknown[] = JSON.parse(keptText.replace(reminder as string, "Today: 1999-01-01"));
+  expect(bare(changed)).not.toBe(bare(earlier));
+}
+
 /** The text of a message as the binary sent it: string content, or its text blocks joined. */
 function textOf(message: unknown): string {
   if (typeof message !== "object" || message === null || !("content" in message)) return "";
@@ -241,6 +266,8 @@ function textOf(message: unknown): string {
 /** The sentence each list a request appends carries after the list, as its second text block. */
 const REPLACES =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+const UPDATE =
+  "These items add to or update earlier lists. For each item, its latest version is current; other earlier items remain current unless withdrawn.\nThis read succeeded; it replaces earlier read-failure lines.";
 
 /** The list a request appends when an item of the newest list sent was withdrawn and the read
  *  has no list to give: its first block. */
@@ -793,33 +820,27 @@ test.skipIf(skipped)(
   }
 );
 
-test.skipIf(skipped)(
-  "(c) a subagent started after the answer carries it in its first request, read under its parent's id",
-  async () => {
-    const item = answer("ask_c", "The subagent should hear this too.", 1);
-    const { reply, subagent } = delegating("Delegate it.");
-    const session = await runSession(
-      binary(),
-      [
-        { prompt: "First question." },
-        { route: { kind: "list", items: [item] } },
-        { prompt: "Delegate it." },
-      ],
-      { reply, until: subagent }
-    );
+test.skipIf(skipped)("(c) a task subagent does not receive its parent's answers", async () => {
+  const item = answer("ask_c", "The parent alone should hear this.", 1);
+  const { reply, subagent } = delegating("Delegate it.");
+  const session = await runSession(
+    binary(),
+    [
+      { prompt: "First question." },
+      { route: { kind: "list", items: [item] } },
+      { prompt: "Delegate it." },
+    ],
+    { reply, until: subagent }
+  );
 
-    const parentID = session.answers[0]?.path.split("/")[4];
-    expect(parentID).toBeString();
-    const first = session.turns.find(isSubagentTurn);
-    if (first === undefined) throw new Error("the subagent sent no Messages request");
-    expect(listOf(first)).toBe(sentList(renderSessionAnswers([item], { now: Date.now() }).text));
-    // Every read, the subagent's included, asked for the parent's list.
-    expect(new Set(session.answers.map((request) => request.path))).toEqual(
-      new Set([`/api/v1/agents/${parentID}/answers`])
-    );
-    expect(answersBefore(session.seen, first).path).toBe(`/api/v1/agents/${parentID}/answers`);
-  }
-);
+  const parent = session.turns.find((request) => isMainTurn(request) && carriesList(request));
+  if (parent === undefined) throw new Error("the parent sent no Messages request");
+  expect(listOf(parent)).toContain(item.text);
+  const first = session.turns.find(isSubagentTurn);
+  if (first === undefined) throw new Error("the subagent sent no Messages request");
+  expect(carriesList(first)).toBe(false);
+  expect(JSON.stringify(messagesOf(first))).not.toContain(item.text);
+});
 
 test.skipIf(skipped)(
   "(d) an answer, a reply to its comment, a comment on its document and a message to it are each in the list word for word",
@@ -919,7 +940,7 @@ test.skipIf(skipped)(
 // test's decides it, so a slow scheduling moment on the pod has nothing to move. Each case is a
 // session of its own.
 test.skipIf(skipped)(
-  "(f) an answers route that never answers holds no request for a second: turn 1, turn 2 after a good read, and a subagent's first request",
+  "(f) a stalled answers route holds no top-level request for a second and is not read by a subagent",
   async () => {
     const deadline = `Dispatch did not answer within ${SESSION_ANSWERS_DEADLINE_MS} ms`;
     /** The request went out while the answers read it waited on was still held, which the route
@@ -979,9 +1000,7 @@ test.skipIf(skipped)(
     // logs for it (`readFailed`), which gives that read's reason.
     heldNoLonger(cached, cachedSecond, await hiddenFailure(cached.home));
 
-    // The subagent's first request: Dispatch hangs from the parent's delegating turn on, so the
-    // subagent's read is the first to hang. `task` runs in the foreground here, so no read of the
-    // parent's is in flight when the subagent's starts.
+    // The subagent does not start an answers read even when the route hangs.
     const { reply, subagent } = delegating("Delegate it.", (setRoute) =>
       setRoute({ kind: "hang" })
     );
@@ -992,15 +1011,14 @@ test.skipIf(skipped)(
     );
     const subFirst = sub.turns.find(isSubagentTurn);
     if (subFirst === undefined) throw new Error("the subagent sent no Messages request");
-    expect(sub.answers.length).toBeGreaterThanOrEqual(2);
-    expect(answersBefore(sub.seen, subFirst)).toBe(sub.answers[1] as Seen);
-    const carried = listOf(subFirst);
-    const carriedCache = cachedOf(carried);
-    expect(carriedCache.reason).toBe(deadline);
-    expect(carried).toBe(
-      sentList(renderSessionAnswers([item], { now: Date.now(), cached: carriedCache }).text)
-    );
-    heldNoLonger(sub, subFirst, carried);
+    const parent = sub.turns.find((request) => !isSubagentTurn(request));
+    if (parent === undefined) throw new Error("the parent sent no Messages request");
+    expect(
+      sub.answers.filter(
+        (request) => request.index > parent.index && request.index < subFirst.index
+      )
+    ).toHaveLength(0);
+    expect(carriesList(subFirst)).toBe(false);
   }
 );
 
@@ -1062,7 +1080,7 @@ test.skipIf(skipped)(
     expect(lastListOf(n)).toBe(olderList);
     expect(lists.map(({ text }) => text)).toEqual([
       olderList,
-      sentList(renderSessionAnswers([newer, older], { now: Date.now() }).text),
+      `${renderSessionAnswers([newer], { now: Date.now() }).text}\n${UPDATE}`,
     ]);
     // N's messages through its last cache_control-bearing one are N+1's first, the same content
     // once the anchors are set aside (`bare`), as in (o): that is the prefix N+1 reads from the
@@ -1194,16 +1212,12 @@ test.skipIf(skipped)(
     expect(lists[6]).toEqual(lists[5]);
     expect(textOf(messages[6]?.at(-1))).toBe("Tenth question.");
 
-    for (const sent of lists.slice(2, 6)) {
-      expect(sent.at(-1)?.text.endsWith(`\n${REPLACES}`)).toBe(true);
-    }
-    expect(textOf(messages[5]?.at(-1))).toBe(`${NO_ITEM}\n${REPLACES}`);
     const now = Date.now();
     expect(lists[6]?.map(({ text }) => text)).toEqual([
       sentList(renderSessionAnswers([first], { now }).text),
-      sentList(renderSessionAnswers([second, first], { now }).text),
-      sentList(renderSessionAnswers([second, edited], { now }).text),
-      sentList(renderSessionAnswers([second], { now }).text),
+      `${renderSessionAnswers([second], { now }).text}\n${UPDATE}`,
+      `${renderSessionAnswers([edited], { now }).text}\n${UPDATE}`,
+      `${SESSION_ANSWERS_MARKER}\n\nNo new or changed items were shown.\n${UPDATE}\nItems no longer in the latest read: dispatch://LEGION-1/ask/ask_p1.`,
       `${NO_ITEM}\n${REPLACES}`,
     ]);
   }
@@ -1391,9 +1405,11 @@ function shapeOf(messages: readonly unknown[]): [unknown, string][] {
 // stop-time self-check and `/btw` all reach) converts
 // `[...this.messages, {role: "developer", content: [{type: "text", text: ND}], attribution:
 // "agent"}, ...history, {role: "user", content: [{type: "text", text: promptText}], attribution:
-// "agent"}]` (`#jr`), and must end with its prompt.
+// "agent"}]` (`#jr`), and must end with its prompt. It goes out over the conversation the main
+// loop sent, so it carries the list that loop placed, where it went, and reads the main loop's
+// request from the provider's cache (INFRA-9360).
 test.skipIf(skipped)(
-  "(i) a /btw side turn keeps its prompt last, carries no list and starts no read; the turns around it carry the list",
+  "(i) a /btw side turn keeps its prompt last, carries the list the turn before it sent where it went, and starts no read; the turns around it carry the list",
   async () => {
     const item = answer("ask_i", "Side turns stay as they were.", 1);
     const session = await runSession(
@@ -1418,21 +1434,24 @@ test.skipIf(skipped)(
     const messages = messagesOf(side);
     expect(textOf(messages.at(-1))).toContain("Question:\nWhat is up?\n</btw>");
     expect(textOf(messages.at(-2))).toContain("Ephemeral side-channel turn");
-    expect(carriesList(side)).toBe(false);
+    // The list the first turn sent, where it sent it: the side turn repeats that request's messages,
+    // the same content once the anchors are set aside (`bare`), which it reads from the cache.
+    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
+    expect(listOf(side)).toBe(expected);
+    const [first, second, ...rest] = session.turns;
+    expectRepeats(sentMessagesOf(first as Seen), sentMessagesOf(side));
     // The dispatch-first skill is on it as on every request.
     expect(JSON.stringify(messages)).toContain(DISPATCH_FIRST_MARKER);
     // No answers request between the /btw and its side turn: it read nothing and waited on nothing.
-    // A read would have hung here, and a wait on it would end in the deadline's failure line or
-    // cached list, which the side turn does not carry (above).
+    // A read would have hung here, and a wait on it would end in the deadline's failure line or a
+    // cached list after the side turn's last message, which it does not carry (above).
     const btwSent = session.sentAfter[1] as number;
     expect(
       session.answers.filter((read) => read.index >= btwSent && read.index < side.index)
     ).toEqual([]);
 
     // The main loop's turns on both sides carry the list, read fresh: no read was left hanging.
-    const [first, second, ...rest] = session.turns;
     expect(rest).toEqual([]);
-    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(first as Seen)).toBe(expected);
     expect(listOf(second as Seen)).toBe(expected);
     // And waited on nothing by the session's own record (R4): one wait for each main turn's read,
@@ -1443,9 +1462,10 @@ test.skipIf(skipped)(
 );
 
 // The handoff converts `[...this.#e.agent.state.messages, {role: "user", content: [{type: "text",
-// text: b}], attribution: "agent", ...}]`, `b` the host's handoff prompt, and must end with it.
+// text: b}], attribution: "agent", ...}]`, `b` the host's handoff prompt, and must end with it. It
+// carries the list the main loop placed, where it went, as a side turn does (INFRA-9360).
 test.skipIf(skipped)(
-  "(j) the handoff prompt stays last and carries no list; the turn after the handoff carries it",
+  "(j) the handoff prompt stays last and carries the list the turn before it sent where it went; the turn after the handoff carries it",
   async () => {
     const item = answer("ask_j", "Hand it over as it is.", 1);
     const session = await runSession(binary(), [
@@ -1463,15 +1483,16 @@ test.skipIf(skipped)(
     expect(textOf(messagesOf(handoff).at(-1))).toStartWith(
       "<critical>\nWrite a handoff document for another instance of yourself."
     );
-    expect(carriesList(handoff)).toBe(false);
+    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
+    expect(listOf(handoff)).toBe(expected);
+    const [first, second, ...rest] = session.turns;
+    expectRepeats(sentMessagesOf(first as Seen), sentMessagesOf(handoff));
     const answersBetween = session.answers.filter(
       (read) => read.index >= (session.sentAfter[1] as number) && read.index < handoff.index
     );
     expect(answersBetween).toEqual([]);
 
-    const [first, second, ...rest] = session.turns;
     expect(rest).toEqual([]);
-    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(first as Seen)).toBe(expected);
     expect(listOf(second as Seen)).toBe(expected);
   }
@@ -1896,7 +1917,7 @@ test.skipIf(skipped || mainEntry === undefined)(
     await expectMainListHeld(session.sessions, marker);
     const now = Date.now();
     const untaken = sentList(renderSessionAnswers(kept, { now }).text);
-    const taken = sentList(renderSessionAnswers([send, ...kept], { now }).text);
+    const taken = `${renderSessionAnswers([send], { now }).text}\n${UPDATE}`;
     expectTwoBuildRequests(session.turns, marker, [
       [untaken],
       [untaken],
@@ -1960,7 +1981,7 @@ test.skipIf(skipped || mainEntry === undefined)(
     expect((session.answers[1] as Seen).index).toBeLessThan(first.index);
     const now = Date.now();
     const untaken = sentList(renderSessionAnswers(kept, { now }).text);
-    const taken = sentList(renderSessionAnswers([send, ...kept], { now }).text);
+    const taken = `${renderSessionAnswers([send], { now }).text}\n${UPDATE}`;
     expectTwoBuildRequests(session.turns, marker, [
       [untaken],
       [untaken],
@@ -2011,8 +2032,8 @@ test.skipIf(skipped || mainEntry === undefined)(
     const staleList = sentList(
       renderSessionAnswers([answered, staleComment], { now, cached }).text
     );
-    const untaken = sentList(renderSessionAnswers([answered, current], { now }).text);
-    const taken = sentList(renderSessionAnswers([send, answered, current], { now }).text);
+    const untaken = `${renderSessionAnswers([current], { now }).text}\n${UPDATE}\nItems no longer in the latest read: ${staleComment.ref}.`;
+    const taken = `${renderSessionAnswers([send], { now }).text}\n${UPDATE}`;
     expectTwoBuildRequests(session.turns, marker, [
       [staleList],
       [staleList],
@@ -2050,7 +2071,7 @@ test.skipIf(skipped || mainEntry === undefined)(
     expect(failure).toStartWith(FAILURE_MARKER);
     const now = Date.now();
     const untaken = sentList(renderSessionAnswers([kept], { now }).text);
-    const taken = sentList(renderSessionAnswers([send, kept], { now }).text);
+    const taken = `${renderSessionAnswers([send], { now }).text}\n${UPDATE}`;
     expectTwoBuildRequests(session.turns, marker, [
       [failure],
       [failure],

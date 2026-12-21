@@ -206,10 +206,9 @@ func hostOf(t *testing.T, raw string) string {
 	return parsed.Host
 }
 
-// A deployment's rate is its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS, else the quota a
-// caller's setting states for it (the answerer's), else the largest ceiling any caller sets; a
-// deployment nothing sets a rate for is not paced.
-func TestADeploymentsRateIsItsQuotaElseTheStatedElseTheLargestCeiling(t *testing.T) {
+// A deployment's rate is its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS, else the largest ceiling
+// any caller sets; a deployment nothing sets a rate for is not paced.
+func TestADeploymentsRateIsItsQuotaElseTheLargestCeiling(t *testing.T) {
 	deployment := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
 	for name, row := range map[string]struct {
 		quotas map[string]int
@@ -218,11 +217,7 @@ func TestADeploymentsRateIsItsQuotaElseTheStatedElseTheLargestCeiling(t *testing
 	}{
 		"the quota": {
 			quotas: map[string]int{"chat": 6000},
-			shares: []Share{{TokensPerMinute: 9000, StatesQuota: true}, {TokensPerMinute: 12000}},
-			want:   6000,
-		},
-		"the stated quota, the answerer's": {
-			shares: []Share{{TokensPerMinute: 3000}, {TokensPerMinute: 6000, StatesQuota: true}, {TokensPerMinute: 12000}},
+			shares: []Share{{TokensPerMinute: 9000}, {TokensPerMinute: 12000}},
 			want:   6000,
 		},
 		"the largest ceiling": {
@@ -250,6 +245,30 @@ func TestADeploymentsRateIsItsQuotaElseTheStatedElseTheLargestCeiling(t *testing
 			}
 			if len(pacer.deployments) != 1 {
 				t.Errorf("%d limiters, want the deployment's one", len(pacer.deployments))
+			}
+		})
+	}
+}
+
+// A caller's tokens a minute are the smaller of its deployment's rate and its own ceiling, the
+// deployment's where it sets no ceiling, and 0 where neither paces it.
+func TestACallersTokensAMinuteAreTheSmallerOfItsDeploymentsAndItsCeiling(t *testing.T) {
+	deployment := Deployment{Name: "chat"}
+	for name, row := range map[string]struct {
+		quotas map[string]int
+		share  Share
+		want   int
+	}{
+		"a ceiling under the quota":   {quotas: map[string]int{"chat": 6000}, share: Share{TokensPerMinute: 1500}, want: 1500},
+		"a ceiling over the quota":    {quotas: map[string]int{"chat": 6000}, share: Share{TokensPerMinute: 9000}, want: 6000},
+		"no ceiling, under a quota":   {quotas: map[string]int{"chat": 6000}, want: 6000},
+		"a ceiling alone":             {share: Share{TokensPerMinute: 3000}, want: 3000},
+		"neither a ceiling nor quota": {want: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			row.share.Deployment = deployment
+			if got := New(newClock().config(row.quotas)).Join(row.share).PerMinute(); got != row.want {
+				t.Errorf("PerMinute = %d, want %d", got, row.want)
 			}
 		})
 	}
@@ -605,7 +624,7 @@ func TestACallHeldByItsCeilingKeepsNoPlaceInItsDeploymentsLine(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				pacer := New(Config{})
 				deployment := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
-				answerer := pacer.Join(Share{Deployment: deployment, TokensPerMinute: row.quota, StatesQuota: true})
+				answerer := pacer.Join(Share{Deployment: deployment, TokensPerMinute: row.quota})
 				group := pacer.Join(Share{Deployment: deployment, TokensPerMinute: row.ceiling})
 				start := time.Now()
 				for range row.calls {

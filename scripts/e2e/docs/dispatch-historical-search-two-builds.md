@@ -10,6 +10,8 @@ Run from a checkout with no uncommitted tracked change and no untracked file und
 The checkout must also hold the historical commit's Git objects.
 `--base-commit` is required and must name an ancestor of `HEAD` that still returns historical meaning-only document and comment hits.
 The script reads the base tree before building and refuses a base without `main.buildCommit` or the dev embedder.
+It also refuses a head that retires `embeddings_cosine`, one whose `packages/envoy/internal/dispatch/store/retired_indexes.go` lists it: such a head drops the graph this proof checks once it serves, so no run of it could pass.
+The proof is for a pair of builds from before the retirement: run it in a checkout of such a commit, such as the reader release's merge `91611d77`.
 `47db61791228a58a99b917bcb3a630bedf5d3ede` is a suitable historical baseline.
 A shallow checkout must obtain that commit's objects before running the proof.
 The script does not fetch history or change the checkout.
@@ -35,9 +37,9 @@ No model-service credential is needed: both servers use `DISPATCH_DEV_EMBEDDER=1
 The fake Envoy supplies the existing rig's listener surface; it does not forward or answer searches.
 Both search APIs and the database are real.
 
-The defaults are loopback ports 19101, 19102 and 19103 for base, head and fake Envoy.
-Override them with `HISTORICAL_TWO_BUILDS_BASE_PORT`, `HISTORICAL_TWO_BUILDS_HEAD_PORT` and `HISTORICAL_TWO_BUILDS_ENVOY_PORT`.
-The harness refuses a port already in use and requires three different ports.
+By default the run holds its ports itself ([`lib/two-builds.sh`](lib/two-builds.md)): each build serves on a socket a `lib/held-port.py` keeper opened on a port the kernel chose, and the fake Envoy binds port 0 and reports its own, so no fixed port can be taken by a client socket of the run.
+`HISTORICAL_TWO_BUILDS_BASE_PORT`, `HISTORICAL_TWO_BUILDS_HEAD_PORT` and `HISTORICAL_TWO_BUILDS_ENVOY_PORT` give ports to use as given instead.
+The harness refuses a given port already in use or inside the machine's ephemeral port range (a gVisor pod's is 16000–65535), and requires the given ports to differ.
 It clears inherited Dispatch, Envoy, NATS and libpq routing overrides before starting the isolated processes.
 
 Run this proof through the approved external shell-test route, not in a shared issue pod.

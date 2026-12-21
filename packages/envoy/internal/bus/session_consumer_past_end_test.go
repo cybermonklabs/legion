@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,8 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -301,7 +304,7 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), CreatedAt: consumerCreatedAt(t, consumers, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
 				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
 			}
 			requireConsumerStart(t, consumers, tc.session, first, "the stream's first sequence")
@@ -345,8 +348,8 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if !start.Created || start.StartSeq != want {
-				t.Errorf("Ensure asked for a start of %d, the stream's last sequence being %d = %+v; want the consumer created there, which is not past the stream's end", want, lastSeq, start)
+			if !start.Created || start.StartSeq != want || start.Clamped {
+				t.Errorf("Ensure asked for a start of %d, the stream's last sequence being %d = %+v; want the consumer created there with Clamped false, which is not past the stream's end", want, lastSeq, start)
 			}
 			requireConsumerStart(t, consumers, tc.session, want, "the start asked, which is not past the stream's end")
 			if lines := sessionLines(t, logs, clampedStartLine, tc.session); len(lines) != 0 {
@@ -354,6 +357,40 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+// In the fresh naming mode a session whose record starts past the stream's end, as a delete's
+// record stands after a loss of the stream's tail below it, is created at the stream's first
+// sequence as in the fixed mode, and the answer says so (Clamped): the listener tells the
+// registration of a gap from it (resumeGap, cmd/listener). A caller's start goes through the
+// cutover boundary first (consumernames.Names), so the record is the start that reaches the clamp.
+func TestAFreshCreatePastTheStreamsEndAnswersClamped(t *testing.T) {
+	t.Parallel()
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_fresh_past_end"
+	agent := contracts.LegacyAgentSubject(session)
+	stored := publishStored(t, owner, agent, "stored before the create")
+	state := streamStateOf(t, consumers)
+	asked := state.lastSeq + pastTheEnd
+	if _, err := store.Write(ctx, session, consumernames.Record{Start: asked}, 0); err != nil {
+		t.Fatalf("write the record of %s at %d: %v", session, asked, err)
+	}
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if !start.Created || start.StartSeq != state.firstSeq || !start.Clamped {
+		t.Errorf("Ensure in the fresh mode of a record at %d, past the stream's last sequence %d = %+v; want a fresh name created at the stream's first sequence %d, answered Clamped", asked, state.lastSeq, start, state.firstSeq)
+	}
+	if record := selectionRecord(t, store, session); record.Current != start.Name || record.Start != state.firstSeq {
+		t.Errorf("the record after the create is %+v; want %s current at %d", record, start.Name, state.firstSeq)
+	}
+	requireNext(t, pullSessionNamed(t, consumers, session, start.Name), stored,
+		"the message stored on the session's agent subject before the create; a consumer created past the stream's end skips it")
 }
 
 // A clamp's line is written once the server confirmed the create, and only then (create): a create
@@ -458,7 +495,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	// the floor the server reports, lastSeq + 2^20 - 1.
 	restarted := func(t *testing.T, session string, lastSeq uint64, start SessionConsumerStart) {
 		t.Helper()
-		if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+		if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
 			t.Errorf("RestartAtFloor of a consumer created at %d, past the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", lastSeq+pastTheEnd, lastSeq+2, start, want)
 		}
 		requireConsumerStart(t, consumers, session, first, "the stream's first sequence, where the restart created it again")
@@ -550,11 +587,12 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	})
 }
 
-// pastStreamEnd judges a sequence past the end of the read it was handed against a second stream
-// read, and answers past the end only where the sequence is past that newer read's end too, so a
-// sequence that is not past the stream's real end is never read as past it. The read it hands
-// back is the one that settled it, which the caller takes its Gap, its StreamID and, for a start
-// it resets, its first sequence from (create, keepAtFloor).
+// pastStreamEnd judges a sequence past the end of the read it was handed against later stream
+// reads, made until one catches it up or the wait's bound has passed, and answers past the end
+// only where the sequence is past the last read's end too, so a sequence that is not past the
+// stream's real end is never read as past it. The read it hands back is the one that settled it,
+// which the caller takes its Gap, its StreamID and, for a start it resets, its first sequence from
+// (create, keepAtFloor).
 //
 // The read a caller holds can trail the sequence it fixed: create's first read can begin before
 // the message its start is then fixed to was stored (Client.NextStoredMessage), and keepAtFloor's
@@ -563,7 +601,9 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 // its last sequence lowered by two, as a read that began two messages ago holds it. Each sequence
 // above that stale end and at or below the sequence after the stream's real last is not past the
 // end, and the read that says so is the real one. A sequence past the stream's real end is the
-// control: it is past the end, from that same second read.
+// control: once the wait's bound, shortened here, has passed, it is past the end, from the last
+// read the wait made, and no error. The bound is never more than half of what the caller's context
+// has left, so a caller keeps time for its own work after the wait.
 func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -582,7 +622,7 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 		var read sessionStreamState
 		var past bool
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			read, past, err = consumers.pastStreamEnd(ctx, stale, seq)
+			read, past, err = consumers.pastStreamEnd(ctx, "ses_past_stream_end", stale, seq)
 			return err
 		}); err != nil {
 			t.Fatalf("pastStreamEnd of %d against a read that ends at %d: %v", seq, stale.lastSeq, err)
@@ -595,11 +635,12 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 		}
 	}
 
+	consumers.pastEndWait = 200 * time.Millisecond
 	beyond := live.lastSeq + 2
 	var read sessionStreamState
 	var past bool
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		read, past, err = consumers.pastStreamEnd(ctx, stale, beyond)
+		read, past, err = consumers.pastStreamEnd(ctx, "ses_past_stream_end", stale, beyond)
 		return err
 	}); err != nil {
 		t.Fatalf("pastStreamEnd of %d, past the stream's end: %v", beyond, err)
@@ -608,6 +649,13 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 		t.Errorf("pastStreamEnd of %d = not past the end, the stream's last sequence being %d; want it past the end", beyond, live.lastSeq)
 	}
 	if read != live {
-		t.Errorf("pastStreamEnd of %d answered the read %+v; want %+v, the second read it made", beyond, read, live)
+		t.Errorf("pastStreamEnd of %d answered the read %+v; want %+v, the last read it made", beyond, read, live)
+	}
+
+	consumers.pastEndWait = time.Hour
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if wait := consumers.pastEndWaitWithin(bounded); wait > 5*time.Second {
+		t.Errorf("pastStreamEnd may wait %v under a context with 10 s left; want at most half of it, 5 s", wait)
 	}
 }

@@ -4,6 +4,7 @@ decisions, the check-run posts and the harness pool's quality report.
 Each is a target of //.github/scripts: its BUILD.bazel calls github_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def github_targets():
     """Declares the targets."""
@@ -133,8 +134,9 @@ def github_targets():
     )
 
     # Job test-arm64: the check that the merge queue still holds a run's group (a bare repository
-    # served through file://, a stand-in gh), and the steps of ci.yaml that run it.
-    harness_test(
+    # served through file://, a stand-in gh), and the steps of ci.yaml that run it, which it reads
+    # with the declared PyYAML.
+    tool_harness_test(
         name = "group_held_test",
         src = "group-held.test.sh",
         data = [
@@ -142,6 +144,7 @@ def github_targets():
             "test-lib.sh",
             "//:github_workflows",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
@@ -150,6 +153,7 @@ def github_targets():
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
+            "gh-read.sh",
             "main-bypass-check.sh",
             "test-lib.sh",
             "//:.github/workflows/ci.yaml",

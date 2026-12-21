@@ -117,7 +117,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	t.Logf("the registration sent after the drop answered 200 in %s", time.Since(sent))
 
 	// The relay restarts on the new connection: a message stored now reaches the session.
-	js, err := testnats.Connect(t, url).JetStream()
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 	if !ok {
 		t.Fatalf("%s names no session consumer", sessionID)
 	}
-	js, err := testnats.Connect(t, url).JetStream()
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

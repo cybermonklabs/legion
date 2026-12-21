@@ -20,8 +20,6 @@ WEB_LANE = [":web_unit_closure_srcs"]
 # cannot resolve. Each also has an entry in WEB_READS: a path the walk does resolve is still held
 # to it. Every module here must read no file of the tree by any path.
 WEB_OUTSIDE = [
-    # Reads /proc/self/mountinfo, or the file its caller names, and tests the directories it makes.
-    "../test-fixtures/src/temporary-directories.ts",
     # Lists and removes the temporary trees its arguments name.
     "../test-fixtures/src/remove-trees.ts",
     # Lists and sizes the directory its caller names: in its test, temporary trees it makes.
@@ -49,6 +47,7 @@ WEB_READS = {
     "web/src/__tests__/setup.ts": _STYLES,
     "web/src/features/delivery/lib/colorScale.test.ts": _STYLES,
     "web/src/features/doc/requirement-marks.test.tsx": _STYLES,
+    "web/src/features/issue-page/issue-page-drawn.test.tsx": _STYLES,
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/theme/color-tokens.test.ts": _STYLES,
     "web/src/theme/css-source.test.ts": _STYLES,

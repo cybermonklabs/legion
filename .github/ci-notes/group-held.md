@@ -37,9 +37,10 @@ merged group's legs then run to their end and its ci-ok judges. The base is the 
 on 2026-12-16 the clone of main's 7,155 commits took 3.2 s and 7.8 MB.
 
 A stopped job ends at the step that found the group gone, with an `::error::` naming the branch's
-two reads: its later steps skip, and its `always()` and post steps run. The merge bot's dispatch
-and a named replacement dispatch on a `gh-readonly-queue/` branch, and the train (a dispatch of a
-`refs/heads/force-march/` ref), are held to the same rule over their branch.
+two reads: its later steps skip, and its `always()` and post steps run. A dispatch on a
+`gh-readonly-queue/` branch (a named replacement dispatch), and the train (a dispatch of a
+`refs/heads/force-march/` ref), are held to the same rule over their branch. The merge bot's
+staging push tests no such branch, so the check lets it go on.
 
 The check reads the branch twice, 10 seconds apart, and finds the group gone only when both reads
 were made, both list the remote's `HEAD`, and both show the branch absent or at another commit,
@@ -103,6 +104,9 @@ A job that starts always gets a check run, and a job's own exit can only end it 
 `failure`; a skipped required check counts as passing, so a skipped ci-ok is no withheld verdict. A
 force-cancel refused, or a run still going 300 s after GitHub accepted one, fails ci-ok, which
 posts no pass either way.
+After ci-ok's refusal step fails an attempt of the train that another actor started, ci-ok has
+already failed and posts no pass, so the withhold step, which skips there, has nothing to withhold
+(the job's checkout skips there too).
 
 The check and the judge are two steps, so a group the queue lets go in the seconds between them
 still gets its verdict. That verdict is on its own head, which no group of the queue holds then.

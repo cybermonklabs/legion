@@ -63,7 +63,7 @@ func (r *podUpdateRig) operatorSpawns() error {
 	token := mustClaimToken(r.t, podUpdateIssue, checkerRole)
 	r.tokens[checkerRole] = token
 	r.refuseRoleThePodLacks(checkerRole)
-	m, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue,
+	m, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue,
 		Role: checkerRole, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create the checker's claim: %v", err)
@@ -394,7 +394,7 @@ func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleRelea
 func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
-		project: podUpdateProject, idleReleases: idleReleases, now: r.clock.Now}
+		project: podUpdateProject, idleReleases: idleReleases, now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, slot, role)
 	if err != nil {
 		row = retriedAfter(row, err, time.Now().UTC())
