@@ -111,7 +111,7 @@ func (startup *startupState) startStoreLoops() {
 	// of that document's anchors, since each of them compares that text with the document's id:
 	// the refresh never gives its mark a block, an upload never carries it, and the settlement's
 	// sweep never sees its mark. This rewrites each of those spellings into the canonical
-	// spelling of the id it already names, once (migration 20261218172019 holds the record it
+	// spelling of the id it already names, once (migration 20261221072405 holds the record it
 	// counts into).
 	//
 	// In the background, as the fills above, and for their reason: the boot does not wait for a

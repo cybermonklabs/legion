@@ -1,4 +1,4 @@
--- 20261218172019_anchor_artifact_spelling_fill.up.sql — how far the one rewrite of the legacy
+-- 20261221072405_anchor_artifact_spelling_fill.up.sql — how far the one rewrite of the legacy
 -- document spellings in anchors has got, and nothing else: one row holding the rows it has
 -- rewritten and whether it is finished.
 --

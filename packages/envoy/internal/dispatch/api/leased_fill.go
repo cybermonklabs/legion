@@ -157,7 +157,7 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
 // issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102),
-// priority_members_order_fill (20261206095644), anchor_artifact_spelling_fill (20261218172019).
+// priority_members_order_fill (20261206095644), anchor_artifact_spelling_fill (20261221072405).
 // No statement outside the tests removes
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than

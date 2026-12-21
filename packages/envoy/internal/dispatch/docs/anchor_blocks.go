@@ -227,7 +227,7 @@ func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref
 // ErrAnchorArtifactSpellingFillGone is the rewrite's record not being there to read: the one row
 // of anchor_artifact_spelling_fill gone, or the table it lives in or a function a statement of the
 // pass calls gone, as the store marks the other fills' (store.ProgressRowGone). Nothing in this
-// release removes any of them - migration 20261218172019 creates the table and inserts the row,
+// release removes any of them - migration 20261221072405 creates the table and inserts the row,
 // and no statement takes any of them away - so a database without them is one somebody repaired by
 // hand, one restored from a dump taken before that migration, or one somebody is in the middle of
 // moving. Waiting brings none of them back, so the loop around the pass says so once and stops
