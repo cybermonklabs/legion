@@ -908,6 +908,10 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		`, artifactID, b.deleted)
 	}
 	if len(b.ids) > 0 {
+		// The insert runs under blocksInsertStatementTimeout, set before it and given back after it
+		// (store.WriteBatch.QueueStatementTimeout), so the pass's other statements keep the bound
+		// they had.
+		restore := batch.QueueStatementTimeout(blocksInsertStatementTimeout)
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s changed", version, artifactID), `
 			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at)
 			select $1::uuid, b.id, a.ref_key || '#' || b.id,
@@ -924,6 +928,7 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 				changed_version = excluded.changed_version,
 				changed_at = excluded.changed_at
 		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes)
+		restore()
 	}
 	if len(b.textIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
@@ -939,6 +944,13 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		on conflict (artifact_id, version) do nothing
 	`, artifactID, version)
 }
+
+// blocksInsertStatementTimeout is the statement_timeout of Queue's insert of the block rows, past
+// the role's default. No production reading of the insert exists at a large version's size; a
+// 150,000-block version's settlement measured it at 23.1 s alone on a build runner. It takes the
+// bound of the settlement's other writes of the same blocks, the window write and the version
+// insert (windowsStatementTimeout, docs' versionInsertStatementTimeout).
+const blocksInsertStatementTimeout = 150 * time.Second // the settlement's bound: twice 70.5 s, production's longest window write, rounded up to 10 s
 
 // IndexBlocks indexes version's blocks of artifactID in tx at once: the document's index read
 // (ReadBlockIndex) with what the version's own row says of it (ReadIndexedVersion), the plan

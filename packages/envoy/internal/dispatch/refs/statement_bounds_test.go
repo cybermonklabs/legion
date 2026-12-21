@@ -143,6 +143,34 @@ func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	}
 }
 
+// The block index's insert of the block rows (BlockIndexing.Queue) runs under
+// blocksInsertStatementTimeout, not the role's default, in the caller's transaction, and gives
+// that transaction back its own bound after it. A statement-level trigger on document_blocks
+// records the statement_timeout in force inside each statement that inserts there, which is that
+// insert alone: the write of respelled blocks updates and the drop of removed blocks deletes.
+func TestTheBlockRowsInsertRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seen := storetest.RecordStatementTimeouts(t, database, "document_blocks", "insert")
+
+	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
+	createReferenceProject(t, tx, "BNDS")
+	createReferenceIssue(t, tx, "BNDS-1", "BNDS")
+	artifact, _ := createReferenceArtifact(t, tx, "BNDS-1", "BNDS", "spec-md")
+	markdown, blocks := documentOf([]part{{"b1", "paragraph", "One."}, {"b2", "paragraph", "Two."}})
+	at := writeStoredVersion(t, tx, artifact, 1, markdown)
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, at, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+		t.Fatalf("index version 1: %v", err)
+	}
+	if got := seen(tx); !slices.Equal(got, []time.Duration{blocksInsertStatementTimeout}) {
+		t.Fatalf("the block rows' insert ran under statement_timeout %v, want its own bound, [%s]", got, blocksInsertStatementTimeout)
+	}
+	if after := storetest.StatementTimeoutIn(t, tx, "in the caller's transaction after the index"); after != callersStatementTimeout {
+		t.Fatalf("statement_timeout = %s in the caller's transaction after the index, want the caller's own %s back", after, callersStatementTimeout)
+	}
+}
+
 // boundProbe is a BatchQueryer that sends each pipeline with a read of the statement_timeout in
 // force queued just before each statement that gives a bounded statement's transaction its earlier
 // bound back (storetest.ProbeRestores), whose reads it keeps in seen.

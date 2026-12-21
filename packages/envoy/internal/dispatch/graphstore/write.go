@@ -595,6 +595,10 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	// in the order they were queued, and the insert's is queued before both.
 	var shared, projectArgs, scopeArgs, provenance []any
 	markParam := "$" + strconv.Itoa(len(nodeArrayTypes)+1)
+	// The insert runs under nodeInsertStatementTimeout, set before it and given back after it
+	// (store.WriteBatch.QueueStatementTimeout), so the write's other statements keep the bound they
+	// had.
+	restore := b.QueueStatementTimeout(nodeInsertStatementTimeout)
 	b.QueueBuilt("write graph nodes", `
 		insert into graph_nodes (`+nodeColumns+`)
 		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markMade)+`,
@@ -616,6 +620,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		}
 		return append(args, mark), nil
 	})
+	restore()
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
 		// Each incoming node probes its own row through graph_nodes' primary key, behind an offset
 		// 0 the planner cannot flatten, and binds nothing of graph_nodes_project's predicate
@@ -721,6 +726,13 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		return append(args, keeps, made[0], made[1], made[2], skips), nil
 	})
 }
+
+// nodeInsertStatementTimeout is the statement_timeout of queueNodes' insert, past the role's
+// default. No production reading of the insert exists at a large version's size; a 150,000-block
+// version's settlement measured it at 17.8 s alone on a build runner, and past 30 s under load. It
+// takes the bound of the settlement's other writes of the same blocks, the window write and the
+// version insert (refs' windowsStatementTimeout, docs' versionInsertStatementTimeout).
+const nodeInsertStatementTimeout = 150 * time.Second // the settlement's bound: twice 70.5 s, production's longest window write, rounded up to 10 s
 
 // nodeMove and keptCauseNodeMove are queueNodes' move, each built once: the move of a write that
 // keeps no node's cause, and the move of one that keeps a node's cause (Node.KeepsCause), which

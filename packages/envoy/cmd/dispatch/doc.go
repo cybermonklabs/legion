@@ -488,13 +488,20 @@
 //     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
 //     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
 //
-// One statement that no Query Insights row names keeps a bound of its own as well:
+// Three statements that no Query Insights row names keep a bound of their own as well:
 //
 //   - 5 min, walkedColumnsAnalysisTimeout: the census backfill's analyze of the columns its walks
 //     read their rows by (graphcensus/backfill.go, analyzeWalkedColumns), the migration runner's
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 150 s, nodeInsertStatementTimeout: the node write's insert into graph_nodes
+//     (graphstore/write.go, queueNodes), and 150 s, blocksInsertStatementTimeout: the block
+//     index's insert of the block rows (refs/blocks.go, BlockIndexing.Queue). A document
+//     settlement writes every block of its version through both. No production reading of them
+//     exists at a large version's size; a 150,000-block version measured them at 17.8 s and
+//     23.1 s alone on a build runner, past 30 s under load, so they take the settlement's bound
+//     of the window write and the version insert.
 //
 // Not every statement that production measured past 20 s keeps a bound of its own. Twelve rows of
 // production's pg_stat_statements measured at 30 to 64 s, and its row of 4,809,105 calls with a
