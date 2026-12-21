@@ -720,7 +720,11 @@ ordinary run is entry 1. -/
 def stale : State :=
   { (default : State) with
     issue := "I", owner := "arch", attests := true, tasks := [mergerA, inputB, testerU],
-    runs := [{ (default : Run) with task := "u", place := 1, role := Tester, claim := "tester", entry := 1, given := true }],
+    runs := [
+      { (default : Run) with task := "a", place := 1, role := Implementer, claim := "impl", entry := 1, given := true },
+      { (default : Run) with task := "u", place := 1, role := Tester, claim := "tester", entry := 1, given := true }],
+    rows := [{ (default : Row) with
+      task := "a", place := 1, role := Implementer, claim := "impl", commit := "ha", completed := 5 }],
     evidence := [{ (default : Attestation) with
       task := "b", attester := "u", position := 1, entry := 1,
       sourceHead := "old-hb", readHead := "hu", verdict := VerdictPass }] }
@@ -835,7 +839,7 @@ theorem stale_failure_keeps_return_count :
   (decide (outcome = .mooted)) && (after.st.s.tasks == before.st.s.tasks) &&
     (after.st.s.evidence == before.st.s.evidence) && after.entries.all (fun e => !e.stage.active) &&
     again.entries.any (fun e => e.run.entry == 3 && e.read.inputs == bAt "hb2" && e.stage.active) &&
-    (again.st.effects.map (·.kind) == [EffectOweTask, EffectOpen])
+    (again.st.effects.map (·.kind) == [EffectReadInputs, EffectOweTask, EffectOpen])
 
 /-- M merges at its gate with its work on main, so its core gate is open. N does the same. -/
 def onMainMerger (id head : String) : Task :=
@@ -884,13 +888,20 @@ theorem own_merge_waits_through_every_stage :
 
 end Witness
 
-#print axioms runMoves_keeps_task
-#print axioms old_run_never_answers
-#print axioms merge_blocked
-#print axioms answers_exact
-#print axioms Witness.on_main_attester_scheduled
-#print axioms abstractCarrier_onMainMove
-#print axioms completeAux_moots_stale
+/-- info: 'Workflow.AuxiliaryAttestation.runMoves_keeps_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms runMoves_keeps_task
+/-- info: 'Workflow.AuxiliaryAttestation.old_run_never_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms old_run_never_answers
+/-- info: 'Workflow.AuxiliaryAttestation.merge_blocked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms merge_blocked
+/-- info: 'Workflow.AuxiliaryAttestation.answers_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms answers_exact
+/-- info: 'Workflow.AuxiliaryAttestation.Witness.on_main_attester_scheduled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms Witness.on_main_attester_scheduled
+/-- info: 'Workflow.AuxiliaryAttestation.abstractCarrier_onMainMove' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms abstractCarrier_onMainMove
+/-- info: 'Workflow.AuxiliaryAttestation.completeAux_moots_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms completeAux_moots_stale
 
 end AuxiliaryAttestation
 
