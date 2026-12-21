@@ -1,0 +1,1051 @@
+package store
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// A marked build whose table is large is owed: the runner records it and a background job builds
+// it, while the release before may still serve and build its own owed set. Each reads the owed set
+// by the index's name and its table, so a later migration that changes the index, renames or moves
+// its table, renames or drops a column its statement names, or makes its dropped table again would
+// leave an owed build that no release declares, or none at all. MarkedBuildRefusals keeps later
+// migrations off a marked build's index, and ReleaseOrderRefusals holds each change that a list of
+// indexes no longer owed admits to the release after one that lists the index. Both read with
+// libpg_query's parser and scanner, so only the store's test and the release-order command run
+// them, never a serving process.
+
+// laterMigrationExceptions are the landed migrations that drop a marked build's index other than by
+// its retirement: the embeddings window's transactional drops (20261124011837, 20261124011838) and
+// the two marked drops (20261207080201, 20261211125128). The owed set leaves out each index they
+// drop.
+var laterMigrationExceptions = map[int]bool{20261124011837: true, 20261124011838: true, 20261207080201: true, 20261211125128: true}
+
+// listFirst is the route MarkedBuildRefusals gives a change that the list of indexes no longer owed
+// admits.
+const listFirst = "list the index in no_longer_owed_indexes.txt (store.NoLongerOwedIndexes) first, in a release of its own"
+
+// releaseFirst is the route ReleaseOrderRefusals gives.
+const releaseFirst = "the previous release does not list the index as no longer owed, and the listing ships in a release of its own first"
+
+// MarkedBuildRefusals is the rule that keeps later migrations off a marked build's index. It reads
+// each marked build of set with libpg_query (pgmigrate.ParseTree): its index, its table, whether it
+// is unique, and each column its key, include list and predicate name. For each migration after a
+// build but the four landed drops (laterMigrationExceptions) it refuses, whatever the lists hold:
+// a name token equal to the build's index (pgmigrate.ScanSQL, so neither a string nor a comment) in
+// the migration's text, in each do body, function body, execute literal and execute format template
+// in it, and in the body of each function it calls that an earlier migration defines
+// (pgmigrate.DefinedBelow, followed by pgmigrate.FollowCalls); a statement the statement reader
+// cannot read, a call it cannot follow, and an execute template's placeholder where an index or a
+// table is named or where the column of a drop or rename of a column of the build's table is; and,
+// for a unique build, an insert … on conflict on its table whose target is its key or names none,
+// and a foreign key that references its key. It refuses, unless noLongerOwed holds the index, each
+// rename or schema move of the build's table whatever the statement calls the relation, each rename
+// or drop of a column the build names, and a table made under the table's name, created or renamed
+// to it, after a statement that dropped it. It also refuses each entry of retired that a marked
+// build declares, unless noLongerOwed holds it. Each refusal names the migration and its line, or
+// the retired list, and the index.
+func MarkedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
+	builds, findings, refusals := readLaterMigrations(set)
+	for _, f := range findings {
+		switch {
+		case !f.listed:
+			refusals = append(refusals, f.at+": "+f.text)
+		case !slices.Contains(noLongerOwed, f.build.index):
+			refusals = append(refusals, f.at+": "+f.text+"; "+listFirst)
+		}
+	}
+	refusals = append(refusals, retirementRefusals(builds, retired, noLongerOwed, listFirst)...)
+	return withoutRepeats(refusals)
+}
+
+// ReleaseOrderRefusals names each retirement (an entry of retired that a marked build declares),
+// and each table rename, set schema, column rename, column drop and re-creation of a dropped table's
+// name of a marked build's index, that the previous release's list does not hold (every form
+// MarkedBuildRefusals admits once the head lists it): the listing ships in a release of its own
+// first. The release-order command calls it.
+func ReleaseOrderRefusals(set []pgmigrate.Migration, retired, releasedNoLongerOwed []string) []string {
+	builds, findings, _ := readLaterMigrations(set)
+	var refusals []string
+	for _, f := range findings {
+		if f.listed && !slices.Contains(releasedNoLongerOwed, f.build.index) {
+			refusals = append(refusals, f.at+": "+f.text+"; "+releaseFirst)
+		}
+	}
+	refusals = append(refusals, retirementRefusals(builds, retired, releasedNoLongerOwed, releaseFirst)...)
+	return withoutRepeats(refusals)
+}
+
+// retirementRefusals refuses each entry of retired that a build declares and list leaves out.
+func retirementRefusals(builds []*markedBuild, retired, list []string, route string) []string {
+	var refusals []string
+	for _, entry := range retired {
+		i := slices.IndexFunc(builds, func(b *markedBuild) bool { return b.index == entry })
+		if i >= 0 && !slices.Contains(list, entry) {
+			refusals = append(refusals, "store.RetiredIndexes: it retires the index "+builds[i].described()+"; "+route)
+		}
+	}
+	return refusals
+}
+
+func withoutRepeats(refusals []string) []string {
+	seen := make(map[string]bool, len(refusals))
+	return slices.DeleteFunc(refusals, func(refusal string) bool {
+		repeat := seen[refusal]
+		seen[refusal] = true
+		return repeat
+	})
+}
+
+// markedBuild is a marked build of a set as libpg_query reads its statement.
+type markedBuild struct {
+	migration string // its file's name
+	table     pgmigrate.RelationName
+	name      string // the index's own name
+	index     string // the index as the lists name it: its table's schema, a dot and its name
+	unique    bool
+	key       []string        // each column its key names
+	columns   map[string]bool // each column its key, its include list and its predicate name
+}
+
+func (b *markedBuild) described() string {
+	return fmt.Sprintf("%s (marked build %s)", b.index, b.migration)
+}
+
+// laterFinding is a change of a marked build's index by a later migration.
+type laterFinding struct {
+	at     string // the migration and its line
+	build  *markedBuild
+	text   string
+	listed bool // admitted once a list of indexes no longer owed holds the index
+}
+
+// readLaterMigrations reads set's marked builds and each later migration's change of their indexes,
+// as MarkedBuildRefusals says, with a refusal for each marked build it cannot read.
+func readLaterMigrations(set []pgmigrate.Migration) (builds []*markedBuild, findings []laterFinding, unread []string) {
+	ordered := slices.Clone(set)
+	slices.SortStableFunc(ordered, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) })
+	readings := make([]*migrationReading, len(ordered))
+	calls := callLookup{definers: map[string][]pgmigrate.Migration{}, lookups: map[lookupKey]func(pgmigrate.RelationName) []pgmigrate.CreateFunction{}}
+	for i, m := range ordered {
+		readings[i] = migrationReadings.get(m.SQL, readMigration)
+		for _, d := range readings[i].definitions {
+			calls.definers[d.name] = append(calls.definers[d.name], pgmigrate.Migration{Version: m.Version, Name: m.Name, SQL: d.sql})
+		}
+	}
+	dropped := map[*markedBuild]bool{}
+	for i, m := range ordered {
+		reading := readings[i]
+		if len(builds) > 0 && !laterMigrationExceptions[m.Version] {
+			j := judge{migration: m, builds: builds, dropped: dropped, calls: &calls}
+			j.read(reading)
+			findings = append(findings, j.findings...)
+		}
+		if !m.NonTransactional {
+			continue
+		}
+		switch {
+		case reading.parseErr != nil:
+			unread = append(unread, fmt.Sprintf("%s: libpg_query cannot read its marked statement (%v), so no rule can keep later migrations off its index", m.Name, reading.parseErr))
+		case reading.build != nil:
+			b := *reading.build
+			b.migration = m.Name
+			builds = append(builds, &b)
+		}
+	}
+	return builds, findings, unread
+}
+
+// callLookup finds, for a call of a migration, the functions the migrations before it define, as
+// pgmigrate.DefinedBelow finds them in the set, the lookup pgmigrate.CheckAdded uses. It gives
+// DefinedBelow only the statements that define a function of the called name, each as a migration
+// of its own with its migration's version and name: DefinedBelow reads the text of each migration
+// it is given, and the rest define nothing it could answer for that name.
+type callLookup struct {
+	definers map[string][]pgmigrate.Migration // each function's name, and the statements that define one of it, in version order
+	lookups  map[lookupKey]func(pgmigrate.RelationName) []pgmigrate.CreateFunction
+}
+
+// lookupKey is a called name and how many of its definers stand below the calling migration.
+type lookupKey struct {
+	name  string
+	below int
+}
+
+// define is DefinedBelow(set, version) for call.
+func (c *callLookup) define(call pgmigrate.RelationName, version int) []pgmigrate.CreateFunction {
+	defining := c.definers[call.Name]
+	below := slices.IndexFunc(defining, func(m pgmigrate.Migration) bool { return m.Version >= version })
+	if below < 0 {
+		below = len(defining)
+	}
+	if below == 0 {
+		return nil
+	}
+	key := lookupKey{call.Name, below}
+	lookup, ok := c.lookups[key]
+	if !ok {
+		lookup = pgmigrate.DefinedBelow(defining[:below], version)
+		c.lookups[key] = lookup
+	}
+	return lookup(call)
+}
+
+// judge reads one migration against the marked builds before it.
+type judge struct {
+	migration pgmigrate.Migration
+	builds    []*markedBuild
+	dropped   map[*markedBuild]bool // the builds whose table a statement since the build dropped
+	calls     *callLookup
+	findings  []laterFinding
+}
+
+func (j *judge) at(line int) string {
+	return fmt.Sprintf("%s line %d", j.migration.Name, line)
+}
+
+// unconditional adds a finding for every build that no list admits.
+func (j *judge) unconditional(line int, text func(b *markedBuild) string) {
+	for _, b := range j.builds {
+		j.findings = append(j.findings, laterFinding{at: j.at(line), build: b, text: text(b)})
+	}
+}
+
+// cannotTell adds, for every build, the finding that reason keeps the rule from reading the line.
+func (j *judge) cannotTell(line int, reason string) {
+	j.unconditional(line, func(b *markedBuild) string {
+		return fmt.Sprintf("%s, so no check can tell whether it changes the index %s or its table", reason, b.described())
+	})
+}
+
+func (j *judge) read(reading *migrationReading) {
+	if reading.parseErr != nil {
+		j.cannotTell(1, fmt.Sprintf("libpg_query cannot parse it (%v)", reading.parseErr))
+		return
+	}
+	for _, s := range reading.statements {
+		j.part(s.scan, s.base, false)
+		for _, problem := range s.problems {
+			j.cannotTell(s.line, problem)
+		}
+		bodies, problems := j.follow(s.calls)
+		for _, body := range bodies {
+			j.part(textScans.get(body, readTextScan), s.line, true)
+		}
+		for _, problem := range problems {
+			j.cannotTell(s.line, problem)
+		}
+	}
+}
+
+// follow reads the body of each function calls names that a migration before this one defines,
+// and of each function those bodies call (pgmigrate.FollowCalls), and answers each body's text and
+// why the statement reader leaves the rule unable to tell what one changes.
+func (j *judge) follow(calls []pgmigrate.RelationName) (bodies, problems []string) {
+	type identity struct{ schema, name, args string }
+	kept := map[identity]bool{}
+	define := func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
+		found := j.calls.define(call, j.migration.Version)
+		for _, f := range found {
+			if key := (identity{f.Name.Schema, f.Name.Name, f.Args}); !kept[key] {
+				kept[key] = true
+				bodies = append(bodies, f.Body)
+			}
+		}
+		return found
+	}
+	followed, err := pgmigrate.FollowCalls(calls, define)
+	if err != nil {
+		problems = append(problems, err.Error())
+	}
+	for _, st := range followed {
+		if problem := typedProblem(st.Statement); problem != "" {
+			problems = append(problems, fmt.Sprintf("the body of %s, which it calls: %s", relationText(st.Function), problem))
+		}
+	}
+	return bodies, problems
+}
+
+// part judges what scan read of a text that starts on base, every line of it base where fixed.
+func (j *judge) part(scan textScan, base int, fixed bool) {
+	line := func(relative int) int {
+		if fixed {
+			return base
+		}
+		return base + relative
+	}
+	for _, b := range j.builds {
+		if at, ok := scan.names[b.name]; ok {
+			j.findings = append(j.findings, laterFinding{at: j.at(line(at)), build: b,
+				text: fmt.Sprintf("it names the index %s, which a later migration drops or changes only by retiring it (store.RetiredIndexes)", b.described())})
+		}
+	}
+	for _, p := range scan.problems {
+		j.cannotTell(line(p.line), p.reason)
+	}
+	for _, f := range scan.forms {
+		for _, b := range j.builds {
+			if text, listed, ok := j.form(f, b); ok {
+				j.findings = append(j.findings, laterFinding{at: j.at(line(f.line)), build: b, text: text, listed: listed})
+			}
+		}
+	}
+}
+
+// form judges f against b: what it does to b's index, and whether a list of indexes no longer owed
+// admits it; ok is false for a form that leaves b's index alone.
+func (j *judge) form(f form, b *markedBuild) (text string, listed, ok bool) {
+	on := sameTable(f.relation, b.table)
+	switch f.kind {
+	case moveForm:
+		switch {
+		case on:
+			return fmt.Sprintf("it renames or moves %s, the table of the index %s", relationText(f.relation), b.described()), true, true
+		case j.dropped[b] && sameTable(f.to, b.table):
+			return remade(f.to, b), true, true
+		}
+	case renameColumnForm, dropColumnForm:
+		verb := "renames"
+		if f.kind == dropColumnForm {
+			verb = "drops"
+		}
+		switch {
+		case on && f.placeholder:
+			return fmt.Sprintf("a placeholder of an execute template names the column it %s on %s, the table of the index %s", verb, relationText(f.relation), b.described()), false, true
+		case on && b.columns[f.column]:
+			return fmt.Sprintf("it %s the column %s of %s, which the index %s names", verb, f.column, relationText(f.relation), b.described()), true, true
+		}
+	case dropTableForm:
+		if on {
+			j.dropped[b] = true
+		}
+	case createTableForm:
+		if on && j.dropped[b] {
+			return remade(f.relation, b), true, true
+		}
+	case upsertForm:
+		if on && b.unique && (f.anyTarget || covers(f.columns, b.key)) {
+			return "its insert … on conflict relies on the unique index " + b.described() + reliesOnValid, false, true
+		}
+	case referenceForm:
+		if on && b.unique && covers(f.columns, b.key) {
+			return "its foreign key references the key of the unique index " + b.described() + reliesOnValid, false, true
+		}
+	}
+	return "", false, false
+}
+
+// reliesOnValid ends the refusal of a statement that relies on a unique build's key.
+const reliesOnValid = ", which is not valid while it is owed: code relies on such an index only once the catalog reads it valid, and keeps its earlier path until then"
+
+func remade(table pgmigrate.RelationName, b *markedBuild) string {
+	return fmt.Sprintf("it makes a table %s again after a statement dropped it, and the index %s would then be owed on a table no build declared it for", relationText(table), b.described())
+}
+
+// sameTable says whether name, as a migration writes it, may be table: the same name, and the same
+// schema where both name one, since the search path decides an unqualified name.
+func sameTable(name, table pgmigrate.RelationName) bool {
+	return name.Name != "" && name.Name == table.Name && (name.Schema == "" || table.Schema == "" || name.Schema == table.Schema)
+}
+
+// covers says whether names holds every column of a non-empty key.
+func covers(names, key []string) bool {
+	if len(key) == 0 {
+		return false
+	}
+	for _, column := range key {
+		if !slices.Contains(names, column) {
+			return false
+		}
+	}
+	return true
+}
+
+func relationText(n pgmigrate.RelationName) string {
+	if n.Schema != "" {
+		return n.Schema + "." + n.Name
+	}
+	return n.Name
+}
+
+// typedProblem is why the statement reader's reading of st leaves the rule unable to tell what it
+// changes, or "": SQL it cannot read, or an execute template's placeholder where an index or a
+// table is named.
+func typedProblem(st pgmigrate.Statement) string {
+	if _, ok := st.(pgmigrate.DynamicSQL); ok {
+		return "it runs SQL that the statement reader cannot read (pgmigrate.DynamicSQL)"
+	}
+	for _, n := range relationsOf(st) {
+		if n.Placeholder != "" {
+			return "a placeholder of an execute template names an index or a table"
+		}
+	}
+	return ""
+}
+
+// relationsOf is each index or table st names.
+func relationsOf(st pgmigrate.Statement) []pgmigrate.RelationName {
+	switch s := st.(type) {
+	case pgmigrate.TableStatement:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.NoTable:
+		switch s.DropKind {
+		case pgmigrate.DropTable, pgmigrate.DropMaterializedView, pgmigrate.DropForeignTable:
+			return s.Dropped
+		}
+	case pgmigrate.RenameColumn:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.DropConstraint:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.Truncate:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.AlterIndexOther:
+		return []pgmigrate.RelationName{s.Index}
+	case pgmigrate.CreateTable:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.RenameRelation:
+		return []pgmigrate.RelationName{s.Relation, s.To}
+	case pgmigrate.IndexBuildStatement:
+		return []pgmigrate.RelationName{s.Table, s.Index}
+	case pgmigrate.IndexDropStatement:
+		return s.Indexes
+	case pgmigrate.ReindexTable:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.ReindexIndex:
+		return []pgmigrate.RelationName{s.Index}
+	case pgmigrate.ClusterTable:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.AddIndexConstraint:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.AddColumn:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.AlterColumnType:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.TableRewrite:
+		return []pgmigrate.RelationName{s.Table}
+	case pgmigrate.AttachPartition:
+		return []pgmigrate.RelationName{s.Table, s.Partition}
+	case pgmigrate.UnclassifiedAlter:
+		return []pgmigrate.RelationName{s.Table}
+	}
+	return nil
+}
+
+// memo keeps a reading of each text, which the text alone decides, made once however many callers
+// ask for it at once, so the rules read each migration of a set once per process however many sets
+// they are given (the store's test gives one for each case, each the embedded set and a few files
+// after it).
+type memo[V any] struct{ readings sync.Map }
+
+type memoEntry[V any] struct {
+	once    sync.Once
+	reading V
+}
+
+func (m *memo[V]) get(text string, read func(string) V) V {
+	e, ok := m.readings.Load(text)
+	if !ok {
+		e, _ = m.readings.LoadOrStore(text, &memoEntry[V]{})
+	}
+	entry := e.(*memoEntry[V])
+	entry.once.Do(func() { entry.reading = read(text) })
+	return entry.reading
+}
+
+var (
+	migrationReadings memo[*migrationReading]
+	textScans         memo[textScan]
+)
+
+// migrationReading is what the rules read of a migration's text.
+type migrationReading struct {
+	parseErr    error
+	build       *markedBuild // its index build, its migration's name left to the caller
+	statements  []statementReading
+	definitions []definition // none where the statement reader refuses a statement: PostgreSQL refuses the whole text then
+}
+
+// definition is a function or procedure a statement defines: its name and the statement's text.
+type definition struct{ name, sql string }
+
+// statementReading is what the rules read of one statement of a migration.
+type statementReading struct {
+	base     int // the line of the migration its text starts on
+	line     int // the line its first token stands on
+	scan     textScan
+	problems []string // why the statement reader leaves the rule unable to tell what it changes
+	calls    []pgmigrate.RelationName
+}
+
+func readMigration(sql string) *migrationReading {
+	reading := &migrationReading{}
+	tree, err := pgmigrate.ParseTree(sql)
+	if err != nil {
+		reading.parseErr = err
+		return reading
+	}
+	line, at, refused := 1, 0, false
+	for _, raw := range tree.GetStmts() {
+		start, end := int(raw.GetStmtLocation()), len(sql)
+		if n := int(raw.GetStmtLen()); n > 0 {
+			end = start + n
+		}
+		if start < at || end > len(sql) || start > end {
+			return &migrationReading{parseErr: fmt.Errorf("libpg_query places a statement at bytes %d to %d of %d", start, end, len(sql))}
+		}
+		line += strings.Count(sql[at:start], "\n")
+		at = start
+		text := sql[start:end]
+		s := statementReading{base: line, scan: textScans.get(text, readTextScan)}
+		s.line = line + s.scan.first
+		if build := raw.GetStmt().GetIndexStmt(); build != nil && build.GetIdxname() != "" && reading.build == nil {
+			reading.build = buildOf(build)
+		}
+		statements, err := pgmigrate.ReadStatements(text)
+		if err != nil {
+			s.problems = append(s.problems, fmt.Sprintf("the statement reader cannot read it (%v)", err))
+			refused = true
+		}
+		for _, st := range statements {
+			if f, ok := st.(pgmigrate.CreateFunction); ok && f.Name.Known() {
+				reading.definitions = append(reading.definitions, definition{f.Name.Name, text})
+			}
+			if problem := typedProblem(st); problem != "" {
+				s.problems = append(s.problems, problem)
+			}
+		}
+		if err == nil {
+			if s.calls, err = pgmigrate.CalledNames(text); err != nil {
+				s.problems = append(s.problems, fmt.Sprintf("the statement reader cannot read its calls (%v)", err))
+			}
+		}
+		reading.statements = append(reading.statements, s)
+	}
+	if refused {
+		reading.definitions = nil
+	}
+	return reading
+}
+
+// buildOf reads an index build's index, table and the columns it names.
+func buildOf(stmt *pg_query.IndexStmt) *markedBuild {
+	relation := stmt.GetRelation()
+	b := &markedBuild{
+		table:   pgmigrate.RelationName{Schema: relation.GetSchemaname(), Name: relation.GetRelname()},
+		name:    stmt.GetIdxname(),
+		unique:  stmt.GetUnique(),
+		columns: map[string]bool{},
+	}
+	schema := "public"
+	switch b.table.Schema {
+	case "", "public":
+		b.table.Schema = ""
+	default:
+		schema = b.table.Schema
+	}
+	b.index = schema + "." + b.name
+	for _, param := range stmt.GetIndexParams() {
+		key := map[string]bool{}
+		if name := param.GetIndexElem().GetName(); name != "" {
+			key[name] = true
+		}
+		columnsOf(param.GetIndexElem().GetExpr(), key)
+		for column := range key {
+			b.key = append(b.key, column)
+			b.columns[column] = true
+		}
+	}
+	for _, param := range stmt.GetIndexIncludingParams() {
+		if name := param.GetIndexElem().GetName(); name != "" {
+			b.columns[name] = true
+		}
+	}
+	columnsOf(stmt.GetWhereClause(), b.columns)
+	return b
+}
+
+// columnsOf adds to into the column each ColumnRef within node names.
+func columnsOf(node *pg_query.Node, into map[string]bool) {
+	if node == nil {
+		return
+	}
+	var visit func(protoreflect.Message)
+	visit = func(m protoreflect.Message) {
+		if ref, ok := m.Interface().(*pg_query.ColumnRef); ok {
+			if fields := ref.GetFields(); len(fields) > 0 {
+				if name := fields[len(fields)-1].GetString_().GetSval(); name != "" {
+					into[name] = true
+				}
+			}
+		}
+		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+			switch {
+			case fd.IsList() && fd.Message() != nil:
+				for i := range v.List().Len() {
+					visit(v.List().Get(i).Message())
+				}
+			case fd.Message() != nil && !fd.IsMap():
+				visit(v.Message())
+			}
+			return true
+		})
+	}
+	visit(node.ProtoReflect())
+}
+
+// textScan is what the rules read of a text with PostgreSQL's scanner (pgmigrate.ScanSQL), each
+// line counted from 0 at the text's first: every name token, the forms by which it acts on a
+// relation, and why a part could not be read. It reads again the text of each do body, function
+// body, execute literal and execute format template, at its line.
+type textScan struct {
+	first    int            // the line of its first token
+	names    map[string]int // each name token as Postgres reads it, and the first line it stands on
+	forms    []form
+	problems []problem
+}
+
+type problem struct {
+	line   int
+	reason string
+}
+
+// formKind is the kind of a form.
+type formKind int
+
+const (
+	moveForm         formKind = iota + 1 // a relation's rename or set schema, whatever the statement calls it
+	renameColumnForm                     // a column's rename, whatever the statement calls the relation
+	dropColumnForm                       // an alter table's drop of a column
+	dropTableForm                        // a drop table
+	createTableForm                      // a create table
+	upsertForm                           // an insert … on conflict
+	referenceForm                        // a references with its column list
+)
+
+// form is a statement's act on a relation that the rules judge.
+type form struct {
+	kind        formKind
+	line        int
+	relation    pgmigrate.RelationName
+	to          pgmigrate.RelationName // moveForm: the relation's name after it
+	column      string                 // renameColumnForm, dropColumnForm
+	placeholder bool                   // renameColumnForm, dropColumnForm: an execute template's placeholder names the column
+	columns     []string               // upsertForm: its conflict target's names; referenceForm: the referenced columns
+	anyTarget   bool                   // upsertForm: its on conflict names no target
+}
+
+func readTextScan(sql string) textScan {
+	scan := textScan{names: map[string]int{}}
+	tokens, err := tokensOf(sql)
+	if err != nil {
+		scan.problems = append(scan.problems, problem{0, fmt.Sprintf("PostgreSQL's scanner cannot read a text of it (%v)", err)})
+		return scan
+	}
+	if len(tokens) > 0 {
+		scan.first = tokens[0].line
+	}
+	for i, t := range tokens {
+		if _, seen := scan.names[t.word]; t.name && !seen {
+			scan.names[t.word] = t.line
+		}
+		if readsAgain(tokens, i) {
+			scan.add(textScans.get(stringValue(sql[t.start:t.end]), readTextScan), t.line)
+		}
+		scan.forms = append(scan.forms, formsAt(tokens, i)...)
+	}
+	return scan
+}
+
+// add adds inner, read from a text that starts on line, to s.
+func (s *textScan) add(inner textScan, line int) {
+	for name, at := range inner.names {
+		if seen, ok := s.names[name]; !ok || line+at < seen {
+			s.names[name] = line + at
+		}
+	}
+	for _, f := range inner.forms {
+		f.line += line
+		s.forms = append(s.forms, f)
+	}
+	for _, p := range inner.problems {
+		s.problems = append(s.problems, problem{line + p.line, p.reason})
+	}
+}
+
+// token is a significant token of a text: neither space nor a comment.
+type token struct {
+	kind       pg_query.Token
+	word       string // a name as Postgres reads it, a keyword in lower case, else the token's text
+	keyword    bool   // an unquoted keyword
+	name       bool   // an identifier or a keyword, which may stand for a name
+	start, end int
+	line       int // counted from 0 at the text's first line
+}
+
+func tokensOf(sql string) ([]token, error) {
+	scanned, err := pgmigrate.ScanSQL(sql)
+	if err != nil {
+		return nil, err
+	}
+	var tokens []token
+	line, at := 0, 0
+	for _, st := range scanned.GetTokens() {
+		kind := st.GetToken()
+		if kind == pg_query.Token_SQL_COMMENT || kind == pg_query.Token_C_COMMENT {
+			continue
+		}
+		start, end := int(st.GetStart()), int(st.GetEnd())
+		if start < at || end < start || end > len(sql) {
+			return nil, fmt.Errorf("the scanner places a token at bytes %d to %d of %d", start, end, len(sql))
+		}
+		line += strings.Count(sql[at:start], "\n")
+		at = start
+		t := token{kind: kind, start: start, end: end, line: line, word: sql[start:end]}
+		switch {
+		case kind == pg_query.Token_IDENT:
+			t.word, t.name = identifierValue(t.word), true
+		case st.GetKeywordKind() != pg_query.KeywordKind_NO_KEYWORD:
+			t.word, t.keyword, t.name = asciiLower(t.word), true, true
+		}
+		tokens = append(tokens, t)
+	}
+	return tokens, nil
+}
+
+// identifierValue is an identifier token as Postgres reads it: a quoted name as written, each
+// doubled quote one, any other downcased; cut to 63 bytes on a character's boundary.
+func identifierValue(text string) string {
+	if strings.HasPrefix(text, `"`) {
+		text = strings.ReplaceAll(text[1:len(text)-1], `""`, `"`)
+	} else {
+		text = asciiLower(text)
+	}
+	if len(text) > 63 {
+		cut := 63
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
+	return text
+}
+
+func asciiLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, s)
+}
+
+// stringValue is the value of a string literal token: a dollar quote's body, or a quoted string's
+// with each doubled quote one (an E'…' string's backslash escapes left as written).
+func stringValue(text string) string {
+	if text[0] == '$' {
+		tag := text[:strings.IndexByte(text[1:], '$')+2]
+		return text[len(tag) : len(text)-len(tag)]
+	}
+	if text[0] == 'e' || text[0] == 'E' {
+		text = text[1:]
+	}
+	return strings.ReplaceAll(text[1:len(text)-1], "''", "'")
+}
+
+// readsAgain says whether tokens[i] is a string whose value is SQL the rules read: a do body, a
+// function body, an execute's literal, or an execute format's template.
+func readsAgain(tokens []token, i int) bool {
+	if tokens[i].kind != pg_query.Token_SCONST {
+		return false
+	}
+	switch {
+	case isKeyword(tokens, i-1, "as"), isKeyword(tokens, i-1, "do"), isKeyword(tokens, i-1, "execute"):
+		return true
+	case isKeyword(tokens, i-3, "do", "language") && tokens[i-1].name:
+		return true
+	case isPunct(tokens, i-1, "(") && isName(tokens, i-2, "format"):
+		return isKeyword(tokens, i-3, "execute") || isPunct(tokens, i-3, ".") && isKeyword(tokens, i-5, "execute")
+	}
+	return false
+}
+
+func isKeyword(tokens []token, i int, words ...string) bool {
+	for k, word := range words {
+		if i+k < 0 || i+k >= len(tokens) || !tokens[i+k].keyword || tokens[i+k].word != word {
+			return false
+		}
+	}
+	return true
+}
+
+func isName(tokens []token, i int, word string) bool {
+	return i >= 0 && i < len(tokens) && tokens[i].name && tokens[i].word == word
+}
+
+func isPunct(tokens []token, i int, mark string) bool {
+	return i >= 0 && i < len(tokens) && !tokens[i].name && tokens[i].word == mark
+}
+
+// isPlaceholder says whether tokens[i] is the % of an execute template's placeholder.
+func isPlaceholder(tokens []token, i int) bool {
+	return i >= 0 && i < len(tokens) && tokens[i].kind == pg_query.Token_ASCII_37
+}
+
+// relationAt reads the qualified name at tokens[i] as the statement reader keeps one
+// (pgmigrate.RelationName): a name of three parts keeps the last two, and a schema written public
+// reads as empty. ok is false where no name, or a placeholder, stands there.
+func relationAt(tokens []token, i int) (name pgmigrate.RelationName, next int, ok bool) {
+	var parts []string
+	j := i
+	for j < len(tokens) && tokens[j].name {
+		parts = append(parts, tokens[j].word)
+		j++
+		if !isPunct(tokens, j, ".") || j+1 >= len(tokens) || !tokens[j+1].name {
+			break
+		}
+		j++
+	}
+	if len(parts) == 0 {
+		return pgmigrate.RelationName{}, i, false
+	}
+	name.Name = parts[len(parts)-1]
+	if len(parts) > 1 && parts[len(parts)-2] != "public" {
+		name.Schema = parts[len(parts)-2]
+	}
+	return name, j, true
+}
+
+// columnAt reads the column named at tokens[i], or whether a placeholder names it.
+func columnAt(tokens []token, i int) (column string, placeholder bool) {
+	switch {
+	case isPlaceholder(tokens, i):
+		return "", true
+	case i < len(tokens) && tokens[i].name:
+		return tokens[i].word, false
+	}
+	return "", false
+}
+
+// formsAt reads the forms of the statement whose head stands at tokens[i].
+func formsAt(tokens []token, i int) []form {
+	switch {
+	case isKeyword(tokens, i, "alter"):
+		return alterForms(tokens, i)
+	case isKeyword(tokens, i, "drop"):
+		return dropTableForms(tokens, i)
+	case isKeyword(tokens, i, "create"):
+		return createTableForms(tokens, i)
+	case isKeyword(tokens, i, "insert", "into"):
+		return upsertForms(tokens, i)
+	case isKeyword(tokens, i, "references"):
+		relation, j, ok := relationAt(tokens, i+1)
+		if ok && isPunct(tokens, j, "(") {
+			return []form{{kind: referenceForm, line: tokens[i].line, relation: relation, columns: namesWithin(tokens, j)}}
+		}
+	}
+	return nil
+}
+
+// alterForms reads an alter table, index, view, materialized view, foreign table or sequence: a
+// rename or a set schema of the relation, a rename of a column, and each drop of a column among its
+// subcommands. PostgreSQL renames a table and its columns whatever the statement calls the relation.
+func alterForms(tokens []token, i int) []form {
+	j := i + 1
+	switch {
+	case isKeyword(tokens, j, "table"), isKeyword(tokens, j, "index"), isKeyword(tokens, j, "view"), isKeyword(tokens, j, "sequence"):
+		j++
+	case isKeyword(tokens, j, "materialized", "view"), isKeyword(tokens, j, "foreign", "table"):
+		j += 2
+	default:
+		return nil
+	}
+	if isKeyword(tokens, j, "if", "exists") {
+		j += 2
+	}
+	if isKeyword(tokens, j, "only") {
+		j++
+	}
+	relation, j, ok := relationAt(tokens, j)
+	if !ok {
+		return nil
+	}
+	if isPunct(tokens, j, "*") {
+		j++
+	}
+	line := tokens[i].line
+	switch {
+	case isKeyword(tokens, j, "rename", "to"):
+		to, _, _ := relationAt(tokens, j+2)
+		return []form{{kind: moveForm, line: line, relation: relation, to: pgmigrate.RelationName{Schema: relation.Schema, Name: to.Name}}}
+	case isKeyword(tokens, j, "set", "schema"):
+		to := pgmigrate.RelationName{Name: relation.Name}
+		if j+2 < len(tokens) && tokens[j+2].name && tokens[j+2].word != "public" {
+			to.Schema = tokens[j+2].word
+		}
+		return []form{{kind: moveForm, line: line, relation: relation, to: to}}
+	case isKeyword(tokens, j, "rename", "constraint"):
+		return nil
+	case isKeyword(tokens, j, "rename"):
+		k := j + 1
+		if isKeyword(tokens, k, "column") {
+			k++
+		}
+		column, placeholder := columnAt(tokens, k)
+		return []form{{kind: renameColumnForm, line: line, relation: relation, column: column, placeholder: placeholder}}
+	}
+	var forms []form
+	for _, item := range subcommandStarts(tokens, j) {
+		if !isKeyword(tokens, item, "drop") || isKeyword(tokens, item+1, "constraint") {
+			continue
+		}
+		k := item + 1
+		if isKeyword(tokens, k, "column") {
+			k++
+		}
+		if isKeyword(tokens, k, "if", "exists") {
+			k += 2
+		}
+		column, placeholder := columnAt(tokens, k)
+		forms = append(forms, form{kind: dropColumnForm, line: tokens[item].line, relation: relation, column: column, placeholder: placeholder})
+	}
+	return forms
+}
+
+// subcommandStarts is the index of the first token of each comma-separated item from tokens[from]
+// to the end of its statement.
+func subcommandStarts(tokens []token, from int) []int {
+	starts := []int{from}
+	depth := 0
+	for k := from; k < len(tokens); k++ {
+		switch {
+		case isPunct(tokens, k, "("), isPunct(tokens, k, "["):
+			depth++
+		case isPunct(tokens, k, ")"), isPunct(tokens, k, "]"):
+			if depth--; depth < 0 {
+				return starts
+			}
+		case depth == 0 && isPunct(tokens, k, ";"):
+			return starts
+		case depth == 0 && isPunct(tokens, k, ","):
+			starts = append(starts, k+1)
+		}
+	}
+	return starts
+}
+
+// dropTableForms reads a drop table or drop foreign table of each table it names.
+func dropTableForms(tokens []token, i int) []form {
+	j := i + 1
+	switch {
+	case isKeyword(tokens, j, "table"):
+		j++
+	case isKeyword(tokens, j, "foreign", "table"):
+		j += 2
+	default:
+		return nil
+	}
+	if isKeyword(tokens, j, "if", "exists") {
+		j += 2
+	}
+	var forms []form
+	for {
+		relation, next, ok := relationAt(tokens, j)
+		if !ok {
+			return forms
+		}
+		forms = append(forms, form{kind: dropTableForm, line: tokens[i].line, relation: relation})
+		if !isPunct(tokens, next, ",") {
+			return forms
+		}
+		j = next + 1
+	}
+}
+
+// createTableForms reads a create [global | local] [temporary | temp | unlogged] [foreign] table.
+func createTableForms(tokens []token, i int) []form {
+	j := i + 1
+	if isKeyword(tokens, j, "global") || isKeyword(tokens, j, "local") {
+		j++
+	}
+	if isKeyword(tokens, j, "temporary") || isKeyword(tokens, j, "temp") || isKeyword(tokens, j, "unlogged") {
+		j++
+	}
+	if isKeyword(tokens, j, "foreign") {
+		j++
+	}
+	if !isKeyword(tokens, j, "table") {
+		return nil
+	}
+	j++
+	if isKeyword(tokens, j, "if", "not", "exists") {
+		j += 3
+	}
+	relation, _, ok := relationAt(tokens, j)
+	if !ok {
+		return nil
+	}
+	return []form{{kind: createTableForm, line: tokens[i].line, relation: relation}}
+}
+
+// upsertForms reads the on conflict of an insert into, outside parentheses, to its statement's end:
+// its target's names, or that it names none; on constraint names a constraint, never a marked
+// build's index.
+func upsertForms(tokens []token, i int) []form {
+	relation, j, ok := relationAt(tokens, i+2)
+	if !ok {
+		return nil
+	}
+	depth := 0
+	for k := j; k < len(tokens); k++ {
+		switch {
+		case isPunct(tokens, k, "("), isPunct(tokens, k, "["):
+			depth++
+		case isPunct(tokens, k, ")"), isPunct(tokens, k, "]"):
+			if depth--; depth < 0 {
+				return nil
+			}
+		case depth == 0 && isPunct(tokens, k, ";"):
+			return nil
+		case depth == 0 && isKeyword(tokens, k, "on", "conflict"):
+			upsert := form{kind: upsertForm, line: tokens[i].line, relation: relation}
+			switch {
+			case isPunct(tokens, k+2, "("):
+				upsert.columns = namesWithin(tokens, k+2)
+			case isKeyword(tokens, k+2, "on", "constraint"):
+				return nil
+			default:
+				upsert.anyTarget = true
+			}
+			return []form{upsert}
+		}
+	}
+	return nil
+}
+
+// namesWithin is each name inside the parentheses that open at tokens[open] but a function's.
+func namesWithin(tokens []token, open int) []string {
+	var names []string
+	depth := 0
+	for k := open; k < len(tokens); k++ {
+		switch {
+		case isPunct(tokens, k, "("):
+			depth++
+		case isPunct(tokens, k, ")"):
+			if depth--; depth == 0 {
+				return names
+			}
+		case tokens[k].name && !isPunct(tokens, k+1, "("):
+			names = append(names, tokens[k].word)
+		}
+	}
+	return names
+}

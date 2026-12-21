@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -88,6 +89,41 @@ func IndexRetired(qualifiedName string) bool {
 	return slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
 		return index.qualified(index.name) == qualifiedName
 	})
+}
+
+// noLongerOwedIndexesText is the release's list of indexes no longer owed (NoLongerOwedIndexes).
+//
+//go:embed no_longer_owed_indexes.txt
+var noLongerOwedIndexesText string
+
+// NoLongerOwedIndexesFile is where the release-order command reads a release's list: the embedded
+// file's path from the repository's root, which git reads at that release's commit. A release
+// whose commit has no such file lists nothing.
+const NoLongerOwedIndexesFile = "packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt"
+
+// NoLongerOwedIndexes names, as "schema.name", each index a marked build declares that this release
+// no longer reads, one a line of the embedded no_longer_owed_indexes.txt (a line starting "#" is a
+// comment). The owed set leaves each out, so neither the job builds it nor the check reports it.
+// Only a later release retires it (RetiredIndexes), renames its table, moves it to another schema,
+// renames a column it names, drops such a column or drops its table and creates one of that name
+// again, and only once a released build lists it, since the release before may still serve
+// (ReleaseOrderRefusals).
+func NoLongerOwedIndexes() []string {
+	return NoLongerOwedIndexesIn(noLongerOwedIndexesText)
+}
+
+// NoLongerOwedIndexesIn reads a release's list as NoLongerOwedIndexes reads the embedded one: each
+// line that is neither blank nor a comment, its surrounding space left out.
+func NoLongerOwedIndexesIn(text string) []string {
+	var names []string
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		names = append(names, line)
+	}
+	return names
 }
 
 // IndexRetirementLockKey is the session-level advisory key RetireIndexes holds, on the one

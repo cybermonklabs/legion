@@ -39,6 +39,7 @@ go_library(
         "kept_delivery_expiries.go",
         "large_arguments.go",
         "machine_login_revocations.go",
+        "marked_build_mentions.go",
         "meaning_vectors_fill.go",
         "meaning_vectors_indexes.go",
         "meaning_vectors_owner_repair.go",
@@ -71,8 +72,9 @@ go_library(
         "writing_check_events.go",
     ],
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
-    # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
-    embedsrcs = glob(["migrations/**"]),  # keep
+    # directory), so a new migration needs no line here, and the list of indexes no longer owed.
+    # `# keep`: Gazelle leaves the line as it is.
+    embedsrcs = glob(["migrations/**"]) + ["no_longer_owed_indexes.txt"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -97,6 +99,8 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -174,6 +178,7 @@ go_test(
         "lock_discipline_test.go",
         "machine_login_revocations_sendable_test.go",
         "machine_login_revocations_test.go",
+        "marked_build_mentions_test.go",
         "meaning_vectors_artifact_asks_test.go",
         "meaning_vectors_attach_repair_test.go",
         "meaning_vectors_bulk_delete_test.go",
