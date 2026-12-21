@@ -126,8 +126,11 @@ func TestAgentDecisionRefusesInvalidGrantAndLease(t *testing.T) {
 		Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`),
 			Questions: map[string]agentloop.Question{"answer": {Type: "noul", Instructions: "Does it match?"}}}}
 	answer, err := client.Call(ctx, req)
-	if err != nil || answer.Decision == nil || answer.Decision.Answers["answer"].Noul != 0.9 {
+	if err != nil || answer.Decision == nil {
 		t.Fatalf("valid call = %+v, %v", answer, err)
+	}
+	if got := answer.Decision.Answers["answer"].Noul; got == nil || *got != 0.9 {
+		t.Fatalf("valid call must carry probability 0.9: %+v", answer.Decision)
 	}
 	foreignReq := req
 	foreignReq.Run = foreign
@@ -472,8 +475,17 @@ func TestAgentDecisionPreservesExplicitZero(t *testing.T) {
 			answer.Decision.CallsUsed != 2 || answer.Decision.Fault != "" || len(answer.Decision.Answers) != 3 {
 			t.Fatalf("client decision = %+v, %v", answer, err)
 		}
-		if got := answer.Decision.Answers["choice"]; got.Type != "choice" || got.Choice != "first" {
-			t.Fatalf("client choice = %+v, want first", got)
+		for _, p := range probabilities {
+			got := answer.Decision.Answers[p.name]
+			if got.Type != "noul" || got.Noul == nil {
+				t.Fatalf("client decision did not carry a Noul probability for %s: %+v", p.name, got)
+			}
+			if *got.Noul != p.want {
+				t.Fatalf("client decision probability for %s = %g, want %g", p.name, *got.Noul, p.want)
+			}
+		}
+		if got := answer.Decision.Answers["choice"]; got.Type != "choice" || got.Choice != "first" || got.Noul != nil {
+			t.Fatalf("client choice = %+v, want first with no Noul probability", got)
 		}
 	})
 	for i, state := range []string{"missing", "null"} {
