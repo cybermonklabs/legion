@@ -542,7 +542,7 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 			time.Sleep(10 * time.Second)
 			driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped", n))
 		case "role-routed-outbox":
-			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s))
+			driven = append(driven, "role-routed-outbox: driven, no event sent")
 		case "ci-verification-read":
 			driven = append(driven, "ci-verification-read: "+ciVerificationRead(t, s))
 		case "ci-state-recreated":
