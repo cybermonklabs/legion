@@ -461,6 +461,18 @@
       "head_worker_image": true
     },
     {
+      "script": "mid-turn-task.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "MID_TURN_TASK_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "The pinned Oh My Pi pane talks to a loopback model stand-in. The proof uses the runner's PostgreSQL and scratch Dispatch and Envoy without deployment credentials. Dispatch this branch to measure the unmodified daemon's working-state hold.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "late-completion.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
