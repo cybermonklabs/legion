@@ -53,6 +53,7 @@ go_test(
         "budget_repair_test.go",
         "carry_test.go",
         "check_producers_test.go",
+        "check_writes_test.go",
         "codeowners_test.go",
         "cold_passes_test.go",
         "conflict_test.go",
