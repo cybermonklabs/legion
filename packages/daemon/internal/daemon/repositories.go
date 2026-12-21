@@ -2790,9 +2790,9 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 }
 
 func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *intake.DispatchIssue, at int64) error {
-	if event.Status == "todo" && (event.StatusChanged || event.Type == "issue.created") && event.Seq == at {
+	if event.Status == "todo" && event.StatusChanged && event.Seq == at {
 		fact.ActorSession, fact.PersonActor = event.ActorSession, event.PersonActor
-		fact.StatusRights, fact.DaemonActor = event.StatusRights, event.DaemonActor
+		fact.StatusRights, fact.DaemonActor, fact.StatusSourced = event.StatusRights, event.DaemonActor, true
 		fact.Requester = event.Requester
 		return nil
 	}
@@ -2837,7 +2837,7 @@ func (h childTodoHistory) take(fact *intake.DispatchIssue, at int64) error {
 	if h.err != nil {
 		return h.err
 	}
-	source, err := intake.NewestStatusSource(h.events, at)
+	source, err := intake.NewestStatusChange(h.events, at)
 	if err != nil {
 		return fmt.Errorf("read the status source of %s at sequence %d: %w", fact.Key, at, err)
 	}

@@ -74,7 +74,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Dispatch decides who may set a child's lifecycle status (`status_rights` on the event).
   A managing architect can set its own unstarted, unpaused child to `todo`; a person or the project's controller can park, resume a paused child, or close it by hand.
   The daemon applies the authorized Dispatch event rather than writing a status for the caller; the routes that wrote one for their caller answer 410 `ROUTE_REMOVED`.
-  The workflow core decides a child's first start on its stored phase (`ChildFirstStartPending`), so a replayed or relisted `todo` starts no work again.
+  The workflow core decides what an authorized `todo` on a recorded child does (`ChildTodoOf`, with its Lean copy), on its stored phase: a first start only while the child stands admitted, its run kept for the managing architect's signal seen again on a started child, and a new run for a person's or the controller's `todo`. So a replayed, relisted or redelivered `todo` starts no second worker.
+  This needs Dispatch to judge the project's child status writes: a session's `todo` on a child that Dispatch did not mark authorized starts nothing.
   A committed parent change moves a parked member and its descendants into a live tree without resuming them or replacing their records.
 
 - A session's status write on a running root that Dispatch did not authorize, and that is not the controller's, is set back (`foreignRootStatusWrite`, `internal/workflow/engine_dispatch.go`); the root's architect is told when the session holds no claim in the tree.

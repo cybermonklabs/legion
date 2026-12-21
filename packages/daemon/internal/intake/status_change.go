@@ -23,8 +23,9 @@ type StatusChange struct {
 	// moved no field (its IssueEventPayload carries the list with omitzero), so a write of the
 	// status the issue already shows is false too.
 	Changed bool
-	Created bool
-	// StatusRights belongs to the same event as Actor, never to a subsequent read of the issue.
+	// StatusRights and StatusRole belong to the same event as Actor, never to a later read of the
+	// issue: Dispatch's mark that it authorized the change, and `controller` where the change's
+	// session is the project's proven status controller.
 	StatusRights bool
 	StatusRole   string
 	// Actor is who Dispatch names as the author of the event.
@@ -72,7 +73,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor(), Created: event.Type == "issue.created"}
+	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
@@ -142,15 +143,6 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 // and wraps StatusChangeOf's error. Such an event's sequence is read alone to place it against
 // upTo.
 func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, error) {
-	return newestStatusSource(events, upTo, false)
-}
-
-// NewestStatusSource includes issue creation because an unrecorded child may already be Todo.
-func NewestStatusSource(events []json.RawMessage, upTo int64) (*StatusChange, error) {
-	return newestStatusSource(events, upTo, true)
-}
-
-func newestStatusSource(events []json.RawMessage, upTo int64, includeCreation bool) (*StatusChange, error) {
 	var newest *StatusChange
 	for i, raw := range events {
 		change, err := StatusChangeOf(raw)
@@ -169,18 +161,22 @@ func newestStatusSource(events []json.RawMessage, upTo int64, includeCreation bo
 		if change.Seq > upTo {
 			break
 		}
-		if change.Changed || (includeCreation && change.Created) {
+		if change.Changed {
 			newest = &change
 		}
 	}
 	return newest, nil
 }
 
+// TakeStatusSource gives a listed or viewed fact the author and the write of source, the status
+// change the issue's log shows at the fact (NewestStatusChange). Its sequence proves a move
+// (StatusMoveSeq) where a person, a session Dispatch authorized or the project's controller made
+// it; the daemon's own write proves none, since its live event proves none either.
 func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
-	f.StatusRights, f.DaemonActor = source.StatusRights, source.DaemonActor
+	f.StatusRights, f.DaemonActor, f.StatusSourced = source.StatusRights, source.DaemonActor, true
 	f.ActorSession, f.PersonActor = sessionOf(source.Actor, source.DaemonActor), source.Person()
 	f.Requester = statusRequester(f.ActorSession, source.StatusRole)
-	if source.Changed && (source.Actor.Person() || source.StatusRights || f.Requester != "") {
+	if !source.DaemonActor && (source.Actor.Person() || source.StatusRights || f.Requester != "") {
 		f.StatusMoveSeq = source.Seq
 	}
 	if source.WriteID != "" {
@@ -195,12 +191,16 @@ func statusRequester(session, role string) claim.Role {
 	return ""
 }
 
+// ChildTodo says the fact shows a todo on an issue with a Dispatch parent.
 func (f DispatchIssue) ChildTodo() bool {
 	return f.Status == "todo" && f.Parent != ""
 }
 
+// UnprovenChildTodo says a session set this child to todo and Dispatch did not authorize it. Only
+// the author of the status counts (StatusChanged, StatusSourced): an edit's event names its editor,
+// and Dispatch marks no edit.
 func (f DispatchIssue) UnprovenChildTodo() bool {
-	return f.ChildTodo() && f.ActorSession != "" && !f.StatusRights
+	return f.ChildTodo() && (f.StatusChanged || f.StatusSourced) && f.ActorSession != "" && !f.StatusRights
 }
 
 // StatusChangeTo is a status change of an issue's Dispatch event log (StatusChange) with the status

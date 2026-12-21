@@ -170,9 +170,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if fact.UnprovenChildTodo() || fact.SupersededTodo {
-		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-	}
 	// A request that waits for its merge read hears each newer event of its issue, an edit among
 	// them (D17): any of them asks one read of the links, and a person's later request takes over a
 	// pending request of the controller or an architect, or is kept beside a pending request of a
@@ -197,6 +194,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
 			return intake.Result{}, err
 		}
+	}
+	// A session's todo on a child that Dispatch did not authorize starts nothing, and a todo the
+	// current row no longer shows is spent. Both still take their links above.
+	if fact.UnprovenChildTodo() || fact.SupersededTodo {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if adopted && !fact.StatusChanged && !statusMoved(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
@@ -301,16 +303,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if coreworkflow.ChildFirstStartPending(coreworkflow.Phase(issue.Phase), fact.Status) {
+		byArchitect := fact.StatusRights && fact.ActorSession != "" && fact.Requester != claim.RoleController
+		switch coreworkflow.ChildTodoOf(coreworkflow.Phase(issue.Phase), byArchitect, record.InWorkflow(*issue)) {
+		case coreworkflow.ChildTodoFirstStart, coreworkflow.ChildTodoObserve:
 			return intake.Result{}, nil
-		}
-		// The architect's todo is a first-start signal, not a request to restart a run.
-		architectStart := fact.StatusRights && fact.ActorSession != "" && fact.Requester != claim.RoleController
-		if architectStart && issue.CarriesRun() && issue.Phase != phase.Held {
-			if record.InWorkflow(*issue) {
-				return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-			}
-			return intake.Result{}, nil
+		case coreworkflow.ChildTodoKeep:
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}

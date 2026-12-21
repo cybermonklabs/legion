@@ -71,12 +71,16 @@ type DispatchIssue struct {
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
 	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
-	// listing, the session that made the status change the listing's preparation read from the
-	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
-	// the change's own event.
+	// listing or a view, the session that made the status change its preparation read from the
+	// issue's log (TakeStatusSource).
 	ActorSession string
-	// StatusRights is Dispatch's proof that it authorized this child's status change.
+	// StatusRights is Dispatch's proof that it authorized the status change of this fact's actor.
+	// Dispatch marks only a status change, and only in a project its parent-status rule lists.
 	StatusRights bool
+	// StatusSourced says the actor fields were taken from the status change the issue's log shows
+	// at the fact (TakeStatusSource), as a listing's or a view's preparation takes them. With
+	// StatusChanged, it tells a fact whose actor set the status it shows from an edit's.
+	StatusSourced bool
 	// SupersededTodo means the current Dispatch row no longer shows the delivered child Todo.
 	SupersededTodo bool
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
@@ -112,13 +116,12 @@ type DispatchIssue struct {
 	// event by WriteSeq and records its match at it (record.StatusWriteID.MatchedSeq). Zero where
 	// WriteID is empty.
 	WriteSeq int64
-	// Requester is who asked for the status the daemon's own write made for a caller
-	// (OwnStatusWrite): the controller, an architect, or a person, the operator's legion issue
-	// status among them, as the write's row names it (record.OwnWriteAsker; the header of
-	// migration 20261207090000_request_asker lists each writer). A request for new work on a
-	// merged issue carries it to the request it writes. An event as decoded, whose actor says who
-	// wrote it, carries none. The event of such a write, as ApplyFact applies it, carries the asker
-	// its writer recorded before the write, taken from the write's row (takeOwnWriteAsker).
+	// Requester is the controller where Dispatch names the session of the status change the
+	// project's status controller (status_role). For the daemon's own status write made for a
+	// caller (OwnStatusWrite), it is who asked for that write, as the write's row names it
+	// (record.OwnWriteAsker), and the event of that write, as ApplyFact applies it, takes the same
+	// asker from that row (takeOwnWriteAsker). A request for new work on a merged issue carries it
+	// to the request it writes.
 	Requester claim.Role
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to at the event: its
 	// own, else its nearest ancestor's, else its project's default; empty when it resolves to none.
@@ -214,19 +217,18 @@ type DispatchIssue struct {
 	// issue's status, 0 for none. A route's own write (OwnStatusWrite) is its own status event, so
 	// it carries its Seq, the sequence Dispatch answered the write with, and so does that write's
 	// event as decoded, once it takes the asker its route recorded (ApplyFact's takeOwnWriteAsker).
-	// A listing's preparation (the daemon's listedWrite) sets the sequence of a person's actual
-	// status change it read from the issue's event log, strictly after the record's applied
-	// Dispatch sequence and at or below the listing's sequence (Seq), which a later comment or edit
-	// moves past it. The workflow takes
+	// A listing's or a view's preparation (TakeStatusSource) sets the sequence of the status change
+	// it read from the issue's event log, at or below the fact's sequence (Seq), which a later
+	// comment or edit moves past it. The workflow takes
 	// such a fact as a move even when the record already shows Dispatch at that status, since
 	// undelivered intervening moves may return to the same status, but only while the proof is
 	// no later than the observation (0 < StatusMoveSeq <= Seq) and the record, read in the
 	// transaction that decides, has not applied the event at StatusMoveSeq (workflow's
 	// statusMoved): the consumer can apply that change while a preparation reads the log, and a
 	// proof at or below the record's sequence is spent however new the observation that carries
-	// it. History grants this proof only to a change dispatch.Actor.Person() made, never to
-	// another session or a historical daemon echo, and comments, edits and same-status writes
-	// prove no move. No other decoded event sets it.
+	// it. History grants this proof to a person's change, an authorized session's and the
+	// controller's, never to an unauthorized session's or the daemon's own echo, and comments,
+	// edits and same-status writes prove no move. No other decoded event sets it.
 	StatusMoveSeq int64
 	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
 	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
@@ -402,10 +404,9 @@ func OwnStatusWrite(written dispatch.Issue, requester claim.Role) DispatchIssue 
 
 // ListedIssue is issue as Dispatch's issue listing shows it, as a fact at the issue's sequence, with
 // no event's type or actor: what a boot's reconcile records or prepares from. The listing serves no
-// links, so it says nothing of them (DispatchIssue.LinksKnown). A recorded issue's preparation
-// gives the fact the write and the author of the status change it shows, read from the issue's
-// event log, where it reads one (the daemon's listedWrite), and sets StatusMoveSeq only to the
-// sequence of a person's actual status change within that read's bounds.
+// links, so it says nothing of them (DispatchIssue.LinksKnown). The boot's preparation gives the
+// fact the author and the write of the status change it shows, read from the issue's event log,
+// where it reads one (TakeStatusSource).
 func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
