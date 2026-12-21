@@ -15,7 +15,7 @@ import (
 // mirrorTriggersMigration is the newest mirror trigger migration of this release: a database migrated
 // through it holds every mirror trigger and no copy, as a deployment does while its boot runs the
 // copy migrations after them. A restamp moves it with the migration.
-const mirrorTriggersMigration = 20261221060033
+const mirrorTriggersMigration = 20261221163133
 
 // mirrorPairsOfTheWindows are the pairs whose mirror the windows' own migration makes after the
 // comments copy (the embeddings pair and its window states); their writes are the window tests'.

@@ -577,7 +577,7 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 // owes the forms queue each source whose edges a delete removes, the two the schema of
 // dispatch://INFRA-7790 (9329b4b176af) holds; the kept ask count's four marking triggers
 // (migration 20261221015412_backlink_counts_refs_triggers), which mark each ask a mention row names;
-// and refs_mirror (migration 20261221060024), which carries a moved post's own references between
+// and refs_mirror (migration 20261221163124), which carries a moved post's own references between
 // its message and its comment, a write cost of the mention rows of moved posts alone.
 var refsTriggers = []string{
 	"backlink_mark_refs_delete", "backlink_mark_refs_insert", "backlink_mark_refs_truncate", "backlink_mark_refs_update",

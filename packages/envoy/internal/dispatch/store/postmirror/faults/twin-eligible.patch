@@ -4,7 +4,7 @@
 @@ -187,7 +187,7 @@ module post_mirror {
  
    /// The windows' migration parks each pending message window, and gives it a comment twin with
-   /// no vector where the comment side has none (20261221070001).
+   /// no vector where the comment side has none (20261221163201).
 -  pure def parkMessage(w: Window): Window = if (w.stands and not(w.vector)) { ...w, parked: true } else w
 +  pure def parkMessage(w: Window): Window = w
    pure def twinOfPending(m: Window, c: Window): Window =

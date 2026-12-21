@@ -34,7 +34,7 @@
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
 // before it takes any lock (EarlierRankLockOrder); server_process_comment_posts records that it
-// writes every plain-text post as a comment (migration 20261221045313), which a sender reads to
+// writes every plain-text post as a comment (migration 20261221163013), which a sender reads to
 // tell whether a process of a build that still writes messages serves (EarlierCommentPosts).
 package processes
 
@@ -296,7 +296,7 @@ const selectEarlierCommentPosts = `
 
 // EarlierCommentPosts reports whether a live process of a build that still writes messages
 // serves: a server_processes row with no server_process_comment_posts row (migration
-// 20261221045313; admit writes one for every process of this build), whose heartbeat is within
+// 20261221163013; admit writes one for every process of this build), whose heartbeat is within
 // LiveWindow of the database's now(), as Live counts a process. A row whose heartbeat has lapsed
 // does not count, so a rule it drives ends with the roll rather than with the prune. Like
 // EarlierRankLockOrder it is a rollout read and no lock-safety rule: an earlier process can

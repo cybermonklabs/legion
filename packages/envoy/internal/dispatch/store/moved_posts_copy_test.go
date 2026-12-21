@@ -21,9 +21,9 @@ import (
 // The copy's migrations, each of one pair, in the order they apply: the messages copy first, the
 // embeddings mirror right after it, and the copy of message_block_state after both.
 const (
-	movedCommentsCopyMigration   = 20261221070000
-	movedBlockStateCopyMigration = 20261221070006
-	movedCopyLastMigration       = 20261221070027
+	movedCommentsCopyMigration   = 20261221163200
+	movedBlockStateCopyMigration = 20261221163206
+	movedCopyLastMigration       = 20261221163227
 )
 
 // movedPostsBeforeTheCopy answers a database migrated through the base, holding one post of each
