@@ -180,7 +180,7 @@ func TestReadErrCountsAReadWhoseLeaderReadFailsAfterItsScan(t *testing.T) {
 	w, into, timers := readErrWatcher(t, script.handle(), clock, heldByTheCopy)
 	w.Start()
 	heldInTheWindow(t, kv, held, "written-in-the-window")
-	eventually(t, "the failed read's re-read to be armed", func() bool { return len(timers.armed(5*time.Second)) == 1 })
+	eventually(t, "the failed read's re-read to be armed", func() bool { return len(timers.armed(readAgainAfter)) == 1 })
 
 	clock.advance(pastTheBound)
 	countedOnce(t, w.ReadErr(), natsgo.ErrConnectionClosed, "from its stream's leader")
@@ -201,7 +201,7 @@ func TestReadErrCountsNoReadWhoseScanTimedOut(t *testing.T) {
 
 	clock.advance(7 * time.Hour)
 	timers.last(t, 7*time.Hour).fire()
-	eventually(t, "the timed-out read's re-read to be armed", func() bool { return len(timers.armed(5*time.Second)) == 1 })
+	eventually(t, "the timed-out read's re-read to be armed", func() bool { return len(timers.armed(readAgainAfter)) == 1 })
 	clock.advance(pastTheBound)
 	if err := w.ReadErr(); err != nil {
 		t.Fatalf("ReadErr past the stale bound after a scan that timed out = %v, want nil", err)
@@ -222,7 +222,7 @@ func TestReadErrCountsNoReadWhoseStreamCheckAtCompletionFails(t *testing.T) {
 	script.streams = unreadStreams{JetStream: kv.Streams(), unread: unread, failed: failed}
 	w, into, timers := readErrWatcher(t, script.handle(), clock)
 	w.Start()
-	eventually(t, "the unconfirmed read's re-read to be armed", func() bool { return len(timers.armed(5*time.Second)) == 1 })
+	eventually(t, "the unconfirmed read's re-read to be armed", func() bool { return len(timers.armed(readAgainAfter)) == 1 })
 	if failed.Load() == 0 {
 		t.Fatal("UNKNOWN: no stream check failed, so this test says nothing")
 	}
@@ -300,7 +300,7 @@ func TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder(t *testing.T) {
 	r.held.deliverLater()
 	putKeys(t, kv, "fence")
 	eventually(t, "the copy to take a record written once the wait ended", func() bool { return r.into.has("fence") })
-	if n := len(r.timers.armed(5 * time.Second)); n != 0 {
+	if n := len(r.timers.armed(readAgainAfter)); n != 0 {
 		t.Fatalf("%d re-reads of a failed read armed, want none", n)
 	}
 }
@@ -400,7 +400,7 @@ func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 				eventually(t, "the second read's scan idle wait", func() bool { return len(r.timers.armed(7*time.Hour)) == 2 })
 				r.clock.advance(7 * time.Hour)
 				r.timers.last(t, 7*time.Hour).fire()
-				eventually(t, "the timed-out read's re-read to be armed", func() bool { return len(r.timers.armed(5*time.Second)) == 2 })
+				eventually(t, "the timed-out read's re-read to be armed", func() bool { return len(r.timers.armed(readAgainAfter)) == 2 })
 			},
 		},
 		{
@@ -410,7 +410,7 @@ func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 			},
 			second: func(_ *createdThenWritten, unread *atomic.Bool) watchStep { return unreadAtScanEnd(unread) },
 			uncounted: func(t *testing.T, r runSteps) {
-				eventually(t, "the unconfirmed read's re-read to be armed", func() bool { return len(r.timers.armed(5*time.Second)) == 2 })
+				eventually(t, "the unconfirmed read's re-read to be armed", func() bool { return len(r.timers.armed(readAgainAfter)) == 2 })
 				if r.failed.Load() == 0 {
 					t.Fatal("UNKNOWN: no stream check failed, so this row says nothing")
 				}
@@ -441,7 +441,7 @@ func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 				r.held.deliverLater()
 				putKeys(t, r.kv, "fence")
 				eventually(t, "the copy to take a record written once the wait ended", func() bool { return r.into.has("fence") })
-				if n := len(r.timers.armed(5 * time.Second)); n != 1 {
+				if n := len(r.timers.armed(readAgainAfter)); n != 1 {
 					t.Fatalf("%d re-reads armed, want 1, the first read's: the read the connection dropped under armed one", n)
 				}
 			},
@@ -460,12 +460,12 @@ func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 			w, into, timers := readErrWatcher(t, script.handle(), clock)
 			w.Start()
 			heldInTheWindow(t, kv, first, "written-in-the-first-window")
-			eventually(t, "the failed read's re-read to be armed", func() bool { return len(timers.armed(5*time.Second)) == 1 })
+			eventually(t, "the failed read's re-read to be armed", func() bool { return len(timers.armed(readAgainAfter)) == 1 })
 
 			closed.closing.Store(false)
 			// The re-read's watch holds its create until the row lets it go (waitingSecondRead), so
 			// the re-read runs on a goroutine of its own, as the watcher's own timer runs it.
-			reread := timers.last(t, 5*time.Second)
+			reread := timers.last(t, readAgainAfter)
 			go reread.fire()
 			row.uncounted(t, runSteps{w: w, conn: conn, kv: kv, clock: clock, timers: timers, into: into, failed: failed, held: second})
 			clock.advance(pastTheBound)

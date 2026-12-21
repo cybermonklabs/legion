@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readAgainAfter is the delay of the re-read a read that completes nothing arms
-// (kvwatch.RereadDelay).
-const readAgainAfter = 5 * time.Second
+// readAgainAfter is the delay of the re-read a read that completes nothing arms, by which the tests
+// of this package find the re-reads they count.
+const readAgainAfter time.Duration = kvwatch.RereadDelay
 
 // newestUnread is the line a read logs when its read of the newest record of its keys fails.
 const newestUnread = "test cache could not read the newest record of its keys once its scan ended; its cache is read again"
