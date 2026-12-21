@@ -546,8 +546,8 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
 the settlement resolved (`named`, the report's own failed tasks, `engineReportNamed`) where its move carries one, since
 the evidence alone can hold a read where GitHub still decided the step and name no failed input at all; else the fail
 evidence of the report's run at `entry` and `t`'s join attempt (`failedInputs`). -/
-def engineReturnNamed (s : State) (t : Task) (entry : Int64) (named : List String) : List String :=
-  if named.isEmpty then failedInputs s t t.«at» entry else named
+def engineReturnNamed (s : State) (t : Task) (entry : Int64) (_named : List String) : List String :=
+  failedInputs s t t.«at» entry
 
 /-- The heads a return tells of a failed input `id` of `t`'s step (`tellInputHead`): its evidence's source and read
 heads, or, where no evidence of it is kept at that step (the report named it, d1541f1a), the input's own passed head and
