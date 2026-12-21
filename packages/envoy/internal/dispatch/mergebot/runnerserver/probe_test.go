@@ -1,6 +1,7 @@
 package runnerserver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -30,19 +31,32 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// fakeREAPI is an executor service that answers each probe as answer says for the probe's set,
-// and, where token is set, refuses every call whose authorization header is not it. It refuses a
-// probe that asks for a cache lookup, may be cached, or does not run before the run's own actions,
-// which run at Bazel's default priority, 0: a probe's priority is -100.
+// fakeREAPI is an executor service that answers each probe as answer says for the probe's set, and
+// each WaitExecution of the probe's operation as resume says, and, where token is set, refuses
+// every call whose authorization header is not it. It reads an action from its own CAS, or, where
+// cas is set, from that cache service's, as an executor reads the storage its deployment's cache
+// endpoint fronts. It refuses a probe that asks for a cache lookup, may be cached, or does not run
+// before the run's own actions, which run at Bazel's default priority, 0: a probe's priority is
+// -100. It keeps each call it took.
 type fakeREAPI struct {
 	repb.UnimplementedExecutionServer
 	repb.UnimplementedContentAddressableStorageServer
 	answer func(set string, stream grpc.ServerStreamingServer[longrunningpb.Operation]) error
+	resume func(stream grpc.ServerStreamingServer[longrunningpb.Operation]) error
 	token  string
+	cas    *fakeREAPI
 
 	mu    sync.Mutex
 	blobs map[string][]byte
 	sets  []string
+	calls []call
+}
+
+// call is one call a fake service took: its method (upload, execute or wait), the instance or
+// operation it named, and its headers.
+type call struct {
+	method, name string
+	headers      metadata.MD
 }
 
 // stage sends one stage of the probe's operation.
@@ -135,6 +149,7 @@ func (f *fakeREAPI) BatchUpdateBlobs(ctx context.Context, req *repb.BatchUpdateB
 	if err := f.authorized(ctx); err != nil {
 		return nil, err
 	}
+	f.took(ctx, "upload", req.GetInstanceName())
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := &repb.BatchUpdateBlobsResponse{}
@@ -149,16 +164,21 @@ func (f *fakeREAPI) Execute(req *repb.ExecuteRequest, stream grpc.ServerStreamin
 	if err := f.authorized(stream.Context()); err != nil {
 		return err
 	}
+	f.took(stream.Context(), "execute", req.GetInstanceName())
 	if !req.GetSkipCacheLookup() {
 		return status.Error(codes.InvalidArgument, "the probe asked for a cache lookup")
 	}
 	if priority := req.GetExecutionPolicy().GetPriority(); priority != -100 {
 		return status.Errorf(codes.InvalidArgument, "the probe's priority is %d, not -100", priority)
 	}
-	f.mu.Lock()
+	cas := f
+	if f.cas != nil {
+		cas = f.cas
+	}
+	cas.mu.Lock()
 	var action repb.Action
-	err := proto.Unmarshal(f.blobs[req.GetActionDigest().GetHash()], &action)
-	f.mu.Unlock()
+	err := proto.Unmarshal(cas.blobs[req.GetActionDigest().GetHash()], &action)
+	cas.mu.Unlock()
 	if err != nil || !action.GetDoNotCache() {
 		return status.Error(codes.InvalidArgument, "the probe's action is not uploaded, or may be cached")
 	}
@@ -177,6 +197,37 @@ func (f *fakeREAPI) Execute(req *repb.ExecuteRequest, stream grpc.ServerStreamin
 	f.sets = append(f.sets, set)
 	f.mu.Unlock()
 	return f.answer(set, stream)
+}
+
+// WaitExecution answers a wait on the probe's operation, the only one the service names, as resume
+// says; it knows no other operation.
+func (f *fakeREAPI) WaitExecution(req *repb.WaitExecutionRequest, stream grpc.ServerStreamingServer[longrunningpb.Operation]) error {
+	if err := f.authorized(stream.Context()); err != nil {
+		return err
+	}
+	f.took(stream.Context(), "wait", req.GetName())
+	if req.GetName() != "probe" {
+		return status.Errorf(codes.NotFound, "no operation %q", req.GetName())
+	}
+	if f.resume == nil {
+		return status.Error(codes.Unimplemented, "this service answers no WaitExecution")
+	}
+	return f.resume(stream)
+}
+
+// took keeps a call of method naming name, with its headers.
+func (f *fakeREAPI) took(ctx context.Context, method, name string) {
+	headers, _ := metadata.FromIncomingContext(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call{method: method, name: name, headers: headers})
+}
+
+// taken is each call the service took, in its order.
+func (f *fakeREAPI) taken() []call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
 }
 
 // probes is how many probes the service was asked to run.
@@ -236,10 +287,10 @@ func never(string, *startSignal) bool { return false }
 
 // probeRun runs one staging push on an x86_64 runner whose selection holds one browser test, so its
 // only test command is its part's, against f; mode files of the fake bazel set how that command
-// behaves. Where bound is nil, the run's detection bound passes on the clock, detect after the
-// run's request. Otherwise each bound passes as passWhen says, and the part's test command holds
-// until release holds. It answers the run's result, how long it took from its request, and whether
-// the test command was released while it held.
+// behaves. Where bound is nil, each bound passes as clockAfterFirstBazel passes it. Otherwise each
+// bound passes as passWhen says, and the part's test command holds until release holds. It answers
+// the run's result, how long it took from its request, and whether the test command was released
+// while it held.
 func probeRun(t *testing.T, f *fakeREAPI, files map[string]string, bound, release func(rec string, w *startSignal) bool, modes ...string) (runner.Result, time.Duration, bool) {
 	t.Helper()
 	fx := newRunFixture(t)
@@ -260,6 +311,8 @@ func probeRun(t *testing.T, f *fakeREAPI, files map[string]string, bound, releas
 	r.s.DetectBound, r.s.RunBound = detect, backstop
 	if bound != nil {
 		passWhen(t, r, fx.rec, bound, release)
+	} else {
+		r.detectBound = clockAfterFirstBazel
 	}
 	main := fx.origin.tip(t, "main")
 	staged := fx.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, files)
@@ -267,11 +320,24 @@ func probeRun(t *testing.T, f *fakeREAPI, files map[string]string, bound, releas
 	return result, result.EndedAt.Sub(result.RequestedAt), slices.Contains(fx.steps(t, "x86_64"), "watched")
 }
 
-// passWhen makes r pass each detection bound of a run once bound holds of rec and the run's start
-// signal, and never on the clock: the steps before the run's commands take a time the test cannot
-// bound, and under Bazel's parallel tests they outlasted a bound of 2 s from the run's request.
-// Once release holds, it writes rec/watch-ended, which releases the fake bazel's hold. Each
-// condition is read every 10 ms until it holds or the start signal's watch ends.
+// clockAfterFirstBazel passes each detection bound armed after the run's first Bazel command on
+// the clock, and never the history step's, which the steps before the run's commands outlasted
+// under Bazel's parallel tests, at 2 s from the run's request.
+func clockAfterFirstBazel(at time.Time, w *startSignal) <-chan time.Time {
+	select {
+	case <-w.bazel:
+		return clockBound(at, w)
+	default:
+		return nil
+	}
+}
+
+// passWhen makes r pass each detection bound of a run, the history step's among them, once bound
+// holds of rec and the run's start signal, and never on the clock: the steps before the run's
+// commands take a time the test cannot bound, and under Bazel's parallel tests they outlasted a
+// bound of 2 s from the run's request. Once release holds, it writes rec/watch-ended, which
+// releases the fake bazel's hold. Each condition is read every 10 ms until it holds or the start
+// signal's watch ends.
 func passWhen(t *testing.T, r *Runner, rec string, bound, release func(rec string, w *startSignal) bool) {
 	var wg sync.WaitGroup
 	var once sync.Once
@@ -296,6 +362,79 @@ func passWhen(t *testing.T, r *Runner, rec string, bound, release func(rec strin
 	}
 	// The run's end ends its watch, and each write ends before the test's directories go.
 	t.Cleanup(wg.Wait)
+}
+
+// commitScript makes a commit on parent at ref that writes content as the executable script at
+// path, and answers its id.
+func commitScript(t *testing.T, o origin, ref, parent, path, content string) string {
+	t.Helper()
+	var stream bytes.Buffer
+	fmt.Fprintf(&stream, "commit refs/heads/%s\ncommitter CI <ci@example.com> %d +0000\n", ref, time.Now().Unix())
+	writeData(&stream, "on "+parent)
+	fmt.Fprintf(&stream, "from %s\nM 100755 inline %s\n", parent, path)
+	writeData(&stream, content)
+	runGit(t, o.dir(), stream.Bytes(), "fast-import", "--quiet", "--force")
+	return runGit(t, o.dir(), nil, "rev-parse", "refs/heads/"+ref)
+}
+
+// heldBase is the repository's base script, which first marks rec/base-held and holds the history
+// step for 5 s, or until the run interrupts it.
+func heldBase(t *testing.T, rec string) string {
+	t.Helper()
+	shebang, rest, _ := strings.Cut(script(t, ".github/scripts/edited-migrations-base.sh"), "\n")
+	return shebang + "\n" + fmt.Sprintf("touch '%s/base-held'\ntrap 'exit 130' INT\nn=0\nwhile [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\ntrap - INT\n", rec) + rest
+}
+
+// commandHangs says the x86_64 runner's fake Bazel holds its test command.
+func commandHangs(rec string) bool {
+	data, _ := os.ReadFile(filepath.Join(rec, "x86_64.order"))
+	return slices.Contains(strings.Split(string(data), "\n"), "hang")
+}
+
+// holdPastTheBound runs one staging push on an x86_64 runner whose selection holds one browser
+// test, against a service that queues each probe and runs none, and passes each detection bound
+// once the run holds: in its history step, whose base script holds, where history holds; else in
+// its part's test command, which the fake Bazel holds, with the set's probe queued.
+func holdPastTheBound(t *testing.T, history bool) runner.Result {
+	t.Helper()
+	fx := newRunFixture(t)
+	fx.useREAPI(t, serveREAPI(t, &fakeREAPI{answer: queuedAndHeld}))
+	selection := `{"complete": true, "route": "group", "head_sha": "@SHA@", "legs": {"test-arm64": {"1": {"labels": []}}, "test-x86_64": {"1": {"labels": []}}, "test-browser": {"1": {"labels": ["//c:c_test"]}}}}`
+	if err := os.WriteFile(filepath.Join(fx.rec, "selection.json"), []byte(selection), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := fx.runner(t, "x86_64")
+	r.s.DetectBound, r.s.RunBound = detect, backstop
+	main := fx.origin.tip(t, "main")
+	ref := "automation/merge-bot-run/" + stagingA + "/1"
+	var staged string
+	held := func(rec string, w *startSignal) bool {
+		return commandHangs(rec) && probeState(w, "arch=x86_64", probeQueued)
+	}
+	if history {
+		staged = commitScript(t, fx.origin, ref, main, ".github/scripts/edited-migrations-base.sh", heldBase(t, fx.rec))
+		held = func(rec string, _ *startSignal) bool {
+			_, err := os.Stat(filepath.Join(rec, "base-held"))
+			return err == nil
+		}
+	} else {
+		if err := os.WriteFile(filepath.Join(fx.rec, "hang"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		staged = fx.origin.commit(t, ref, main, map[string]string{"a.txt": "a\n"})
+	}
+	passWhen(t, r, fx.rec, held, never)
+	return start(t, r, testRequest("held", "automation/merge-bot-run", stagingA, 1, staged, main))
+}
+
+// runnerDetail is the detail of the run's own check, which says why the runner could not judge it.
+func runnerDetail(result runner.Result) string {
+	for _, check := range result.Checks {
+		if check.ID == "runner" {
+			return check.Detail
+		}
+	}
+	return ""
 }
 
 // holds reads condition every 10 ms until it holds, and says whether it held before w's watch
@@ -363,13 +502,45 @@ func TestARunningExecutorIsNoStall(t *testing.T) {
 
 // 2. An executor that never starts work: the probe stays QUEUED, no action completes (an action
 // Bazel completes in its own process is no progress), and at the bound the run is unavailable:
-// no_executor_started:executor_stalled. The bound passes on the clock here: nothing else can end
-// the run, so the time the run's steps take moves only when the stop comes.
+// no_executor_started:executor_stalled, with the probe's state, queued, as the bound found it. The
+// bound passes on the clock here: nothing else can end the run, so the time the run's steps take
+// moves only when the stop comes.
 func TestAnExecutorThatNeverStartsIsStalled(t *testing.T) {
 	t.Parallel()
 	result, took, _ := probeRun(t, &fakeREAPI{answer: queuedAndHeld}, map[string]string{"a.txt": "a\n"}, nil, nil, "hang")
 	if result.Verdict != runner.Unavailable || result.Reason != "no_executor_started:executor_stalled" || took < detect || took > detect+30*time.Second {
 		t.Fatalf("the run is %s %q after %s, want unavailable no_executor_started:executor_stalled at the %s bound", result.Verdict, result.Reason, took, detect)
+	}
+	if detail := runnerDetail(result); !strings.HasSuffix(detail, ": arch=x86_64 queued") {
+		t.Fatalf("the stalled run says %q, want the probe of arch=x86_64 queued when the bound passed", detail)
+	}
+}
+
+// The detection bound counts the executor's start from the run's first Bazel command, and bounds
+// the history step before it by the same length from the run's request: a history step held past
+// the bound ends the run unavailable: history_stalled, naming the bound's time, never blaming the
+// executor; the same hold during Bazel's build, with the probe queued, ends it
+// no_executor_started:executor_stalled.
+func TestAHoldPastTheBoundNamesWhatHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		history bool
+		reason  string
+	}{
+		{"the history step", true, "history_stalled"},
+		{"Bazel's build", false, "no_executor_started:executor_stalled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result := holdPastTheBound(t, tc.history)
+			if result.Verdict != runner.Unavailable || result.Reason != tc.reason {
+				t.Fatalf("a hold in %s past the bound made the run %s %q, want unavailable %q", tc.name, result.Verdict, result.Reason, tc.reason)
+			}
+			if at := result.RequestedAt.Add(detect).UTC().Format(time.RFC3339); tc.history && !strings.Contains(runnerDetail(result), at) {
+				t.Fatalf("the run says %q, which names no time of its bound, %s", runnerDetail(result), at)
+			}
+		})
 	}
 }
 
@@ -555,6 +726,168 @@ func TestHealthNamesEachSetsProbe(t *testing.T) {
 	}
 }
 
+// probeOnce probes the x86_64 default set once, as the health probes it, through the operator's
+// file rc, and answers the probe's state.
+func probeOnce(t *testing.T, rc string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "operator.bazelrc")
+	if err := os.WriteFile(path, []byte(rc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{s: Settings{Workdir: t.TempDir(), Bazelrc: path, Arch: "x86_64"}, now: time.Now}
+	return r.Health(context.Background()).Probes["arch=x86_64"]
+}
+
+// methods is the method of each call, in their order.
+func methods(calls []call) []string {
+	var out []string
+	for _, c := range calls {
+		out = append(out, c.method)
+	}
+	return out
+}
+
+// The probe reads the operator's file as Bazel reads it for the run's `bazel test --config=remote`:
+// a value after a space as after `=`; the lines of common, then of build, then of test, then their
+// :remote forms, which --config=remote expands after every plain line; and of two values, the
+// later. Each file names the healthy service where Bazel reaches it, and a closed address where
+// Bazel reads a value it overrides.
+func TestTheProbeReadsTheOperatorsFileAsBazelDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, rc string }{
+		{"a value after a space", "build:remote --remote_executor grpc://@GOOD@ --remote_instance_name legion\n"},
+		{"a config's line above a plain line", "build:remote --remote_executor=grpc://@GOOD@ --remote_instance_name=legion\nbuild --remote_executor=grpc://@BAD@\n"},
+		{"test's line above build's", "test --remote_executor=grpc://@GOOD@ --remote_instance_name=legion\nbuild --remote_executor=grpc://@BAD@\n"},
+		{"build's line above common's", "build --remote_executor=grpc://@GOOD@ --remote_instance_name=legion\ncommon --remote_executor=grpc://@BAD@\n"},
+		{"test:remote's line above build:remote's", "test:remote --remote_executor=grpc://@GOOD@ --remote_instance_name=legion\nbuild:remote --remote_executor=grpc://@BAD@\n"},
+		{"a later line of one section", "build:remote --remote_executor=grpc://@BAD@\nbuild:remote --remote_executor=grpc://@GOOD@ --remote_instance_name=legion\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := healthyREAPI()
+			rc := strings.NewReplacer("@GOOD@", serveREAPI(t, f), "@BAD@", closedAddress(t)).Replace(tc.rc)
+			if state := probeOnce(t, rc); state != probeExecuted {
+				t.Fatalf("the probe through %q is %s, want executed on the service Bazel reaches", rc, state)
+			}
+			for _, c := range f.taken() {
+				if c.name != "legion" {
+					t.Fatalf("the probe's %s named the instance %q, want legion", c.method, c.name)
+				}
+			}
+		})
+	}
+}
+
+// Bazel sends each --remote_header on every call, each --remote_exec_header on its execution calls
+// alone, and each --remote_cache_header on its cache calls alone; so does the probe, whose upload
+// is a cache call and whose Execute an execution call.
+func TestTheProbeSendsEachHeaderWhereBazelSendsIt(t *testing.T) {
+	t.Parallel()
+	f := healthyREAPI()
+	rc := "build:remote --remote_executor=grpc://" + serveREAPI(t, f) + " --remote_header=x-every=1 --remote_exec_header=x-exec=2 --remote_cache_header x-cache=3\n"
+	if state := probeOnce(t, rc); state != probeExecuted {
+		t.Fatalf("the probe is %s, want executed", state)
+	}
+	want := map[string]map[string]string{"upload": {"x-every": "1", "x-cache": "3"}, "execute": {"x-every": "1", "x-exec": "2"}}
+	got := map[string]map[string]string{}
+	for _, c := range f.taken() {
+		headers := map[string]string{}
+		for name, values := range c.headers {
+			if strings.HasPrefix(name, "x-") {
+				headers[name] = strings.Join(values, ",")
+			}
+		}
+		got[c.method] = headers
+	}
+	if !maps.EqualFunc(got, want, maps.Equal[map[string]string, map[string]string]) {
+		t.Fatalf("the probe's calls carried the headers %v, want %v", got, want)
+	}
+}
+
+// Where --remote_cache names another service than the executor, the probe uploads its action to
+// that cache, as Bazel uploads an action's inputs, and asks the executor to run it.
+func TestTheProbeUploadsToTheCacheTheFileNames(t *testing.T) {
+	t.Parallel()
+	cache := &fakeREAPI{}
+	cacheAddress := serveREAPI(t, cache)
+	executor := healthyREAPI()
+	executor.cas = cache
+	rc := "build:remote --remote_executor=grpc://" + serveREAPI(t, executor) + " --remote_cache=grpc://" + cacheAddress + "\n"
+	if state := probeOnce(t, rc); state != probeExecuted {
+		t.Fatalf("the probe is %s, want executed", state)
+	}
+	if got := methods(cache.taken()); !slices.Equal(got, []string{"upload"}) {
+		t.Fatalf("the cache took %v, want the upload alone", got)
+	}
+	if got := methods(executor.taken()); !slices.Equal(got, []string{"execute"}) {
+		t.Fatalf("the executor took %v, want the Execute alone", got)
+	}
+}
+
+// A probe's stream that breaks after the service named the operation (INTERNAL, CANCELLED,
+// UNAVAILABLE, or an end with no answer) is resumed with WaitExecution on that name, as Bazel
+// resumes it, and the probe goes on from the state it showed: a started run's probe that breaks
+// after QUEUED and resumes to EXECUTING and a successful end stops nothing. A stream that breaks
+// before the service named an operation is the probe's fault, as it was.
+func TestABrokenProbeStreamIsResumed(t *testing.T) {
+	t.Parallel()
+	resumed := func(stream grpc.ServerStreamingServer[longrunningpb.Operation]) error {
+		if err := stage(stream, repb.ExecutionStage_EXECUTING); err != nil {
+			return err
+		}
+		return completed(stream, 0)
+	}
+	for _, tc := range []struct {
+		name   string
+		broken error
+	}{
+		{"INTERNAL", status.Error(codes.Internal, "the stream broke")},
+		{"CANCELLED", status.Error(codes.Canceled, "the stream broke")},
+		{"UNAVAILABLE", status.Error(codes.Unavailable, "the stream broke")},
+		{"an end with no answer", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeREAPI{answer: inTurn(healthyREAPI().answer, func(_ string, stream grpc.ServerStreamingServer[longrunningpb.Operation]) error {
+				if err := stage(stream, repb.ExecutionStage_QUEUED); err != nil {
+					return err
+				}
+				return tc.broken
+			}), resume: resumed}
+			h := watchSignal(t, serveREAPI(t, f), t.TempDir(), time.Now())
+			h.bazelStarts()
+			h.next(t)
+			h.next(t).pass <- time.Now()
+			testwait.Eventually(t, "the probe sent again to end or to stop the run", func() bool {
+				w := h.w.Load()
+				return h.run.Err() != nil || quietBounds(w) == 1 && probeState(w, "arch=x86_64", probeExecuted)
+			})
+			if h.run.Err() != nil {
+				t.Fatalf("the probe's broken stream stopped the run: %v", context.Cause(h.run))
+			}
+			if got := methods(f.taken()); !slices.Equal(got, []string{"upload", "execute", "upload", "execute", "wait"}) {
+				t.Fatalf("the service took %v, want the second probe resumed with one WaitExecution", got)
+			}
+		})
+	}
+	t.Run("a break before the service named the operation", func(t *testing.T) {
+		t.Parallel()
+		f := &fakeREAPI{answer: inTurn(healthyREAPI().answer, func(string, grpc.ServerStreamingServer[longrunningpb.Operation]) error {
+			return status.Error(codes.Internal, "the stream broke")
+		}), resume: resumed}
+		h := watchSignal(t, serveREAPI(t, f), t.TempDir(), time.Now())
+		h.bazelStarts()
+		h.next(t)
+		h.next(t).pass <- time.Now()
+		if cause := h.stopped(t); cause.reason != "executor_stopped" {
+			t.Fatalf("the run stopped with %q (%s), want executor_stopped", cause.reason, cause.detail)
+		}
+		if got := methods(f.taken()); slices.Contains(got, "wait") {
+			t.Fatalf("the service took %v, want no WaitExecution of an operation it never named", got)
+		}
+	})
+}
+
 // armed is a detection bound the start signal's watch armed: when it falls, and the channel
 // that passes it.
 type armed struct {
@@ -566,14 +899,15 @@ type armed struct {
 // passes when the test passes it, and run ends with the cause the watch stops the run with.
 type signalWatchOf struct {
 	run   context.Context
+	p     *pass
 	arms  chan armed
 	clock atomic.Pointer[time.Time]
 	w     atomic.Pointer[startSignal]
 }
 
 // watchSignal watches the start signal of a run on an x86_64 runner whose operator's file names
-// the service at address, with its build events under temp; the run's clock reads now until the
-// test moves it.
+// the service at address, with its build events under temp, from the end of the run's history
+// step; the run's clock reads now until the test moves it.
 func watchSignal(t *testing.T, address, temp string, now time.Time) *signalWatchOf {
 	t.Helper()
 	rc := filepath.Join(t.TempDir(), "operator.bazelrc")
@@ -589,18 +923,19 @@ func watchSignal(t *testing.T, address, temp string, now time.Time) *signalWatch
 		h.arms <- armed{at: at, pass: pass}
 		return pass
 	}
-	p := &pass{r: r, req: runner.Request{Run: "signal"}, temp: temp, checkout: &checkout{dir: t.TempDir()}, requestedAt: now}
+	h.p = &pass{r: r, req: runner.Request{Run: "signal"}, temp: temp, checkout: &checkout{dir: t.TempDir()}, requestedAt: now, signal: newStartSignal()}
 	run, stop := context.WithCancelCause(context.Background())
 	h.run = run
-	p.watchStart(run, stop)
+	h.p.watchStart(run, stop)
 	t.Cleanup(func() {
 		stop(nil)
-		if w := h.w.Load(); w != nil {
-			testwait.Receive(t, "the end of the start signal's watch", w.done)
-		}
+		testwait.Receive(t, "the end of the start signal's watch", h.p.signal.done)
 	})
 	return h
 }
+
+// bazelStarts tells the watch that the run's first Bazel command starts.
+func (h *signalWatchOf) bazelStarts() { h.p.signal.bazelStarts() }
 
 // next is the next bound the watch arms.
 func (h *signalWatchOf) next(t *testing.T) armed {
@@ -639,9 +974,10 @@ func writeProgress(t *testing.T, temp string) {
 	}
 }
 
-// After the start, the bound counts from the last progress: the start arms it at the moment the
-// run started, and each test result the executor gives arms it again from that result.
-func TestTheQuietBoundCountsFromTheLastProgress(t *testing.T) {
+// The detection bound counts from the run's first Bazel command, not from its request, and after
+// the start from the last progress: the first Bazel command arms it, the start arms it at the
+// moment the run started, and each test result the executor gives arms it again from that result.
+func TestTheBoundCountsFromTheFirstBazelCommandThenFromTheLastProgress(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
 	f := &fakeREAPI{answer: func(set string, stream grpc.ServerStreamingServer[longrunningpb.Operation]) error {
@@ -655,8 +991,11 @@ func TestTheQuietBoundCountsFromTheLastProgress(t *testing.T) {
 	request := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	temp := t.TempDir()
 	h := watchSignal(t, serveREAPI(t, f), temp, request)
-	if first := h.next(t); !first.at.Equal(request.Add(2 * time.Minute)) {
-		t.Fatalf("the start's bound falls at %s, want 2m after the request at %s", first.at, request)
+	bazel := request.Add(20 * time.Second)
+	h.moveTo(bazel)
+	h.bazelStarts()
+	if first := h.next(t); !first.at.Equal(bazel.Add(2 * time.Minute)) {
+		t.Fatalf("the first bound falls at %s, want 2m after the run's first Bazel command at %s", first.at, bazel)
 	}
 	begun := request.Add(40 * time.Second)
 	h.moveTo(begun)
@@ -689,6 +1028,7 @@ func TestAProbeThatReachesNoServiceThroughAQuietBound(t *testing.T) {
 			t.Parallel()
 			f := &fakeREAPI{answer: inTurn(healthyREAPI().answer, tc.again)}
 			h := watchSignal(t, serveREAPI(t, f), t.TempDir(), time.Now())
+			h.bazelStarts()
 			h.next(t)
 			first := h.next(t)
 			first.pass <- time.Now()

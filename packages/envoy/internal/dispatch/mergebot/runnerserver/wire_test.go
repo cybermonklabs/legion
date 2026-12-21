@@ -9,8 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
-// Each reason of an unavailable run, as the runner writes it in Result.Reason, is the string the
-// merge bot reads, made of the contract's constants.
+// Each reason of an unavailable run is, on the wire, the string the merge bot reads, made of the
+// contract's constants; where the runner's writing of it is shown here, the runner writes that
+// string. TestTheVerdict shows the writing of each of Bazel's exits and of a remote environment's
+// abort, so their strings alone are held here.
 func TestEachUnavailableReasonOnTheWire(t *testing.T) {
 	t.Parallel()
 	// judged is the verdict and reason the runner writes for in.
@@ -18,11 +20,12 @@ func TestEachUnavailableReasonOnTheWire(t *testing.T) {
 		return func(*testing.T) (runner.Verdict, string) { return verdictOf(in) }
 	}
 	// stopped is the verdict and reason the runner writes for a run whose start signal, watched
-	// against the service at address, stopped it once the test passed the bounds of pass: true for
-	// each armed bound to pass, false for one to leave.
+	// against the service at address from the run's first Bazel command, stopped it once the test
+	// passed the bounds of pass: true for each armed bound to pass, false for one to leave.
 	stopped := func(address func(*testing.T) string, pass ...bool) func(*testing.T) (runner.Verdict, string) {
 		return func(t *testing.T) (runner.Verdict, string) {
 			h := watchSignal(t, address(t), t.TempDir(), time.Now())
+			h.bazelStarts()
 			for _, passes := range pass {
 				if bound := h.next(t); passes {
 					bound.pass <- time.Now()
@@ -35,7 +38,8 @@ func TestEachUnavailableReasonOnTheWire(t *testing.T) {
 		return func(t *testing.T) string { return serveREAPI(t, f) }
 	}
 	type wireCase struct {
-		name     string
+		name string
+		// written is the verdict and reason the runner writes, nil where TestTheVerdict shows it.
 		written  func(*testing.T) (runner.Verdict, string)
 		wire     string
 		contract string
@@ -43,8 +47,7 @@ func TestEachUnavailableReasonOnTheWire(t *testing.T) {
 	cases := []wireCase{
 		{"a test's remote failure", judged(withCommand(greenInput(), "x86_64/tests", readBazelOutcome(3, eventFile(t, startedEvent, remoteFailureEvent), ""))),
 			"bep_remote_failure", runner.ReasonBEPRemoteFailure},
-		{"an abort for a remote environment failure", judged(withCommand(greenInput(), "x86_64/tests", readBazelOutcome(1, eventFile(t, startedEvent, environmentAbort), ""))),
-			"bep_remote_environment_failure", runner.ReasonBEPRemoteEnvironmentFailure},
+		{"an abort for a remote environment failure", nil, "bep_remote_environment_failure", runner.ReasonBEPRemoteEnvironmentFailure},
 		{"an abort for out of memory", judged(withCommand(greenInput(), "x86_64/tests", readBazelOutcome(33, eventFile(t, startedEvent, outOfMemoryAbort), ""))),
 			"bep_out_of_memory", runner.ReasonBEPOutOfMemory},
 		{"a command Bazel refused before its build started", judged(withCommand(greenInput(), "x86_64/selection", readBazelOutcome(2, filepath.Join(t.TempDir(), "bep.json"), unknownOption))),
@@ -64,6 +67,10 @@ func TestEachUnavailableReasonOnTheWire(t *testing.T) {
 			result, _ := openRunner(t, s).Result(requestA().Run)
 			return result.Verdict, result.Reason
 		}, "runner_lost", runner.ReasonRunnerLost},
+		{"a history step past the bound", func(t *testing.T) (runner.Verdict, string) {
+			result := holdPastTheBound(t, true)
+			return result.Verdict, result.Reason
+		}, "history_stalled", runner.ReasonHistoryStalled},
 		{"a started run whose executor stopped", stopped(served(&fakeREAPI{answer: inTurn(healthyREAPI().answer, refused)}), false, true),
 			"executor_stopped", runner.ReasonExecutorStopped},
 		{"no worker took the probe", stopped(served(&fakeREAPI{answer: queuedAndHeld}), true),
@@ -82,14 +89,16 @@ func TestEachUnavailableReasonOnTheWire(t *testing.T) {
 		}, "runner_setup:inotify", runner.ReasonRunnerSetup + ":inotify"},
 	}
 	for _, exit := range []int{32, 33, 34, 36, 37, 38, 39, 45} {
-		cases = append(cases, wireCase{fmt.Sprintf("Bazel's exit %d", exit), judged(withExit(greenInput(), "x86_64/tests", exit)),
-			fmt.Sprintf("bazel_exit_%d", exit), fmt.Sprintf("%s_%d", runner.ReasonBazelExit, exit)})
+		cases = append(cases, wireCase{fmt.Sprintf("Bazel's exit %d", exit), nil, fmt.Sprintf("bazel_exit_%d", exit), fmt.Sprintf("%s_%d", runner.ReasonBazelExit, exit)})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if tc.contract != tc.wire {
 				t.Fatalf("the contract's constants make %q, want the wire's %q", tc.contract, tc.wire)
+			}
+			if tc.written == nil {
+				return
 			}
 			if verdict, reason := tc.written(t); verdict != runner.Unavailable || reason != tc.wire {
 				t.Fatalf("the runner writes %s %q, want unavailable %q", verdict, reason, tc.wire)

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,8 +94,12 @@ const (
 )
 
 // unknownOption is Bazel's refusal of an option it does not know, the line of the operator's file
-// or of its command line: exit 2, before its build starts.
+// or of its command line, with exit 2.
 const unknownOption = "ERROR: --remote_timeoutt=120s :: Unrecognized option: --remote_timeoutt=120s"
+
+// refusalEvent is the last build event of a command whose option on a config's line Bazel 8.9.0
+// refused, after its started event.
+const refusalEvent = `{"id":{"progress":{}},"progress":{"stderr":"INFO: Found applicable config definition build:remote in file /etc/operator.bazelrc: --remote_timeoutt\u003d120s\nERROR: --remote_timeoutt\u003d120s :: Unrecognized option: --remote_timeoutt\u003d120s\n"},"lastMessage":true}`
 
 // eventFile writes events to a build event file of the test's and answers its path.
 func eventFile(t *testing.T, events ...string) string {
@@ -120,7 +125,6 @@ func TestTheVerdict(t *testing.T) {
 	}
 	cases := []verdictCase{
 		{"every owed check passed, exit 0, PASS and complete on both architectures", greenInput(), runner.Green, ""},
-		{"one requested label unjudged", withCheck(withoutTarget(greenInput(), "//b:b_test", "x86_64"), "verdict", runner.Failed), runner.Red, "verdict"},
 		{"the canary's row absent while the selection holds a docker test", withoutTarget(greenInput(), runner.DockerCanary, "arm64"), runner.Red, "missing_check:ci-step"},
 		{"the canary failed", func() verdictInput {
 			in := withoutTarget(greenInput(), runner.DockerCanary, "arm64")
@@ -244,6 +248,10 @@ func TestReadingABazelCommandsOutcome(t *testing.T) {
 		{"an unknown option, no build event file", 2, missing, "INFO: Reading rc options for 'test' from /etc/operator.bazelrc:\n" + unknownOption, bazelOutcome{Exit: 2, Refused: "--remote_timeoutt=120s"}},
 		{"events with no started build", 2, eventFile(t, progressEvent), unknownOption, bazelOutcome{Exit: 2, Refused: "--remote_timeoutt=120s"}},
 		{"an undefined config", 2, missing, "ERROR: Config value 'remot' is not defined in any .rc file", bazelOutcome{Exit: 2, Refused: "--config=remot"}},
+		{"an unknown option on a config's line, after its started event", 2, eventFile(t, startedEvent, refusalEvent),
+			"INFO: Found applicable config definition build:remote in file /etc/operator.bazelrc: --remote_timeoutt=120s\n" + unknownOption, bazelOutcome{Exit: 2, Refused: "--remote_timeoutt=120s"}},
+		{"an undefined config, after its started event", 2, eventFile(t, startedEvent), "ERROR: Config value 'remot' is not defined in any .rc file", bazelOutcome{Exit: 2, Refused: "--config=remot"}},
+		{"a build's failure, after its started event", 1, eventFile(t, startedEvent), "ERROR: /w/BUILD.bazel:1:8: Executing genrule //:g failed: (Exit 1): bash failed: error executing Genrule command", bazelOutcome{Exit: 1, Started: true}},
 		{"Bazel's download from an unreachable host", 1, missing, unreachableDownload, bazelOutcome{Exit: 1, Refused: "http://127.0.0.1:1/bazel/8.9.0/bazel-8.9.0-linux-x86_64"}},
 		{"Bazel's download of a release the host lacks", 1, missing, absentDownload, bazelOutcome{Exit: 1, Refused: "https://releases.bazel.build/8.9.0/release/bazel-8.9.0-linux-x86_64"}},
 		{"any other refusal", 9, missing, "Loading:\nERROR: Another command is running (pid=42). Exiting immediately.", bazelOutcome{Exit: 9, Refused: "Another command is running (pid=42). Exiting immediately."}},
@@ -258,75 +266,166 @@ func TestReadingABazelCommandsOutcome(t *testing.T) {
 	}
 }
 
-// fakeOptionBazel refuses, as Bazel does, an option of a --bazelrc file (the operator's, or the
-// runner's own) that it does not know, before its build starts and before it writes a build event;
-// files of known options start its build.
-const fakeOptionBazel = `#!/bin/sh
-rcs=
-while [ $# -gt 0 ]; do
-  case "$1" in --bazelrc=*) rcs="$rcs ${1#--bazelrc=}" ;; --*) ;; *) break ;; esac
-  shift
-done
-shift
-bep=
-for a; do case "$a" in --build_event_json_file=*) bep=${a#*=} ;; esac; done
-for option in $(sed 's/^[^ ]*//' $rcs); do
-  case "${option%%=*}" in
-    --remote_executor|--remote_instance_name|--remote_timeout|--test_env|--repository_cache) ;;
-    *) echo "ERROR: $option :: Unrecognized option: $option" >&2; exit 2 ;;
-  esac
-done
-mkdir -p "$(dirname "$bep")"
-printf '{"id":{"started":{}},"started":{"uuid":"u","command":"run"}}\n' > "$bep"
-`
-
-// An operator's file with a flag Bazel does not know stops the run's first Bazel command before
-// its build starts: the run is unavailable, naming the flag, not red on the selection that command
-// failed; the same file with known flags alone starts the build.
-func TestAnOperatorFileWithAnUnknownFlagIsNotStarted(t *testing.T) {
-	t.Parallel()
+// wrappedRunner opens a runner of arch over fx whose Bazel client is body, a script that hands the
+// commands it does not answer itself to the fixture's fake Bazel, '@FAKE@'.
+func wrappedRunner(t *testing.T, fx runFixture, arch, body string) *Runner {
+	t.Helper()
 	bazel := filepath.Join(t.TempDir(), "bazel")
-	if err := testexec.WriteFile(bazel, []byte(fakeOptionBazel), 0o755); err != nil {
+	if err := testexec.WriteFile(bazel, []byte(strings.NewReplacer("@FAKE@", fx.bazel, "@REC@", fx.rec).Replace(body)), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	s := testSettings(t, fx.origin, bazel)
+	s.Arch, s.Path, s.Bazelrc = arch, fx.path, filepath.Join(fx.rec, "operator.bazelrc")
+	return openRunner(t, s)
+}
+
+// fakeOptionBazel reads its --bazelrc files (the operator's and the runner's own) as Bazel 8.9.0
+// reads them for a command: an option it does not know on a plain line (build, common) it refuses
+// with exit 2 before its build starts, writing no build event; one on a line of a config the
+// command names (build:remote under --config=remote) it refuses with exit 2 after it wrote its
+// started event. Every other command is the fixture's fake Bazel's.
+const fakeOptionBazel = `#!/bin/sh
+rcs=; cmd=; remote=; bep=
+for a; do
+  case "$a" in
+    --bazelrc=*) [ -n "$cmd" ] || rcs="$rcs ${a#--bazelrc=}" ;;
+    --build_event_json_file=*) bep=${a#*=} ;;
+    --config=remote) remote=1 ;;
+    --*) ;;
+    *) [ -n "$cmd" ] || cmd=$a ;;
+  esac
+done
+known() {
+  case "${1%%=*}" in --remote_executor|--remote_instance_name|--remote_timeout|--test_env|--repository_cache) return 0 ;; esac
+  return 1
+}
+for rc in $rcs; do
+  while read -r scope options; do
+    case "$scope" in build|common) ;; *) continue ;; esac
+    for option in $options; do
+      known "$option" && continue
+      printf "INFO: Reading rc options for '%s' from %s:\n  Inherited '%s' options: %s\nERROR: %s :: Unrecognized option: %s\n" "$cmd" "$rc" "$scope" "$options" "$option" "$option" >&2
+      exit 2
+    done
+  done < "$rc"
+done
+if [ -n "$remote" ]; then
+  for rc in $rcs; do
+    while read -r scope options; do
+      case "$scope" in build:remote|common:remote) ;; *) continue ;; esac
+      for option in $options; do
+        known "$option" && continue
+        mkdir -p "$(dirname "$bep")"
+        printf '{"id":{"started":{}},"children":[{"progress":{}}],"started":{"uuid":"u","buildToolVersion":"8.9.0","command":"%s"}}\n{"id":{"progress":{}},"progress":{"stderr":"ERROR: %s :: Unrecognized option: %s\\n"},"lastMessage":true}\n' "$cmd" "$option" "$option" > "$bep"
+        printf 'INFO: Found applicable config definition %s in file %s: %s\nERROR: %s :: Unrecognized option: %s\n' "$scope" "$rc" "$options" "$option" "$option" >&2
+        exit 2
+      done
+    done < "$rc"
+  done
+fi
+exec '@FAKE@' "$@"
+`
+
+// An operator's file with a flag Bazel does not know stops the run's first Bazel command, the
+// selection's, before its build starts, also where Bazel wrote the command's started event: the
+// run is unavailable, naming the flag, never red on the selection that command failed. The same
+// file with known flags alone starts the build.
+func TestAnOperatorFileWithAnUnknownFlagIsNotStarted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, line string
-		started    bool
+		verdict    runner.Verdict
+		reason     string
 	}{
-		{"an unknown flag", "build:remote --remote_timeoutt=120s", false},
-		{"known flags alone", "build:remote --remote_timeout=120s", true},
+		{"an unknown flag on a config's line", "build:remote --remote_timeoutt=120s", runner.Unavailable, "bazel_not_started:--remote_timeoutt=120s"},
+		{"an unknown flag on a plain build line", "build --remote_timeoutt=120s", runner.Unavailable, "bazel_not_started:--remote_timeoutt=120s"},
+		{"known flags alone", "build:remote --remote_timeout=120s", runner.Green, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := testSettings(t, origin{root: t.TempDir(), repo: "owner/name"}, bazel)
-			data, err := os.ReadFile(s.Bazelrc)
-			if err != nil {
-				t.Fatal(err)
+			fx := newRunFixture(t)
+			fx.useREAPI(t, serveREAPI(t, healthyREAPI()), tc.line)
+			r := wrappedRunner(t, fx, "arm64", fakeOptionBazel)
+			main := fx.origin.tip(t, "main")
+			staged := fx.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+			if result := start(t, r, testRequest("operator", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != tc.verdict || result.Reason != tc.reason {
+				t.Fatalf("the run is %s %q, want %s %q", result.Verdict, result.Reason, tc.verdict, tc.reason)
 			}
-			if err := os.WriteFile(s.Bazelrc, append(data, []byte(tc.line+"\n")...), 0o600); err != nil {
-				t.Fatal(err)
+		})
+	}
+}
+
+// fakeReaderBazel is the fixture's fake Bazel whose part's test command leaves no result of
+// //b:b2_test, and whose bazel-cache verdict reads the part's build events as the real reader
+// does: it judges a requested label by its test summary, and reports one with no summary
+// INCOMPLETE, as it then reports the run, and exits 0. Where rec/passes-unjudged exists, its
+// report passes that label all the same, with no status.
+const fakeReaderBazel = `#!/bin/sh
+rec='@REC@'
+cmd=; patterns=; bep=; requested=; prev=; reader=; last=
+for a; do
+  case "$a" in
+    --target_pattern_file=*) patterns=${a#*=} ;;
+    --build_event_json_file=*) bep=${a#*=} ;;
+    --*) ;;
+    *) [ -n "$cmd" ] || cmd=$a ;;
+  esac
+  [ "$prev" = -- ] && [ "$a" = verdict ] && reader=1
+  [ "$prev" = --requested ] && requested=$a
+  prev=$a; last=$a
+done
+if [ -z "$reader" ]; then
+  '@FAKE@' "$@"; exit=$?
+  if [ "$cmd" = test ] && [ -n "$patterns" ]; then
+    sed -i '/"label":"\/\/b:b2_test"/d' "$bep"
+  fi
+  exit $exit
+fi
+'@FAKE@' "$@" >/dev/null || exit
+outcome=PASS; complete=true; targets=; sep=
+while read -r l; do
+  status=$(sed -n "s|^{\"id\":{\"testSummary\":{\"label\":\"$l\"}},\"testSummary\":{\"overallStatus\":\"\([A-Z_]*\)\"}}\$|\1|p" "$last")
+  if [ -n "$status" ]; then
+    o=PASS; [ "$status" = PASSED ] || { o=FAIL; outcome=FAIL; }
+    targets="$targets$sep{\"label\":\"$l\",\"outcome\":\"$o\",\"complete\":true,\"reasons\":[],\"status\":\"$status\"}"
+  elif [ -f "$rec/passes-unjudged" ]; then
+    targets="$targets$sep{\"label\":\"$l\",\"outcome\":\"PASS\",\"complete\":true,\"reasons\":[]}"
+  else
+    [ "$outcome" = FAIL ] || outcome=INCOMPLETE
+    complete=false
+    targets="$targets$sep{\"label\":\"$l\",\"outcome\":\"INCOMPLETE\",\"complete\":false,\"reasons\":[\"expected one TestSummary\"]}"
+  fi
+  sep=,
+done < "$requested"
+printf '{"outcome":"%s","complete":%s,"reasons":[],"targets":[%s]}\n' "$outcome" "$complete" "$targets"
+`
+
+// A requested label whose test left no result is never green: where the verdict reader leaves it
+// unjudged, the run is red on its verdict; where the reader passes it all the same, the run's
+// results still hold no result of it, and the verdict's check reads it as missing.
+func TestARequestedLabelWithNoResultIsNeverGreen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		passes bool
+		reason string
+	}{
+		{"the reader leaves it unjudged", false, "verdict"},
+		{"the reader passes it", true, "missing_check:verdict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fx := newRunFixture(t)
+			if tc.passes {
+				if err := os.WriteFile(filepath.Join(fx.rec, "passes-unjudged"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			r := openRunner(t, s)
-			p := newTestPass(t, r, testRequest("operator", "automation/merge-bot-run", stagingA, 1, shaA, baseA))
-			if err := os.MkdirAll(p.checkout.dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			bep := filepath.Join(p.temp, "selection", "bep.json")
-			exit, _, detail := p.bazel(testContext(t), p.toolClient(), "selection", bep, "run", "--config=ci", "--config=remote", "//tools/bazelci/cmd/ci-executed")
-			outcome := readBazelOutcome(exit, bep, detail)
-			if outcome.Started != tc.started {
-				t.Fatalf("the selection's command exited %d (%s) with %+v, want started %t", exit, detail, outcome, tc.started)
-			}
-			if tc.started {
-				return
-			}
-			for _, id := range []string{"route", "base", "downloader"} {
-				p.record(id, runner.Passed, "")
-			}
-			p.record("selection", runner.Failed, fmt.Sprintf("bazel run //tools/bazelci/cmd/ci-executed exited %d: %s", exit, detail))
-			verdict, reason := verdictOf(verdictInput{Arches: []string{r.s.Arch}, Evidence: runner.RunnerEvidence{Checks: p.checks}, Commands: map[string]bazelOutcome{r.s.Arch + "/selection": outcome}, Bound: time.Hour})
-			if verdict != runner.Unavailable || reason != "bazel_not_started:--remote_timeoutt=120s" {
-				t.Fatalf("the run is %s %q, want unavailable bazel_not_started:--remote_timeoutt=120s", verdict, reason)
+			r := wrappedRunner(t, fx, "x86_64", fakeReaderBazel)
+			main := fx.origin.tip(t, "main")
+			staged := fx.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+			if result := start(t, r, testRequest("reader", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != runner.Red || result.Reason != tc.reason {
+				t.Fatalf("the run is %s %q, want red %q", result.Verdict, result.Reason, tc.reason)
 			}
 		})
 	}

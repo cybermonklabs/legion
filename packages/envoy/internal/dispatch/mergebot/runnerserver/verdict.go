@@ -57,17 +57,27 @@ var remoteFailures = map[string]string{
 	"OUT_OF_MEMORY":              runner.ReasonBEPOutOfMemory,
 }
 
+// bazelCommandLineError is Bazel's exit for an error of its command line, an option it refused
+// among them.
+const bazelCommandLineError = 2
+
 // readBazelOutcome reads one Bazel command's outcome: its exit, the build events at bepPath, of
 // which a missing file records no started build, and, for a command whose build never started, the
-// option or file its standard error names.
+// option or file its standard error names. A command line Bazel refused, an option or an undefined
+// --config with exit 2, never started its build, whatever its build events hold: Bazel writes the
+// started event before it expands a --config, and refuses an option of a config's line after.
 func readBazelOutcome(exit int, bepPath, stderr string) bazelOutcome {
+	lines := stderrLines(stderr)
+	if refused := refusedOptionIn(lines); exit == bazelCommandLineError && refused != "" {
+		return bazelOutcome{Exit: exit, Refused: refused}
+	}
 	out := bazelOutcome{Exit: exit}
 	if f, err := os.Open(bepPath); err == nil {
 		out.Started, out.Remote = readStartAndRemote(f)
 		_ = f.Close()
 	}
 	if !out.Started {
-		out.Refused = refusedBy(exit, stderr)
+		out.Refused = refusedBy(exit, lines)
 	}
 	return out
 }
@@ -111,16 +121,20 @@ var (
 	bazelNotDownloaded = regexp.MustCompile(`could not download Bazel`)
 )
 
-// refusedBy names what Bazel refused before a command's build started, by its standard error: the
-// option it refused, the config no rc file defines, the URL of the Bazel that Bazelisk could not
-// download, or else its last line; with no standard error, its exit.
-func refusedBy(exit int, stderr string) string {
+// stderrLines are the lines of a command's standard error that hold more than space.
+func stderrLines(stderr string) []string {
 	var lines []string
 	for line := range strings.Lines(stderr) {
 		if line = strings.TrimSpace(line); line != "" {
 			lines = append(lines, line)
 		}
 	}
+	return lines
+}
+
+// refusedOptionIn names the option that Bazel's standard error, by its lines, says it refused: an
+// option of its command line or of an rc file, or the config no rc file defines; "" for none.
+func refusedOptionIn(lines []string) string {
 	for _, line := range lines {
 		if m := refusedOption.FindStringSubmatch(line); m != nil {
 			return m[1]
@@ -130,6 +144,16 @@ func refusedBy(exit int, stderr string) string {
 		if m := undefinedConfig.FindStringSubmatch(line); m != nil {
 			return "--config=" + m[1]
 		}
+	}
+	return ""
+}
+
+// refusedBy names what Bazel refused before a command's build started, by its standard error's
+// lines: the option it refused, the config no rc file defines, the URL of the Bazel that Bazelisk
+// could not download, or else its last line; with no standard error, its exit.
+func refusedBy(exit int, lines []string) string {
+	if refused := refusedOptionIn(lines); refused != "" {
+		return refused
 	}
 	if slices.ContainsFunc(lines, bazelNotDownloaded.MatchString) {
 		for _, line := range slices.Backward(lines) {

@@ -601,6 +601,9 @@ type pass struct {
 	// ends the run with the start signal's cause.
 	requestedAt time.Time
 	stopRun     context.CancelCauseFunc
+	// signal is the run's start signal: execute makes it before the history step, and bazel tells
+	// it that a Bazel command of the run starts, from which the detection bound counts.
+	signal *startSignal
 }
 
 func (r *Runner) newPass(rec *record) *pass {
@@ -688,13 +691,16 @@ func (p *pass) unavailable(reason, detail string) {
 // execute runs each check of the inventory's table that the runner owes, in the table's order,
 // and stops where a later check has nothing to run on. A record run of main runs its leg's steps
 // and the verdict reader, and owes no graph check, browser row, failed-target file or untouched
-// judgment.
+// judgment. The history step runs within the detection bound from the run's request, and the start
+// signal's watch follows the executor from the end of that step.
 func (p *pass) execute(ctx context.Context) {
 	if err := p.fresh(); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, "the run's working directory: "+err.Error())
 		return
 	}
-	if !p.history(ctx) || ctx.Err() != nil {
+	p.signal = newStartSignal()
+	if !p.boundedHistory(ctx) || ctx.Err() != nil {
+		close(p.signal.done)
 		return
 	}
 	p.watchStart(ctx, p.stopRun)
@@ -845,7 +851,7 @@ type bazelRun struct {
 
 // bazel runs one Bazel command of step on client c, with a build event file of its own at bep,
 // and keeps the command by "<arch>/<step>": its exit status as the run's exit code of that step,
-// and what the verdict reads of it.
+// and what the verdict reads of it. It tells the run's start signal that a Bazel command starts.
 func (p *pass) bazel(ctx context.Context, c client, step, bep string, args ...string) (int, []byte, string) {
 	key := p.r.s.Arch + "/" + step
 	if err := p.runDir(filepath.Dir(bep)); err != nil {
@@ -854,6 +860,7 @@ func (p *pass) bazel(ctx context.Context, c client, step, bep string, args ...st
 	}
 	argv := append([]string{p.r.s.Bazel}, p.r.startup(c)...)
 	argv = append(append(argv, args[0], "--build_event_json_file="+bep, "--nobuild_event_json_file_path_conversion"), args[1:]...)
+	p.signal.bazelStarts()
 	exit, stdout, detail := p.command(ctx, step, p.checkout.dir, nil, argv...)
 	p.exits[key], p.commands[key] = exit, bazelRun{Exit: exit, BEP: bep, Stderr: detail}
 	return exit, stdout, detail

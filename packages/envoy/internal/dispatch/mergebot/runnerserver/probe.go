@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -86,20 +87,39 @@ func startFault(state, set string) string {
 	return ""
 }
 
-// endpoint is the executor service the operator's file names, read as Bazel reads it: the last
-// --remote_executor, --remote_instance_name and TLS option of a build or build:remote line (and
-// of common), each --remote_header, and the credential helper that serves the service's host.
+// endpoint is the executor service the operator's file names and the cache its uploads go to, read
+// as Bazel reads them for the run's `bazel test --config=remote`, with the instance, the TLS
+// options and the headers of each kind of call.
 type endpoint struct {
-	target   string
-	host     string
-	plain    bool
+	executor service
+	// cache is the service --remote_cache names, the executor where it names none.
+	cache    service
 	instance string
 	ca       string
 	cert     string
 	key      string
-	headers  map[string]string
-	helper   string
+	// headers go on every call, execHeaders on the execution calls alone and cacheHeaders on the
+	// cache calls alone, as Bazel sends --remote_header, --remote_exec_header and
+	// --remote_cache_header.
+	headers      map[string]string
+	execHeaders  map[string]string
+	cacheHeaders map[string]string
 }
+
+// service is one gRPC service of the operator's file: its address, whether the operator names it
+// with grpc://, which carries no TLS, and the credential helper that serves its host.
+type service struct {
+	target string
+	host   string
+	plain  bool
+	helper string
+}
+
+// rcSections are the sections of the operator's file that Bazel reads for the run's `bazel test
+// --config=remote`, in the order it applies them, a later value over an earlier: the lines of
+// common, build and test, as test inherits from build and build from common, then the lines that
+// --config=remote expands, since the command line names it after every rc file's plain lines.
+var rcSections = []string{"common", "build", "test", "common:remote", "build:remote", "test:remote"}
 
 // readEndpoint reads the operator's file at path.
 func readEndpoint(path string) (endpoint, error) {
@@ -107,41 +127,49 @@ func readEndpoint(path string) (endpoint, error) {
 	if err != nil {
 		return endpoint{}, err
 	}
-	e := endpoint{headers: map[string]string{}}
-	var executor string
-	helpers := map[string]string{}
+	sections := map[string][][]string{}
 	for line := range strings.Lines(string(data)) {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
+		if fields := strings.Fields(line); len(fields) > 1 {
+			sections[fields[0]] = append(sections[fields[0]], fields[1:])
 		}
-		switch fields[0] {
-		case "build", "build:remote", "common", "common:remote", "test:remote":
-		default:
-			continue
-		}
-		for _, option := range fields[1:] {
-			name, value, _ := strings.Cut(strings.TrimPrefix(option, "--"), "=")
-			switch name {
-			case "remote_executor":
-				executor = value
-			case "remote_instance_name":
-				e.instance = value
-			case "tls_certificate":
-				e.ca = value
-			case "tls_client_certificate":
-				e.cert = value
-			case "tls_client_key":
-				e.key = value
-			case "remote_header":
-				if header, v, ok := strings.Cut(value, "="); ok {
-					e.headers[strings.ToLower(header)] = v
+	}
+	e := endpoint{headers: map[string]string{}, execHeaders: map[string]string{}, cacheHeaders: map[string]string{}}
+	var executor, cache string
+	helpers := map[string]string{}
+	for _, section := range rcSections {
+		for _, options := range sections[section] {
+			for i := 0; i < len(options); i++ {
+				// Bazel reads an option's value after `=`, or as the next word after a space.
+				name, value, inline := strings.Cut(options[i], "=")
+				if !inline && i+1 < len(options) && !strings.HasPrefix(options[i+1], "-") {
+					i++
+					value = options[i]
 				}
-			case "credential_helper":
-				if scope, helper, ok := strings.Cut(value, "="); ok {
-					helpers[scope] = helper
-				} else {
-					helpers[""] = value
+				switch name {
+				case "--remote_executor":
+					executor = value
+				case "--remote_cache":
+					cache = value
+				case "--remote_instance_name":
+					e.instance = value
+				case "--tls_certificate":
+					e.ca = value
+				case "--tls_client_certificate":
+					e.cert = value
+				case "--tls_client_key":
+					e.key = value
+				case "--remote_header":
+					addHeader(e.headers, value)
+				case "--remote_exec_header":
+					addHeader(e.execHeaders, value)
+				case "--remote_cache_header":
+					addHeader(e.cacheHeaders, value)
+				case "--credential_helper":
+					if scope, helper, ok := strings.Cut(value, "="); ok {
+						helpers[scope] = helper
+					} else {
+						helpers[""] = value
+					}
 				}
 			}
 		}
@@ -149,42 +177,64 @@ func readEndpoint(path string) (endpoint, error) {
 	if executor == "" {
 		return endpoint{}, errors.New("the operator's file names no --remote_executor")
 	}
-	if !strings.Contains(executor, "://") {
-		executor = "grpcs://" + executor
+	if e.executor, err = grpcService("executor", executor, helpers); err != nil {
+		return endpoint{}, err
 	}
-	u, err := url.Parse(executor)
+	e.cache = e.executor
+	if cache != "" {
+		if e.cache, err = grpcService("cache", cache, helpers); err != nil {
+			return endpoint{}, err
+		}
+	}
+	return e, nil
+}
+
+// addHeader adds a name=value header of the operator's file to headers.
+func addHeader(headers map[string]string, header string) {
+	if name, value, ok := strings.Cut(header, "="); ok {
+		headers[strings.ToLower(name)] = value
+	}
+}
+
+// grpcService reads the address of the operator's file that names its executor or its cache (kind),
+// grpcs:// where it names no scheme, as Bazel reads it, with the credential helper of helpers that
+// serves its host.
+func grpcService(kind, address string, helpers map[string]string) (service, error) {
+	if !strings.Contains(address, "://") {
+		address = "grpcs://" + address
+	}
+	u, err := url.Parse(address)
 	if err != nil || u.Host == "" || (u.Scheme != "grpc" && u.Scheme != "grpcs") {
-		return endpoint{}, fmt.Errorf("the operator's file names the executor %q, which is no grpc:// or grpcs:// address", executor)
+		return service{}, fmt.Errorf("the operator's file names the %s %q, which is no grpc:// or grpcs:// address", kind, address)
 	}
-	e.target, e.host, e.plain = u.Host, u.Hostname(), u.Scheme == "grpc"
+	s := service{target: u.Host, host: u.Hostname(), plain: u.Scheme == "grpc"}
 	// The most specific scope that holds the host, as Bazel picks a credential helper: the host
 	// itself, then the longest *.<domain> above it, then the helper with no scope.
 	best := -1
 	for scope, helper := range helpers {
 		rank := -1
 		switch {
-		case scope == e.host:
+		case scope == s.host:
 			rank = 1 << 20
-		case strings.HasPrefix(scope, "*.") && strings.HasSuffix(e.host, scope[1:]):
+		case strings.HasPrefix(scope, "*.") && strings.HasSuffix(s.host, scope[1:]):
 			rank = len(scope)
 		case scope == "":
 			rank = 0
 		}
 		if rank > best {
-			best, e.helper = rank, helper
+			best, s.helper = rank, helper
 		}
 	}
-	return e, nil
+	return s, nil
 }
 
-// dial connects to the service with the file's TLS options and its credentials.
-func (e endpoint) dial() (*grpc.ClientConn, error) {
-	options := []grpc.DialOption{grpc.WithPerRPCCredentials(e)}
-	if e.plain {
-		options[0] = grpc.WithPerRPCCredentials(insecureCredentials{e})
+// dial connects to s with the file's TLS options and the credentials of every call to it.
+func (e endpoint) dial(s service) (*grpc.ClientConn, error) {
+	options := []grpc.DialOption{grpc.WithPerRPCCredentials(callCredentials{service: s, headers: e.headers})}
+	if s.plain {
 		options = append(options, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	} else {
-		config := &tls.Config{ServerName: e.host, MinVersion: tls.VersionTLS12}
+		config := &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12}
 		if e.ca != "" {
 			pem, err := os.ReadFile(e.ca)
 			if err != nil {
@@ -204,33 +254,38 @@ func (e endpoint) dial() (*grpc.ClientConn, error) {
 		}
 		options = append(options, grpc.WithTransportCredentials(credentials.NewTLS(config)))
 	}
-	return grpc.NewClient(e.target, options...)
+	return grpc.NewClient(s.target, options...)
 }
 
-// GetRequestMetadata is each call's headers: the file's --remote_header values, then the headers
-// its credential helper gives for the service, by Bazel's credential helper protocol.
-func (e endpoint) GetRequestMetadata(ctx context.Context, uri ...string) (map[string]string, error) {
-	headers := maps.Clone(e.headers)
-	if e.helper == "" {
+// callCredentials are the headers of every call to a service: the file's --remote_header values,
+// then the headers the service's credential helper gives, by Bazel's credential helper protocol.
+type callCredentials struct {
+	service
+	headers map[string]string
+}
+
+func (c callCredentials) GetRequestMetadata(ctx context.Context, uri ...string) (map[string]string, error) {
+	headers := maps.Clone(c.headers)
+	if c.helper == "" {
 		return headers, nil
 	}
-	request, err := json.Marshal(map[string]string{"uri": "https://" + e.target})
+	request, err := json.Marshal(map[string]string{"uri": "https://" + c.target})
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, e.helper, "get")
+	cmd := exec.CommandContext(ctx, c.helper, "get")
 	cmd.Stdin = bytes.NewReader(request)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, status.Errorf(codes.Unauthenticated, "the credential helper %s failed: %v: %s", e.helper, err, tail(stderr.Bytes()))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// Through children, as each command the runner waits for, so a run's end reaps no exit of it.
+	if err := children.run(cmd); err != nil {
+		return nil, status.Errorf(codes.Unauthenticated, "the credential helper %s failed: %v: %s", c.helper, err, tail(stderr.Bytes()))
 	}
 	var answer struct {
 		Headers map[string][]string `json:"headers"`
 	}
-	if err := json.Unmarshal(out, &answer); err != nil {
-		return nil, status.Errorf(codes.Unauthenticated, "the credential helper %s printed no headers: %v", e.helper, err)
+	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+		return nil, status.Errorf(codes.Unauthenticated, "the credential helper %s printed no headers: %v", c.helper, err)
 	}
 	for name, values := range answer.Headers {
 		headers[strings.ToLower(name)] = strings.Join(values, ",")
@@ -238,13 +293,18 @@ func (e endpoint) GetRequestMetadata(ctx context.Context, uri ...string) (map[st
 	return headers, nil
 }
 
-// RequireTransportSecurity is true: the credentials ride only over TLS, except to a service the
-// operator names with grpc://, whose calls insecureCredentials carries.
-func (endpoint) RequireTransportSecurity() bool { return true }
+// RequireTransportSecurity holds the credentials to TLS, but to a service the operator names with
+// grpc://.
+func (c callCredentials) RequireTransportSecurity() bool { return !c.plain }
 
-type insecureCredentials struct{ endpoint }
-
-func (insecureCredentials) RequireTransportSecurity() bool { return false }
+// withHeaders is ctx with headers on its calls, beside the headers of every call.
+func withHeaders(ctx context.Context, headers map[string]string) context.Context {
+	pairs := make([]string, 0, 2*len(headers))
+	for name, value := range headers {
+		pairs = append(pairs, name, value)
+	}
+	return metadata.AppendToOutgoingContext(ctx, pairs...)
+}
 
 // probeSet is one property set the run owes: its properties with arch, and its name, each
 // key=value in key order, as a reason and the health name it.
@@ -286,7 +346,7 @@ func owedSets(checkout, arch string) ([]probeSet, error) {
 	return sets, nil
 }
 
-// probe sends one small action of set to the service, /bin/true on the set's platform, which no
+// probe sends one small action of set to the executor, /bin/true on the set's platform, which no
 // cache may answer, and reports each state the service shows of it until it ends, or until ctx
 // does. It ends on executed and on a fault. A channel that does not connect is unreachable, and a
 // service that answers UNAVAILABLE is too, where retry does not hold, as for the health, which
@@ -294,16 +354,29 @@ func owedSets(checkout, arch string) ([]probeSet, error) {
 // after twice the wait before; it is unavailable meanwhile where the service answered UNAVAILABLE,
 // as a scheduler does in its first seconds.
 func (e endpoint) probe(ctx context.Context, set probeSet, nonce string, retry bool, report func(state, detail string)) {
-	conn, err := e.dial()
+	executor, err := e.dial(e.executor)
 	if err != nil {
 		report(probeUnreachable, err.Error())
 		return
 	}
-	defer conn.Close()
+	defer executor.Close()
+	cache := executor
+	if e.cache != e.executor {
+		if cache, err = e.dial(e.cache); err != nil {
+			report(probeUnreachable, err.Error())
+			return
+		}
+		defer cache.Close()
+	}
 	for wait := firstRetry; ; wait *= 2 {
-		state, detail := probeUnreachable, "no connection to the service at "+e.target
-		if connected(ctx, conn) {
-			state, detail = e.execute(ctx, conn, set, nonce, report)
+		state, detail := probeUnreachable, ""
+		switch {
+		case !connected(ctx, executor):
+			detail = "no connection to the service at " + e.executor.target
+		case !connected(ctx, cache):
+			detail = "no connection to the cache at " + e.cache.target
+		default:
+			state, detail = e.execute(ctx, cache, executor, set, nonce, report)
 			if retry && state == probeUnreachable {
 				state = probeUnavailable
 			}
@@ -342,10 +415,12 @@ func connected(ctx context.Context, conn *grpc.ClientConn) bool {
 	}
 }
 
-// execute uploads the probe's action and asks the service to run it, reporting each stage the
-// service shows before its end, and answers that end: the probe's state and its detail, or no
-// state where ctx ended first.
-func (e endpoint) execute(ctx context.Context, conn *grpc.ClientConn, set probeSet, nonce string, report func(state, detail string)) (string, string) {
+// execute uploads the probe's action to the cache and asks the executor to run it, reporting each
+// stage the service shows before its end, and answers that end: the probe's state and its detail,
+// or no state where ctx ended first. A stream that breaks after the service named the operation is
+// resumed with WaitExecution on that name, as Bazel resumes it, and the probe keeps the state it
+// showed; a break before the service named one, or before a resumed stream answered, is its end.
+func (e endpoint) execute(ctx context.Context, cache, executor *grpc.ClientConn, set probeSet, nonce string, report func(state, detail string)) (string, string) {
 	platform := &repb.Platform{}
 	properties := maps.Clone(set.properties)
 	properties["OSFamily"] = "linux"
@@ -361,8 +436,8 @@ func (e endpoint) execute(ctx context.Context, conn *grpc.ClientConn, set probeS
 	_, rootDigest := blob(&repb.Directory{})
 	action := &repb.Action{CommandDigest: commandDigest, InputRootDigest: rootDigest, DoNotCache: true, Platform: platform}
 	actionBlob, actionDigest := blob(action)
-	cas := repb.NewContentAddressableStorageClient(conn)
-	uploaded, err := cas.BatchUpdateBlobs(ctx, &repb.BatchUpdateBlobsRequest{InstanceName: e.instance, Requests: []*repb.BatchUpdateBlobsRequest_Request{
+	cas := repb.NewContentAddressableStorageClient(cache)
+	uploaded, err := cas.BatchUpdateBlobs(withHeaders(ctx, e.cacheHeaders), &repb.BatchUpdateBlobsRequest{InstanceName: e.instance, Requests: []*repb.BatchUpdateBlobsRequest_Request{
 		{Digest: commandDigest, Data: commandBlob}, {Digest: actionDigest, Data: actionBlob},
 	}})
 	if err != nil {
@@ -373,20 +448,27 @@ func (e endpoint) execute(ctx context.Context, conn *grpc.ClientConn, set probeS
 			return stateOfCode(code), "the upload of the probe: " + response.GetStatus().GetMessage()
 		}
 	}
-	stream, err := repb.NewExecutionClient(conn).Execute(ctx, &repb.ExecuteRequest{
+	execution, calls := repb.NewExecutionClient(executor), withHeaders(ctx, e.execHeaders)
+	stream, err := execution.Execute(calls, &repb.ExecuteRequest{
 		InstanceName: e.instance, ActionDigest: actionDigest, SkipCacheLookup: true,
 		ExecutionPolicy: &repb.ExecutionPolicy{Priority: probePriority},
 	})
-	if err != nil {
-		return answered(ctx, stateOf(err), err.Error())
-	}
-	for {
-		operation, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return probeFailed, "the service ended the probe's stream before the probe completed"
+	// name is the operation the service named; resumed says the stream waits on it and has not
+	// answered yet.
+	name, resumed := "", false
+	for err == nil {
+		operation, broke := stream.Recv()
+		if broke != nil {
+			err = broke
+			if name != "" && !resumed && broken(err) && ctx.Err() == nil {
+				resumed = true
+				stream, err = execution.WaitExecution(calls, &repb.WaitExecutionRequest{Name: name})
+			}
+			continue
 		}
-		if err != nil {
-			return answered(ctx, stateOf(err), err.Error())
+		resumed = false
+		if operation.GetName() != "" {
+			name = operation.GetName()
 		}
 		var progress repb.ExecuteOperationMetadata
 		if operation.GetMetadata().UnmarshalTo(&progress) == nil && progress.GetStage() == repb.ExecutionStage_EXECUTING {
@@ -412,6 +494,20 @@ func (e endpoint) execute(ctx context.Context, conn *grpc.ClientConn, set probeS
 		}
 		return probeExecuted, ""
 	}
+	if errors.Is(err, io.EOF) {
+		return probeFailed, "the service ended the probe's stream before the probe completed"
+	}
+	return answered(ctx, stateOf(err), err.Error())
+}
+
+// broken says a probe's stream ended with no answer of the service's: it broke, INTERNAL,
+// CANCELLED or UNAVAILABLE, or it ended before the operation was done.
+func broken(err error) bool {
+	switch status.Code(err) {
+	case codes.Internal, codes.Canceled, codes.Unavailable:
+		return true
+	}
+	return errors.Is(err, io.EOF)
 }
 
 // answered is a probe's end on a call's error: none where ctx ended, since the call then ended
@@ -450,8 +546,8 @@ func stateOfCode(code codes.Code) string {
 }
 
 // noExecutor is the cause with which the start signal stops a run: reason is the run's whole
-// reason (no_executor_started:<detail>, executor_stopped or runner_setup:inotify), and detail what
-// the probes and the build events showed.
+// reason (no_executor_started:<detail>, executor_stopped, history_stalled or runner_setup:inotify),
+// and detail what the history step, the probes and the build events showed.
 type noExecutor struct{ reason, detail string }
 
 func (e *noExecutor) Error() string { return e.reason + ": " + e.detail }
@@ -465,20 +561,61 @@ type startSignal struct {
 	details map[string]string
 	started bool
 	quiet   int
+	// bazel is closed once the run's first Bazel command starts.
+	bazel     chan struct{}
+	bazelOnce sync.Once
 	// done is closed when the watch ends.
 	done chan struct{}
+}
+
+// newStartSignal is the start signal of a run before its history step.
+func newStartSignal() *startSignal {
+	return &startSignal{states: map[string]string{}, details: map[string]string{}, bazel: make(chan struct{}), done: make(chan struct{})}
+}
+
+// bazelStarts tells the watch that a Bazel command of the run starts; the first arms the detection
+// bound, and a later one changes nothing. A pass that watches no start signal (nil) tells none.
+func (w *startSignal) bazelStarts() {
+	if w != nil {
+		w.bazelOnce.Do(func() { close(w.bazel) })
+	}
+}
+
+// boundedHistory runs the run's history step within the detection bound counted from the run's
+// request, and answers the step's answer. A history step (its fetch, its base script and its
+// files) still running when the bound passes stops the run, unavailable: history_stalled, since
+// the bound that waits for the executor counts only from the run's first Bazel command.
+func (p *pass) boundedHistory(ctx context.Context) bool {
+	at := p.requestedAt.Add(p.r.s.DetectBound)
+	ended := make(chan bool, 1)
+	go func() { ended <- p.history(ctx) }()
+	select {
+	case ok := <-ended:
+		return ok
+	case <-p.r.detectBound(at, p.signal):
+	}
+	// A step that ended as the bound passed held nothing.
+	select {
+	case ok := <-ended:
+		return ok
+	default:
+	}
+	p.stopRun(&noExecutor{runner.ReasonHistoryStalled, fmt.Sprintf("the history step (the checkout's fetch, its base script and its history's files) was still running at %s, %s after the run's request",
+		at.UTC().Format(time.RFC3339), p.r.s.DetectBound)})
+	<-ended
+	return false
 }
 
 // signalWatch follows a run's start signal, from one goroutine. Until the run starts, a probe of
 // each set the run owes: a probe's fault stops the run at once, and the run starts once its build
 // events show progress (a test result the executor or a cache gave) or every set's probe completed.
-// At the detection bound, counted from the run's request, a run whose every set's probe started or
-// completed starts, and any other is stalled; a probe that started is not cancelled before that,
-// since it can still fail on its worker. After the start, Bazel's build events name no action
-// still running, so a busy pool and a lost one look alike: each time no progress shows for the
-// detection bound, each set with no probe in flight is probed again, and a probe the service
-// refuses or fails, or one that reaches no service through a whole bound, stops the run,
-// executor_stopped. A probe that stays queued stops nothing.
+// At the detection bound, counted from the start of the run's first Bazel command, a run whose
+// every set's probe started or completed starts, and any other is stalled; a probe that started is
+// not cancelled before that, since it can still fail on its worker. After the start, Bazel's build
+// events name no action still running, so a busy pool and a lost one look alike: each time no
+// progress shows for the detection bound, each set with no probe in flight is probed again, and a
+// probe the service refuses or fails, or one that reaches no service through a whole bound, stops
+// the run, executor_stopped. A probe that stays queued stops nothing.
 type signalWatch struct {
 	p       *pass
 	e       endpoint
@@ -506,29 +643,33 @@ type probeReport struct {
 	ended         bool
 }
 
-// watchStart starts the watch of p's run. stop cancels the run with its cause; the watch ends
-// when ctx does.
+// watchStart starts the watch of p's run on its start signal, p.signal, and ends that signal's
+// watch where it cannot. stop cancels the run with its cause; the watch ends when ctx does.
 func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
+	fail := func(cause *noExecutor) {
+		stop(cause)
+		close(p.signal.done)
+	}
 	e, err := readEndpoint(p.r.s.Bazelrc)
 	if err != nil {
-		stop(&noExecutor{notStarted(runner.ExecutorUnreachable), err.Error()})
+		fail(&noExecutor{notStarted(runner.ExecutorUnreachable), err.Error()})
 		return
 	}
 	sets, err := owedSets(p.checkout.dir, p.r.s.Arch)
 	if err != nil {
-		stop(&noExecutor{notStarted(runner.ExecutorRefused + ":arch=" + p.r.s.Arch), err.Error()})
+		fail(&noExecutor{notStarted(runner.ExecutorRefused + ":arch=" + p.r.s.Arch), err.Error()})
 		return
 	}
 	// The build event files of the run's Bazel commands, followed by the kernel's notice of each
 	// write (inotify), not read on a clock.
 	watch, grew, err := watchBuildEvents(p.temp)
 	if err != nil {
-		stop(&noExecutor{runner.ReasonRunnerSetup + ":inotify", "the run's build events cannot be watched: " + err.Error()})
+		fail(&noExecutor{runner.ReasonRunnerSetup + ":inotify", "the run's build events cannot be watched: " + err.Error()})
 		return
 	}
+	p.signal.sets = sets
 	s := &signalWatch{
-		p: p, e: e, events: &buildEvents{offsets: map[string]int64{}}, reports: make(chan probeReport),
-		w:      &startSignal{sets: sets, states: map[string]string{}, details: map[string]string{}, done: make(chan struct{})},
+		p: p, e: e, w: p.signal, events: &buildEvents{offsets: map[string]int64{}}, reports: make(chan probeReport),
 		rounds: map[string]int{}, inFlight: map[string]bool{}, answered: map[string]bool{},
 	}
 	start, cancelStart := context.WithCancel(ctx)
@@ -540,7 +681,7 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 		defer close(s.w.done)
 		defer cancelStart()
 		defer watch.Close()
-		s.bound = p.r.detectBound(p.requestedAt.Add(p.r.s.DetectBound), s.w)
+		bazel := s.w.bazel
 		if s.events.progress(p.temp) {
 			s.begin()
 		}
@@ -549,6 +690,9 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-bazel:
+				bazel = nil
+				s.arm()
 			case report := <-s.reports:
 				cause = s.take(report)
 			case <-grew:
@@ -654,7 +798,7 @@ func (s *signalWatch) passed(ctx context.Context) *noExecutor {
 			s.begin()
 			return nil
 		}
-		return &noExecutor{notStarted(runner.ExecutorStalled), fmt.Sprintf("no worker took a probe and no test result came from the executor or a cache within %s of the run's request: %s", s.p.r.s.DetectBound, s.w.describe())}
+		return &noExecutor{notStarted(runner.ExecutorStalled), fmt.Sprintf("no worker took a probe and no test result came from the executor or a cache within %s of the run's first Bazel command: %s", s.p.r.s.DetectBound, s.w.describe())}
 	}
 	for _, set := range s.w.sets {
 		if state, detail := s.w.state(set.name); s.rounds[set.name] > 0 && !s.answered[set.name] && unreachable(state) {
