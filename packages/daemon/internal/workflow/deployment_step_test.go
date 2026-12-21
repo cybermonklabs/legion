@@ -470,27 +470,26 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 }
 
 // Several earlier custom steps share phase.Step, so the refusal must name their places and the
-// worker that can choose one with returnTo.
+// worker that can choose one with returnTo. An issue held for its worker's failed claim, which an
+// earlier release left, is not a case here: store migration 20261221162813_obsolete_holds releases
+// that hold at the upgrade (TestHeldEntryRecoveryThroughMigration), and no writer of this release
+// holds an issue that way.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
 		"step does not say which one the task returns to; this move changed nothing. A move back from accepting names the place with " +
 		"request_backward_move and returnTo, sent by %s."
-	const noRow = "a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of held serves step; " +
-		"the architect's move of LEGION-208 changed nothing"
 	const reason = "the check missed a case"
 	twoEarlier := []string{"implementer", "checker", "linter", "acceptance:owner"}
 	for _, tc := range []struct {
 		name     string
 		words    []string
-		held     bool
 		returnTo record.TaskPlace
 		refused  string
 	}{
 		{name: "two earlier steps", words: twoEarlier, refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
 			refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
-		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -498,9 +497,6 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Accepting)
 			seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
-			if tc.held {
-				holdFrom(t, pool, root.Key, phase.Accepting)
-			}
 
 			issue := issueOf(t, pool, engine, root.Key)
 

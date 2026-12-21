@@ -14,8 +14,8 @@ import (
 
 // A held task's late reports are refused whichever step they are of: in `implementer linter
 // checker` the linter and the checker both run as step, and the owner stops task a at step 3, the
-// checker's. The workflow core keeps no stopped state and reads a task the record holds stopped as
-// held (workflowcore's line.go), so the phase the issue stands in, held, is a phase no role works.
+// checker's. The workflow core reads a stopped task as standing in held (its standing), so the
+// phase the issue stands in, held, is a phase no role works.
 //
 // (a) The checker's report of the run the stop ended is refused HANDOFF_NOT_CURRENT_PHASE, naming
 // the held phase, and moves nothing.

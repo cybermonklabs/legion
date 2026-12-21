@@ -719,6 +719,8 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
+	case TaskStopped:
+		return Held
 	case TaskAwaitingChildren:
 		return AwaitingChildren
 	case TaskVerifying:

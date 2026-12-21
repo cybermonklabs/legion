@@ -150,6 +150,11 @@ func TestADefaultTerminalChildWaitProjectsNoOpenWorkerAndStartsItsOwnPlace(t *te
 			pool := migratedPool(t)
 			engine := returnEngine()
 			stepRoot(t, pool, phase.Admitted)
+			// The issue row's moved_at defaults to the database's wall clock at its insert, which
+			// stands after the engine's test clock, and MarkIssueMoved never moves the stamp back.
+			// Date the seed's movement at the engine's clock, as a daemon's own clock dates it, so
+			// the movements below are recorded.
+			execSQL(t, pool, "update issues set moved_at = $2 where key = $1", key, engine.now())
 			startDefaultTerminalReview(t, pool, engine, key, line.oldLine)
 			seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", key)
 			clock := &checkClock{now: engine.now().Add(time.Minute)}

@@ -142,7 +142,8 @@ type liveDispatch struct {
 	// (verify), as the read of a basis's requirement blocks and of a root's own checks takes it; ""
 	// leaves that route unmodelled.
 	// documents, where a test sets it, is the document listing every issue answers (GET
-	// /api/v1/issues/{key}/artifacts).
+	// /api/v1/issues/{key}/artifacts); "" answers an empty listing, since the board keeps no
+	// document of an issue but what a test sets.
 	markdown  string
 	texts     map[string]string
 	documents string
@@ -679,8 +680,10 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if err := json.NewEncoder(w).Encode(map[string]any{"markdown": text, "number": number}); err != nil && !clientGone(req, err) {
 			b.t.Errorf("write the version %s: %v", path, err)
 		}
-	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts" && b.documents != "":
-		_, _ = io.WriteString(w, b.documents)
+	// An issue's document listing (dispatch.Client's Artifacts), which the launch of an owner on
+	// the default plan with a planner step reads for plan.md (workflowRuntime.oldPlannerBlocks).
+	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
+		_, _ = io.WriteString(w, cmp.Or(b.documents, "[]"))
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/reviews") &&
 		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/reviews")) != "":
 		// A review list a test shows (showReviews).

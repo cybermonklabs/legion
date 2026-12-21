@@ -584,7 +584,8 @@ func (e *Engine) returnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 			issue.Key, why, c.back.workPhase(), c.back.workPhase())})
 }
 
-// ReconcileChildrenWait returns the saved task to work once its start is eligible.
+// ReconcileChildrenWait returns the saved task to work once its start is eligible. It answers
+// whether it wrote: the return, or a child added to the wait it keeps (KeepWaitChildren).
 func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild) (bool, error) {
 	c, err := e.ownerStart(ctx, tx, issue)
 	if err != nil {

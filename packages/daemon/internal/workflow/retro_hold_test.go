@@ -78,20 +78,25 @@ func assertTerminalChildrenWait(t *testing.T, pool *pgxpool.Pool, engine *Engine
 }
 
 // These engine fixtures use an admission stub. Apply the real reconciliation in its own transaction.
+// released says the wait ended: ReconcileChildrenWait answers whether it wrote, and it also writes
+// when it adds a child filed during the wait to the wait it keeps (KeepWaitChildren), so the
+// release is read from the record after the reconciliation commits.
 func reconcileTerminalChildrenWait(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) (released bool) {
 	t.Helper()
+	waited := false
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		if issue.ChildrenWait == nil {
 			return nil
 		}
+		waited = true
 		open, err := engine.ChildrenOpen(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		released, err = engine.ReconcileChildrenWait(ctx, tx, issue, open)
+		_, err = engine.ReconcileChildrenWait(ctx, tx, issue, open)
 		return err
 	})
-	return released
+	return waited && issueOf(t, pool, engine, key).ChildrenWait == nil
 }
 
 func assertTerminalWaitNotice(t *testing.T, pool *pgxpool.Pool, key string, from phase.Phase, fragments ...string) {
@@ -141,14 +146,19 @@ func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
 			seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", root.Key)
 			approveReview(t, pool, engine)
 			assertTerminalChildrenWait(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentNeverReleased)
-			if bound {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().BindSlot(t.Context(), tx, root.Key, record.SlotBinding{
-						Tree: root.Tree, Generation: root.Generation, Task: "default", PullRequest: 42,
-						ReviewEntry: 1, Head: "head", ApprovedAt: stepClock,
-					})
+			// The approval bound the slot itself (the main slot rule binds past a review, and owes
+			// it at once). The bound case keeps a binding whose slot is not owed yet; the unbound
+			// case is an approval under the earlier slot rule, which left no binding.
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				if !bound {
+					return records.ClearSlotBinding(t.Context(), tx, root.Key)
+				}
+				return records.BindSlot(t.Context(), tx, root.Key, record.SlotBinding{
+					Tree: root.Tree, Generation: root.Generation, Task: "default", PullRequest: 42,
+					ReviewEntry: 1, Head: "head", ApprovedAt: stepClock,
 				})
-			}
+			})
 			if reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
 				t.Fatalf("the retro started while %s was still open", heldParentNeverReleased)
 			}

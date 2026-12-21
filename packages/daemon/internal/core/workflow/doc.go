@@ -427,7 +427,8 @@
 // r.Role; for the role's own claim with no run, the task that merges. Otherwise no task is in scope.
 //
 // Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
-// waits for attestation, awaiting_children at the child input wait, verifying, or done. runsAt(p,
+// waits for attestation, held while its owner's stop holds it, awaiting_children at the child
+// input wait, verifying, or done. runsAt(p,
 // role) says some running task stands at p with role on its place and runs that
 // step (runsStep): it does not wait for its agent (a held start raises no run while its agent is
 // busy), and no start of it there is owed above the run of the highest entry Runs holds there (a
