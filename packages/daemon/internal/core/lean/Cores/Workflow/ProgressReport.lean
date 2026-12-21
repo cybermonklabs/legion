@@ -80,7 +80,7 @@ theorem keeps_keepAttestations {st : Stepping} (h : ProgressEntry.Keeps P st) (t
   unfold keepAttestations
   simp only [Id.run_bind]
   generalize hX : Id.run (forIn kept st fun a r' =>
-    ForInStep.yield { r' with s.evidence := putAttestation r'.s.evidence a }) = X
+    ForInStep.yield { r' with s.evidence := putAttestation r'.s.evidence (stampFail r'.s.tasks a) }) = X
   have hX' : ProgressEntry.Keeps P X := by
     rw [← hX]
     exact C5Reach.forIn_keep (fun q : Stepping => ProgressEntry.Keeps P q) h fun _ _ b hb =>

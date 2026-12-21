@@ -4830,7 +4830,7 @@ theorem noTaskMoves_set {l : List Task} {i : Nat} {x : Task}
 def keepEvidence (st : Stepping) (kept : List Attestation) : Stepping := Id.run do
   let mut st := st
   for a in kept do
-    st := { st with s.evidence := putAttestation st.s.evidence a }
+    st := { st with s.evidence := putAttestation st.s.evidence (stampFail st.s.tasks a) }
   return st
 
 /-- `keepAttestations`' second loop: the task's joined head and the inputs the report read. -/
@@ -4891,7 +4891,7 @@ theorem keepAttestations_frame (st : Stepping) (ti : Nat) (r : Report) (kept : L
 
 /-- The evidence loop as a fold. -/
 theorem keepEvidence_foldl (st : Stepping) (kept : List Attestation) :
-    keepEvidence st kept = kept.foldl (fun x a => { x with s.evidence := putAttestation x.s.evidence a }) st := by
+    keepEvidence st kept = kept.foldl (fun x a => { x with s.evidence := putAttestation x.s.evidence (stampFail x.s.tasks a) }) st := by
   unfold keepEvidence
   first
     | (simp only [Id.run_bind, Id.run_pure, pure_bind, bind_pure, forIn_pure_yield_eq_foldl]; done)
@@ -4906,7 +4906,7 @@ theorem keepEvidence_rows (R : List Row) (kept : List Attestation) (st : Steppin
   | nil => rfl
   | cons a l ih =>
     simp only [List.foldl_cons]
-    exact ih { st with s.evidence := putAttestation st.s.evidence a }
+    exact ih { st with s.evidence := putAttestation st.s.evidence (stampFail st.s.tasks a) }
 
 theorem keepEvidence_rows_eq (st : Stepping) (kept : List Attestation) : (keepEvidence st kept).s.rows = st.s.rows := by
   rw [keepEvidence_foldl]

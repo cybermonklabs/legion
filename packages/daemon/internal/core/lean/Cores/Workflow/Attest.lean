@@ -234,12 +234,32 @@ def putAttestation (evidence : List Attestation) (a : Attestation) : List Attest
 the writer of a fail is the one that knows what the return of it did, and without the stamp the row would read as one
 of no record, which joins the task again where a request for changes stands beside it (`returnedFailure`), the
 reading that takes nothing back wrongly. A pass and a read return nothing and keep no receipt. The copy's
-`putAttestation` is read by proofs of several other modules (LEGION's choice of 2026-12-21), so the copy stamps here,
+`putAttestation` is read by proofs of several other modules (the coordinator's choice of 2026-12-21), so the copy stamps here,
 at each site that writes evidence through it; the rule and every state either holds are the same. -/
 def stampFail (tasks : List Task) (a : Attestation) : Attestation :=
   if a.verdict == VerdictFail && (a.returnedFor == none || a.returnedFor == some "") then
     { a with returnedFor := some (receiptKey a.entry a.attempt false (taskOf tasks a.task).1.passGap) }
   else a
+
+/-- The stamp writes the receipt alone: every other field of the attestation is kept. -/
+@[simp] theorem stampFail_task (ts : List Task) (a : Attestation) : (stampFail ts a).task = a.task := by
+  unfold stampFail; split <;> rfl
+@[simp] theorem stampFail_attester (ts : List Task) (a : Attestation) : (stampFail ts a).attester = a.attester := by
+  unfold stampFail; split <;> rfl
+@[simp] theorem stampFail_position (ts : List Task) (a : Attestation) : (stampFail ts a).position = a.position := by
+  unfold stampFail; split <;> rfl
+@[simp] theorem stampFail_entry (ts : List Task) (a : Attestation) : (stampFail ts a).entry = a.entry := by
+  unfold stampFail; split <;> rfl
+@[simp] theorem stampFail_attempt (ts : List Task) (a : Attestation) : (stampFail ts a).attempt = a.attempt := by
+  unfold stampFail; split <;> rfl
+@[simp] theorem stampFail_sourceHead (ts : List Task) (a : Attestation) : (stampFail ts a).sourceHead = a.sourceHead := by
+  unfold stampFail; split <;> rfl
+@[simp] theorem stampFail_readHead (ts : List Task) (a : Attestation) : (stampFail ts a).readHead = a.readHead := by
+  unfold stampFail; split <;> rfl
+@[simp] theorem stampFail_verdict (ts : List Task) (a : Attestation) : (stampFail ts a).verdict = a.verdict := by
+  unfold stampFail; split <;> rfl
+@[simp] theorem stampFail_report (ts : List Task) (a : Attestation) : (stampFail ts a).report = a.report := by
+  unfold stampFail; split <;> rfl
 
 /-- Go's `markReturned`: the evidence of `input` by `attester` at `place` keeps the receipt of the return it made
 (`returnedFor`, the key of its own entry and join attempt and the input's gap, which this return does not move),

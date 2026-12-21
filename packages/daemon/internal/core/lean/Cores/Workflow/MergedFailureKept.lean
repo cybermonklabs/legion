@@ -498,17 +498,21 @@ theorem settled_evidence (s : State) (t : Core.Time) (r : Report) :
   exact Ev.settleAttestations h2
 
 theorem foldl_evidence (kept : List Attestation) (st : Stepping) :
-    (kept.foldl (fun x a => { x with s.evidence := putAttestation x.s.evidence a }) st).s.evidence =
-      kept.foldl putAttestation st.s.evidence := by
+    (kept.foldl (fun x a => { x with s.evidence := putAttestation x.s.evidence (stampFail x.s.tasks a) }) st).s.evidence =
+      (kept.map (stampFail st.s.tasks)).foldl putAttestation st.s.evidence := by
   induction kept generalizing st with
   | nil => rfl
-  | cons a l ih => exact ih _
+  | cons a l ih =>
+    simp only [List.foldl_cons, List.map_cons]
+    exact ih _
 
 /-- Rule 17 of a current report on a plan that attests puts each attestation rule 14c keeps into the input's
-evidence. -/
+evidence, each fail with no receipt of its own stamped as the writer of it (`stampFail`). -/
 theorem takenSt_evidence {s : State} {t : Core.Time} {r : Report} (hc : Case.current s r = true)
-    (ha : s.attests = true) : (takenSt s t r).s.evidence = (keptOf s r).foldl putAttestation s.evidence := by
-  have hk : (keepEvidence (taken1 s t r) (keptOf s r)).s.evidence = (keptOf s r).foldl putAttestation s.evidence := by
+    (ha : s.attests = true) :
+    (takenSt s t r).s.evidence = ((keptOf s r).map (stampFail (taken1 s t r).s.tasks)).foldl putAttestation s.evidence := by
+  have hk : (keepEvidence (taken1 s t r) (keptOf s r)).s.evidence =
+      ((keptOf s r).map (stampFail (taken1 s t r).s.tasks)).foldl putAttestation s.evidence := by
     rw [keepEvidence_foldl]
     exact foldl_evidence (keptOf s r) (taken1 s t r)
   rw [takenSt_attests (t := t) hc ha, keepAttestations_eq]
@@ -846,23 +850,27 @@ theorem evidence_kept {s : State} {t : Core.Time} {r : Report} (h : MergedFailur
   have hkept : keptOf s r = attestationsKept s (Case.task s r) (Case.row s r) (Case.entry s r) r :=
     attestationOf_kept hcode h.current ha hsp (List.ne_nil_of_mem hin) h.late
   have hver := failed_of_named hR hsp hin hid
-  rw [settled_evidence, takenSt_evidence h.current ha, hkept, attestationsKept_eq]
+  rw [settled_evidence, takenSt_evidence h.current ha, hkept, attestationsKept_eq, List.map_map]
+  -- The kept fail of `id`, as the loop writes it: the stamp writes its receipt alone (`stampFail_*`).
+  let A := keptFor s (Case.task s r) (Case.row s r) (Case.entry s r) r
+  let a0 := stampFail (taken1 s t r).s.tasks (A id)
   have hfold : evidenceOf (List.foldl putAttestation s.evidence ((attestedInputs s (Case.task s r)
-        (Case.task s r).«at»).map (keptFor s (Case.task s r) (Case.row s r) (Case.entry s r) r)))
+        (Case.task s r).«at»).map (stampFail (taken1 s t r).s.tasks ∘ A)))
         id (Case.task s r).id (Case.task s r).«at» =
-      keptAt (keptFor s (Case.task s r) (Case.row s r) (Case.entry s r) r id)
-        (evidenceOf s.evidence id (Case.task s r).id (Case.task s r).«at») := by
-    refine fold_hit (keptFor s (Case.task s r) (Case.row s r) (Case.entry s r) r id) _ _ h.evidence ?_
-      (List.mem_map.mpr ⟨id, hin, rfl⟩)
-    intro b hb h1 _ _
-    obtain ⟨id', -, rfl⟩ := List.mem_map.mp hb
-    have e : id' = id := h1
-    rw [e]
+      keptAt a0 (evidenceOf s.evidence id (Case.task s r).id (Case.task s r).«at») := by
+    have hh := fold_hit a0 _ _ h.evidence ?_ (List.mem_map.mpr ⟨id, hin, rfl⟩)
+    · simpa only [a0, stampFail_task, stampFail_attester, stampFail_position] using hh
+    · intro b hb h1 _ _
+      obtain ⟨id', -, rfl⟩ := List.mem_map.mp hb
+      simp only [Function.comp_apply, a0, stampFail_task] at h1
+      have e : id' = id := h1
+      simp only [Function.comp_apply, a0, e]
   refine ⟨fun hc => ?_, fun hc => ?_⟩
   · rw [hfold]
-    exact keptAt_old (a := keptFor s (Case.task s r) (Case.row s r) (Case.entry s r) r id) hc.1 hc.2
-  · rw [hfold, keptAt_new (a := keptFor s (Case.task s r) (Case.row s r) (Case.entry s r) r id) hc]
-    exact ⟨rfl, hver, rfl, rfl⟩
+    exact keptAt_old (a := a0) hc.1 (by simpa only [a0, stampFail_attempt, stampFail_entry] using hc.2)
+  · rw [hfold, keptAt_new (a := a0) (by simpa only [a0, stampFail_attempt, stampFail_entry] using hc)]
+    exact ⟨rfl, (stampFail_verdict _ _).trans hver, (stampFail_readHead _ _).trans rfl,
+      (stampFail_report _ _).trans rfl⟩
 
 /-- info: 'Workflow.MergedFailureKept.evidence_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms evidence_kept

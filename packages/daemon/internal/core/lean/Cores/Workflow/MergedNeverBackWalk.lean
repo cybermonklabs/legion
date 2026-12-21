@@ -1320,7 +1320,7 @@ theorem KeepsMerged.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c
 def MergedNeverBack.keepEvidence (st : Stepping) (kept : List Attestation) : Stepping := Id.run do
   let mut st := st
   for a in kept do
-    st := { st with s.evidence := putAttestation st.s.evidence a }
+    st := { st with s.evidence := putAttestation st.s.evidence (stampFail st.s.tasks a) }
   return st
 
 /-- `keepAttestations`' second loop: the task's joined head and the inputs the report read. -/

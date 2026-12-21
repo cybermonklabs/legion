@@ -328,7 +328,8 @@ theorem keepAttestations_kept {s : State} {st : Stepping} (h : Kept s st) (ti : 
     (kept : List Attestation) : Kept s (keepAttestations st ti r kept) := by
   unfold keepAttestations
   simp only [Id.run_bind]
-  generalize hX : Id.run (forIn kept st fun a r' => ForInStep.yield { r' with s.evidence := putAttestation r'.s.evidence a }) = X
+  generalize hX : Id.run (forIn kept st fun a r' => ForInStep.yield
+    { r' with s.evidence := putAttestation r'.s.evidence (stampFail r'.s.tasks a) }) = X
   have hX' : Kept s X := by
     rw [← hX]
     exact forIn_keep (Kept s) h fun _ _ b hb => hb
