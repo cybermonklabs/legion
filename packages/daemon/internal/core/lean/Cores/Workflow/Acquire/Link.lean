@@ -5,9 +5,9 @@ import Cores.Codec
 # `Workflow.Acquire.Link`: the export Go's `internal/core/workflow/acquirelean` links
 
 `cores_workflow_acquire` answers type number 0 with the decision `acquire` makes of an encoded
-`workflow.AcquireRequest`: its outcome's string, its holder and its held rows, in the order
-`workflow.AcquireDecision` declares them. It answers type number 1 with `takenInMayStart` of two
-encoded Booleans. `acquire_leancopy_test.go` compares both with the Go.
+`workflow.AcquireRequest`: its outcome's string and its holder, in the order `workflow.AcquireDecision`
+declares them. It answers type number 1 with `takenInMayStart` of two encoded Booleans.
+`acquire_leancopy_test.go` compares both with the Go.
 -/
 
 namespace Workflow.Acquire.Link
@@ -28,13 +28,12 @@ private instance : Wire Claim where
   get_put c rest := by simp [bind, Option.bind]
 
 private instance : Wire Start where
-  put s rest := Wire.put s.row <| Wire.put s.issue <| Wire.put s.role <| Wire.put s.acting rest
+  put s rest := Wire.put s.issue <| Wire.put s.role <| Wire.put s.acting rest
   get bs := do
-    let (row, bs) ← Wire.get bs
     let (issue, bs) ← Wire.get bs
     let (role, bs) ← Wire.get bs
     let (acting, bs) ← Wire.get bs
-    pure ({ row, issue, role, acting }, bs)
+    pure ({ issue, role, acting }, bs)
   get_put s rest := by simp [bind, Option.bind]
 
 private instance : Wire Request where
@@ -59,15 +58,13 @@ private instance : Wire Request where
 private structure Answer where
   outcome : String
   holder : String
-  hold : List Int64
 
 private instance : Wire Answer where
-  put a rest := Wire.put a.outcome <| Wire.put a.holder <| Wire.put a.hold rest
+  put a rest := Wire.put a.outcome <| Wire.put a.holder rest
   get bs := do
     let (outcome, bs) ← Wire.get bs
     let (holder, bs) ← Wire.get bs
-    let (hold, bs) ← Wire.get bs
-    pure ({ outcome, holder, hold }, bs)
+    pure ({ outcome, holder }, bs)
   get_put a rest := by simp [bind, Option.bind]
 
 @[export cores_workflow_acquire]
@@ -75,7 +72,7 @@ def roundTrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   if kind == 0 then
     (decode (α := Request) b).map fun r =>
       let d := acquire r
-      encode ({ outcome := d.outcome.text, holder := d.holder, hold := d.hold } : Answer)
+      encode ({ outcome := d.outcome.text, holder := d.holder } : Answer)
   else if kind == 1 then do
     let (takenIn, bs) ← Wire.get (α := Bool) b.data.toList
     let (selected, bs) ← Wire.get (α := Bool) bs

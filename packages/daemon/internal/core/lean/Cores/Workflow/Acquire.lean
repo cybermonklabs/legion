@@ -4,10 +4,10 @@
 `acquire` decides an architect's take-in of an issue into its tree (`internal/core/workflow/acquire.go`),
 its checks in the Go's order: done work is closed; an issue the taking tree holds is taken; a take-in
 that waits for its receipt fences a second; the first claim that has started holds the issue, whether
-its session is live or silent; the first start a lane runs now holds it; the rows of the other starts
-are what a take holds; the first plan another tree's owner gave makes it planned work; open children
-need `includeChildren`. Each refusal's holder is the Go's text, byte for byte. `takenInMayStart` lets an
-issue a take-in brought into its tree start only from a plan an owner of that tree selected.
+its session is live or silent; the first start a lane runs now holds it; the first plan another tree's
+owner gave makes it planned work; open children need `includeChildren`. Each refusal's holder is the
+Go's text, byte for byte. `takenInMayStart` lets an issue a take-in brought into its tree start only
+from a plan an owner of that tree selected.
 
 Each property is stated of any rule (`StartedClaimRefuses` and the rest), so each planted rule of
 `Faults/Acquire.lean` is refuted against the statement its dropped check upholds.
@@ -27,7 +27,6 @@ structure Claim where
 
 /-- `workflow.AcquireStart`. -/
 structure Start where
-  row : Int64
   issue : String
   role : String
   acting : Bool
@@ -70,7 +69,6 @@ def Outcome.text : Outcome → String
 structure Decision where
   outcome : Outcome
   holder : String := ""
-  hold : List Int64 := []
 
 /-- `acquireHolder`: the claim that refuses a take-in. -/
 def claimHolder (c : Claim) : String :=
@@ -81,18 +79,8 @@ def claimHolder (c : Claim) : String :=
 def startHolder (s : Start) : String :=
   "the start of the " ++ s.role ++ " of " ++ s.issue ++ ", which runs now"
 
-/-- The Go's loop over the starts: the first start a lane runs now, or the rows of every start, in
-order. -/
-def holdStarts : List Start → Except Start (List Int64)
-  | [] => .ok []
-  | s :: rest =>
-    if s.acting then .error s
-    else
-      match holdStarts rest with
-      | .ok hold => .ok (s.row :: hold)
-      | .error acting => .error acting
-
-/-- `workflow.Acquire`. -/
+/-- `workflow.Acquire`. The Go's loop over the starts returns at the first one a lane runs now, which
+is `find?`. -/
 def acquire (r : Request) : Decision :=
   if r.done then { outcome := .closed, holder := r.issue ++ " is done" }
   else if r.tree != "" && r.within == r.tree then { outcome := .taken }
@@ -102,16 +90,16 @@ def acquire (r : Request) : Decision :=
     match r.claims.find? (fun c => !c.unstarted) with
     | some c => { outcome := .held, holder := claimHolder c }
     | none =>
-      match holdStarts r.starts with
-      | .error s => { outcome := .held, holder := startHolder s }
-      | .ok hold =>
+      match r.starts.find? (fun s => s.acting) with
+      | some s => { outcome := .held, holder := startHolder s }
+      | none =>
         match r.plannedBy.find? (fun tree => tree != r.tree) with
         | some tree =>
           { outcome := .planned, holder := "the plan the owner of the tree of " ++ tree ++ " gave " ++ r.issue }
         | none =>
           if !r.children.isEmpty && !r.includeChildren then
             { outcome := .children, holder := ", ".intercalate r.children }
-          else { outcome := .take, hold }
+          else { outcome := .take }
 
 /-- `workflow.TakenInMayStart`. -/
 def takenInMayStart (takenIn selected : Bool) : Bool :=
@@ -128,10 +116,6 @@ def StartedClaimRefuses (f : Request → Decision) : Prop :=
 def ActingStartRefuses (f : Request → Decision) : Prop :=
   ∀ r, ∀ s ∈ r.starts, s.acting = true → (f r).outcome ≠ .take
 
-/-- A take holds exactly the starts no lane runs, in their order. -/
-def HoldsNonActingStarts (f : Request → Decision) : Prop :=
-  ∀ r, (f r).outcome = .take → (f r).hold = (r.starts.filter (fun s => !s.acting)).map (·.row)
-
 /-- A plan another tree's owner gave refuses the take-in. -/
 def OtherPlanRefuses (f : Request → Decision) : Prop :=
   ∀ r, ∀ tree ∈ r.plannedBy, tree ≠ r.tree → (f r).outcome ≠ .take
@@ -140,49 +124,12 @@ def OtherPlanRefuses (f : Request → Decision) : Prop :=
 def StartsOnlySelected (g : Bool → Bool → Bool) : Prop :=
   ∀ selected, g true selected = true → selected = true
 
-/-! ## The loop over the starts -/
-
-theorem holdStarts_ok : ∀ (starts : List Start) (hold : List Int64), holdStarts starts = .ok hold →
-    (∀ s ∈ starts, s.acting = false) ∧ hold = (starts.filter (fun s => !s.acting)).map (·.row)
-  | [], hold, h => by
-    simp only [holdStarts, Except.ok.injEq] at h
-    subst h
-    simp
-  | s :: rest, hold, h => by
-    cases hs : s.acting with
-    | true => simp [holdStarts, hs] at h
-    | false =>
-      cases hr : holdStarts rest with
-      | error acting => simp [holdStarts, hs, hr] at h
-      | ok held =>
-        simp only [holdStarts, hs, hr, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at h
-        obtain ⟨hall, rfl⟩ := holdStarts_ok rest held hr
-        subst h
-        refine ⟨fun x hx => ?_, by simp [List.filter_cons, hs]⟩
-        rcases List.mem_cons.mp hx with rfl | hx
-        · exact hs
-        · exact hall x hx
-
-/-- The start the loop stops at is the first one a lane runs now. -/
-theorem holdStarts_of_find : ∀ (starts : List Start) (s : Start),
-    starts.find? (fun s => s.acting) = some s → holdStarts starts = .error s
-  | [], _, h => by simp at h
-  | a :: rest, s, h => by
-    cases ha : a.acting with
-    | true =>
-      simp [List.find?_cons, ha] at h
-      subst h
-      simp [holdStarts, ha]
-    | false =>
-      simp [List.find?_cons, ha] at h
-      simp [holdStarts, ha, holdStarts_of_find rest s h]
-
 /-! ## The take -/
 
-/-- What every take passed: no claim had started, the loop held every start, and no other tree's
-plan stood. -/
+/-- What every take passed: no claim had started, no lane runs a start, and no other tree's plan
+stood. -/
 theorem take_path {r : Request} (h : (acquire r).outcome = .take) :
-    r.claims.find? (fun c => !c.unstarted) = none ∧ holdStarts r.starts = .ok (acquire r).hold ∧
+    r.claims.find? (fun c => !c.unstarted) = none ∧ r.starts.find? (fun s => s.acting) = none ∧
       r.plannedBy.find? (fun tree => tree != r.tree) = none := by
   revert h
   generalize hd : acquire r = d
@@ -216,7 +163,7 @@ theorem started_claim_holds {r : Request} {c : Claim} (hd : r.done = false)
 theorem acting_start_refuses : ActingStartRefuses acquire := by
   unfold ActingStartRefuses
   intro r s hs ha h
-  have := (holdStarts_ok r.starts _ (take_path h).2.1).1 s hs
+  have := List.find?_eq_none.mp (take_path h).2.1 s hs
   simp [ha] at this
 
 /-- Past the claims, the first start a lane runs now refuses the take-in and is named its holder. -/
@@ -225,26 +172,7 @@ theorem acting_start_holds {r : Request} {s : Start} (hd : r.done = false)
     (hc : r.claims.find? (fun c => !c.unstarted) = none)
     (hs : r.starts.find? (fun s => s.acting) = some s) :
     acquire r = { outcome := .held, holder := startHolder s } := by
-  simp only [acquire, hd, ht, hp, hc, holdStarts_of_find r.starts s hs, Bool.false_eq_true,
-    bne_self_eq_false, ↓reduceIte]
-
-theorem take_holds_non_acting_starts : HoldsNonActingStarts acquire := by
-  unfold HoldsNonActingStarts
-  intro r h
-  exact (holdStarts_ok r.starts _ (take_path h).2.1).2
-
-/-- A refusal holds no start. -/
-theorem refusal_holds_nothing (r : Request) (h : (acquire r).outcome ≠ .take) :
-    (acquire r).hold = [] := by
-  revert h
-  generalize hd : acquire r = d
-  unfold acquire at hd
-  intro h
-  repeat' split at hd
-  all_goals subst hd
-  all_goals first
-    | rfl
-    | exact (h rfl).elim
+  simp only [acquire, hd, ht, hp, hc, hs, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
 
 theorem other_plan_refuses : OtherPlanRefuses acquire := by
   unfold OtherPlanRefuses
