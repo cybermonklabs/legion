@@ -92,6 +92,8 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:web",
     tags = ["cpu:8"],
+    # clone-gate.test.ts runs jscpd, a node script.
+    tools = ["node"],
 )
 
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
@@ -185,6 +187,12 @@ bun_test(
     script = "test:harness",
     services = ["postgres_bun"],
     tags = ["cpu:8"],
+    # The Playwright command module-timing-collector.test.ts runs is a node script, and
+    # pg-url.test.ts connects through its relay with psql.
+    tools = [
+        "node",
+        "postgresql",
+    ],
 )
 
 # These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
@@ -315,11 +323,11 @@ bun_script_test(
 # Job test-arm64: every planted fault of this package applies to a copy of the tree and leaves a
 # tree the app program type-checks, which is what e2e/tools/planted-fault.ts needs of a fault
 # before it runs the row the fault is to fail; the live proofs' control patches are held to the
-# same rule (scripts/e2e/docs/control-patches.md). The faults apply from the root, so the script
-# runs there over the directory, which it searches itself, and it exits 2 where the directory
-# holds no patch: a check that applied nothing has shown nothing. A fault mutates a spec or a
-# harness module as well as the app, so the copy holds every TypeScript file of e2e/ beside the
-# app program's files, and the Go file the concurrent_witness faults mutate.
+# same rule (scripts/e2e/docs/control-patches.md). The faults apply from the root with the declared
+# patch, so the script runs there over the directory, which it searches itself, and it exits 2
+# where the directory holds no patch: a check that applied nothing has shown nothing. A fault
+# mutates a spec or a harness module as well as the app, so the copy holds every TypeScript file
+# of e2e/ beside the app program's files, and the Go file the concurrent_witness faults mutate.
 #
 # Four shards, among which the script deals the faults: each fault's tsc checks again what the
 # fault's change reaches, and a fault in the proof editor reaches most of the program. On an idle
@@ -347,6 +355,7 @@ bun_script_test(
     directory = ".",
     overlay = API_GENERATED,
     shard_count = 4,
+    tools = ["patch"],
 )
 
 # Job test-arm64: the scripts program.
@@ -490,7 +499,8 @@ bun_script_test(
 # @dispatch_clone_base (bazel/change_base.bzl), which MODULE.bazel keys on LEGION_BASE_SHA: the key
 # holds the baseline's bytes at the base, not the base's commit id, so a new base whose baseline
 # is the same leaves the result cached. The wrapper makes the copy a repository of its own, so the
-# test reads no history or index of the checkout's.
+# test reads no history or index of the checkout's. The scan itself is jscpd, a node script: node
+# is the declared tool, first on PATH.
 bun_script_test(
     name = "check_clones",
     command = [
@@ -499,6 +509,7 @@ bun_script_test(
     ],
     data = _LANE_DATA + ["@dispatch_clone_base//:base"],
     env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_clone_base//:base)"},
+    tools = ["node"],
 )
 
 # What the web app's build reads: what every target reads but e2e/, every test file of web/, and
@@ -526,6 +537,7 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tools = ["node"],
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
@@ -774,8 +786,8 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # copy holds (API_GENERATED, each target's overlay), and contracts' dist/, which
 # _HOST_BROWSER_BEFORE builds first in that copy (the harness lane's `before`). _HOST_BROWSER_TOOLS
 # are what the stacks run beside the built programs, each a declared input (bazel/tools/defs.bzl):
-# Playwright's Chromium as its install lays it out, and the PostgreSQL 18 tree, with pgvector and
-# pg_textsearch, each stack's Postgres starts from.
+# Node.js, which runs Playwright, Playwright's Chromium as its install lays it out, and the
+# PostgreSQL 18 tree, with pgvector and pg_textsearch, each stack's Postgres starts from.
 # The tree's PGBIN is what each target's script hands the harness as DISPATCH_E2E_PG_BIN
 # (e2e/harness-postgres.ts's binaries provider), and its psql is first on PATH. So such a target
 # reads no job service, no Docker image, no browser a leg installs and no network: it carries
@@ -784,6 +796,7 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 _HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
 
 _HOST_BROWSER_TOOLS = [
+    "node",
     "playwright_chromium",
     "postgresql_server",
 ]

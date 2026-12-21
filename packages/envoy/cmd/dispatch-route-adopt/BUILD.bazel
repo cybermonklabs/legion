@@ -28,5 +28,6 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":dispatch-route-adopt_lib"],
+    tools = ["jj"],  # keep
     deps = ["//packages/envoy/testexec"],
 )

@@ -75,6 +75,7 @@ bun_script_test(
         "--config-path=biome.json",
     ],
     data = _PACKAGE + ["//:biome_sleep_plugin"],
+    tools = ["node"],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -83,6 +84,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tools = ["node"],
 )
 
 # Job test-arm64: the release's build and check of the plugin
@@ -94,6 +96,7 @@ bun_script_test(
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
+    tools = ["tar"],
 )
 
 # The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
@@ -225,6 +228,7 @@ bun_script_test(
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
+    tools = ["tar"],
 )
 
 # Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on

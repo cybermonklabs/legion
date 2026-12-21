@@ -24,19 +24,6 @@ description: >-
   holds the builds and test results a job reuses. Bazel still runs on every invocation and
   decides which builds and sandboxed test results have matching inputs; external tests always
   execute.
-  In a job that uses the remote cache below, it also exports versioned input identities:
-  LEGION_RUNNER_TOOLS hashes the actual
-  runner executables, their loader-resolved libraries, Git helpers and templates,
-  named compiler support files, the files python3 loads for PyYAML and libpq, and the host's
-  PostgreSQL under /usr/lib/postgresql and /usr/share/postgresql with the locale data under
-  /usr/lib/locale that its initdb lists;
-  LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially hold
-  the identities of no services. The service step of .github/scripts/ci-leg.sh records a container
-  job's own container (its image and options) in a frozen runtime rc file for its ordinary and
-  daily test invocations; the job's services key no test, since every test that reads one is
-  external.
-  Browser shards declare their own service identities before running. Connection addresses never
-  identify a service, and these keys grant no cache eligibility.
   It writes the run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
   GITHUB_SHA) to $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
   target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
@@ -147,6 +134,20 @@ runs:
     - name: Record the run identity
       shell: bash
       run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
+    # The digest of the runner's own programs a cacheable test runs undeclared, which every test's
+    # key holds (.bazelrc's test:ci --test_env=LEGION_PLATFORM). It hashes a few thousand files of
+    # the Debian packages that hold them, so it starts here, in the background, and the last step
+    # of this action waits for it.
+    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
+    - name: Start the platform identity
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir=$RUNNER_TEMP/legion-platform
+        mkdir -p "$dir"
+        nohup bash "$GITHUB_ACTION_PATH/../../scripts/platform-identity.sh" --manifest "$dir" \
+          > "$dir/out" 2> "$dir/err" < /dev/null &
+        echo "$!" > "$dir/pid"
     # The cache needs all four R2 inputs and a run that is not from a fork. A fork or an empty
     # input starts no cache and fails no step for that absence. This step and the start step below
     # are the only ones that receive the bucket and the R2 key.
@@ -163,19 +164,6 @@ runs:
         LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}
         LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.cache-r2-secret-access-key }}
       run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
-
-    # A fresh runner's first read of each file the runner identity reads waits on the disk
-    # (.github/ci-notes/ci-caches.md gives the times). In a job that is to use the remote cache,
-    # the only kind that computes the identity, this reads those files in the background while the
-    # steps below install Bazel and restore the caches. It changes no key: runtime-inputs reads
-    # every byte itself.
-    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
-    - if: steps.remote-cache.outputs.use == 'true'
-      name: Start reading the runner identity's files in the background
-      shell: bash
-      run: |
-        nohup bash "$GITHUB_ACTION_PATH/warm-runner-inputs.sh" "$GITHUB_WORKSPACE/tools/bazelci/runtimeinputs/runner_tools.txt" \
-          "$RUNNER_TEMP/legion-runner-warm.done" > "$RUNNER_TEMP/legion-runner-warm.log" 2>&1 &
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -374,38 +362,26 @@ runs:
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
         echo "use=true" >> "$GITHUB_OUTPUT"
 
-    # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
-    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. A job that uses no
-    # remote cache skips it: it reuses no test result from another run, so its tests need no
-    # identity. Query-only and installation-check jobs use none.
-    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
-    - name: Record runner and service input identities
-      if: steps.cache.outputs.use == 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        # Bazel writes its client's environment into its build events.
-        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-        started=$(date +%s%N)
-        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
-        execution_root=$(bazel info --config=ci execution_root)
-        mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
-        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
-        # Not waited for: the warm-up and runtime-inputs read through one page cache, so a file
-        # both read comes from the disk once, and starting now is no slower than waiting.
-        if [ -e "$RUNNER_TEMP/legion-runner-warm.done" ]; then
-          echo "setup-bazel: the warm-up had finished: $(cat "$RUNNER_TEMP/legion-runner-warm.log")"
-        else
-          echo "setup-bazel: the warm-up was still reading"
-        fi
-        ran=$(date +%s%N)
-        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
-        echo "setup-bazel: runtime-inputs runner took $(( ($(date +%s%N) - ran) / 1000000 )) ms; built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
-
     - name: Report whether the job actually uses the remote cache
       if: always()
       shell: bash
       env:
         USE: ${{ steps.cache.outputs.use == 'true' }}
       run: printf 'setup-bazel remote-cache=%s\n' "$USE"
+
+    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
+    - name: Key every test by the platform's programs
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir=$RUNNER_TEMP/legion-platform
+        while kill -0 "$(cat "$dir/pid")" 2> /dev/null; do sleep 1; done
+        if ! line=$(grep -E '^LEGION_PLATFORM=[0-9a-f]{64}$' "$dir/out"); then
+          cat "$dir/err" >&2
+          echo "::error::setup-bazel: .github/scripts/platform-identity.sh gave no LEGION_PLATFORM" >&2
+          exit 1
+        fi
+        echo "$line" >> "$GITHUB_ENV"
+        echo "::group::setup-bazel: $line, over these packages (name, version, files, digest)"
+        cat "$dir/packages.txt"
+        echo "::endgroup::"

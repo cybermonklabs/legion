@@ -1,0 +1,72 @@
+# The names undeclared-tool-stubs.sh refuses for a cacheable test, each with the tool of
+# bazel/tools/defs.bzl's TOOLS whose PATH entry answers it: one `<name> <tool>` line each.
+# //bazel/tools:tool_<tool>_test fails unless that tool answers each name it is given here, and
+# //.github/scripts:undeclared_tool_stubs_test fails unless each tool is a TOOLS entry and jq has
+# no line. psql, pg_dump and pg_restore are answered by both PostgreSQL tools; the clients' tool
+# is the one named. The C toolchain (cc, gcc, as, ld), which go's cgo runs, is the platform's,
+# keyed by .github/scripts/platform-identity.sh, and has no line.
+actionlint actionlint
+bazel bazel
+bun bun
+changie changie
+claude claude
+codex codex
+crane crane
+gh gh
+go go
+gofmt gofmt
+helm helm
+jj jj
+lake lean
+lean lean
+node node
+npm node
+npx node
+omp omp
+patch patch
+pg_dump postgresql
+pg_restore postgresql
+psql postgresql
+clusterdb postgresql_server
+createdb postgresql_server
+createuser postgresql_server
+dropdb postgresql_server
+dropuser postgresql_server
+ecpg postgresql_server
+initdb postgresql_server
+oid2name postgresql_server
+pg_amcheck postgresql_server
+pg_archivecleanup postgresql_server
+pg_basebackup postgresql_server
+pg_checksums postgresql_server
+pg_combinebackup postgresql_server
+pg_config postgresql_server
+pg_controldata postgresql_server
+pg_createsubscriber postgresql_server
+pg_ctl postgresql_server
+pg_dumpall postgresql_server
+pg_isready postgresql_server
+pg_receivewal postgresql_server
+pg_recvlogical postgresql_server
+pg_resetwal postgresql_server
+pg_rewind postgresql_server
+pg_test_fsync postgresql_server
+pg_test_timing postgresql_server
+pg_upgrade postgresql_server
+pg_verifybackup postgresql_server
+pg_waldump postgresql_server
+pg_walsummary postgresql_server
+pgbench postgresql_server
+postgres postgresql_server
+reindexdb postgresql_server
+vacuumdb postgresql_server
+vacuumlo postgresql_server
+pulumi pulumi
+quint quint
+shellcheck shellcheck
+squawk squawk
+uv uv
+tar tar
+tmux tmux
+watchman watchman
+yq yq

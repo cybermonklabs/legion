@@ -133,6 +133,8 @@ var stagingSetupSteps = [...]string{
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
 	"Install the prepush strace recorder",
+	// It writes the refusing programs a cacheable test's PATH starts with (undeclared-tool-stubs.sh).
+	"Shadow the runner's copies of the declared tools for cacheable tests",
 	"Pull the test container images",
 	"Check the test Docker's contract",
 	"Read the service's settings back",

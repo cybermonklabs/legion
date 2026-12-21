@@ -285,7 +285,8 @@ def tree_checks_targets():
 
     # Job test-arm64: the whole-tree Biome check. Each fixture links the node_modules of the
     # install that the Bun runner puts in the target's copy (bazel/bun/runner.sh), from the
-    # install's inputs, and runs its Biome.
+    # install's inputs, and runs its Biome, whose node_modules/.bin/biome is a node script: node is
+    # the declared tool, first on PATH.
     bun_script_test(
         name = "check_biome_tree_test",
         command = [
@@ -298,6 +299,7 @@ def tree_checks_targets():
             "test-lib.sh",
         ],
         directory = "",
+        tools = ["node"],
     )
 
     # Job test-arm64: the daemon API contract number check.

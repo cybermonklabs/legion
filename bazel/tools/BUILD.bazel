@@ -18,6 +18,12 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# defs.bzl's TOOLS, which the undeclared-tools step's harness holds each of its refusals to.
+exports_files(
+    ["defs.bzl"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The memory cap of a with_tools_test: with-tools.sh and race_memory.py over stand-in tests, a test
 # over a low cap failing and naming the one test running, a test whose grandchild, started from a
 # thread other than its parent's main one, passes that cap failing, one under it passing, a test's
@@ -265,37 +271,68 @@ linux_tool(
     target = "watchman",
 )
 
+linux_tool(
+    name = "gh",
+    repository = "gh",
+    target = "bin/gh",
+)
+
+linux_tool(
+    name = "node",
+    repository = "node",
+    target = "bin/node",
+)
+
+# Every file of the Node.js tree: npm and npx beside bin/node are links into its lib/node_modules.
+linux_tool(
+    name = "node_tree",
+    repository = "node",
+    row = False,
+    target = "tree",
+)
+
+linux_tool(
+    name = "yq",
+    repository = "yq",
+    target = "yq",
+)
+
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins (watchman, which prints a stamp of the commit it was built from
 # rather than its release, is held to its row's digest instead); the go tool also reads its modules
 # from the declared tree alone, each nats-server prints the release its variable names, Quint
-# simulates on its pinned evaluator, and the source_tree tools give a tree of the declared files
-# that bazel/sh/checkout.sh runs from (tools.test.sh). A test per tool, so each runs again only
-# when its own tool changes, each under block-network, so a tool that reads the network fails
-# here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class and
-# tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
-# (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Bazel declares a linux
-# x86_64 build alone of Oh My Pi (the release's only Linux archive is linux-x64) and of uv, so each
-# has one control, tool_omp_test and tool_uv_test, which carries the tag.
+# simulates on its pinned evaluator, node's npm and npx run from the declared tree, and the
+# source_tree tools give a tree of the declared files that bazel/sh/checkout.sh runs from
+# (tools.test.sh). Each control also holds its tool to answering every name
+# .github/scripts/undeclared-tools.txt gives it, the names the host legs refuse until a test
+# declares that tool. A test per tool, so each runs again only when its own tool changes, each
+# under block-network, so a tool that reads the network fails here. Each tool's control runs on
+# both CPUs: tool_<tool>_test in the arm64 class and tool_<tool>_x86_64_test, which carries the
+# x86_64 tag, in the x86_64 class (.github/scripts/ci-targets), so each CPU's repository is fetched
+# and run. Bazel declares a linux x86_64 build alone of Oh My Pi (the release's only Linux archive
+# is linux-x64) and of uv, so each has one control, tool_omp_test and tool_uv_test, which carries
+# the tag.
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
         size = "medium" if tool == "go" else "small",
         src = "tools.test.sh",
         args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
-        data = [":%s_row" % row for row in rows] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
+        data = [":%s_row" % row for row in rows] + ["//.github/scripts:undeclared-tools.txt"] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
         tags = ["block-network"] + (["x86_64"] if x86_64 else []),
         tools = [tool],
     )
     for tool, rows in {
         "actionlint": ["actionlint"],
         "bazel": ["bazel"],
+        "bun": [],
         "changie": ["changie"],
         "claude": ["claude"],
         "codex": ["codex"],
         "crane": ["crane"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
+        "gh": ["gh"],
         "go": [],
         "gofmt": [],
         "helm": ["helm"],
@@ -303,7 +340,11 @@ linux_tool(
         "jq": ["jq"],
         "lean": ["lean"],
         "nats_servers": [],
+        "node": ["node"],
         "omp": ["omp"],
+        "patch": [],
+        "postgresql": [],
+        "postgresql_server": [],
         "pulumi": ["pulumi"],
         "pyyaml": ["pyyaml"],
         "quint": [
@@ -314,9 +355,11 @@ linux_tool(
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],
+        "tar": [],
         "tmux": [],
         "uv": ["uv"],
         "watchman": ["watchman"],
+        "yq": ["yq"],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [
         "omp",
@@ -335,16 +378,18 @@ filegroup(
 
 # Job test-arm64: bun-checkout.sh publish's check of an existing install, on a scratch install of two
 # members: it refuses a changed dependency and an extra entry, a .vite-temp in a member among them,
-# and a publication that fails partway leaves no staging directory.
-harness_test(
+# and a publication that fails partway leaves no staging directory. The script archives each member
+# with the declared tar, as the repository rule does.
+tool_harness_test(
     name = "bun_checkout_test",
     src = "bun-checkout.test.sh",
     data = ["bun-checkout.sh"],
+    tools = ["tar"],
 )
 
 # Job test-arm64: tool_harness_test's refusals and runners, read from defs.bzl's own source by
-# Python with the macros it calls stood in for: a label src (//, : or @) and a checkout run without
-# no-sandbox are refused, and a file src runs harness.sh, or checkout.sh with checkout = True.
+# Python with the macros it calls stood in for: an absolute label src runs directly; : and @ labels
+# and a checkout run without no-sandbox are refused; a file src runs harness.sh or checkout.sh.
 harness_test(
     name = "defs_test",
     src = "defs.test.sh",

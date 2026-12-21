@@ -615,7 +615,8 @@ go_test_part(
 # (job_services, which needs a service of the target's own: bazel/go/services.bzl's
 # job_services_error), nor the job's NATS; a server of its own also lets a run without the job's
 # LEGION_TEST_PG_DSN run both rows. env_inherit drops daemon_test's LEGION_TEST_OMP, which neither
-# row runs.
+# row runs. Not external, it runs under the constant PATH, so daemon_test's TestMain reads the
+# declared jj (fixtureenv), not the runner's.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
@@ -637,6 +638,7 @@ go_test_part(
         "no-sandbox",
         "x86_64",
     ],
+    tools = ["jj"],
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [

@@ -2164,9 +2164,6 @@ go_test(
         # runner's configures it.
         "GIT_CONFIG_NOSYSTEM": "1",
     },  # keep
-    # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
-    # would override that file's value. Only the runner identity is inherited.
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read the
     # repository's files from their runfiles, so its result is reused until an input changes. Its
@@ -2178,11 +2175,13 @@ go_test(
         "slow",
     ],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree).
+    # packages/contracts' schema in the tree of the declared files (source_tree), and the tar a
+    # group of its tests runs.
     tools = [
         "bun",
         "bun_checkout",
         "source_tree",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/agentloop",
@@ -2398,6 +2397,7 @@ go_test_part(
         "bun",
         "bun_checkout",
         "source_tree",
+        "tar",
     ],
 )
 
@@ -2421,6 +2421,7 @@ go_test_part(
         "bun_checkout",
         "postgresql",
         "source_tree",
+        "tar",
     ],
 )
 

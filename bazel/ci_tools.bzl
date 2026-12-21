@@ -73,7 +73,7 @@ _ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".zip", 
 
 # The sources a row reads at an address it writes out: its primary (`primary`, with
 # `primary_member`), or a second source (`second_url`, with `second_member`).
-_URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
+_URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases", "nodejs-dist")
 
 def _base_name(url):
     return url.rpartition("/")[2]

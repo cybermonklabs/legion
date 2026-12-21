@@ -45,6 +45,7 @@ bun_script_test(
     directory = "packages/envoy",
     overlay = API_GENERATED,
     tags = ["x86_64"],
+    tools = ["node"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in

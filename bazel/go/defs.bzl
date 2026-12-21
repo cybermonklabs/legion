@@ -98,7 +98,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 
@@ -306,9 +306,10 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:
-        # A part's copy of its base's: no job's server URL, and no test Docker's settings where it
-        # starts no image (bazel/tools/defs.bzl gives a requires-docker test DOCKER_ENV).
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (images or key not in DOCKER_ENV)]
+        # A part's copy of its base's: no job's server URL or PATH (EXTERNAL_INHERIT), and no test
+        # Docker's settings where it starts no image (bazel/tools/defs.bzl gives a requires-docker
+        # test DOCKER_ENV).
+        env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT and (images or key not in DOCKER_ENV)]
     error = job_services_error(_label(name), services, job_services, tags)
     if error:
         fail(error)
@@ -323,7 +324,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         # private fixture instead of a partially configured job service.
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
+            [key for key in EXTERNAL_INHERIT if key not in env],
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
@@ -424,7 +425,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         data = service_data_files,
         env = env | given,
         args = args,
-        env_inherit = with_job_urls(public.get("env_inherit", []), job_service_urls(job_services)),
+        env_inherit = with_job_urls(public.get("env_inherit", []), job_service_inherit(job_services)),
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
         **run_attrs
     )
@@ -607,7 +608,7 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     env = dict(attrs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     env_inherit = attrs.pop("env_inherit", None) or []
     if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS]
+        env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT]
     tags = attrs.pop("tags", [])
     of_services, of_job_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
@@ -615,7 +616,7 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     if not given_services and "external" in test_tags(tags, cacheable = cacheable):
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
+            [key for key in EXTERNAL_INHERIT if key not in env],
         )
     run = dict(
         name = name,

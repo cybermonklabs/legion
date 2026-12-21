@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 go_library(
     name = "dispatch-readme-guard_lib",
@@ -18,7 +19,8 @@ go_test(
     name = "dispatch-readme-guard_test",
     srcs = ["main_test.go"],
     data = glob(["testdata/**"]) + [
-        # TestRevisionsScriptDeclaresTheBuildsTheGuardReads runs it beside changeSteps.
+        # TestRevisionsScriptDeclaresTheBuildsTheGuardReads runs it beside changeSteps, and it
+        # writes each tree with the declared tar (GNU tar's --mtime, --mode and --files-from).
         "revisions.sh",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
     ],
@@ -27,6 +29,7 @@ go_test(
     tags = [
         "x86_64",
     ],  # keep
+    tools = ["tar"],  # keep
 )
 
 # The scripts revisions.bzl runs: revisions.sh, which its repository runs, and revision-build.sh,
@@ -41,14 +44,16 @@ exports_files(
 
 # Job test-arm64: revisions.sh over scratch repositories: which revisions it picks for no base, for
 # one change and for a merged range, the bytes of each tree, a blobless clone's trees read in full,
-# and the bases it refuses.
-harness_test(
+# and the bases it refuses. revisions.sh writes, and the harness reads, each tree with the declared
+# tar.
+tool_harness_test(
     name = "revisions_test",
     src = "revisions.test.sh",
     data = [
         "revisions.sh",
         "//.github/scripts:test-lib.sh",
     ],
+    tools = ["tar"],
 )
 
 # Job test-arm64: the server README guard: this command with `--base`, the commit the change lands

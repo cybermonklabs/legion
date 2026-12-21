@@ -49,7 +49,7 @@ A step between them makes the module cache writable, since go-daemon's modules a
 After services start, `service` writes `$RUNNER_TEMP/runtime.bazelrc` once.
 `runtime-inputs services` records no service on an arm64 leg: the job's Postgres is read only by `external` tests, so its identity keys no test, and a test's key is the same on every arm64 leg.
 The step appends existing pre-freeze collectors and, on arm64, `GOCACHE` at the fixed restored path.
-Runner executable and library bytes are declared by `runtime-inputs runner`.
+A test whose result may be reused runs with one constant `PATH`, `/opt/legion-undeclared-tools` and then the runner image's system directories: it runs a declared tool's program (node, gh, yq, go, jj, bun, psql...) only as that declared tool, keyed by its pin, and the job's `undeclared-tools` step fills that first directory with compiled programs that refuse every such name but jq, so the image's own copy never answers for one; the image's other programs, jq among them, key no test ([the cache notes](ci-caches.md#test-result-inputs-and-execution-evidence) list them).
 The caller's whole workflow file is not a runtime dependency and is not hashed into test identity.
 Target data, tools, arguments and execution configuration remain Bazel inputs.
 Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.

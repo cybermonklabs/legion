@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
 # --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts, which
@@ -66,8 +66,9 @@ bun_test(
 # Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test
 # scripts/e2e/lib/worker-tar.test.ts` from the root). The test runs apply-patches.sh's header check
 # and its application of Ubuntu's series over this directory's testdata/worker-tar, and
-# tar-check.sh's ELF and jail checks over stand-ins and the host's tar, readelf and nm. It reads
-# those sources (//packages/daemon:reads_scripts_e2e_lib) and script-functions.ts, and imports
+# tar-check.sh's ELF and jail checks over stand-ins, the declared tar and the platform's readelf and
+# nm (in LEGION_PLATFORM, .github/scripts/platform-identity.sh). It reads those sources
+# (//packages/daemon:reads_scripts_e2e_lib) and script-functions.ts, and imports
 # @legion/test-fixtures.
 bun_test(
     name = "bun_test_worker_tar",
@@ -80,6 +81,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tools = ["tar"],
 )
 
 # Job test-arm64: the typecheck of the e2e scripts and their tests (`bunx tsc --noEmit -p
@@ -116,19 +118,21 @@ bun_script_test(
     ],
     directory = "",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 # Job test-arm64: the gofmt check of this directory's standalone Go file
 # (live-rig-grants.go, which `go run` runs alone, outside any module): gofmt -l over
 # scripts/e2e/lib, failing when it lists one (.github/scripts/gofmt-check.sh). In the sandbox, where
-# the directory holds its Go files alone, so gofmt's walk of it reads exactly them; //:go_work holds
-# go.work's Go version, which is the gofmt's on PATH.
+# the directory holds its Go files alone, so gofmt's walk of it reads exactly them, with the
+# declared gofmt (the SDK's, which go.work selects).
 # keep
-harness_test(
+tool_harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["scripts/e2e/lib"],
-    data = glob(["*.go"]) + ["//:go_work"],
+    data = glob(["*.go"]),
+    tools = ["gofmt"],
 )
 
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script

@@ -139,6 +139,11 @@ go_test(
     deadline = 900,  # keep
     embed = [":leakguard"],
     tags = ["x86_64"],
+    # jj, and the gh whose `gh auth git-credential get` one case runs.
+    tools = [
+        "gh",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",

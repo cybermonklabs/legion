@@ -551,6 +551,15 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: 'true'
+      # A cacheable test's PATH (.bazelrc's test:ci PATH) starts with /opt/legion-undeclared-tools,
+      # where each program a declared tool answers to (node, gh, yq, go, psql...) refuses, naming
+      # the tool to declare. So the runner image's own copy, whose bytes no key holds, never stands
+      # in for a declared tool; an external test inherits this job's PATH, which does not hold it.
+      # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
+      - &undeclared-tools
+        name: Shadow the runner's copies of the declared tools for cacheable tests
+        if: steps.restores.outputs.empty != 'true'
+        run: sudo bash .github/scripts/undeclared-tool-stubs.sh /opt/legion-undeclared-tools
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
@@ -885,13 +894,14 @@ jobs:
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testnats/nats.go LegacyImage
       # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
-      # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix;
-      # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.
-      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup
+      # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix.
+      # That test is external, so the recorder's bytes key no test.
+      # why: .github/ci-notes/ci-job-daemon-go.md#where-the-push-tests-get-their-strace-recorder
       - name: Install the prepush strace recorder
         if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
+      - *undeclared-tools
       - *setup-bazel
       - *graph-tests
       - *graph

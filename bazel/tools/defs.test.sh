@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # tool_harness_test (bazel/tools/defs.bzl), run by Python over its own Starlark source with the
 # macros it calls stood in for, as .github/scripts/go-build-tags.test.sh runs bazel/go/defs.bzl's
-# vets: a src that is a label (//, : or @) is refused, since the macro always runs src as a file of
-# its package, and so is a checkout run without no-sandbox; a file src runs under
-# //bazel/sh:harness.sh, or //bazel/sh:checkout.sh with checkout = True, as <package>/<src>.
+# vets: an absolute // label runs directly, while : and @ labels and a checkout run without
+# no-sandbox are refused; a file src runs under //bazel/sh:harness.sh, or
+# //bazel/sh:checkout.sh with checkout = True, as <package>/<src>.
 #
 # Run from anywhere: bash bazel/tools/defs.test.sh [<defs.bzl>]
 set -euo pipefail
@@ -65,12 +65,21 @@ def case(name, want_refusal, **attrs):
 
 
 # The refusals first, so a pass below is not a macro that refuses nothing.
-case("a // label src is refused", "is a label", src="//other:harness.sh", checkout=True, tags=["no-sandbox"])
-case("a // label src is refused without checkout too", "is a label", src="//other:harness.sh")
+case("a // label src with checkout is refused", "parts and checkout", src="//other:harness.sh", checkout=True, tags=["no-sandbox"])
+case("a // label src with parts is refused", "parts and checkout", src="//other:harness.sh", parts="--list")
 case("a : label src is refused", "is a label", src=":harness.sh")
 case("an @ label src is refused", "is a label", src="@repo//x:harness.sh")
 case("a checkout run without no-sandbox is refused", "no-sandbox", src="harness.sh", checkout=True)
 case("checkout with parts is refused", "two runners", src="harness.sh", checkout=True, parts="--list", tags=["no-sandbox"])
+
+test = case("a // label src runs directly", None, src="//other:harness.sh", args=["--x"], tools=["gofmt"])
+if test is not None:
+    cases += 1
+    if test["test"] == "//other:harness.sh" and test["args"] == ["--x"] and test["tools"] == ["gofmt"] and "//other:harness.sh" in test["data"]:
+        print("ok: its runner, args, tools and data")
+    else:
+        print("FAIL: its runner, args, tools and data: %r" % test)
+        failures += 1
 
 test = case("a file src in the checkout runs checkout.sh over <package>/<src>", None, src="harness.sh", checkout=True, tags=["no-sandbox"], tools=["bun_checkout"])
 if test is not None:

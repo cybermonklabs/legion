@@ -12,8 +12,8 @@ def github_targets():
     # judges real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so
     # Bazel runs it alone. Its real Runner.Worker case passes over under Bazel, whose server is no
     # child of the step: ci-leg.sh prepare runs that case on its step's shell in the leg that holds
-    # this target.
-    harness_test(
+    # this target. Its real-gh cases run the declared gh (2.107.0; Ubuntu's gh 2.45 fails them).
+    tool_harness_test(
         name = "gh_read_test",
         src = "gh-read.test.sh",
         data = native.glob(["testdata/gh-read/**"]) + [
@@ -29,6 +29,7 @@ def github_targets():
         tags = [
             "exclusive",
         ],
+        tools = ["gh"],
     )
 
     # Job test-arm64: the harness pool ci.yaml's pr-title job queues its quality report through, and
@@ -147,9 +148,9 @@ def github_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
-    # histories.
-    harness_test(
+    # Job test-arm64: the main bypass check's decision. Cases read the workflow, with the declared
+    # yq, and recorded histories.
+    tool_harness_test(
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
@@ -159,6 +160,7 @@ def github_targets():
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/main-bypass-check.yaml",
         ],
+        tools = ["yq"],
     )
 
     # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,

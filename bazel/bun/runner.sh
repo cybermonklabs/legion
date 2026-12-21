@@ -169,6 +169,10 @@ else
     esac
   done
   for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+  # With nothing to leave out, one cp of the tree. With something, tar, whose --exclude names each
+  # path literally (--no-wildcards): the declared tar, which bazel/bun/defs.bzl gives every target
+  # whose copy leaves a path out, so its bytes are in the test's key (the runner image's own tar
+  # refuses there: .bazelrc's test:ci PATH).
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else

@@ -127,8 +127,9 @@ def without(tags, dropped):
 # The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
 # (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
 # together. No configuration passes them to every test: the Go, shell and Bun macros add them to a
-# test's env_inherit, every one for an external test and those of its job_services for a service
-# owner (job_service_urls), so a test whose result may be reused reads no job's server.
+# test's env_inherit, every one for an external test (EXTERNAL_INHERIT) and those of its
+# job_services for a service owner (job_service_inherit), so a test whose result may be reused
+# reads no job's server.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -139,6 +140,12 @@ JOB_URLS = [
     "LEGION_TEST_PG_DSN",
 ]
 
+# What an external test inherits from the job besides the variables it names: the job's server
+# URLs, and the job's PATH, which holds every tool the job's steps installed. A test whose result
+# may be reused takes neither: under --config=ci its PATH is one constant (.bazelrc), so it runs a
+# declared tool's program only as that declared tool (bazel/tools/defs.bzl).
+EXTERNAL_INHERIT = JOB_URLS + ["PATH"]
+
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
@@ -146,6 +153,11 @@ def with_job_urls(env_inherit, urls):
 def job_service_urls(job_services):
     """The variables the services job_services names give a test, which an owner inherits from the job."""
     return [key for service in job_services for key in SERVICES[service].env]
+
+def job_service_inherit(job_services):
+    """What an owner of job_services inherits from the job: their URLs, and, since such an owner is
+    external, the job's PATH (EXTERNAL_INHERIT)."""
+    return job_service_urls(job_services) + (["PATH"] if job_services else [])
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of

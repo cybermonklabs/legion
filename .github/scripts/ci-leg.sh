@@ -52,8 +52,8 @@
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
 #             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
-#             path its tests read from a variable and puts on no PATH (so the runner's identity,
-#             LEGION_RUNNER_TOOLS, is the same with it or without it), <tool>=true where the entry's
+#             path its tests read from a variable and puts on no PATH (so the platform identity,
+#             LEGION_PLATFORM, is the same with it or without it), <tool>=true where the entry's
 #             env_inherit (the variables the part's tests, and the rules their data reaches,
 #             declare) holds that variable, else <tool>=false: uv (LEGION_TEST_UV) and
 #             docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN), so a leg installs only what its tests read
@@ -767,14 +767,16 @@ cmd_service() {
       --images-json "$images" --settings-json "$settings" --bazelrc "$rc"
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
-  # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
-  # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
-  # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
-  # bytes, and only the targets that read it inherit it), and target data, declared tools,
-  # arguments and execution configuration by Bazel itself. Do not hash the caller: an unrelated
-  # workflow comment is not a runtime dependency. Uncovered host, Docker/kernel and job-service
-  # inputs keep their targets external.
+  # A cacheable test runs with one constant PATH (.bazelrc): it runs a declared tool's program only
+  # as that declared tool, keyed by its pin, and the image's copies of those programs refuse there
+  # (the job's undeclared-tools step); the image's other programs key no test. The container is
+  # keyed by the command above (a Playwright browser leg's by `runtime-inputs browser <lane>`, its
+  # container's image and options, prepared contracts, tools and PostgreSQL server, so the
+  # cacheable shards key them), a tool a test finds through a LEGION_TEST_* path by that path (its
+  # install names the pinned bytes, and only the targets that read it inherit it), and target
+  # data, declared tools, arguments and execution configuration by Bazel itself. Do not hash the
+  # caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
+  # Docker/kernel and job-service inputs keep their targets external.
   local lines=()
   if [ "$job" = test-arm64 ]; then
     lines+=("test:ci --test_env=GOCACHE=/home/runner/.cache/go-build")
