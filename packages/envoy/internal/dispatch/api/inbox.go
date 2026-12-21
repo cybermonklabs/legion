@@ -3,12 +3,12 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -108,7 +108,12 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 // statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists.
 var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
-		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
+		  and ($1 = '' or ` + inboxAskProject + ` = $1)`
+
+const inboxAskProject = "coalesce(i.project_key, ar.project_key)"
+
+var inboxVisibleAsks = inboxListedAsks + `
+		  and ` + access.ProjectClause(inboxAskProject, "$4")
 
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
@@ -117,6 +122,11 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 	assigneeMode, assigneeLogin, err := s.inboxAssigneeFilter(r.Context(), r.URL.Query().Get("assignee"), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -153,15 +163,15 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.
 	//
-	// The caller's login is bound only where the snooze join that reads it is added, and the join
-	// names it by the place it is appended at, so no other argument moves it.
+	// A read at a cut has no snooze join, so it binds no snooze login.
 	_, atCut := asof.CutFrom(r.Context())
-	args := []any{project, assigneeMode, assigneeLogin}
+	args := []any{project, assigneeMode, assigneeLogin, access.VisibilityArgument(viewer), caller.ID}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
-	if !atCut {
-		args = append(args, model.CanonicalLogin(caller.ID))
+	if atCut {
+		args = args[:4]
+	} else {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with recursive subjects as (
@@ -169,14 +179,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
+			where `+inboxVisibleAsks+`
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
+		where `+inboxVisibleAsks+`
 		  and ($2 = ''
 		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
 		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
