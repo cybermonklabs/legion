@@ -141,7 +141,7 @@ theorem ok_settleFix (s : State) («at» : Core.Time) : Ok s (NewSettle «at») 
   have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
     ok_initAt «at» (by rw [he]; decide)
   exact Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr (Or.inl he))
 
 /-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/

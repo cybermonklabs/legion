@@ -40,10 +40,11 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h14, -, -, -, -, -, -, -⟩ := h.at gated 200 (tester VerdictPass)
   have hcase : Valid gated (tester VerdictPass) ∧ gated.attests = true ∧ ¬ LateReviewed gated (tester VerdictPass) ∧
       (Case.stands gated (tester VerdictPass) = Testing ∨ Case.stands gated (tester VerdictPass) = StepPhase) ∧
-      (tester VerdictPass).verdict = VerdictPass ∧ GateHolds gated 200 (tester VerdictPass) := by
+      (tester VerdictPass).verdict = VerdictPass ∧ ¬ Decides gated (tester VerdictPass) ∧
+      GateHolds gated 200 (tester VerdictPass) := by
     decide
-  obtain ⟨hv, ha, hnl, hT, hp, hg⟩ := hcase
-  obtain ⟨st, -, -, -, -, -, -, -, m, hm, hK⟩ := h14 hv ha hnl hT hp hg
+  obtain ⟨hv, ha, hnl, hT, hp, hnd, hg⟩ := hcase
+  obtain ⟨st, -, -, -, -, -, -, -, m, hm, hK⟩ := h14 hv ha hnl hT hp hnd hg
   obtain ⟨-, -, htasks, heffs, -⟩ := drops_a_valid_pass
   rw [heffs] at hm
   rw [htasks] at hK

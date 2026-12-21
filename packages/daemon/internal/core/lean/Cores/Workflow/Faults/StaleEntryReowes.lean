@@ -111,6 +111,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
+  let statesRecord := statesDecide r && reported == Testing
+  let (recorded, kept) := testerRecord t r reported row kept
+  row := recorded
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -159,7 +162,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if r.verdict == VerdictPass then
+    if stands == Testing && statesRecord then
+      st := (decideTesting st ti testingCauseReport).2
+    else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked

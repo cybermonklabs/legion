@@ -1,6 +1,7 @@
 import Cores.Workflow.MergeDoneWalk
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.DoneKeptStep
+import Cores.Workflow.TestingFrame
 
 /-!
 # 7a(2) over every step and every run: a task that merges is made verifying or done only once its work is on main
@@ -9,9 +10,10 @@ import Cores.Workflow.DoneKeptStep
 loader's contract on tasks that merge (`DoneKept.MergeContract`), makes a task that merges verifying or done only where
 its own work is on main (`DoneKept.MergingDoneOnMain`). Each event's output is a stepping the walk (`MergeDoneWalk.lean`)
 reaches from the input (`MainOut`). A taken report reaches its move through `RReach`, which keeps the branch it takes and
-that the report's task stands at a step of its line that is no merge. The settle of the attestations moves only a task
-that waits for its attestation, which no task does at a merge. `run_merging_done_on_main` is 7a(2) at each step of
-every run: a step keeps both contracts (`step_keeps_mergeContract`).
+that the report's task stands at a step of its line that is no merge. The testing decision moves only a task whose
+tester's report stands, so at a step of testing (`testingKeepsMain`), in a report and in the `testing` event. The settle
+of the attestations moves only a task that waits for its attestation, which no task does at a merge.
+`run_merging_done_on_main` is 7a(2) at each step of every run: a step keeps both contracts (`step_keeps_mergeContract`).
 -/
 
 namespace Workflow
@@ -208,6 +210,10 @@ inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
       RReach s t r (settleRound st (Case.index s r) row before at' c n w)
+  /-- A tester's report at testing on a test record that carries a check states serial: the testing decision of the
+  report's own task, whose moves `testingKeepsMain` reads. -/
+  | testing {st : Stepping} : C5Reach.Pre s t r st →
+      RReach s t r (decideTesting st (Case.index s r) testingCauseReport).2
   | plain {st : Stepping} (f : Effect) : Quiet f → RReach s t r st → RReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : RReach s t r a → RReach s t r b →
       RReach s t r (if p then a else b)
@@ -254,6 +260,8 @@ elab "rreach_step" : tactic => do
     let inner := match x with
       | .proj _ _ e => e
       | _ => x.appArg!
+    if !pre && inner.getAppFn.constName? == some ``Workflow.decideTesting then
+      return ← `(tactic| apply RReach.testing)
     let f ← Term.exprToSyntax inner.appArg!
     if pre then `(tactic| refine C5Reach.Pre.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
     else `(tactic| refine RReach.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
@@ -407,6 +415,26 @@ theorem move_facts {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hm 
   rw [e]
   exact hm
 
+/-- Each write of the testing decision keeps a stepping the walk reached: it moves only a task whose tester's report
+stands, which stands at a step of testing, no merge. -/
+theorem testingKeepsMain (a st : Stepping) (ti : Nat) : TestingFrame.Keeps (KeepsMain a) st ti where
+  emit := fun _ _ _ h => KeepsMain.emit h
+  told := fun _ _ h => KeepsMain.mk h rfl
+  bounds := fun _ _ h => KeepsMain.mk h rfl
+  evidence := fun q row entry fails _ h => by
+    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+    rw [hE]
+    exact KeepsMain.mk h rfl
+  movedAt := fun _ _ h => KeepsMain.mk h rfl
+  moveOn := fun q c n w hq hS _ h => by
+    obtain ⟨hok, -, hph⟩ := TestingFrame.standingTester_ok hS
+    rw [← hq] at hok hph
+    exact KeepsMain.moveOn h hok (by rw [hph]; decide)
+  returnWork := fun q rt c reason n w hq hS _ _ _ h => by
+    have hlt := TestingFrame.standing_lt hS
+    rw [← hq] at hlt
+    exact KeepsMain.returnWork h hlt
+
 /-- An `RReach` stepping is one the walk reached from the report's input. -/
 theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc : Rows.Contract s)
     (hm : MergeContract s) (hlt : Case.index s r < s.tasks.length) (h : RReach s t r st) :
@@ -422,6 +450,9 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
   | settleRound row before at' c n w hmv hp =>
     obtain ⟨hok, hph⟩ := move_facts hmv hp
     exact KeepsMain.settleRound (pre_main hc hm hp) hok hph
+  | testing hp =>
+    have hk := pre_main hc hm hp
+    exact TestingFrame.decideTesting_keeps (testingKeepsMain _ _ _) hk _
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMain.mk ih rfl
@@ -523,6 +554,14 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
   · exact mainOut_of (KeepsMain.enterReady hk (hE ti hT.1))
   · exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk)) (hE ti hT.1))
 
+/-- The `testing` event: each write of its decisions keeps a stepping the walk reached (`testingKeepsMain`), and so do
+the settle of the attestations and the drop of a pending bound. -/
+theorem mainOut_testing (s : State) (t : Core.Time) (e : TestingEvent) (hc : Rows.Contract s) (hm : MergeContract s) :
+    MainOut s (testingEvent s t e) :=
+  TestingFrame.testingEvent_keeps (KeepsMain { s, effects := [], «at» := t }) (MainOut s) s t e
+    (KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm) (fun st ti _ => testingKeepsMain _ st ti)
+    (fun _ h => KeepsMain.settleAttestations h) (fun _ _ h => KeepsMain.mk h rfl) (fun _ h => mainOut_of h)
+
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/
 theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeContract s) :
@@ -557,7 +596,10 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_agentAvailable _ _ _ _ hc hm
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventTesting) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact mainOut_testing _ _ _ hc hm
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_same hc hm []
 
 /-- A step keeps the loader's contract on tasks that merge. -/
@@ -599,5 +641,7 @@ theorem done_only_as_r7 : DoneOnlyAsR7 step :=
 #guard_msgs in #print axioms run_merging_done_on_main
 /-- info: 'Workflow.done_only_as_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms done_only_as_r7
+/-- info: 'Workflow.DoneKept.mainOut_testing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms DoneKept.mainOut_testing
 
 end Workflow

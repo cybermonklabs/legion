@@ -685,6 +685,7 @@ MODULES = {
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.ProgressReportFrame",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
     ],
@@ -707,6 +708,7 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.Return",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.C5Settle": [
         "Cores.Workflow.C5",
@@ -729,6 +731,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneKeptStep": [
         "Cores.Workflow.DoneKeptWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.DoneKeptWalk": [
         "Cores.Workflow.DoneKept",
@@ -739,6 +742,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneOnlyStep": [
         "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
@@ -1207,6 +1211,7 @@ MODULES = {
         "Cores.Workflow.DoneKeptStep",
         "Cores.Workflow.MergeDoneWalk",
         "Cores.Workflow.MergedNeverBackStep",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.MergeDoneWalk": [
         "Cores.Workflow.DoneKeptWalk",
@@ -1224,6 +1229,7 @@ MODULES = {
     "Cores.Workflow.MergedNeverBackReport": [
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.MergedNeverBackWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.MergedNeverBackStep": [
         "Cores.Workflow.MergedNeverBackReport",
@@ -1353,6 +1359,7 @@ MODULES = {
         "Cores.Workflow.ProgressEventsWhole",
         "Cores.Workflow.ProgressFact",
         "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.ProgressTesting",
     ],
     "Cores.Workflow.ProgressHeldBlocked": [
         "Cores.Workflow.ProgressRelease2",
@@ -1378,6 +1385,7 @@ MODULES = {
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.Progress",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.ProgressRelease": [
         "Cores.Workflow.C5Queue",
@@ -1398,6 +1406,7 @@ MODULES = {
         "Cores.Workflow.ProgressReportFrame",
         "Cores.Workflow.ProgressReportRound",
         "Cores.Workflow.ProgressReportTaken",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.ProgressReportFrame": [
         "Cores.Workflow.C5Reach",
@@ -1435,6 +1444,10 @@ MODULES = {
         "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressWrites",
     ],
+    "Cores.Workflow.ProgressTesting": [
+        "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.TestingFrame",
+    ],
     "Cores.Workflow.ProgressWhole": [
         "Cores.Workflow.Progress",
     ],
@@ -1453,6 +1466,7 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.RoundRules",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.ProofsAttest": [
         "Cores.Workflow.ProofsBase",
@@ -1576,6 +1590,7 @@ MODULES = {
     "Cores.Workflow.StartAgentReport": [
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentSettle",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.StartAgentSettle": [
         "Cores.Workflow.StartAgentMove",
@@ -1597,6 +1612,7 @@ MODULES = {
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.StartOneDecider",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.StartRunOnce": [
         "Cores.Workflow.Rows.StartsExact",
@@ -1619,6 +1635,9 @@ MODULES = {
     ],
     "Cores.Workflow.Testing": [
         "Cores.Workflow.Attest",
+    ],
+    "Cores.Workflow.TestingFrame": [
+        "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.TestingRules": [
         "Cores.Workflow.Step",

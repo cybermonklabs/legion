@@ -67,10 +67,10 @@ theorem found_of_not {l : List Task} {id : String} (h : ¬(!(taskIndex l id).snd
     (taskIndex l id).1 < l.length :=
   (C5Frames.taskIndex_found (by simpa using h)).1
 
-theorem running_of_guard {a b d e f : Bool} {T : Task}
-    (h : ¬(a || b || (T.state != TaskRunning) || d || e || f) = true) : T.state = TaskRunning := by
+theorem running_of_guard {a b d e f g : Bool} {T : Task}
+    (h : ¬(a || b || (T.state != TaskRunning) || d || e || f || g) = true) : T.state = TaskRunning := by
   simp only [Bool.or_eq_true, not_or, bne_iff_ne, ne_eq, Decidable.not_not] at h
-  exact h.1.1.1.2
+  exact h.1.1.1.1.2
 
 /-- A loop that hands back nothing, or the input state with no effect, then a continuation the walk holds of. -/
 theorem mout_after_loop {s : State} {β : Type}
@@ -142,6 +142,8 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
   · exact mout_settleStart s e.«at» e.starting hc.1
   split
   · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
+  split
+  · exact mout_testing s e.«at» e.testing hc
   · exact mout_same hc.1 []
 
 theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by
@@ -369,5 +371,7 @@ theorem run_merged_stays : ∀ s es, Rows.Contract s → ∀ j, onMain (s.tasks.
 #guard_msgs in #print axioms run_flag_at_loaded_head
 /-- info: 'Workflow.run_merged_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_merged_stays
+/-- info: 'Workflow.MergedNeverBack.mout_testing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MergedNeverBack.mout_testing
 
 end Workflow

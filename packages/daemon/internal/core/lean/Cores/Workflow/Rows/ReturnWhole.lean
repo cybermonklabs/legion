@@ -46,7 +46,7 @@ def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended 
     ∃ aw n, A = [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
       aw.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-        movedBack := true, report := c } ∧
+        movedBack := true, report := c, reason := ended.why } ∧
       n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
   (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
     ∃ ms aa op tail, A = ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ aa.kind = EffectAwaitAgent ∧

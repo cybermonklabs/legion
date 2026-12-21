@@ -3,6 +3,7 @@ import Cores.Workflow.ProgressReportTaken
 import Cores.Workflow.ProgressReportFrame
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.C5
+import Cores.Workflow.TestingFrame
 
 /-!
 # A report keeps the invariant within a fact (`reportKeeps`)
@@ -149,6 +150,32 @@ structure Parts : Prop where
   settle : ∀ (P : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps P st →
     ProgressEntry.Keeps P (settleAttestations st)
 
+/-- Each write of the testing decision of the task at `ti` keeps the invariant within a fact: the notices and asks it
+emits, its told marks, its pending bounds, the tester's evidence and the time a task moved keep every field the
+invariant reads, and its move on or back is a report's (`Parts`) of a task that runs at a step, whose return goes to a
+place before its own that the walk takes. -/
+theorem testingKeeps_of (parts : Parts) (P : List (String × Int64)) (st : Stepping) (ti : Nat) :
+    TestingFrame.Keeps (ProgressEntry.Keeps P) st ti where
+  emit := fun _ f _ h => keeps_emit h f
+  told := fun _ _ h => h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
+  bounds := fun _ _ h => h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
+  evidence := fun q row entry fails _ h => by
+    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+    rw [hE]
+    exact h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
+  movedAt := fun _ _ h => h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
+  moveOn := fun q c n w hq hS _ h => by
+    have hlt := TestingFrame.standing_lt hS
+    obtain ⟨hok, hrun, -⟩ := TestingFrame.standingTester_ok hS
+    rw [← hq] at hlt hok hrun
+    exact parts.moveOn P q ti c n w h hlt hrun hok
+  returnWork := fun q rt c reason n w hq hS _ hr _ h => by
+    have hlt := TestingFrame.standing_lt hS
+    obtain ⟨hok, hrun, -⟩ := TestingFrame.standingTester_ok hS
+    rw [← hq] at hlt hok hrun
+    exact parts.returnWork P q ti rt c reason n w h hlt hrun hok
+      (fun hp => stepAt_before hok hp (returnRefusal_lt _ _ _ _ _ (hr hp)))
+
 /-- A report behind its role's entry keeps the invariant: a refusal, after an owe of a run of the record again. -/
 theorem invAt_behind {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     (hb : StaleEntryBehind s r) {w : String}
@@ -263,6 +290,7 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
       (fun _ hM _ row before at' c n w hq hk => by
         obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
         exact parts.settleRound P _ _ row before at' c n w hk m1 m2 m3)
+      (fun _ _ _ _ hk => TestingFrame.decideTesting_keeps (testingKeeps_of parts P _ _) hk _)
       (parts.settle P) hc
     rw [hout] at hp ⊢
     exact ProgressEntry.Keeps.invAt hK hp

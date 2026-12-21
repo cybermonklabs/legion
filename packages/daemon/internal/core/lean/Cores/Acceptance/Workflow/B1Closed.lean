@@ -31,7 +31,7 @@ theorem closed : ¬ ValidReportAdvances broken := by
   intro h
   have h22 := (h.at gated 200 (tester VerdictPass)).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨hv, ha, hnl, hT, hp, hg, he, hk⟩ := case_facts
-  obtain ⟨st, -, -, -, -, -, -, -, m, hm, hK⟩ := h22 hv ha hnl hT hp hg
+  obtain ⟨st, -, -, -, -, -, -, -, m, hm, hK⟩ := h22 hv ha hnl hT hp (by decide) hg
   rw [he] at hm
   have hm0 : m = [] := (List.append_eq_nil_iff.mp hm.symm).2
   exact hk (hK.resolve_left (by simp [hm0]))
