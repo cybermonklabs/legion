@@ -84,7 +84,10 @@ function selectionActors(fault: SelectionSend["fault"], relay: Sender, producer:
     case "wrong-run":
       return { relay, producer: { ...producer, runId: relay.runId + 1000 } };
     case "wrong-attempt":
-      return { relay, producer: { ...producer, checkRunId: producer.checkRunId + 1, runAttempt: 2 } };
+      return {
+        relay,
+        producer: { ...producer, checkRunId: producer.checkRunId + 1, runAttempt: 2 },
+      };
     case "wrong-producer":
       return { relay, producer: { ...producer, checkRunName: "lint" } };
     default:

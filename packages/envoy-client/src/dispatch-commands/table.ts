@@ -4,6 +4,7 @@ import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
+import { ciTargetsCommand } from "./ci-targets";
 import type {
   CommandContext,
   DispatchToolResult,
@@ -50,7 +51,6 @@ import {
   relatedCommand,
   searchCommand,
 } from "./issues";
-import { ciTargetsCommand } from "./ci-targets";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { mergeBotStagingCommand } from "./merge-bot-staging";
 import { nextIssueCommand } from "./next-issue";

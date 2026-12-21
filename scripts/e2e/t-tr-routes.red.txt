@@ -11,6 +11,7 @@
 # target-row-11-legacy-job-only passes at the merge base and at head. It guards that a job
 # check reads its CI pass and prints it, and refuses a manual result with 409 CHECK_PROVED_BY_CI.
 # Its planted fault removes the manual-result refusal; the guard fails when that write is stored.
+cmd . selector-runner-bindings .github/scripts/ci-route.test.sh -- bash .github/scripts/ci-route.test.sh Routes.test_a_pull_requests_targets_selects_the_impacted_tests
 go packages/envoy/cmd/ci-report ^TestTheBazelModesArguments$ packages/envoy/cmd/ci-report/bazel_test.go
 go packages/envoy/cmd/ci-report ^TestTheArguments$/^a_report_beside_an_outcomes_file packages/envoy/cmd/ci-report/main_test.go
 go packages/envoy/cmd/ci-report ^TestBazelModesSendSHA256Commits$ packages/envoy/cmd/ci-report/bazel_test.go
