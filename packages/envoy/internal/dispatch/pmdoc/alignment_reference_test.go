@@ -327,13 +327,13 @@ func (r *alignRef) standIns(pairs map[*Node]alignedPair) map[*Node]bool {
 				stands[held] = stands[held] && len(others) == 0 && !unpartnered(ancestor)
 			}
 			if stands[held] && len(liveCopies) > 1 {
-				paired := true
+				copiesPaired := true
 				for _, copied := range liveCopies {
 					pair, ok := pairs[copied]
-					paired = paired && ok && slices.Contains(nextCopies, pair.next)
+					copiesPaired = copiesPaired && ok && slices.Contains(nextCopies, pair.next)
 				}
 				for _, uploaded := range nextCopies {
-					paired = paired && slices.ContainsFunc(liveCopies, func(copied *Node) bool {
+					copiesPaired = copiesPaired && slices.ContainsFunc(liveCopies, func(copied *Node) bool {
 						pair, ok := pairs[copied]
 						return ok && pair.next == uploaded
 					})
@@ -345,7 +345,7 @@ func (r *alignRef) standIns(pairs map[*Node]alignedPair) map[*Node]bool {
 					uploaded := nextCopies[rank]
 					inOrder = inOrder && r.parent[copied] == liveParent && r.parent[uploaded] == nextParent && pairs[copied].next == uploaded
 				}
-				stands[held] = paired && (inOrder || child == held)
+				stands[held] = copiesPaired && (inOrder || child == held)
 			}
 			continue
 		}

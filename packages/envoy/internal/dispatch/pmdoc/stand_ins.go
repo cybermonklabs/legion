@@ -19,9 +19,10 @@ import "slices"
 // pair below its place is one where another block could be the one the upload holds (blurred),
 // and, where the place holds more than one, each of them is paired with one in the place on the
 // other side, and either they are all children of one pair of parents, each live one paired with
-// an uploaded one in order, or the block itself is a child of its place's parent. A copy at
-// another depth does not blur a block, but a container of it that does not stand in could be
-// another copy's. Where one of these fails, the text cannot tell which of them is the live one.
+// an uploaded one in order, or the block itself is a child of its place's parent. Where one of
+// these fails, the text cannot tell which of them is the live one. The blurred check does not see
+// a copy under another parent, so a container of the block itself that does not stand in could be
+// the one that held another copy.
 // A changed pair stands in only where the run rule marked it in place (inPlace), its parent is a
 // root or stands in, no live block holds the uploaded block's content, no uploaded block without a
 // partner of its content holds the live block's content, and no other live block of its place

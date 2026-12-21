@@ -1058,6 +1058,11 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			upload: "> Q\n>\n> b!\n\n## Notes\n\n> Q\n>\n> a!\n", quote: "Q",
 		},
 		{
+			name:   "the first of two equal quotes when the second changes",
+			seed:   "Start unique.\n\n> Q\n>\n> X\n\n> Q\n>\n> X\n\nEnd unique.\n",
+			upload: "Start unique.\n\n> Q\n>\n> X\n\n> Q\n>\n> X!\n\nEnd unique.\n", quote: "Q", orphaned: true,
+		},
+		{
 			name:   "an unchanged cell in a changed row whose sibling row is deleted",
 			seed:   "| k | v |\n| --- | --- |\n| a | TBD |\n| c | x |\n| d | TBD |\n",
 			upload: "| k | v |\n| --- | --- |\n| a2 | TBD |\n| d | TBD |\n", quote: "TBD",

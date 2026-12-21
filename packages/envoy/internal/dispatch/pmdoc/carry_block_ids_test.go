@@ -1007,6 +1007,21 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 			stands: map[string]string{"0": "0", "0/0": "0/0", "0/1": "0/1", "1": "1", "2": "2", "2/0": "2/0", "2/1": "2/1"},
 		},
 		{
+			name:   "the first of two equal quotes when the second changes",
+			live:   "Start unique.\n\n> Q\n>\n> X\n\n> Q\n>\n> X\n\nEnd unique.\n",
+			upload: "Start unique.\n\n> Q\n>\n> X\n\n> Q\n>\n> X!\n\nEnd unique.\n",
+			stands: map[string]string{"0": "0", "3": "3"},
+		},
+		{
+			name:   "a changed quote beside a paragraph whose content its list also holds",
+			live:   "> Q\n>\n> - Q\n> - U\n> - red\n\nU\n\n> Other\n",
+			upload: "> Q\n>\n> - Q\n> - U\n> - blue!\n\nU\n",
+			stands: map[string]string{
+				"0": "0", "0/0": "0/0", "0/1": "0/1", "0/1/0": "0/1/0", "0/1/0/0": "0/1/0/0", "0/1/1": "0/1/1",
+				"0/1/1/0": "0/1/1/0", "0/1/2": "0/1/2", "0/1/2/0": "0/1/2/0", "1": "1",
+			},
+		},
+		{
 			name: "two repeated paragraphs that swap, each with a copy in a list",
 			live: "Q\n\nS\n\n- Q\n- S\n", upload: "S\n\nQ\n\n- Q\n- S\n",
 			stands: map[string]string{"0": "1", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0", "2/1": "2/1", "2/1/0": "2/1/0"},
