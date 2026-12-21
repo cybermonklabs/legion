@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "BENCH_ONCE", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
 # The test that builds this package's tests with go (testcheckout), which docs_block_path_test runs
@@ -715,8 +716,10 @@ go_test_part(
 
 # The block-path test, in the race build as the race-docs job ran it, which builds this package's
 # tests with the declared go and module proxy in the tree of the files declared here (source_tree,
-# testcheckout; go:embed takes its real files) and runs that counted binary against the Postgres
-# server docs_test's services start.
+# testcheckout; go:embed takes its real files): the sources of docs_test and of every package of
+# this repository it imports (block_path_go_srcs), and pmdoc's non-test Go files, which the test
+# parses whatever their build constraint. It runs that counted binary against the Postgres server
+# docs_test's services start.
 # keep
 go_test_part(
     name = "docs_block_path_test",
@@ -726,10 +729,9 @@ go_test_part(
         anchored(BLOCK_PATH),
     ],
     data = [
+        ":block_path_go_srcs",
         "//:go_work",
-        "//packages/envoy:tree",
-        "//packages/envoy/cmd:tree",
-        "//packages/envoy/internal/dispatch:tree",
+        "//packages/envoy/internal/dispatch/pmdoc:go_files",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     race = "on",
@@ -739,6 +741,15 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# What docs_block_path_test's `go test -c` of this package compiles: docs_test's sources and those
+# of every package of this repository they import (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "block_path_go_srcs",
+    testonly = True,
+    deps = [":docs_test"],
 )
 
 # The xid window rows the race build cannot judge, by their prefix, so a row added later lands
