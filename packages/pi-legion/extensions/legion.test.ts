@@ -4054,9 +4054,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         )
       ).resolves.toMatchObject({
         isError: true,
-        content: [
-          { type: "text", text: "sign_off is not available to a phase-worker session" },
-        ],
+        content: [{ type: "text", text: "sign_off is not available to a phase-worker session" }],
       });
     });
 
@@ -7959,7 +7957,13 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
     const requestsBeforeRefusal = controller.requests.length;
     await expect(
-      legion.execute("controller-missing-role", { op: "fresh_session", issue: "REPO-42" }, undefined, undefined, context)
+      legion.execute(
+        "controller-missing-role",
+        { op: "fresh_session", issue: "REPO-42" },
+        undefined,
+        undefined,
+        context
+      )
     ).resolves.toMatchObject({ isError: true });
     expect(daemonRequests(controller.requests.slice(requestsBeforeRefusal))).toEqual([]);
     await expect(
