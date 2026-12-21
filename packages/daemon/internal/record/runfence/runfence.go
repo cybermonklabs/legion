@@ -90,16 +90,24 @@ func entrySelectorSQL(expr string) string {
 
 const eligibilityColumns = `r.issue, r.generation, r.task, r.place, r.role`
 
-// runEntrySQL is the entry the open run r serves: the entry its own start raised, and for a run
-// whose start raised none — admission's start of a member's step whose worker it does not launch
-// (workflow's startNamedStep), and the boot's run of a step no start of this release counted
-// (workflow's OpenUncountedRuns) — the latest entry a run of the same role raised at the same place
-// of the same task in the same generation, which that run carries on: the entry the role stands on
-// at that place (record.EntryRunAt), which every start of the role there names (workflow's
-// entryRunOn), the boot's resume of a queued owner among them. 0 where no run there raised one.
-const runEntrySQL = `case when r.entry > 0 then r.entry else coalesce((select max(raised.entry) from step_starts raised
-		where raised.issue = r.issue and raised.generation = r.generation and raised.task = r.task
-			and raised.kind = r.kind and raised.place = r.place and raised.role = r.role), 0) end`
+// runEntrySQL is the entry the open run r serves, by the rule a reader of a phase worker's entry
+// reads it by (record.EntryRunAt), which every start of the role there names (workflow's
+// entryRunOn), the boot's resume of a queued owner among them. It is the entry r's own start
+// raised. A run whose start raised none — admission's start of a member's step whose worker it does
+// not launch (workflow's startNamedStep), and the boot's run of a step no start of this release
+// counted (workflow's OpenUncountedRuns) — carries on an entry raised before it: where its role
+// raised an entry in its generation, the latest entry a run of its role raised at its place of its
+// task in that generation, 0 where none there did; and where its role raised none in its
+// generation, as before a new generation's first raise of the role, the highest entry the role
+// raised on the issue, the number that raise rises above (record.RoleEntryRun).
+const runEntrySQL = `case when r.entry > 0 then r.entry
+		when exists (select 1 from step_starts raised where raised.issue = r.issue and raised.generation = r.generation
+			and raised.role = r.role and raised.entry > 0)
+		then coalesce((select max(raised.entry) from step_starts raised where raised.issue = r.issue
+			and raised.generation = r.generation and raised.task = r.task and raised.kind = r.kind
+			and raised.place = r.place and raised.role = r.role), 0)
+		else coalesce((select max(raised.entry) from step_starts raised where raised.issue = r.issue
+			and raised.role = r.role), 0) end`
 
 func matchingRunsSQL(s SQLScope, columns string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'

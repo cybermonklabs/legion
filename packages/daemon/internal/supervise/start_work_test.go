@@ -677,36 +677,48 @@ func TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore(t *testing.T) {
 }
 
 // The boot launches again a launch the previous daemon left, which it released to queued, and
-// judges its start where the restart's wait ends (startLeftWhileParked),
-// and nothing else makes that relaunch again before the next restart. So a judge whose read fails
-// once — the read of the start's work, or of the task the claim holds once the start's work is
-// left — leaves the launch to the machine: the relaunch's own decision is answered the read's
-// failure, which the boot logs, the claim is written launching with no process, and the launch is
-// tried again at the probe interval, which starts the process once the read answers: for the
-// start's work that holds, or for the task the claim holds.
+// judges its start where the restart's wait ends (startLeftWhileParked), and nothing else makes
+// that relaunch again before the next restart. So a judge whose read of the start's work fails once
+// leaves the launch to the machine: the relaunch's own decision is answered the read's failure,
+// which the boot logs, the claim is written launching with no process, and the launch is tried
+// again at the probe interval, which starts the process once the read answers that the start's
+// work holds. A start whose work its issue has left is judged at that work alone, as the launch
+// gate judges it (admitTry): the launch ends at once, the claim queued with no process and no retry,
+// and the task of other work the claim holds is never read for it, so a read of that task that
+// would fail decides nothing (TestAParkedStartDoesNotGoOnForAnotherTaskItsClaimHolds is the same
+// rule at the wake pacing's turn).
 //
-// The negative control is startReadFailed answering the read's error with no retryLaunchAtProbe:
-// the claim then stays queued with no process, and nothing starts one.
+// The negative controls are startReadFailed answering the read's error with no retryLaunchAtProbe,
+// under which the claim of the first case stays queued with no process and nothing starts one; and
+// the held task read again where the start's work left (startLeftWhileParked going on where
+// pendingWorkHolds answers), under which the second case answers the task's read failure and waits
+// launching.
 func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		task    *Delivery
 		failing phase.Phase
+		// left is whether the start's work has left: the launch then ends at once, and the task the
+		// claim holds, whose read fails, is never read.
+		left bool
 	}{
-		{"the read of the start's work fails once", nil, phase.Testing},
-		{"the read of the task the claim holds fails once", &Delivery{ID: "outbox:41", Task: "implement what the tester returned",
-			Phase: phase.Implementing, Generation: 1, QueuedAt: epoch}, phase.Implementing},
+		{"the read of the start's work fails once", nil, phase.Testing, false},
+		{"the start's work left beside a held task whose read would fail", &Delivery{ID: "outbox:41", Task: "implement what the tester returned",
+			Phase: phase.Implementing, Generation: 1, QueuedAt: epoch}, phase.Implementing, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			readFails := true
+			readFails, heldReads := true, 0
 			h := newBareHarness(t)
 			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				if tc.left && d.Phase == tc.failing {
+					heldReads++
+				}
 				switch {
 				case readFails && d.Phase == tc.failing:
 					return false, errors.New("read LEGION-209: connection refused")
 				case d.Phase == startOfPhase.Phase:
-					return tc.task == nil, nil
+					return !tc.left, nil
 				}
 				return true, nil
 			}
@@ -728,6 +740,17 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 
 			err := h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
 
+			if tc.left {
+				if got := h.claim(); !errors.Is(err, ErrStartLeft) || got.State != StateQueued || got.Locator != nil || heldReads != 0 {
+					t.Fatalf("the boot's relaunch of a start whose work left = %v, the claim %s with process %+v after %d reads of the held task; want the start left, the claim queued with no process, and the held task never read",
+						err, got.State, got.Locator, heldReads)
+				}
+				h.wantStarts(testToken, 0)
+				readFails = false
+				h.advance(testProbe)
+				h.wantStarts(testToken, 0)
+				return
+			}
 			if got := h.claim(); err == nil || got.State != StateLaunching || got.Locator != nil {
 				t.Fatalf("the boot's relaunch whose read failed = %v, the claim %s with process %+v; want the read's failure and the claim launching with no process",
 					err, got.State, got.Locator)
@@ -1171,23 +1194,24 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 // A boot launch whose work its issue left is not revived by an unanswered final look read. The
 // boot's relaunch of a launch it released meets the window after a refused claim write, so it
 // waits for the window's end as the boot's own retry (armBootRelaunch). The issue leaves the
-// start's work meanwhile, so the retry at the window's end judges the start left, and the read of
-// whether the check look task the claim holds is still its work (pendingWorkHolds) fails. That read
-// decides nothing: the launch waits launching, with no process, for the machine's own retry at the
-// probe interval (startReadFailed), its one owner, and the boot's retry is not armed beside it
-// (launchMet). Once the read answers that the look ended, the retry ends the claim's session with
-// no process (startLeft): the claim is queued, no boot relaunch is owed in memory or in the store,
-// and no process ever started.
+// start's work meanwhile, so the retry at the window's end judges the start left
+// (startLeftWhileParked), as the launch gate judges it (admitTry), and ends the claim's session at
+// once with no process (startLeft): the check look task the claim holds is not read to keep the
+// launch, so the read of that look after the window-end decision's own settle, which fails, decides
+// nothing about it. The claim is queued, no boot relaunch is owed in memory or in the store, no
+// retry is armed, and no process ever starts.
 //
-// The negative control is a let-go that keeps the mark (letGo), under which the store still owes
-// the boot's relaunch of work its issue left, so the next boot would relaunch it.
+// The negative controls are a let-go that keeps the mark (letGo), under which the store still owes
+// the boot's relaunch of work its issue left, so the next boot would relaunch it; and the held
+// task read again to keep the launch where the start's work left (startLeftWhileParked going on
+// where pendingWorkHolds answers), under which the failed read leaves the launch waiting launching
+// for the machine's retry.
 func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	t.Parallel()
 	holds := true
 	// reads counts the reads of the look. failAt, once set, is the first read that fails: the read
-	// after the window-end decision's own settle, which holds. lookEnded is the look's answer once
-	// the reads answer again.
-	reads, failAt, lookEnded := 0, 0, false
+	// after the window-end decision's own settle, which holds.
+	reads, failAt := 0, 0
 	c := queuedClaim()
 	c.State, c.Generation, c.Start = StateLaunching, 1, startOfPhase
 	c.LaunchFrom = WorkflowLaunch(7)
@@ -1199,7 +1223,7 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 			if failAt > 0 && reads >= failAt {
 				return false, context.DeadlineExceeded
 			}
-			return !lookEnded, nil
+			return true, nil
 		}
 	})
 	if err := h.store.PutDelivery(h.ctx, testToken, *c.Pending); err != nil {
@@ -1220,24 +1244,18 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	holds, failAt = false, reads+2
 	h.advance(until.Sub(h.clock.Now()))
 	if reads < failAt {
-		t.Fatalf("look read %d times, want the final read after the window-end decision's settle (read %d)", reads, failAt)
+		t.Fatalf("look read %d times, want the final read after the window-end decision's settle (read %d), which fails", reads, failAt)
 	}
-	h.wantStarts(testToken, 0)
-	if got := h.claim(); got.State != StateLaunching || got.Locator != nil || !h.armed(TimerRelaunch) || h.armed(TimerBootRelaunch) {
-		t.Fatalf("after the failed look read the claim is %s with process %+v, machine's retry armed %t, boot's retry armed %t; want it launching with no process, waiting for the machine's retry alone",
-			got.State, got.Locator, h.armed(TimerRelaunch), h.armed(TimerBootRelaunch))
-	}
-	failAt, lookEnded = 0, true
-	h.advance(testProbe)
 	h.wantStarts(testToken, 0)
 	got, stored := h.claim(), h.store.load(testToken)
 	if got.State != StateQueued || got.Locator != nil || h.m.BootRelaunchOwed() || stored.OwedBootRelaunch() || !stored.RelaunchOwedAt.IsZero() {
-		t.Fatalf("once the look read answered the claim is %s with process %+v, boot relaunch owed %t; the store holds %s with relaunch owed at %v; want it queued with no process and no boot relaunch owed in either",
+		t.Fatalf("at the window's end the claim is %s with process %+v, boot relaunch owed %t; the store holds %s with relaunch owed at %v; want it queued with no process and no boot relaunch owed in either",
 			got.State, got.Locator, h.m.BootRelaunchOwed(), stored.State, stored.RelaunchOwedAt)
 	}
 	if h.armed(TimerRelaunch) || h.armed(TimerBootRelaunch) {
-		t.Fatalf("once the look read answered the machine's retry is armed %t and the boot's %t; want neither", h.armed(TimerRelaunch), h.armed(TimerBootRelaunch))
+		t.Fatalf("at the window's end the machine's retry is armed %t and the boot's %t; want neither", h.armed(TimerRelaunch), h.armed(TimerBootRelaunch))
 	}
+	failAt = 0
 	h.advance(testProbe)
 	h.wantStarts(testToken, 0)
 }

@@ -136,6 +136,58 @@ func TestAStartStandsOnARunThatRaisedNoEntryAtTheEntryItsPlaceRaisedLast(t *test
 	})
 }
 
+// A run that raised no entry in a generation whose role has raised none in it yet — the first run
+// of the role's step after a re-admission, opened by a start of a step whose worker it does not
+// launch (workflow's startNamedStep) — carries on the highest entry the role raised on the issue,
+// the number the generation's first raise rises above (record.EntryRunAt, RoleEntryRun), which
+// the boot's resume of the queued owner names (workflow's entryRunOn): a start of that entry
+// stands on it, and a start of an older or a later entry does not. Once the role has raised an
+// entry in the generation at another place, the open run carries on its own place's latest entry
+// in that generation, none, so only a start that names no entry stands.
+//
+// The fault it catches is the fence reading a run that raised no entry at its own place and
+// generation alone (its control: runEntrySQL without its last branch), under which the boot's
+// resume of entry 4 stands no longer, and admission finishes its row.
+func TestARunOfAGenerationItsRoleRaisedNoEntryInCarriesOnTheRolesLatestEntry(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	const key = "LEGION-213"
+	const worker claim.Token = "legion-legion-legion-213-implementer"
+	exec := func(t *testing.T, tx pgx.Tx, sql string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	want := func(t *testing.T, tx pgx.Tx, on string, cases map[int64]bool) {
+		t.Helper()
+		for entry, stands := range cases {
+			_, got, err := records.StandingRun(ctx, tx, RunScope{Issue: key, Generation: 2, Claim: worker,
+				Phase: phase.Implementing, Role: claim.RoleImplementer, Entry: entry})
+			must(t, err)
+			if got != stands {
+				t.Errorf("%s, a start of entry %d stands %t, want %t", on, entry, got, stands)
+			}
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		exec(t, tx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-213', 'LEGION-213', 'LEGION', 'a re-admitted issue', 'implementing', 2, 'in_progress', 'A', 1)`)
+		// Run 1 raised entry 4 at the implementer's place and ended; run 2 opened the same place
+		// with no entry.
+		exec(t, tx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role) values
+			('LEGION-213', 1, 'default', 'step', 1, 1, 'legion-legion-legion-213-implementer', 'ended', 4, 'legion/LEGION-213', 'implementer'),
+			('LEGION-213', 2, 'default', 'step', 1, 1, 'legion-legion-legion-213-implementer', 'open', 0, 'legion/LEGION-213', 'implementer')`)
+		want(t, tx, "with no entry raised in run 2", map[int64]bool{0: true, 3: false, 4: true, 5: false})
+
+		// The role raises entry 1 in run 2 at the place of another task.
+		exec(t, tx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role) values
+			('LEGION-213', 2, 'other', 'step', 1, 1, 'legion-legion-legion-213-implementer', 'ended', 1, 'legion/LEGION-213', 'implementer')`)
+		want(t, tx, "once run 2 raised an entry at another place", map[int64]bool{0: true, 1: false, 4: false})
+	})
+}
+
 // A completion is of the phase of its claim's run (Run.Phase, on the run RunOfClaim reads): the
 // phase of the place of the run the claim runs, or last ran, at the generation, as the plan rows
 // of that generation read it, and none for a claim that runs no run there. The tester's open run

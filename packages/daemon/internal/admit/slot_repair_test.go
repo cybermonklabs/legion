@@ -257,7 +257,8 @@ type owedRepairRow struct {
 }
 
 // seedOwedRepairRow records row's fixture: its tree, the member owing the start, the claim and
-// the owed row itself.
+// the owed row itself, which names the entry the transition raised on the member's run
+// (raiseOwedEntry), as the transition's start does.
 func seedOwedRepairRow(t *testing.T, pool *pgxpool.Pool, row owedRepairRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
@@ -269,6 +270,7 @@ func seedOwedRepairRow(t *testing.T, pool *pgxpool.Pool, row owedRepairRow) {
 	request := record.SuperviseRequest{Op: "start", Tree: row.root, Role: role, Generation: 1, Phase: row.stands,
 		Task: "Carry on.", Entry: seededEntry}
 	inTx(t, pool, func(tx pgx.Tx) {
+		request.Entry = raiseOwedEntry(t, tx, row.key, role, seededEntry, request.Task)
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), row.key, request, fixedNow); err != nil {
 			t.Fatalf("owe %s its start through the workflow's own writer: %v", row.key, err)
 		}
