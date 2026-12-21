@@ -882,7 +882,7 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
-	const beating = `while :; do /bin/date +%s%N > /tmp/beat.tmp && /bin/mv /tmp/beat.tmp /tmp/beat; /bin/sleep 0.05; done`
+	const beating = `trap '' TERM; while :; do /bin/date +%s%N > /tmp/beat.tmp && /bin/mv /tmp/beat.tmp /tmp/beat; /bin/sleep 0.05; done`
 	for i, role := range []string{"tester", "reviewer"} {
 		got := f.role(role).start(shimwire.LauncherStart{
 			ID: "start-" + role, Generation: uint64(i + 1), Argv: []string{"/bin/sh", "-c", beating},
@@ -893,7 +893,11 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 		f.waitForRoleFile(f.roleTmp(role, "beat"))
 	}
 
+	began := time.Now()
 	f.role("tester").stop(1)
+	if elapsed := time.Since(began); elapsed >= 10*time.Second {
+		t.Fatalf("the launcher took %s to stop the TERM-ignoring writer after receiving its stop, want less than 10 seconds", elapsed)
+	}
 	stopped := f.waitForRoleFile(f.roleTmp("tester", "beat"))
 	running := f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
 	beatAt := func(beat string) int64 {

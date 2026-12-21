@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -428,85 +427,8 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
 }
 
-// stopLostRole stops s's task, whose step at lost no role may start (Walk.lostAt): its role is one
-// neither the engine's deployment nor the plan in force defines, or one the plan defines on a model
-// the deployment does not list. The deployment the engine was given dropped the role or the model
-// while a task still had a step of it to run. The task stops where it stands as stop_task stops it
-// (stopTask), its step ending as end says, with the reason that names the step and the role, and
-// the model where the model is what was lost, and the task's owner is told once, in a task-stopped
-// notice that names the role. The owner's next version of the plan, or a person who defines the
-// role or lists the model again and sets the root back to todo, starts the task again. s's copy
-// stands where a hold can stand (stopRefusal answers nothing for it), so a refusal of the stop is
-// an error, as stopUnreturned's is.
-func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
-	why, told := lostStop(s, lost, e.cfg.Deployment)
-	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end, false)
-	if err != nil {
-		return err
-	}
-	if refusal != nil {
-		return fmt.Errorf("stop task %s of %s at its lost role: %s", s.walk.Task, s.issue.Key, refusal.Message)
-	}
-	return e.notice(ctx, tx, s.issue.Key, told)
-}
-
-// keepLostStop answers a person's todo on a root held for its stopped task, s's, when a step of
-// the task no role may start (Walk.lostFrom from step 1, since every step of the task runs again
-// once it goes on): its role one neither the engine's deployment nor the plan in force defines, or
-// one the plan defines on a model the deployment does not list. Nothing starts, and the stop
-// stands, now for that step, which the owner's next version of the plan, or the role defined or
-// its model listed again, ends. A task its owner stopped before the role was lost, which the boot
-// leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue is written
-// where its tasks put it (putScope), held for the stop, with the observation the todo brought,
-// which s's copy carries; the status the record keeps is written back over the todo with the
-// stop's reason, as a todo on a root held for its children has its status written back; and the
-// owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
-// movement is marked and no process is stopped: the stop that held the issue stopped it.
-func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
-	why, told := lostStop(s, lost, e.cfg.Deployment)
-	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
-		return err
-	}
-	kept := s.issue.Status
-	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
-	if _, err := e.putScope(ctx, tx, &s); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a todo starts no task whose step names a role the deployment no longer defines; the task stays stopped",
-		"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "step", lost.Position, "reason", why)
-	if err := e.enqueue(ctx, tx, s.issue.Key, record.OrdinaryStatusWrite(kept, fact.Status, told.Reason)); err != nil {
-		return err
-	}
-	return e.notice(ctx, tx, s.issue.Key, told)
-}
-
-// lostStop names the role or model lost at the task's step, and tells its owner where it stopped.
-func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, record.Notice) {
-	why, role, _ := s.walk.lostWork(lost, d)
-	return why, record.Notice{Kind: "task-stopped", Role: claim.Role(role), Phase: s.standsAt(),
-		Reason: fmt.Sprintf("task %s of %s was stopped: %s", s.walk.Task, s.issue.Key, why)}
-}
-
-// stopLostRoles stops, at the daemon's boot, each task of each issue of the project in the workflow
-// that still has a step to run that no role may start (Walk.lostStep), running, held or waiting: a
-// step of a role neither the engine's deployment nor the plan in force defines, or of a role the
-// plan defines on a model the deployment does not list. Each task is stopped on its own scope
-// (scopes), read again from the record once a stop of another task of its issue wrote the issue
-// (scopeAgain): an engine's deployment is set when it is built (New), so a boot is where a role
-// leaves the deployment, or a model leaves `models`, while the store still names it. A task whose
-// copy its plan already holds (planHold) has nothing to stop: a todo on its root keeps it stopped
-// while one of its steps names a lost role (keepLostStop). A task whose stop cannot stand where its
-// copy stands now, since no hold is from that phase, is passed over with one log line: the pass
-// reads the stop's refusal first (stopRefusal), as stopTask does, for a root that waits on a
-// person before its first step in awaiting_person and for a parent that waits in
-// awaiting_children. Each stops later, on the move onto its lost step (transition), which for the
-// parent may be its return out of awaiting_children (ReturnFromChildren).
-//
-// A restart is also where the deployment can take the name of a role the plan in force of an
-// issue defines. That issue keeps its plan's role until a version of its plan changes it
-// (appauth.AppRoleFor, the daemon's specs.rolePromptPaths), and every other issue takes the
-// deployment's. The boot logs one line for each such name, naming the issues whose plan keeps it.
-func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
+// reportPlanRoleShadows records the roles that a plan defines instead of using the deployment role.
+func (e *Engine) reportPlanRoleShadows(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
 		return err
@@ -531,30 +453,6 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 				names = append(names, role.Role)
 			}
 			shadowed[role.Role] = append(shadowed[role.Role], issue.Key)
-		}
-		stopped := false
-		for _, s := range scopes {
-			if stopped {
-				if s, err = e.scopeAgain(ctx, tx, s); err != nil {
-					return err
-				}
-			}
-			if planHold(s) {
-				continue
-			}
-			lost, ok := s.walk.lostStep(e.cfg.Deployment)
-			if !ok {
-				continue
-			}
-			if refusal := stopRefusal(s); refusal != nil {
-				e.logOnCommit(ctx, "workflow: a task whose step no role may start under the deployment is not stopped where it stands",
-					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position, "reason", refusal.Message)
-				continue
-			}
-			if err := e.stopLostRole(ctx, tx, s, lost, stepStopped); err != nil {
-				return err
-			}
-			stopped = true
 		}
 	}
 	for _, name := range names {

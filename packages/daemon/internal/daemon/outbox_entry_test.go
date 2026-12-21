@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -174,6 +175,19 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 		t.Fatalf("the start rows after the promotion = %+v, want the leased row of entry 1 and a second row of entry 2", rows)
 	}
 	second := rows[1]
+	// Dispatch stopped this issue after entry 2 was owed. The old row still has no work
+	// to do; the current row stays queued rather than being delivered or withdrawn.
+	if _, err := rig.pool.Exec(ctx, `update issues set dispatch_status = 'backlog', backlog_at = now()
+		where key = $1`, rig.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	var waiting routineWaiting
+	if err := rig.runner.execute(ctx, second.row); !errors.As(err, &waiting) {
+		t.Fatal("the still-current ordinary start did not wait for the issue to return from backlog")
+	}
+	if pending := entryStartRows(t, rig.pool, rig.issue.Key); len(pending) != 2 || pending[1].row.ID != second.row.ID || !reflect.DeepEqual(pending[1].request, second.request) {
+		t.Fatalf("backlog changed the owed start: got rows %+v, want the unchanged entry 2 row %+v", pending, second)
+	}
 	if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); run.Entry.Entry != 2 || run.Entry.Task != second.request.Task {
 		t.Fatalf("the implementer's run = entry %d with task %q, want entry 2 with the second start's task %q",
 			run.Entry.Entry, run.Entry.Task, second.request.Task)
@@ -190,6 +204,10 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 	if *rig.provisioned != 0 || len(rig.rt.CallsOf("Spawn")) != 0 {
 		t.Fatalf("the row of entry 1 provisioned %d workspaces and made %d spawns, want none of either: it delivers nothing and starts no role",
 			*rig.provisioned, len(rig.rt.CallsOf("Spawn")))
+	}
+	if _, err := rig.pool.Exec(ctx, `update issues set dispatch_status = 'todo', backlog_at = null
+		where key = $1`, rig.issue.Key); err != nil {
+		t.Fatal(err)
 	}
 
 	// The row of the entry the record names does the start the superseded row did not, which is

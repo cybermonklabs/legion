@@ -76,6 +76,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.sweepMerged(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.reportPlanRoleShadows(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
 	owners, err := e.queuedPhaseOwners(ctx, tx)
 	if err != nil {
 		return intake.Result{}, err
