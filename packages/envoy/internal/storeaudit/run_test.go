@@ -46,6 +46,13 @@ type run struct {
 	// during, where set, is called once for each start, after its events and its window, while the
 	// process still runs.
 	during func(t *testing.T, start int, s *started)
+	// starts is how many times the run starts the process, 0 for a start and its one restart.
+	starts int
+	// withoutAdded leaves the register's added settings out of the launch, but for the rig's
+	// connection settings (connectionSetting).
+	withoutAdded bool
+	// hold, where set, is how long a served start runs after its events, in place of the window.
+	hold time.Duration
 }
 
 // operatorMade is the setting the switch reads.
@@ -175,7 +182,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		t.Fatal(err)
 	}
 	conn := connectionSettings{natsURLs: strings.Join(c.URLs, ","), tokenFile: token, home: homeDir(t),
-		sitesFile: filepath.Join(dir, "sites.jsonl"), withAdded: true, redelivery: "10s"}
+		sitesFile: filepath.Join(dir, "sites.jsonl"), withAdded: !r.withoutAdded, redelivery: "10s"}
 	if r.process.Command[0] == "envoy-dispatch" {
 		conn.database = dispatchDatabase(t)
 		conn.github = githubStandIn(t)
@@ -184,7 +191,11 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	began := time.Now()
 	c.startCallout(t, acc, tokens, r.grants, []string{id.entry()})
 	stores := storeNames(list)
-	for i := range 2 {
+	starts := r.starts
+	if starts == 0 {
+		starts = 2
+	}
+	for i := range starts {
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
 		s := l.start(t, name)
 		report := startReport{}
@@ -210,6 +221,9 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			}
 		} else {
 			end := time.Now().Add(r.window(t))
+			if served && r.hold > 0 {
+				end = time.Now().Add(r.hold)
+			}
 			if !served {
 				// A start that served no point within r.serving has run since it began: it runs on
 				// to one window from its start, and no further.
