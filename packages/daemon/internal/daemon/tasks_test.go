@@ -73,9 +73,9 @@ func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 // of e (plan row 2).
 //
 // Its controls: the join of a task's needs merging its first need alone, under which the start of
-// d lacks the last commit of c (startsFrom of d fails); and `legion working-copy` naming no branch
-// (the rig's tasksPod.dropsBranch), under which the directory the implementer of b is told holds no
-// working copy (the walk fails in implement).
+// d lacks the last commit of c (startsFrom of d fails); and the adoption of a working copy naming
+// no branch, under which the directory the implementer of b is told holds no working copy (the
+// walk fails in implement).
 func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -87,10 +87,10 @@ func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	if r.together["a"] != record.TaskRunning || r.together["b"] != record.TaskRunning {
 		t.Fatalf("once the first steps of a and b were both taken, the tasks stood %v: want a and b running at one time", r.together)
 	}
-	if a, want := r.told["a"], r.copyFor(claim.IssueBranch(r.key), r.told["a"].agent); a != want {
+	if a, want := r.told["a"], r.copyFor(claim.IssueBranch(r.key)); a != want {
 		t.Fatalf("task a was told the working copy %+v, want the issue's own, %+v", a, want)
 	}
-	if b, want := r.told["b"], r.copyFor(claim.TaskBranch(r.key, "b"), r.told["b"].agent); b != want {
+	if b, want := r.told["b"], r.copyFor(claim.TaskBranch(r.key, "b")); b != want {
 		t.Fatalf("task b was told the working copy %+v, want its own, %+v", b, want)
 	}
 	r.startsFrom("d", "a", "c")
@@ -216,7 +216,7 @@ func (r *tasksRig) startsFrom(task string, from ...string) {
 	branch := claim.TaskBranch(r.key, task)
 	made, ok := r.copyOf(branch)
 	if !ok {
-		r.t.Fatalf("no `legion working-copy` made the working copy of %s on %s", task, branch)
+		r.t.Fatalf("no adoption made the working copy of %s on %s", task, branch)
 	}
 	for _, need := range from {
 		last := r.lasts[need]
@@ -238,7 +238,7 @@ func (r *tasksRig) committedInItsCopy(task string) {
 	if task != "a" {
 		branch = claim.TaskBranch(r.key, task)
 	}
-	want := r.copyFor(branch, r.told[task].agent)
+	want := r.copyFor(branch)
 	if told := r.told[task]; told != want {
 		r.t.Fatalf("task %s was told the working copy %+v, want %+v", task, told, want)
 	}

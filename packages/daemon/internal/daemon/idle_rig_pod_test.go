@@ -78,10 +78,10 @@ type idleRigPods struct {
 	// (addIssueWorkspace), which a launcher of the issue's pod reads instead: each a jj workspace
 	// holding no work, of one shared clone, where provisioning lays them out (workspace.Location),
 	// since the launcher's read runs the workspace guards, which derive the clone from that layout
-	// (workspace.GuardJJ), and refuses a workspace that is not its issue's own
-	// (workspace.SessionCopies). The default is made in newIdleRigPods, so the release of a pod no
-	// claim owns reads it clean through the pod's launcher (R6). The launcher's own working
-	// directory is the test package's, which is no jj workspace.
+	// (workspace.GuardJJ). The default is made in newIdleRigPods, so the release of a pod no claim
+	// owns reads it clean through the pod's launcher (R6); an issue's own lets a test write work
+	// into that issue's workspace alone. The launcher's own working directory is the test
+	// package's, which is no jj workspace.
 	workspace     string
 	workspaces    map[string]string
 	workspaceRoot string

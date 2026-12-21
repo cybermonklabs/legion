@@ -89,7 +89,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	task := RequestDeliver{Claim: testToken, ID: "outbox:30", Task: workingCopyTask(leftDirectory), Phase: phase.Implementing, Generation: 1}
 	wantSentMoved := func(t *testing.T, h *harness, sent string) {
 		t.Helper()
-		if want := sentAs(workingCopyTask(movedDirectory)); sent != want {
+		if want := workingCopyTask(movedDirectory); sent != want {
 			t.Fatalf("the worker was sent %q, naming the directory the task was composed for; want %q", sent, want)
 		}
 		p := h.pending()
@@ -112,7 +112,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 		h := ready(t, answer)
 		h.conn.FailPrompt(errors.New("the stream to the shim closed"))
 		h.must(task)
-		if sent := h.wantPrompts(1)[0]; sent.Message != sentAs(task.Task) || sent.DeliveryID != task.ID {
+		if sent := h.wantPrompts(1)[0]; sent.Message != task.Task || sent.DeliveryID != task.ID {
 			t.Fatalf("the send before the move = %+v, want the task as it was queued: the case's own premise", sent)
 		}
 		h.wantBudgets(Budgets{})

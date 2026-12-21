@@ -104,7 +104,7 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 			// Whichever order it came in, the task has now been prompted exactly once: the send
 			// before the turn, or the one the turn's end made.
 			sent := h.wantPrompts(1)[0]
-			if sent.Message != sentAs("implement the plan") {
+			if sent.Message != "implement the plan" {
 				t.Fatalf("the prompt is %+v, want the task", sent)
 			}
 			if prompted == 0 && h.pending().DeliveredAt.IsZero() {

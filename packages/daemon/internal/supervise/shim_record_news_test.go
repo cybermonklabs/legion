@@ -88,7 +88,7 @@ func TestAReplayedRefusalThenAResendWithOtherNewsCreditsNoNews(t *testing.T) {
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first, Error: "pre-turn failure", Replayed: true,
 				ConnSequence: replacement.Sequence()})
 			h.observe(runtime.Alive)
-			if sent := replacement.Prompts(); len(sent) != tc.wantSends || sent[len(sent)-1].Message != sentAs(start.movedTask) {
+			if sent := replacement.Prompts(); len(sent) != tc.wantSends || sent[len(sent)-1].Message != start.movedTask {
 				t.Fatalf("prompts through the replacement = %+v, want the rewritten task %d time(s)", sent, tc.wantSends)
 			}
 			h.must(StreamTurnStart{Claim: testToken})
@@ -123,7 +123,7 @@ func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t
 	c.agent(shimwire.Response{ID: "request-1", Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
-	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != sentAs(tc.movedTask) {
+	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
 		t.Fatalf("prompts Oh My Pi took = %+v, want the second carrying the moved task", got)
 	}
 	h.conns.Register(testToken, c)
@@ -189,7 +189,7 @@ func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing
 	}
 	waitFor(t, "the second send reaching the shim", c.entered)
 	task := h.pending().ID
-	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != sentAs(tc.movedTask) {
+	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
 		t.Fatalf("prompts Oh My Pi took = %+v, want the second carrying the moved task", got)
 	}
 	// The first prompt's no-turn result, read only now.
@@ -246,7 +246,7 @@ func TestReviewARefusalsLaterResultMustNotForgetTheNextPromptsRecord(t *testing.
 			h.conn.FailPrompt(nil)
 			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 			h.observe(runtime.Alive)
-			if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != sentAs(tc.movedTask) {
+			if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
 				t.Fatalf("prompts Oh My Pi took = %+v, want the second carrying the moved task", got)
 			}
 			if delayed {

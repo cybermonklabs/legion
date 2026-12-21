@@ -41,6 +41,12 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Accepting)
 
+	// Keep the retro unsent until the merger takes its phase task. Otherwise the retro can
+	// reach the live implementer first and hold the merger's working-copy adoption.
+	// The restarted implementer has sent no report for its new launch, so the merger's adoption
+	// waits for its last turn's report until that turn's grace ends. Only a timer ends that
+	// hold, so the daemon the suspension boots runs on the real clock.
+	r.clock = supervise.RealClock{}
 	r.suspendIdleWorker(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {

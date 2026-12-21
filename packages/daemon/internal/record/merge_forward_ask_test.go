@@ -34,54 +34,6 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 	}
 }
 
-// The ask and the holds of a merge forward name the asked agent's own working copy of the issue's
-// branch, which `legion working-copy` makes, and never the issue's workspace, $LEGION_WORKSPACE,
-// which holds no file of the repository and in which no session works.
-func TestAMergeForwardNamesTheAskedAgentsOwnCopyAndNotTheIssuesWorkspace(t *testing.T) {
-	t.Parallel()
-	pr := PullRequest{Repo: "acme/widgets"}
-	for _, m := range []MergeForwardMessage{
-		{Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer, PullRequest: 7},
-		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, Role: claim.RoleTester, PullRequest: 7},
-		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing, Role: claim.RoleReviewer, PullRequest: 7},
-	} {
-		text := m.MessageOf("WIDGETS-42", pr, m.Role == claim.RoleReviewer)
-		if strings.Contains(text, "LEGION_WORKSPACE") || strings.Contains(text, "shared issue workspace") || strings.Contains(text, "which you share") {
-			t.Fatalf("the %s message to the %s says %q, want no shared issue workspace named", m.Step, m.Role, text)
-		}
-		if !strings.Contains(text, "own working copy") {
-			t.Fatalf("the %s message to the %s says %q, want it to name the asked agent's own working copy", m.Step, m.Role, text)
-		}
-	}
-	ask := MergeForwardMessage{Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer, PullRequest: 7}.MessageOf("WIDGETS-42", pr, false)
-	if !strings.Contains(ask, "`legion working-copy --branch legion/WIDGETS-42`") {
-		t.Fatalf("the ask says %q, want it to name the command that prints the agent's own copy", ask)
-	}
-}
-
-// A merge forward belongs to one pull request, and a task's pull request is on the task's branch:
-// the ask names the copy of that branch and its push, and so does every hold, never the issue's
-// own branch, whose copy holds none of the task's work.
-func TestAMergeForwardOfATasksPullRequestNamesTheTasksBranch(t *testing.T) {
-	t.Parallel()
-	pr := PullRequest{Repo: "acme/widgets", Task: "b", Branch: "legion/WIDGETS-42.b"}
-	for _, m := range []MergeForwardMessage{
-		{Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer, PullRequest: 7},
-		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, Role: claim.RoleTester, PullRequest: 7},
-		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing, Role: claim.RoleReviewer, PullRequest: 7},
-		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Merging, Role: claim.RoleMerger, PullRequest: 7},
-	} {
-		text := m.MessageOf("WIDGETS-42", pr, m.Role == claim.RoleReviewer)
-		if !strings.Contains(text, "legion/WIDGETS-42.b") || strings.Contains(text, "issue branch") || strings.Contains(text, "issue's branch") {
-			t.Fatalf("the %s message to the %s says %q, want it to name the pull request's branch legion/WIDGETS-42.b and not the issue's", m.Step, m.Role, text)
-		}
-	}
-	ask := MergeForwardMessage{Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer, PullRequest: 7}.MessageOf("WIDGETS-42", pr, false)
-	if !strings.Contains(ask, "`legion working-copy --branch legion/WIDGETS-42.b`") || !strings.Contains(ask, "push legion/WIDGETS-42.b") {
-		t.Fatalf("the ask says %q, want the task branch's copy command and its push", ask)
-	}
-}
-
 // A landed merge forward stored with the key reviewAsked, which no code writes or reads, still
 // decodes, with the head it landed at, since scanPullRequest decodes pull_requests.merge_forward
 // with no refusal of an unknown key.

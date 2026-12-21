@@ -71,7 +71,7 @@ func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 		if on := r.inPod(told.dir, "rev-parse", "--abbrev-ref", "HEAD"); on != told.branch {
 			t.Fatalf("the directory %s task %s was told holds a working copy on %s, want its branch %s", told.dir, task, on, told.branch)
 		}
-		want := r.taskDir(told.branch, told.agent)
+		want := r.taskDir(told.branch)
 		if told.dir != want {
 			t.Fatalf("task %s was told the directory %s for %s, want that branch's working copy %s", task, told.dir, told.branch, want)
 		}
