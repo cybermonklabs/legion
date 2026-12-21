@@ -203,6 +203,50 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	requireRevision(requireSession(first.session).Revision, 2)
 	tryP0(first, r.pIssue, true)
 
+	t.Run("only the controller removes the inner child's label", func(t *testing.T) {
+		parent := r.createIssue(rigP, "Keep the parent running", "")
+		child := r.createIssue(rigP, "Stop only this subtree", "")
+		grandchild := r.createIssue(rigP, "Keep the descendant's status", "")
+		for _, key := range []string{parent, child, grandchild} {
+			r.call(http.MethodPatch, "/api/v1/issues/"+key, true,
+				map[string]any{"status": "todo", "labels": []string{"legion", "stop-test"}}, http.StatusOK, nil)
+			r.call(http.MethodPatch, "/api/v1/issues/"+key, true, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
+		}
+		r.call(http.MethodPatch, "/api/v1/issues/"+child, true, map[string]any{"parent": parent}, http.StatusOK, nil)
+		r.call(http.MethodPatch, "/api/v1/issues/"+grandchild, true, map[string]any{"parent": child}, http.StatusOK, nil)
+		remove := func(role *rigRole, want int) {
+			t.Helper()
+			write := r.commandWrite(role, r.environment(role, ""), "remove legion label", "issue-update", "--issue", child, "--label", "stop-test")
+			mutations := write.mutations()
+			if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v1/issues/"+child ||
+				mutations[0].Scheme != "DPoP" || mutations[0].Status != want || r.introspect(mutations[0].Token).Session != role.session {
+				t.Fatalf("remove as %s: %s, requests %+v, want one PATCH proven as this session and HTTP %d", role.session, write.outcome, mutations, want)
+			}
+			if want == http.StatusForbidden && (mutations[0].Code != "LEGION_STOP_WRITER" ||
+				!strings.Contains(write.outcome, "only a person or the project's controller")) {
+				t.Fatalf("refusal did not name the permitted writers: %s", write.outcome)
+			}
+		}
+		for _, role := range []string{"architect", "implementer"} {
+			remove(r.registeredRole(role), http.StatusForbidden)
+			issue, err := client.IssueRow(ctx, child)
+			if err != nil || issue.Status != "in_progress" || !slices.Contains(issue.Labels, "legion") {
+				t.Fatalf("a forbidden writer changed %s: %+v, %v", child, issue, err)
+			}
+		}
+		remove(first, http.StatusOK)
+		for _, item := range []struct {
+			issue, status string
+			stopped       bool
+		}{{parent, "in_progress", false}, {child, "backlog", false}, {grandchild, "in_progress", true}} {
+			issue, err := client.IssueRow(ctx, item.issue)
+			if err != nil || issue.Status != item.status || issue.AncestorInBacklog == nil || *issue.AncestorInBacklog != item.stopped ||
+				slices.Contains(issue.Labels, "legion") != (item.issue != child) {
+				t.Fatalf("controller removal: got %+v, %v; want %s at %s and ancestor-in-backlog=%t", issue, err, item.issue, item.status, item.stopped)
+			}
+		}
+	})
+
 	type publication struct {
 		session  *string
 		revision int64

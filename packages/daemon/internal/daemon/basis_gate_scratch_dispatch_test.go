@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -19,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -2011,6 +2016,79 @@ func TestDispatchLabelRemovalStopsTheLinkedTreeDuringATurn(t *testing.T) {
 func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 	t.Helper()
 	rootProject, childProject := crossProjectRigs(t, 4)
+	const queueToken = "TheStopTestQueuedPR"
+	const queueQuery = `query { repository(owner:"acme",name:"widgets"){ pullRequest(number:184){ isInMergeQueue } } }`
+	const dequeue = `mutation { dequeuePullRequest(input:{pullRequestId:"TheStopTestQueuedPR"}){ clientMutationId } }`
+	const enqueue = `mutation { enqueuePullRequest(input:{pullRequestId:"TheStopTestQueuedPR"}){ clientMutationId } }`
+	upstream, err := url.Parse(rootProject.github)
+	if err != nil {
+		t.Fatal(err)
+	}
+	githubProxy := httputil.NewSingleHostReverseProxy(upstream)
+	var queued atomic.Bool
+	var queueWrites atomic.Int32
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
+			githubProxy.ServeHTTP(w, r)
+			return
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "unreadable query", http.StatusBadRequest)
+			return
+		}
+		var request struct {
+			Query string `json:"query"`
+		}
+		if err := json.Unmarshal(raw, &request); err != nil {
+			http.Error(w, "invalid query", http.StatusBadRequest)
+			return
+		}
+		switch {
+		case strings.Contains(request.Query, "dequeuePullRequest"):
+			queueWrites.Add(1)
+			queued.Store(false)
+			_, _ = io.WriteString(w, `{"data":{"dequeuePullRequest":{"clientMutationId":"`+queueToken+`"}}}`)
+		case strings.Contains(request.Query, "enqueuePullRequest"):
+			queueWrites.Add(1)
+			queued.Store(true)
+			_, _ = io.WriteString(w, `{"data":{"enqueuePullRequest":{"clientMutationId":"`+queueToken+`"}}}`)
+		case request.Query == queueQuery:
+			_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"isInMergeQueue":%t}}}}`, queued.Load())
+		default:
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			githubProxy.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(github.Close)
+	rootProject.github = github.URL
+	queryGitHub := func(query string) []byte {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"query": query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, github.URL+"/graphql", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := github.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("GitHub GraphQL answered %d %s (%v)", response.StatusCode, answer, err)
+		}
+		return answer
+	}
+	queryGitHub(enqueue)
+	queryGitHub(dequeue)
+	if got := queryGitHub(queueQuery); !bytes.Contains(got, []byte(`"isInMergeQueue":false`)) {
+		t.Fatalf("positive control: the GitHub queue read missed a dequeue: %s", got)
+	}
+	queryGitHub(enqueue)
 	rootProject.boot()
 	childProject.boot()
 
@@ -2022,6 +2100,22 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		return issue.Key
 	}
 	root := start(rootProject, "Restore woodland")
+	if err := store.Transact(t.Context(), rootProject.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: root, Repo: "acme/widgets", Number: 184, Branch: claim.IssueBranch(root), Base: "main",
+			HeadSHA: stepRecordsHead, State: record.PullRequestOpen,
+		})
+	}); err != nil {
+		t.Fatalf("record the queued PR before stopping its issue: %v", err)
+	}
+	plan := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer"))
+	architect := rootProject.architects[root]
+	grant := sessionGrants(t, rootProject.d, architect.session, architect.secret, root)
+	if code, body := rootProject.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant(), Issue: root, ArtifactID: plan, Version: 1,
+	}, false); code != http.StatusOK {
+		t.Fatalf("register the plan before stopping %s: %d %s", root, code, body)
+	}
 	for _, tc := range []struct {
 		name string
 		writer scratchIdentity
@@ -2087,6 +2181,7 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 	}
 	pause := func(edit func()) {
 		t.Helper()
+		writes := queueWrites.Load()
 		rootCalls, childCalls := len(rootProject.rt.Calls()), len(childProject.rt.Calls())
 		began := time.Now()
 		edit()
@@ -2115,6 +2210,9 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 					m.key, got.Phase, got.Generation, got.Tree, m.before.Phase, m.before.Generation, m.before.Tree)
 			}
 		}
+		if got := queryGitHub(queueQuery); !bytes.Contains(got, []byte(`"isInMergeQueue":true`)) || queueWrites.Load() != writes {
+			t.Errorf("stopping %s changed its GitHub queue entry: observed %d more writes, read %s", root, queueWrites.Load()-writes, got)
+		}
 		for _, call := range append(rootProject.rt.Calls()[rootCalls:], childProject.rt.Calls()[childCalls:]...) {
 			switch call.Method {
 			case "WorkspaceWork", "PodWorkspaceWork", "SaveWorkspaceWork":
@@ -2141,6 +2239,14 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		return
 	}
 	pause(func() { rootProject.setStatus(root, "backlog") })
+	planToken := rootProject.documentToken(root, "plan.md")
+	if updated := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer", "tester")); updated != plan ||
+		rootProject.documentToken(root, "plan.md") == planToken {
+		t.Fatalf("the plan edit did not record a new document version for %s", root)
+	}
+	if got := rootProject.issue(root); got.Status != "backlog" || slotHeld(t, rootProject.pool, root) {
+		t.Fatalf("editing the plan restarted %s: Dispatch shows %s", root, got.Status)
+	}
 	childProject.setStatus(child, "backlog")
 	for _, action := range []string{"pause", "resume"} {
 		var body any
