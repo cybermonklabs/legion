@@ -21,6 +21,9 @@ KINDS = {
     # YAML (biome_service's `stable` feature and biome_languages' file sources in Biome 2.5.15).
     "biome": struct(
         directories = [".github/biome"],
+        # Bazel's suffix globs do not match a leading dot, e.g. in .mcp.json.
+        # The Biome targets filter these candidates by name and suffix.
+        name_prefixes = ["."],
         names = [".editorconfig", ".gitignore", ".ignore", "mcmod.info"],
         name_suffixes = [
             ".astro",
