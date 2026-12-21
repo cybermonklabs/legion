@@ -18,7 +18,7 @@ import {
 import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { usesFakeBroker } from "./harness-broker";
 import { planDocument, planTaskText, specDocument } from "./issue-layout-seed-text";
-import { expectIssuePageDrawn, focusThePage } from "./issue-page-g";
+import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
@@ -274,7 +274,7 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
 
   await page.goto(presetPath(issue.key, "conversation"));
   await expectIssuePageDrawn(page);
-  await focusThePage(page);
+  await page.getByRole("treeitem").filter({ hasText: "Confirm the rollout window?" }).focus();
   await page.keyboard.press("t");
   await page.keyboard.press("e");
   await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
