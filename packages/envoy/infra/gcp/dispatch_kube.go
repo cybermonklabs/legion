@@ -34,6 +34,11 @@ const dispatchSOCKS5Port = 1055
 // issue, so the kubelet mints it for exactly that and rewrites it before it expires.
 const agentSecretsTokenSeconds = 3600
 
+// dispatchMergeBotRunnerAccount is the merge bot runner's ServiceAccount in the component's
+// namespace. Its name is fixed rather than <hostname>-merge-bot-runner because the deployment's
+// Workload Identity grant, made outside this component, names it.
+const dispatchMergeBotRunnerAccount = "merge-bot-runner"
+
 // clusterLocal is the in-cluster DNS name of Service name in namespace: what one pod calls
 // another workload's Service at.
 func clusterLocal(name, namespace string) string {
@@ -736,6 +741,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)})}); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
+	}
+
+	// The merge bot runner's account, rendered before any runner exists so that the deployment can
+	// grant it its Google account first. It automounts no token: the runner calls no Kubernetes API.
+	if _, err := corev1.NewServiceAccount(ctx, s.hostname+"-"+dispatchMergeBotRunnerAccount, &corev1.ServiceAccountArgs{
+		Metadata:                     googleAccountMeta(metadata(dispatchMergeBotRunnerAccount), args.MergeBotRunnerGoogleServiceAccount),
+		AutomountServiceAccountToken: pulumi.Bool(false),
+	}, child...); err != nil {
+		return dispatchAccountUIDs{}, err
 	}
 
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
