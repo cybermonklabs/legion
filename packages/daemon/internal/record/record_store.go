@@ -16,6 +16,7 @@ import (
 // atomically deduplicate an event, update the record, and enqueue all of its effects.
 type Store interface {
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
+	MarkDesignReportNotice(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.

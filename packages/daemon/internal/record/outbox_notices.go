@@ -224,17 +224,10 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
-	// DesignReportGeneration keeps a queued request tied to the design it asked about.
-	// Envoy's failed-delivery report carries it back with the notice.
+	// A queued design-report request must not reach an architect after the root or launch changes.
 	DesignReportGeneration uint64 `json:"design_report_generation,omitempty"`
-}
-
-func (issue Issue) AwaitsRootDesignReport() bool {
-	return rootAwaitsDesignReport(issue) && !issue.AwaitingPerson() && !issue.Lingers() && InWorkflow(issue)
-}
-
-func DesignReportNoticeKey(issue string, generation uint64) string {
-	return fmt.Sprintf("%s:%d", issue, generation)
+	DesignReportLaunch     uint64 `json:"design_report_launch,omitempty"`
+	DesignReportSession    string `json:"design_report_session,omitempty"`
 }
 
 // validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation

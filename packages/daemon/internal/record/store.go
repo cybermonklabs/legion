@@ -119,6 +119,21 @@ func (s *Postgres) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID
 	return tag.RowsAffected() == 1, nil
 }
 
+// MarkDesignReportNotice keeps only the current ask for a root. Admission serializes this
+// with queueing the notice, and delivery never clears the mark for a failed send.
+func (s *Postgres) MarkDesignReportNotice(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error) {
+	source := string(DesignReportNeededNotice) + ":" + issue
+	key := fmt.Sprintf("%d:%d:%s", generation, launch, session)
+	fresh, err := s.MarkProcessed(ctx, tx, source, key)
+	if err != nil || !fresh {
+		return fresh, err
+	}
+	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id <> $2`, source, key); err != nil {
+		return false, fmt.Errorf("forget earlier design report requests for %s: %w", issue, err)
+	}
+	return true, nil
+}
+
 // ForgetProcessed removes the processed-events row of one fact, so the same fact id applies again
 // when it is sent anew. ApplyFact uses it for a refused production check report — the report of
 // a look is one fact id, and a refusal of it must not stand as the answer to the implementer's

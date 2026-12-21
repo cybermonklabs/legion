@@ -566,8 +566,9 @@ usually carries no pictures, unless the architect is unsure what you want. You a
 document's header or from the approval question in your Dispatch Inbox; **Request changes** sends
 it back with your reason.
 
-If the gate has opened but Legion has no design report for the root, it asks the root's
-architect once for the report. The root's first worker still waits for it.
+If the gate has opened but Legion has no design report for the root, it asks the architect
+once when the architect is ready. If the architect restarts before reporting, Legion asks
+again. The root's first worker still waits for the report.
 
 With a Dispatch that sends a digest verdict, the gate follows Dispatch's own verdict on whether your approval still stands for the spec's latest version.
 An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
