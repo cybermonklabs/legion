@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,18 +46,16 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 	return answer, nil
 }
 
-// PersonAnswer is one person's member kind as the membership answer spells it, and AsOf, the
-// database's now() read in the same statement: the time the answer rests on. Held and NotHeldUntil
-// are the route's to set (api's access_answer.go). Its error names the read that failed and never
-// the person, as MemberKind's does.
+// PersonAnswer reads the member kind separately so it can still be served if the credential
+// hold cannot be read. The route adds Held and AsOf together from its standing read and leaves
+// NotHeldUntil absent.
 func PersonAnswer(ctx context.Context, q store.Queryer, person string) (model.PersonAnswer, error) {
 	login := model.CanonicalLogin(person)
 	var kind string
-	var asOf time.Time
-	if err := q.QueryRow(ctx, `select coalesce((select member_kind from people where email = $1), ''), now()`, login).Scan(&kind, &asOf); err != nil {
+	if err := q.QueryRow(ctx, `select coalesce((select member_kind from people where email = $1), '')`, login).Scan(&kind); err != nil {
 		return model.PersonAnswer{}, fmt.Errorf("read a person's member kind: %w", err)
 	}
-	answer := model.PersonAnswer{Person: login, MemberKind: kind, AsOf: asOf}
+	answer := model.PersonAnswer{Person: login, MemberKind: kind}
 	if model.MemberKind(kind) == model.MemberNone {
 		answer.MemberKind = model.MemberAnswerNone
 	}

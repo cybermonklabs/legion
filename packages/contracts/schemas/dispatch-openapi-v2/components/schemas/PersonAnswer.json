@@ -29,8 +29,7 @@
   },
   "required": [
     "person",
-    "member_kind",
-    "as_of"
+    "member_kind"
   ],
   "type": "object"
 }
