@@ -214,13 +214,25 @@ func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 			mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{})
 			const publicTitle, privateTitle = "Public issue before refusal", "Private issue before refusal"
 			public := createTestIssue(t, mux, "OPEN", publicTitle)
-			private := createTestIssue(t, mux, "VAULT", privateTitle)
 			seedMember(t, db, deps, "bob", "full", "")
-			seedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
 			e4IssueTitle(t, mux, public, "bob", publicTitle)
-			e4IssueTitle(t, mux, private, "alice", privateTitle)
-			if res := dispatchRequest(t, mux, http.MethodGet, "/api/v2/issues/"+private, nil, "bob"); res.Code != http.StatusNotFound {
-				t.Fatalf("fixture let Bob read the private target: %d %s", res.Code, res.Body)
+			var private string
+			if tc.name == "forbidden target" {
+				private = createTestIssue(t, mux, "VAULT", privateTitle)
+				seedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+				e4IssueTitle(t, mux, private, "alice", privateTitle)
+				// The issue detail handler reads known keys without checking project access.
+				// Check this fixture against the same person/project authority as candidate reads.
+				for _, login := range []string{"alice", "bob"} {
+					caller, human, err := served.optionalActor(newDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, login))
+					if err != nil || !human {
+						t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
+					}
+					viewer, err := served.viewerOf(t.Context(), caller)
+					if err != nil || !viewerReads(viewer, "OPEN") || viewerReads(viewer, "VAULT") != (login == "alice") {
+						t.Fatalf("project access fixture for %s: %+v, %v; only Alice should see VAULT", login, viewer, err)
+					}
+				}
 			}
 			id := startCommandBarRun(t, mux, "bob")
 			client, request := e4Lease(t, served, id)
@@ -242,13 +254,15 @@ func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 				request.Row = &agentwire.PlanRow{Plan: 1, Row: 0}
 			}
 			got, err := client.Call(t.Context(), request)
-			requireAgentCode(t, err, tc.code)
 			if got.Status != 0 || len(got.Body) != 0 {
 				t.Errorf("refused call returned a result: %+v", got)
 			}
 			e4NoPlanWrites(t, db)
 			e4IssueTitle(t, mux, public, "bob", publicTitle)
-			e4IssueTitle(t, mux, private, "alice", privateTitle)
+			if private != "" {
+				e4IssueTitle(t, mux, private, "alice", privateTitle)
+			}
+			requireAgentCode(t, err, tc.code)
 		})
 	}
 }
