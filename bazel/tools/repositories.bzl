@@ -16,9 +16,12 @@ def _bun_checkout_impl(rctx):
     # form that its publisher also verifies an existing install in.
     if rctx.which("tar") == None:
         fail("bun_checkout requires GNU tar")
+
+    # Every Bun test with the install now holds this archive, so a slow disk must not fail the
+    # fetch: 180 s timed out on a build pod whose disk read slowly, where a faster one took less.
     result = rctx.execute(
         ["bash", rctx.path(rctx.attr.tool), "archive", str(root), str(rctx.path("install.tar"))] + members,
-        timeout = 180,
+        timeout = 1200,
     )
     if result.return_code != 0:
         fail("bun_checkout: cannot archive the pinned install: " + result.stderr)
