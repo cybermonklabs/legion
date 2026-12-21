@@ -410,6 +410,7 @@ func (c *Current) CatchUp(ctx context.Context) error {
 	if c.loader.Revisions == nil {
 		return fmt.Errorf("%w: this process holds no committed policy revision", ErrPolicyStale)
 	}
+	slog.Info("DIAG fenced catch-up load", "published_revision", c.Get().Head.Revision)
 	reads, first, err := c.catchUp(ctx)
 	switch {
 	case err == nil:
@@ -768,6 +769,7 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 				}
 				beforeRecent := c.recent
 				c.recent = recent
+				slog.Info("DIAG reread catch-up load", "name", name, "candidate", candidate.SnapshotDigest, "head", head.SnapshotDigest, "head_revision", head.Revision)
 				reads, _, err := c.reloadUnlocked(ctx)
 				if errors.Is(err, policyrev.ErrHeadMoved) {
 					err = ErrPolicyStale
