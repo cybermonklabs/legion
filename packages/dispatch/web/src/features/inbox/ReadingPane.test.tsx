@@ -928,7 +928,7 @@ function expectApprovalControls(
 }
 
 function expectReviewChip(controls: HTMLElement, name: string): HTMLElement {
-  const chip = within(controls).getByRole("button", { exact: true, name });
+  const chip = within(controls).getByRole("button", { name });
   expect(chip).toHaveAttribute("aria-haspopup", "dialog");
   const item = approvalItem();
   expect(item).toContainElement(chip);
@@ -1004,7 +1004,7 @@ test("on a phone the review chip appears below the question only after its docum
     expectNoApprovalState(controls);
     expect(head.querySelector("[data-ask-head-issue]")).toBeNull();
     await act(async () => read.resolve(phoneSpec("approved")));
-    await within(controls).findByRole("button", { exact: true, name: "Approved v4" });
+    await within(controls).findByRole("button", { name: "Approved v4" });
     await within(item).findByLabelText("Document version 4");
     expectReviewChip(controls, "Approved v4");
     expectNoRequestWaitingState(item);
