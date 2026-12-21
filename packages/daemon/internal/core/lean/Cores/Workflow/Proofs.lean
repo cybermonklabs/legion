@@ -115,7 +115,10 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     no owed task but the run's closed, the gate's tells and reads, and `end_step` for the reporting
     run unless that task was already waiting for attestation; then the attestations settle. Once they settle,
     T still waits for its attestation or is done, unless the settle emitted something: every move the
-    settle makes ends a run, and every rejoin tells its attester (`settle_soFar`). So a step that
+    settle makes ends a run, every rejoin tells its attester, and the ancestry read the settle asks in
+    place of a rejoin (`queueAttestationRead`: an attester waiting for its attestation, its row reported
+    and not rejected, whose join is no longer current but carried the snapshot its gate reads now,
+    `gateSnapshotSame`) writes no task, whether it emits the read or nothing (`settle_soFar`). So a step that
     takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
     clause: `Faults/AttestingPass.lean` (the acceptance's B1) refutes the statement so.
 15. Every report: the step's effects are numbered one after another from `s.lastEffect + 1`, and the
@@ -5436,6 +5439,14 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st
   · rw [clearRejoinedRound_eq]
     exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
+/-- The ancestry read the settle asks in place of a rejoin (`queueAttestationRead`: an attester waiting for its
+attestation, its row reported and not rejected, whose join is no longer current but carried the snapshot its gate reads
+now, `gateSnapshotSame`) writes no task: whether it emits the read or nothing, task `i` stays as it was. -/
+theorem keeps_queueAttestationRead (i : Nat) (st : Stepping) (s : State) (T : Task) :
+    KeepsAt i st (queueAttestationRead st s T) := by
+  obtain ⟨m, hm⟩ := grows_of_frame (queueAttestationRead_frame st s T)
+  exact ⟨m, hm, fun _ hK => by rw [queueAttestationRead_tasks]; exact hK⟩
+
 theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     KeepsAt i st (moveOn st ti c n w) := by
   have hg := grows_passAttested st ti
@@ -5457,7 +5468,10 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact hk rfl
 
 /-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
-waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
+waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run, every rejoin tells its
+attester, and the ancestry read it asks in place of a rejoin, of an attester waiting for its attestation whose row is
+reported and not rejected and whose join carried the snapshot its gate reads now (`queueAttestationRead`,
+`gateSnapshotSame`), writes no task, whether it emits the read or nothing (`keeps_queueAttestationRead`). -/
 theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
     SoFar i st (settleAttestations st) := by
   have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
@@ -5469,6 +5483,7 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i def
     intro _ x hx
     repeat' split
     all_goals first
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_queueAttestationRead i _ _ _))
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
@@ -6614,7 +6629,8 @@ theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b
   obtain ⟨m, hm, -⟩ := h
   exact ⟨m, hm⟩
 
-/-- The settle of the attestations only appends effects. -/
+/-- The settle of the attestations only appends effects: its ancestry read in place of a rejoin
+(`queueAttestationRead`) emits the read or nothing. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
   unfold settleAttestations
   dsimp only [Id.run, pure, bind]
@@ -6624,6 +6640,7 @@ theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
     intro _ x hx
     repeat' split
     all_goals first
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_queueAttestationRead 0 _ _ _).grows)
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
