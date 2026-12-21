@@ -11,8 +11,7 @@ namespace Daemon
 
 open Core
 
-/-- `Limits`. No row waits on GitHub's merge state with a work limit of its own: the owner's ask d5dc55fd
-(INFRA-6532, 2026-12-19) removed the program wait on GitHub's merge state, and with it S3's `workReviewWait`. -/
+/-- The limits shared by entries that can escalate. Technical reads have a fixed work limit. -/
 structure Limits where
   runner : Time
   turn : Time
@@ -28,6 +27,7 @@ def defaultLimits : Limits :=
 def Limits.work (l : Limits) (b : Bound) : Time × Bool :=
   if b = StartBound then (l.workStart, true)
   else if b = DeliverBound then (l.workDeliver, true)
+  else if b = TechnicalReadBound then (1800000, true)
   else (0, false)
 
 /-- `Limits.Budget`: the escalation budget P = s/2 + n + 4r from an obligation's work point to its
@@ -57,6 +57,7 @@ structure Entry where
   ownerTold : Bool
   alerted : Bool
   outage : Int64
+  retryPoint : Time := 0
 deriving DecidableEq, Repr, Inhabited
 
 structure Highest where
@@ -97,6 +98,8 @@ def pointEvent (at_ : Time) (ref : ID) (p : String) : TableEvent :=
   { kind := "point", at_ := at_, ref := ref, point := p }
 def ownerCheckEvent (at_ : Time) (ref : ID) : TableEvent :=
   { kind := "owner_check", at_ := at_, ref := ref }
+def retryWorkEvent (at_ : Time) (ref : ID) : TableEvent :=
+  { kind := "retry_work", at_ := at_, ref := ref }
 
 structure TableEffect where
   id : EffectID := 0
@@ -154,11 +157,12 @@ def openID (o : Core.Open) : ID := ⟨o.kind, o.subject, o.episode⟩
 /-- The entry an Open of work point `work` makes at `at_`. -/
 def newEntry (l : Limits) (at_ work : Time) (o : Core.Open) : Entry :=
   let deadline := work + l.budget
+  let technical := o.kind == TechnicalReadBound
   { id := openID o, owner := o.owner, created := at_,
     workPoint := work,
-    alertPoint := deadline - 2 * l.runner,
-    outagePoint := deadline - l.runner,
-    deadline := deadline,
+    alertPoint := if technical then 0 else deadline - 2 * l.runner,
+    outagePoint := if technical then 0 else deadline - l.runner,
+    deadline := if technical then 0 else deadline,
     workDue := false, ownerTold := false, alerted := false, outage := 0 }
 
 def stepOpen (l : Limits) (t : Table) (at_ : Time) (o : Core.Open) : Table × List TableEffect :=
@@ -171,6 +175,7 @@ def stepOpen (l : Limits) (t : Table) (at_ : Time) (o : Core.Open) : Table × Li
       let t := { t with entries := t.entries ++ [e],
                          highest := setHighest o.kind o.subject o.episode t.highest }
       let r := emit t [] { kind := "ask_point", ref := e.id, point := pointWork, at_ := e.workPoint }
+      if o.kind = TechnicalReadBound then r else
       let r := emit r.1 r.2
         { kind := "ask_point", ref := e.id, point := pointAlert, at_ := e.alertPoint }
       emit r.1 r.2 { kind := "ask_point", ref := e.id, point := pointOutage, at_ := e.outagePoint }
@@ -218,7 +223,9 @@ def nextOutage (t : Table) : Table :=
 def stepPoint (t : Table) (at_ : Time) (id : ID) (p : String) : Table × List TableEffect :=
   match find? id t.entries with
   | some e =>
-    if p = pointWork ∧ at_ ≥ e.workPoint ∧ e.workDue = false then
+    let work := if e.retryPoint = 0 then e.workPoint else e.retryPoint
+    if id.kind = TechnicalReadBound ∧ p ≠ pointWork then (t, [])
+    else if p = pointWork ∧ at_ ≥ work ∧ e.workDue = false then
       emit { t with entries := put id { e with workDue := true } t.entries } []
         { kind := "work_point", ref := id }
     else if p = pointAlert ∧ at_ ≥ e.alertPoint ∧ e.alerted = false then
@@ -231,8 +238,21 @@ def stepPoint (t : Table) (at_ : Time) (id : ID) (p : String) : Table × List Ta
     else (t, [])
   | none => (t, [])
 
+/-- Schedule another delivery of the same episode without moving its original work point. -/
+def stepRetryWork (t : Table) (at_ : Time) (id : ID) : Table × List TableEffect :=
+  if id.kind ≠ TechnicalReadBound then (t, []) else
+  match find? id t.entries with
+  | some e =>
+    if e.workDue then
+      let retry := at_ + 60000
+      emit { t with entries := put id { e with workDue := false, retryPoint := retry } t.entries } []
+        { kind := "ask_point", ref := id, point := pointWork, at_ := retry }
+    else (t, [])
+  | none => (t, [])
+
 /-- `ownerCheck`: tells the owner of an entry whose work point came, once. -/
 def stepOwnerCheck (t : Table) (id : ID) : Table × List TableEffect :=
+  if id.kind = TechnicalReadBound then (t, []) else
   match find? id t.entries with
   | some e =>
     if e.workDue = true ∧ e.ownerTold = false then
@@ -248,6 +268,7 @@ def stepTable (l : Limits) (t : Table) (e : TableEvent) : Table × List TableEff
   else if e.kind = "moot" then stepMoot t e.moot
   else if e.kind = "point" then stepPoint t e.at_ e.ref e.point
   else if e.kind = "owner_check" then stepOwnerCheck t e.ref
+  else if e.kind = "retry_work" then stepRetryWork t e.at_ e.ref
   else (t, [])
 
 end Daemon

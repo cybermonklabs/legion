@@ -256,9 +256,12 @@ merge and the first of its stale places is its review step's. -/
 def reviewRerun (t : Task) : Bool :=
   standing t == Merging && t.reruns.head? == some (rolePlace t Reviewer)
 
-/-- The round of `t` stands: at its review step, or since S3 at its review step's rerun at its merge. -/
+/-- A serial review stands at its step or at that step's rerun. A joined lead does not stand alone. -/
 def roundStands (t : Task) : Bool :=
-  standing t == Reviewing || reviewRerun t
+  let rerun := reviewRerun t
+  let place := if rerun then t.reruns.headD 0 else t.«at»
+  let (next, found) := stepAt t (place + 1)
+  (rerun || standing t == Reviewing) && (!found || !next.together)
 
 /-- The task `t` is held from its round's place: `TaskHeld` where, running there, its round would stand
 (`roundStands`). The engine counts a hold from reviewing as standing there (`TaskScope.reviewRoundStands` reads
@@ -300,10 +303,12 @@ def openMergeForHead (pr : PullRequest) : Bool :=
 def reviewedConflictingHead (row : Row) (pr : PullRequest) : Bool :=
   pr.state == PullRequestOpen && conflictRound pr && row.record != "" && row.commit == pr.head && row.decision.state == ""
 
-def reviewerClaim (s : State) (t : Task) : String :=
-  let place := rolePlace t Reviewer
+def reviewerClaimAt (s : State) (t : Task) (place : Int64) : String :=
   let (run, ran) := entryRun s.runs t.id place Reviewer
   if ran then run.claim else (stepAt t place).1.claim
+
+def reviewerClaim (s : State) (t : Task) : String :=
+  reviewerClaimAt s t (rolePlace t Reviewer)
 
 def isLegionRole (role : String) : Bool :=
   role == Architect || role == Planner || role == Implementer || role == Tester || role == Reviewer || role == Merger
