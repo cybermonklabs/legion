@@ -3916,12 +3916,13 @@ const OutboxReservedGoalPattern = `'goal.%'`
 // failed - and no row while the copy waits for nothing. The copy is of the comment whose
 // comment.created event's id is $1, and $2 is that session's key (the subject OwedTopicFamily's
 // doc names). It waits while an earlier event of the same owner - an issue, a document or a
-// project, spelled as the outbox orders an owner's events - is unpublished, is readable by the
-// outbox, and still owes a send that session may take before the copy: one to the owner's topic
-// family, which any session may follow and the outbox cannot know which do, one to that very key,
-// or one to a session its failed recipient read did not name (OwedAnySession). The
-// earliest such event is the one read. A role route an earlier event still owes holds the copy
-// only when the role's holder is that session, which this statement cannot read:
+// project, spelled as the outbox orders an owner's events - is unpublished, is neither a pending
+// subscription command nor a parked goal, and still owes a send that session may take before the
+// copy: one to the owner's topic family, which any session may follow and the outbox cannot know
+// which do, one to that very key, or one to a session its failed recipient read did not name
+// (OwedAnySession). The earliest such event is the one read. A role route an earlier event
+// still owes holds the copy only when the role's holder is that session, which this statement
+// cannot read:
 // MentionCopyRuleSQL reads MentionCopyRolesSQL's rows for those routes beside it, in the same
 // statement, when this one answers no row.
 //

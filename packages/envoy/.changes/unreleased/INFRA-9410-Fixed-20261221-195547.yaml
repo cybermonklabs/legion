@@ -1,6 +1,8 @@
 kind: Fixed
 body: |-
   The outbox keeps plan check-ins and goal events off issue subscriber topics.
+  A rollback to this build leaves goal events pending until a worker that can
+  deliver them takes the outbox lease.
 time: 2026-12-21T19:55:47Z
 custom:
   Issue: INFRA-9410

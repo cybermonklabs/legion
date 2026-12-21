@@ -74,9 +74,9 @@ type routing struct {
 // forms no chain, and is read alone. It reads no event of an owner $2 names, the owners the
 // batches running beside this one hold in flight (lanes), so no two batches ever take one owner
 // and an owner waiting on a send holds back only its own events. A pending subscription command
-// (api/subscribers.go) is in no index this reads, and neither is a backed-off event of an owner
-// the batch does not choose. Every predicate on pending is spelled as the indexes spell it
-// (migration 20261101143203_outbox_claim), which is what lets Postgres prove the indexes' predicates from the query's.
+// (api/subscribers.go) is in no index this reads. A parked goal takes no candidate slot and
+// holds back no other event of its owner. Every predicate on pending is spelled as the indexes
+// spell it (migration 20261101143203_outbox_claim), so Postgres can use those indexes.
 //
 // Of the rows read, the batch keeps every row before its batchSize-th due one in id order, and that
 // row: at most batchSize events are sent per batch, and each owner keeps a prefix of its events, the
