@@ -102,6 +102,7 @@ const (
 	writeOutcomeUnknown     = "unknown"
 	writeOutcomeTooLarge    = "too-large-unkeyed"
 	writeOutcomeUnkeyed     = "unkeyed"
+	writeOutcomeCredential  = "credential-unkeyed"
 	writeOutcomeUnavailable = "unavailable"
 )
 
@@ -217,6 +218,12 @@ func (t *githubKeyedTransport) RoundTrip(out *http.Request) (*http.Response, err
 		t.write.target += "?" + out.URL.RawQuery
 	}
 	t.result.writeClass = t.write.class
+	if t.write.credential {
+		// GitHub answers it with a credential, which a kept answer would hold in the broker's
+		// Postgres, and its backups, for a day.
+		t.result.writeOutcome = writeOutcomeCredential
+		return t.base.RoundTrip(withBody(out, bytes.NewReader(body), int64(len(body))))
+	}
 	if t.call.enrollment == "" {
 		// A grant of no enrollment, a minted capability's, names nobody a key could be for.
 		t.result.writeOutcome = writeOutcomeUnkeyed

@@ -3720,8 +3720,9 @@ attempt's 16-hex id ([GitHub write keys](#github-write-keys)). `write_outcome` i
 attempt sent), `joined` (answered with an identical attempt's answer), `found-marker` (an earlier
 attempt's outcome read back), `resent` (an earlier attempt sent again under its own id), `unknown`
 (answered `409 GITHUB_WRITE_OUTCOME_UNKNOWN`), `unavailable` (answered
-`503 GITHUB_WRITE_KEYS_UNAVAILABLE`), `too-large-unkeyed` (a body over 1 MiB, carried with no key)
-or `unkeyed` (a grant of no enrollment). A GraphQL query records none of the three.
+`503 GITHUB_WRITE_KEYS_UNAVAILABLE`), `too-large-unkeyed` (a body over 1 MiB, carried with no key),
+`credential-unkeyed` (a write GitHub answers with a credential, carried with no key) or `unkeyed`
+(a grant of no enrollment). A GraphQL query records none of the three.
 Each read the proxy makes of what an earlier attempt made writes a call line of its own, marked
 `write_lookup`, with the read's `method`, `path` and `route`, GitHub's status as `status` and
 `upstream_status`, its `ratelimit_*` fields, the call's account and the `write_attempt` it read
@@ -4012,6 +4013,12 @@ whose key the broker cannot read or write is answered `503 GITHUB_WRITE_KEYS_UNA
 not sent either. An attempt whose pod ended while it was being sent is taken by the next identical
 write two minutes after it was taken, which reads what it made. Rows are deleted a day after their
 first send, up to 100 at a time by each admission.
+
+A write GitHub answers with a credential is sent with no key, so the broker keeps no answer that is
+a credential: a runner's registration or removal token or its just-in-time configuration (of a
+repository, an organization or an enterprise), an App installation's token, an App made from its
+manifest, and an OAuth App's token checked, reset or scoped. Its line records `credential-unkeyed`,
+and the same write run again after a lost answer is sent again.
 
 ### The value read
 

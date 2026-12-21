@@ -1162,6 +1162,45 @@ func TestLabelsResendAfterALostAnswer(t *testing.T) {
 	}
 }
 
+// TestACredentialWriteIsNeverKept: GitHub answers a runner's registration-token POST with a
+// credential, so the write is sent unkeyed and no answer of it is kept: no row is written, and one
+// whose answer GitHub cut, run again, is sent again and answered GitHub's new token, never a kept
+// one, never 409. Keyed, the write is an unmarked write whose lost answer, run again, is answered
+// 409, and whose answer the broker keeps in its Postgres for a day.
+func TestACredentialWriteIsNeverKept(t *testing.T) {
+	const path = "/repos/acme/a/actions/runners/registration-token"
+	r, st, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
+	fake := r.fake(t)
+	stand.set(func(s *githubWriteStand) { s.drop = dropFirst(r, path, standDropAfter) })
+	if lost, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, path, ""); lost.StatusCode != http.StatusBadGateway {
+		t.Fatalf("the registration token whose answer was cut = %d %q, want 502", lost.StatusCode, text)
+	}
+	writeLines(t, r, 1)
+	fake.Advance(time.Second)
+	rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, path, "")
+	settleAt := fake.Now().Add(keyedSettle - time.Second)
+	testwait.Until(t, "the rerun to be answered, or to wait for the settle", func() (bool, bool) {
+		return true, len(rerun) == 1 || slices.ContainsFunc(fake.Armed(), settleAt.Equal)
+	})
+	fake.Advance(keyedSettle)
+	answer := testwait.Receive(t, "the rerun's answer", rerun)
+	if answer.err != nil || answer.answer.StatusCode != http.StatusCreated || !strings.Contains(answer.body, "runner-registration-token-2") {
+		t.Fatalf("the registration token run again = %v %q, %v; want 201 with GitHub's second token", answer.answer, answer.body, answer.err)
+	}
+	if posts := len(sentTo(r, http.MethodPost, path)); posts != 2 {
+		t.Errorf("the stand-in was sent %d POSTs, want 2", posts)
+	}
+	var rows int
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from github_write_keys`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("the keys table holds %d rows (%v), want none", rows, err)
+	}
+	for _, line := range writeLines(t, r, 2) {
+		if line.fields["write_outcome"] != writeOutcomeCredential || line.fields["write_attempt"] != nil {
+			t.Errorf("a registration token's line says %v, want write_outcome %s and no attempt", line.fields, writeOutcomeCredential)
+		}
+	}
+}
+
 // TestAWriteAfterAnAnsweredOneIsNew: a comment GitHub answered closes its attempt, so the same
 // comment sent after it is a deliberate repeat: a new attempt, posted, a second comment.
 func TestAWriteAfterAnAnsweredOneIsNew(t *testing.T) {

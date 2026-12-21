@@ -118,6 +118,29 @@ var githubRESTWrites = []githubRESTWrite{
 // read is, unkeyed: Markdown rendered to HTML.
 var githubReadPosts = []string{"markdown", "markdown/raw"}
 
+// githubCredentialWrites are the writes GitHub answers with a credential: a runner's registration
+// or removal token or its just-in-time configuration, of a repository, an organization or an
+// enterprise; an App installation's token; an App made from its manifest, whose answer holds its
+// private key; and an OAuth App's token checked, reset or scoped. Each is sent unkeyed
+// (credential-unkeyed), so the broker keeps no answer that is a credential, which a kept answer
+// would hold in its Postgres, and its backups, for a day.
+var githubCredentialWrites = []struct{ method, pattern string }{
+	{http.MethodPost, "repos/*/*/actions/runners/registration-token"},
+	{http.MethodPost, "repos/*/*/actions/runners/remove-token"},
+	{http.MethodPost, "repos/*/*/actions/runners/generate-jitconfig"},
+	{http.MethodPost, "orgs/*/actions/runners/registration-token"},
+	{http.MethodPost, "orgs/*/actions/runners/remove-token"},
+	{http.MethodPost, "orgs/*/actions/runners/generate-jitconfig"},
+	{http.MethodPost, "enterprises/*/actions/runners/registration-token"},
+	{http.MethodPost, "enterprises/*/actions/runners/remove-token"},
+	{http.MethodPost, "enterprises/*/actions/runners/generate-jitconfig"},
+	{http.MethodPost, "app/installations/#/access_tokens"},
+	{http.MethodPost, "app-manifests/*/conversions"},
+	{http.MethodPost, "applications/*/token"},
+	{http.MethodPatch, "applications/*/token"},
+	{http.MethodPost, "applications/*/token/scoped"},
+}
+
 // graphqlMarkerWrites are the GraphQL mutations of the marker class, each with how its subject is
 // read for what an attempt made and how its answer is rebuilt from that (github_keyed_look.go).
 var graphqlMarkerWrites = map[string]graphqlMarkerSpec{
@@ -169,7 +192,8 @@ var graphqlRepeatSafe = []string{
 // githubWrite is what the keyed transport knows of one write before it is sent: its class, its
 // target (the REST path, or "graphql:" and the mutation's fields), the body the caller sent, the
 // look that reads what an attempt of it made, the status a write found made is answered with, the
-// marker-class edit that makes an attempt's body, and for a GraphQL write the mutation.
+// marker-class edit that makes an attempt's body, for a GraphQL write the mutation, and whether
+// GitHub answers it with a credential.
 type githubWrite struct {
 	class  string
 	target string
@@ -183,6 +207,9 @@ type githubWrite struct {
 	mark func(attempt string) ([]byte, error)
 	// graphql is the mutation a GraphQL write runs, nil for a REST write.
 	graphql *graphqlWrite
+	// credential says GitHub answers the write with a credential (githubCredentialWrites): it is
+	// sent unkeyed, so no answer of it is kept.
+	credential bool
 }
 
 // classifyGitHubWrite reads a request to GitHub's API that is no GET or HEAD as a write of the class
@@ -198,6 +225,12 @@ func classifyGitHubWrite(method, path string, body []byte, graphql githubGraphQL
 		return nil
 	}
 	w := &githubWrite{class: writeClassUnmarked, target: path, body: body, segments: segments}
+	if slices.ContainsFunc(githubCredentialWrites, func(row struct{ method, pattern string }) bool {
+		return row.method == method && segmentsMatch(segments, row.pattern)
+	}) {
+		w.credential = true
+		return w
+	}
 	if method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete {
 		w.class = writeClassRepeatSafe
 		return w

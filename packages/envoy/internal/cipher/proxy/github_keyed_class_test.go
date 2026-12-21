@@ -167,6 +167,41 @@ func TestWorkflowTakesRequestID(t *testing.T) {
 	}
 }
 
+// TestCredentialWritesAreSentUnkeyed: each write GitHub answers with a credential (a runner's
+// registration, removal or just-in-time token of a repository, an organization or an enterprise,
+// an installation's token, an App made from its manifest, an OAuth App's token) reads as one, and
+// the writes beside them do not.
+func TestCredentialWritesAreSentUnkeyed(t *testing.T) {
+	for _, row := range []struct {
+		method, path string
+		credential   bool
+	}{
+		{"POST", "/repos/acme/a/actions/runners/registration-token", true},
+		{"POST", "/repos/acme/a/actions/runners/remove-token", true},
+		{"POST", "/repos/acme/a/actions/runners/generate-jitconfig", true},
+		{"POST", "/orgs/acme/actions/runners/registration-token", true},
+		{"POST", "/orgs/acme/actions/runners/remove-token", true},
+		{"POST", "/orgs/acme/actions/runners/generate-jitconfig", true},
+		{"POST", "/enterprises/acme/actions/runners/registration-token", true},
+		{"POST", "/enterprises/acme/actions/runners/remove-token", true},
+		{"POST", "/enterprises/acme/actions/runners/generate-jitconfig", true},
+		{"POST", "/app/installations/7/access_tokens", true},
+		{"POST", "/app-manifests/abc/conversions", true},
+		{"POST", "/applications/Iv1.abc/token", true},
+		{"PATCH", "/applications/Iv1.abc/token", true},
+		{"POST", "/applications/Iv1.abc/token/scoped", true},
+		{"POST", "/repos/acme/a/actions/runners/7/labels", false},
+		{"DELETE", "/repos/acme/a/actions/runners/7", false},
+		{"DELETE", "/applications/Iv1.abc/token", false},
+		{"POST", "/repos/acme/a/issues/7/comments", false},
+	} {
+		w := classify(row.method, row.path, []byte(`{}`), true)
+		if w == nil || w.credential != row.credential {
+			t.Errorf("%s %s reads as %+v; want credential %t", row.method, row.path, w, row.credential)
+		}
+	}
+}
+
 // TestOnlyAnInstallationTokenMarksAWrite: a write is marked where the secret that serves it is
 // released as an App installation's token - a github-app, github-app-kms or github-installations
 // secret whose github value is installations or token - and nowhere else: not under the App's own

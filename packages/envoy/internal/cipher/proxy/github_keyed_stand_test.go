@@ -210,6 +210,7 @@ var (
 	standDispatch      = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/[^/]+/dispatches$`)
 	standWorkflowFile  = regexp.MustCompile(`^/repos/[^/]+/[^/]+/contents/\.github/workflows/[^/]+$`)
 	standWorkflowRuns  = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/[^/]+/runs$`)
+	standRunnerToken   = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/runners/registration-token$`)
 	standLiteralInput  = regexp.MustCompile(`subjectId:\s*("(?:[^"\\]|\\.)*")\s*,\s*body:\s*("(?:[^"\\]|\\.)*")`)
 )
 
@@ -322,6 +323,14 @@ func (s *githubWriteStand) route(seen proxyrulestest.Request) (int, []byte, stan
 		})
 	case seen.Method == http.MethodPost && standLabels.MatchString(seen.Path):
 		return http.StatusOK, nil, made([]byte(`[{"name":"bug"}]`))
+	case seen.Method == http.MethodPost && standRunnerToken.MatchString(seen.Path):
+		return http.StatusCreated, nil, func(bool) (proxyrulestest.GitHubComment, []byte) {
+			s.mu.Lock()
+			s.next++
+			token := fmt.Sprintf("runner-registration-token-%d", s.next)
+			s.mu.Unlock()
+			return proxyrulestest.GitHubComment{}, marshal(map[string]any{"token": token, "expires_at": now.Add(time.Hour).UTC()})
+		}
 	case seen.Method == http.MethodPost && standRerun.MatchString(seen.Path):
 		run := standRerun.FindStringSubmatch(seen.Path)[1]
 		return http.StatusCreated, nil, func(bool) (proxyrulestest.GitHubComment, []byte) {

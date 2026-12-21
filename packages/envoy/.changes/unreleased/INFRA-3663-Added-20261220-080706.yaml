@@ -24,7 +24,9 @@ body: |-
   another class than the one that claims it (an unmarked comment of a stored token, run again
   through an App installation's token of the same grant). A found answer that never reached gh is
   kept for the same write run again. A write a stored token or the App's own JSON Web Token serves
-  carries no marker. A GraphQL query is never keyed. A write the broker cannot key is answered
+  carries no marker. A GraphQL query is never keyed, and neither is a write GitHub answers with a
+  credential (a runner's registration or JIT token, an installation's token), whose answer the
+  broker keeps nowhere. A write the broker cannot key is answered
   `503 GITHUB_WRITE_KEYS_UNAVAILABLE` and is not sent. Each keyed call's line names `write_class`,
   `write_outcome` and `write_attempt`, each read of what an earlier attempt made writes a line of
   its own marked `write_lookup`, and a write that waits for an identical one is logged. Rows are
