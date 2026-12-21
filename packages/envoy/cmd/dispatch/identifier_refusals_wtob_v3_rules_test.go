@@ -87,7 +87,11 @@ func wtobV3TestWB1(t *testing.T) {
 		build := func(recipients, issueKey, claim string, routes bool) identifierWToBCase {
 			fixture := identifierWToBFixture{}
 			if routes {
-				fixture.RoleRoutes = map[string]identifierWToBRoleRoute{"setup:route": {Issue: "K-1", Role: role, Claim: claim}}
+				seeded := ""
+				if claim == wtobRoleClaimed {
+					seeded = holder
+				}
+				fixture.RoleRoutes = map[string]identifierWToBRoleRoute{"setup:route": {Issue: "K-1", Role: role, Claim: claim, Holder: seeded}}
 			}
 			c := wtobTestCase(route, w, b(recipients, event(issueKey)), fixture)
 			c.Answer = "setup:route"
