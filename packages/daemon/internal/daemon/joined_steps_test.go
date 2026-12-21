@@ -47,6 +47,44 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		}
 	})
 
+	t.Run("reviewer-needed-by-two-tasks", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		r.giveTasksPlan(tasksPlan{order: []string{"a", "b"}, steps: map[string]string{
+			"a": "implementer tester+reviewer:r acceptance:owner",
+			"b": "implementer reviewer:r",
+		}})
+		r.openGate(phase.Implementing)
+		starts := r.takeStarts("a", "b")
+		b, _ := taskStepOf(starts["b"].prompt)
+		r.implement(starts["b"].agent, b)
+		busy := joinedNext(r, "b", phase.Reviewing, "task b's review before task a's implementation passes")
+		busySession := busy.agent.session
+		joinedPromptHolds(t, busy.step, r.lasts["b"])
+
+		a, _ := taskStepOf(starts["a"].prompt)
+		r.implement(starts["a"].agent, a)
+		head := r.lasts["a"]
+		tester := joinedNext(r, "a", phase.Testing, "task a's tester while its reviewer works on task b")
+		joinedPromptHolds(t, tester.step, head)
+		joinedStarts(r, "a", 3, 0, "task a's reviewer started while reviewing task b")
+		joinedReport(r, tester, "test", head, "pass", nil)
+		joinedReturns(r, "a", 0, "task a: before its reviewer reports")
+		joinedStarts(r, "a", 3, 0, "task a's tester released the reviewer before task b's review ended")
+
+		r.review(busy.agent, busy.step)
+		reviewer := joinedNext(r, "a", phase.Reviewing, "task a's review after task b's reviewer ended")
+		if reviewer.agent.session != busySession {
+			t.Fatalf("reviewer:r used session %s for task b and %s for task a", busySession, reviewer.agent.session)
+		}
+		joinedPromptHolds(t, reviewer.step, head)
+		requestJoinedChanges(r, reviewer, head, "Task a needs a more precise error.")
+		returned := joinedNext(r, "a", phase.Implementing, "task a's return after its tester passed and its reviewer requested changes")
+		joinedReturns(r, "a", 1, "task a: after both reports")
+		joinedPromptHolds(t, returned.step, "Task a needs a more precise error.")
+	})
+
+	t.Run("ci-fix-during-testing", joinedCIFixDuringTesting)
+
 	t.Run("return-to-planner", func(t *testing.T) {
 		r := newTasksRig(t, false)
 		r.givePlan("planner", "implementer", "tester+reviewer")
@@ -66,7 +104,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		joinedPromptHolds(t, returned.step, "written by "+tester.agent.session, "Review found a gap in the plan.")
 	})
 
-	t.Run("two-steps-of-one-key-run-in-turn", func(t *testing.T) {
+	t.Run("two-steps-in-session-k", func(t *testing.T) {
 		r := newTasksRig(t, false)
 		r.givePlan("implementer", "tester:k+reviewer:k")
 		r.openGate(phase.Implementing)
@@ -74,11 +112,15 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		r.implement(implementer.agent, implementer.step)
 		head := r.lasts["a"]
 		tester := joinedNext(r, "a", phase.Testing, "key k's testing step")
+		testerSession := tester.agent.session
 		joinedPromptHolds(t, tester.step, head)
 		joinedStarts(r, "a", 3, 0, "key k's review started while key k was still testing")
 		joinedReport(r, tester, "test", head, "pass", nil)
 		joinedReturns(r, "a", 0, "key k: before the reviewer reports")
 		reviewer := joinedNext(r, "a", phase.Reviewing, "key k's review after testing ended")
+		if reviewer.agent.session != testerSession {
+			t.Fatalf("key k tested in session %s and reviewed in session %s; want one session", testerSession, reviewer.agent.session)
+		}
 		joinedPromptHolds(t, reviewer.step, head)
 		requestJoinedChanges(r, reviewer, head, "The tests pass, but the change drops a caller.")
 		returned := joinedNext(r, "a", phase.Implementing, "key k's return after both steps reported")

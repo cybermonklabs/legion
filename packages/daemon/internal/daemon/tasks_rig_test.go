@@ -288,6 +288,9 @@ func (r *tasksRig) boot() {
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
