@@ -66,6 +66,7 @@
   },
   "guid.40000000-0000-4000-8000-000000000004": {
     "attempts": 1,
+    "awaiting": "2026-01-15T10:00:40Z",
     "delivered": true,
     "delivery": {
       "action": "submitted",
@@ -86,6 +87,7 @@
   },
   "guid.50000000-0000-4000-8000-000000000005": {
     "attempts": 0,
+    "awaiting": "2026-01-15T10:00:40Z",
     "delivery": {
       "action": "submitted",
       "delivered_at": "2026-01-15T09:59:40Z",

@@ -1,6 +1,7 @@
 package redeliver_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -175,4 +176,54 @@ func TestAListingOfOKAttemptsTheCapCutsShortIsTakenUpByTheNextSweep(t *testing.T
 		t.Fatalf("the sweep that finished the listing of OK attempts left its progress: %v", err)
 	}
 	h.requireAskedFor("the sweep that took the rest up", failed)
+}
+
+// An answer GitHub logs late is still read: the sweep counts a request's answer read only once the
+// request is listingLookback older than the sweep's start, so a sweep that runs seconds after a
+// request holds the delivery rather than give its answer up. Here GitHub logs the OK answer 15
+// seconds after the request, and a sweep runs 10 seconds after it; the sweep two minutes on reads
+// the answer and closes the record, and GitHub is asked for the delivery once.
+func TestAnAnswerGitHubLogsAfterTheNextSweepBeganIsRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.sweep()
+	failed := h.fail("guid-answered-late", http.StatusBadGateway, time.Second)
+	h.sweep()
+	requested := h.clock.Now()
+
+	h.clock.Advance(10 * time.Second)
+	h.sweep()
+	h.webhook.Record(githubtest.Attempt{GUID: failed.GUID, Event: failed.Event, Payload: []byte(`{}`)}, "submitted", 7, http.StatusOK, requested.Add(15*time.Second))
+	h.clock.Advance(redeliver.Interval)
+	h.sweep()
+	h.requireDelivered("the sweep after the late answer", failed.GUID)
+	h.requireAskedFor("the sweeps around the late answer", failed)
+}
+
+// A record an older build wrote holds neither awaiting nor seen: that build read every answer from
+// a listing of every status. Its last request's answer is read once all the same, from the time of
+// that request, so a delivery GitHub delivered under it is closed and not asked for again. Here a
+// request's OK answer lies under two minutes of OK traffic, and the record is rewritten as
+// Dispatch's build leaves it before the next sweep.
+func TestTheLastAnswerOfARecordAnOlderBuildWroteIsRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	failed, requested := h.requestAnsweredOK("guid-older-build")
+	members := h.record("", failed.GUID)
+	delete(members, "awaiting")
+	delete(members, "seen")
+	value, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.state.Put(redeliver.RecordKey("", failed.GUID), value); err != nil {
+		t.Fatalf("rewrite the record as an older build leaves it: %v", err)
+	}
+
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", requested, h.clock.Now())
+	h.sweep()
+	h.requireDelivered("the sweep after the older build's request", failed.GUID)
+	h.requireAskedFor("the sweep after the older build's request", failed)
 }

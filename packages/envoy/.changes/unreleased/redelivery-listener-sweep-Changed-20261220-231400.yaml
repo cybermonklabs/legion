@@ -25,9 +25,10 @@ body: |-
   (the request's time) and the next sweep reads the OK attempts (`status=success`) back to the
   oldest request awaiting its answer, less 30 seconds, and closes the record on its OK answer; a
   failed answer is in the listing of failed attempts. A record is not asked for again while its
-  answer is unread; an answer older than ten minutes is given up with a WARN (`webhook redelivery
-  read no answer to its request; asking GitHub again may deliver it twice`). A sweep with no
-  request awaiting its answer reads no OK attempt, so it nearly always sends one listing request.
+  answer is unread, however long ago its request was: a listing of OK attempts the 600-page cap
+  cuts short keeps its progress under the bucket key `answers`, and the next sweep reads the rest.
+  A sweep with no request awaiting its answer reads no OK attempt, so it nearly always sends one
+  listing request.
   The summary line counts the pages of OK attempts in `answer_requests=`. An attempt that got no
   HTTP answer, for which GitHub documents no status code, is in neither listing and is not
   redelivered; every failed attempt Dispatch's sweep redelivered in the seven days before
@@ -56,7 +57,8 @@ body: |-
   bounds the first listing after a gap in which every delivery failed, the listener down: at 4,500
   deliveries a minute six hours of it would otherwise be 16,200 requests in one sweep.
 
-  An older build ignores `judged`, `seen`, `measured`, `widened_until`, `awaiting` and `hold`.
+  An older build ignores `judged`, `seen`, `measured`, `widened_until`, `awaiting`, `hold` and
+  `answers`.
 time: 2026-12-20T23:14:00Z
 custom:
   Issue: INFRA-3663

@@ -125,9 +125,10 @@ func TestACursorWithoutMeasuredMeasuresNothing(t *testing.T) {
 
 // A sweep after an unfinished listing measures nothing: the attempts that listing did not reach lie
 // below the newest one it judged, and no sweep decided them, though GitHub logged them on time.
-// Here GitHub logs a failure on time, then 150 OK attempts, and the sweep after the first reads one
-// page and fails at the second, so it never reaches the failure. The sweep after it takes the
-// listing up, asks for the failure, and counts it in nothing.
+// Here GitHub logs a failure on time, then 150 failed attempts of a delivery an earlier sweep
+// closed, and the sweep after the first reads one page and fails at the second, so it never reaches
+// the failure. The sweep after it takes the listing up, asks for the failure, and counts it in
+// nothing.
 func TestASweepAfterAnUnfinishedListingMeasuresNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -135,13 +136,13 @@ func TestASweepAfterAnUnfinishedListingMeasuresNothing(t *testing.T) {
 	start := h.clock.Now()
 	h.clock.Advance(redeliver.Interval)
 	onTime := h.deliverAt("guid-on-time", "workflow_job", http.StatusServiceUnavailable, start.Add(time.Second))
-	h.deliverEvenly(150, "workflow_job", start.Add(2*time.Second), h.clock.Now())
+	h.failClosedEvenly(150, "guid-closed-filler", start.Add(2*time.Second), h.clock.Now())
 	h.webhook.FailListingAfter(1, http.StatusBadGateway)
 	if _, err := h.sweeper().Sweep(t.Context()); err == nil {
 		t.Fatal("the sweep whose second listing request GitHub answered 502 returned no error")
 	}
 	if got := h.requests(); len(got) != 0 {
-		t.Fatalf("the interrupted sweep requested %v, want nothing: the one page it read holds no failure", got)
+		t.Fatalf("the interrupted sweep requested %v, want nothing: the one page it read holds no failure of an open delivery", got)
 	}
 
 	h.clock.Advance(redeliver.Interval)
