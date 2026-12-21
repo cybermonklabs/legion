@@ -720,16 +720,16 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// windowRepositoryRead is what one repository's read read of its pull requests: all of them (whole),
+// windowPullsRead is what one repository's read read of its pull requests: all of them (whole),
 // a complete read's, or the pull requests a repair read by name (numbers). The pass adds it to the
 // set its one file step reads (windowFileTarget, readPassFiles).
-type windowRepositoryRead struct {
+type windowPullsRead struct {
 	whole   bool
 	numbers []int
 }
 
 // target is the read as the pass's file step takes it, and whether it names any pull request.
-func (w windowRepositoryRead) target(full string) (windowFileTarget, bool) {
+func (w windowPullsRead) target(full string) (windowFileTarget, bool) {
 	return windowFileTarget{full: full, all: w.whole, numbers: w.numbers}, w.whole || len(w.numbers) > 0
 }
 
@@ -759,7 +759,7 @@ func (w windowRepositoryRead) target(full string) (windowFileTarget, bool) {
 // (caughtUp), so the window's state is current as of then. The base moves only if no push event
 // moved it since the read began, or the default branch changed. Each also forgets what owed a read
 // of a pull request whose head row is no longer open.
-func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole bool, through *windowEventsThrough, cost *windowPassCost) (read windowRepositoryRead, err error) {
+func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole bool, through *windowEventsThrough, cost *windowPassCost) (read windowPullsRead, err error) {
 	stage := "repository setup"
 	begin := r.clock.Now()
 	defer func() {
