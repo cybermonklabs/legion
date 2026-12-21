@@ -9,6 +9,26 @@ import (
 // Larger invocations use multiple bounded batches; no row is silently dropped.
 const MaxRecords = 4096
 
+// ValidateGroupMembers checks the staging worker's member bound and exact member identities.
+// Ordinary runs have no group members.
+func ValidateGroupMembers(members []GroupMember, validHead func(string) bool) error {
+	const maxGroupMembers = 64
+	if len(members) > maxGroupMembers {
+		return fmt.Errorf("a staging report holds at most %d members", maxGroupMembers)
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	seen := make(map[int]bool, len(members))
+	for _, member := range members {
+		if member.Number < 1 || seen[member.Number] || !validHead(member.Head) {
+			return fmt.Errorf("each staging member needs a distinct positive pull request number and a full commit ID")
+		}
+		seen[member.Number] = true
+	}
+	return nil
+}
+
 // ValidateReport checks observations before a transaction stores any of them.
 func ValidateReport(records []Record, summaries []Summary) error {
 	if len(records) > MaxRecords || len(summaries) > MaxRecords {

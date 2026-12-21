@@ -17,8 +17,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		// The run's private-names is no recovery evidence: a failure of it is the members' own
-		// text, which a restart cannot erase, so the run stays red as the staging step reads it.
+		// A failure of the required scan is the members' own text, not a reason to restart.
 		if job.Name == PrivateNamesCheck {
 			continue
 		}
@@ -100,6 +99,7 @@ var stagingSetupSteps = [...]string{
 	"Stop containers",
 	"Complete job",
 	"Run actions/checkout",
+	"Run actions/setup-go",
 	"Read the Go version go.work names",
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",

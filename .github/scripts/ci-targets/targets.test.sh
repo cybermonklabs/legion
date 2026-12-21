@@ -2415,11 +2415,8 @@ class BuildLegs(unittest.TestCase):
 
 
 class SelectionSnapshot(unittest.TestCase):
-    """selection-snapshot.json, the snapshot ci.yaml's selection-report job sends Dispatch: on a pull
-    request's run that selected a test, every test of the whole graph, those the run runs, and the
-    rest as not selected, a group-only test the change reaches among them, so Dispatch reads such a
-    target at the base and never leaves it at no result; none on any other route, on a run that
-    selected nothing, or where the job cannot name its own check run."""
+    """The snapshot lists the tests a pull request or opted-in staging push runs and those it
+    did not select. A run that selected nothing or cannot name its check run writes none."""
 
     PRODUCER = {"GITHUB_JOB": "targets", "CHECK_RUN_ID": "97"}
 
@@ -2467,6 +2464,39 @@ class SelectionSnapshot(unittest.TestCase):
         self.assertEqual(snapshot["reached"], sorted(ARM + X86 + BROWSER))
         self.assertEqual(sorted(set(snapshot["not_selected"]) & {"//a:external_test", *IMAGE}),
                          sorted(["//a:external_test", *IMAGE]))
+
+    def test_staging_push_snapshot_includes_group_only_tests(self):
+        graph = Graph()
+        args = ["select", "--route", "group", "--base", graph.base, "--out", str(graph.out)]
+        ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+        result = graph.run(args, event="push", ref=ref, extra={**self.PRODUCER, "DISPATCH_STAGING_MEMBERS": ""})
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        self.assertIsNone(self.snapshot(graph))
+        result = graph.run(args, event="push", ref=ref, extra={**self.PRODUCER, "DISPATCH_STAGING_MEMBERS": "true"})
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        snapshots = self.snapshot(graph)
+        self.assertEqual(len(snapshots or []), 1, "a staging push must write one selection snapshot")
+        snapshot = snapshots[0]
+        self.assertEqual((snapshot["tested_tree"], snapshot["base"]), (SHA, graph.base))
+        self.assertIn("//a:external_test", snapshot["reached"])
+        self.assertNotIn("//a:external_test", snapshot["not_selected"])
+        self.assertNotIn("//a:graph_audit_test", snapshot["reached"])
+        self.assertIn("//a:graph_audit_test", snapshot["not_selected"])
+
+    def test_staging_push_reports_an_explicit_empty_selection(self):
+        label = "//a:ordinary_only_test"
+        graph = Graph({label: {"kind": "sh_test", "tags": ["merge-group-excluded"]}})
+        ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+        args = ["select", "--route", "group", "--base", graph.base, "--out", str(graph.out)]
+        result = graph.run(args, event="push", ref=ref, extra={**self.PRODUCER, "DISPATCH_STAGING_MEMBERS": "true"})
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        snapshots = self.snapshot(graph)
+        self.assertEqual(len(snapshots or []), 1, "completed selection with no tests must still report")
+        snapshot = snapshots[0]
+        self.assertEqual((snapshot["tested_tree"], snapshot["base"]), (SHA, graph.base))
+        self.assertEqual(snapshot["reached"], [])
+        self.assertEqual(snapshot["not_selected"], [label])
+        self.assertEqual(snapshot["producer"]["check_run_id"], 97)
 
     def test_no_snapshot_off_a_pull_request_or_with_nothing_selected_or_no_check_run(self):
         for name, kwargs in (

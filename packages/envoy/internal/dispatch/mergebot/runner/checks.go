@@ -62,6 +62,7 @@ const (
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
 	dailyReason = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never " +
 		"on a group run; the runner's daily pair is plan task t-re-daily's."
+	selectionRelayReason = "Not needed: this job only sends the selection to Dispatch, and the staging verdict does not depend on its result."
 )
 
 // recorded is the runner's own record of a check it runs as a script or as part of its run: a
@@ -144,6 +145,11 @@ var RequiredChecks = func() []Check {
 		owed("selection", "targets", "Select each leg's tests from the graph", true, recorded("selection")),
 		setup("targets", "Keep the selection for the legs and ci-ok"),
 		notNeeded("graph-checks", "targets", "Check the graph, its inputs, the image triggers and the Go test name lists", otherRouteGraphReason, false),
+
+		notNeeded("selection-relay", "selection-report", "uses actions/checkout", selectionRelayReason, false),
+		notNeeded("selection-relay", "selection-report", "Download this run's selection", selectionRelayReason, false),
+		notNeeded("selection-relay", "selection-report", "uses actions/setup-go", selectionRelayReason, false),
+		notNeeded("selection-relay", "selection-report", "Report the selection to Dispatch", selectionRelayReason, false),
 
 		notNeeded("setup", "pr-title", "uses actions/checkout", prTitleReason, true),
 		notNeeded("held", "pr-title", "Stop when the queue no longer holds this run's group", prTitleReason, true),

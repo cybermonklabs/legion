@@ -77,7 +77,7 @@ func TestRequiredChecksCoverEveryGroupRouteStep(t *testing.T) {
 	}
 	// gate is pull-request only and daily-report runs on the schedule alone, so the group route
 	// admits neither; every other job is in the table.
-	if want := []string{"targets", "pr-title", "private-names", "test-arm64", "test-x86_64", "test-browser", "ci-ok"}; !slices.Equal(keys, want) {
+	if want := []string{"targets", "selection-report", "pr-title", "private-names", "test-arm64", "test-x86_64", "test-browser", "ci-ok"}; !slices.Equal(keys, want) {
 		t.Fatalf("group-route jobs %v, want %v", keys, want)
 	}
 }
