@@ -7898,6 +7898,10 @@ type r4ComparisonConfig struct {
 	LogLeftLineFeeds map[string]bool
 	// DrawFaults are the wake draws r4BindDraws could not bind, each a difference.
 	DrawFaults []r4DrawFault
+	// TableRaces, where set, answers the two observations with each table row a race of their
+	// producers explains taken out, before their tables compare, and records in res each row it
+	// takes and each race it cannot judge.
+	TableRaces func(left, right r4Observation, res *identifierComparisonResult) (r4Observation, r4Observation)
 	effect     *identifierEffectContext
 	// Control marks a comparator control, as identifierComparisonConfig.Control does.
 	Control bool
@@ -8060,6 +8064,9 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	}
 	scoped, pathsUsed := identifierScopedPathRules(cfg.CompatPaths)
 	ownLeft, ownRight := identifierObservationTakeOuts(left, right, cfg, &res)
+	if cfg.TableRaces != nil {
+		ownLeft, ownRight = cfg.TableRaces(ownLeft, ownRight, &res)
+	}
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
 	}
