@@ -3248,7 +3248,9 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
             rw [hnext]
             exact ⟨he, hc⟩)
     obtain ⟨hids, -, hbase, hframe, hall⟩ := hout
-    have hrows : out.s.rows = st.s.rows := congrArg (fun y : Stepping => y.s.rows) hbase
+    have hrows : out.s.rows = st.s.rows := by
+      have hrows' := congrArg (fun y : Stepping => y.s.rows) hbase
+      simpa only [base] using hrows'
     have hlast := hframe.2.trans hcount
     have hwhole : out =
         { st with s := { st.s with tasks := out.s.tasks, lastEffect := out.s.lastEffect }, effects := out.effects } :=
@@ -3261,10 +3263,8 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
     · rintro ⟨-, h | h⟩
       · exact absurd (h.symm.trans hr) (by decide)
       · exact absurd (h.symm.trans hu) (by decide)
-    · calc
-        out = { st with s := { st.s with tasks := out.s.tasks, lastEffect := out.s.lastEffect },
-            effects := out.effects } := hwhole
-        _ = _ := by rw [hlast, hframe.1]
+    · rw [hlast, hframe.1] at hwhole
+      exact hwhole
 
 /-- `returnLacking_verifying_full` without the rejoin's exact form. -/
 theorem returnLacking_verifying (st : Stepping) (hnd : (st.s.tasks.map (·.id)).Nodup)
