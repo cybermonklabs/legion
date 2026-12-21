@@ -1422,7 +1422,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// service and no person as well, never reaches here except on a caller-introspection
 		// route: the limited-token gate further out has answered it on every other write
 		// (refuseLimitedToken).
-		handler = s.writeNeedsASignedInPerson(handler)
+		handler = s.writeNeedsASignedInPerson(route, handler)
 		handler = s.refuseChangedLogin(handler)
 	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and

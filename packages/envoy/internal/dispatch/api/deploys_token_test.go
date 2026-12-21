@@ -9,13 +9,16 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // deploysTokenSession and deploysTokenService are the session a deploy entry fixes and the
@@ -39,6 +42,34 @@ func deploysOnlyToken(jkt string) ciphertoken.Introspection {
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
+	}
+}
+
+func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
+	s := &server{deploysRefusal: "deploy token cannot use this route"}
+	for _, allowed := range []bool{false, true} {
+		route := apiRoute{Method: http.MethodPost, DeploysScope: allowed}
+		req := httptest.NewRequest(route.Method, "/api/v2/deploys", nil)
+		req = req.WithContext(context.WithValue(req.Context(), resolvedCallerKey{}, resolvedCaller{
+			actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
+		}))
+		res := httptest.NewRecorder()
+		// Mount only the write guard. The whole-route limited-token gate is absent.
+		s.writeNeedsASignedInPerson(route, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})(res, req)
+		if allowed {
+			if res.Code != http.StatusNoContent {
+				t.Fatalf("marked route answered %d, want 204", res.Code)
+			}
+			continue
+		}
+		if res.Code != http.StatusForbidden {
+			t.Fatalf("unmarked route answered %d, want 403 DEPLOYS_ONLY_TOKEN", res.Code)
+		}
+		if got := gateRefusalOf(res).Code; got != apicode.DeploysOnlyToken.Name() {
+			t.Fatalf("unmarked route answered %s, want DEPLOYS_ONLY_TOKEN", got)
+		}
 	}
 }
 

@@ -647,11 +647,10 @@ func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }
 
-// writeNeedsASignedInPerson refuses every write by a caller whose broker-issued credential names
-// a service and no person, unless its project scope is `named` or `public`: the two shapes of a
-// job's token, which the secrets broker's exchange mints from a job entry that names the job's
-// identity, its projects and no person, and, under `named`, the token of an exchange account
-// entry that names no person and no project, whose service is that account (brokerTokenActor).
+// writeNeedsASignedInPerson allows service writes under named or public, and deploys-only writes
+// on routes that declare DeploysScope. The latter check also holds if a route bypasses
+// refuseLimitedToken. The broker mints the named and public service shapes for job entries and
+// mints the project-less named shape for exchange account entries that name no person.
 // Such a token writes as its session, for its service, and the project check judges a `named` one
 // naming a project as it judges a person's named token for that project. The refusal is here, in
 // front of every mutating row whatever its class, rather than in each route, for the reason the
@@ -685,8 +684,12 @@ func addressesOneSession(route apiRoute) bool {
 //
 // The decision is signInRequired's, which whoami and getMeV2 answer as sign_in_required, so a
 // client reads it from Dispatch rather than guessing it from the shape of who it is.
-func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !route.DeploysScope && deploysOnlyRequest(r) {
+			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
+			return
+		}
 		service, required := s.signInRequired(r)
 		if !required {
 			handler(w, r)
