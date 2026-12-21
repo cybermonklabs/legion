@@ -18,7 +18,7 @@ body: |-
   `search_items` is repacked: once `search_items_refresh` reads done, the deployment's repack of
   `search_items` runs, in the order
   `packages/envoy/internal/dispatch/store/README.md` gives for the refresh and the repack, migration
-  `20261217015906_search_items_slash_words`.
+  `20261221014431_search_items_slash_words`.
 time: 2026-12-17T02:17:41Z
 custom:
   Issue: search-slash-words

@@ -175,7 +175,7 @@ func (fill fillLoop) runLeasedUnlessDone(ctx context.Context, c clock.Clock, lea
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
 // issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102),
-// priority_members_order_fill (20261206095644), search_items_refresh (20261217015906) and
+// priority_members_order_fill (20261206095644), search_items_refresh (20261221014431) and
 // search_items_lines_refresh (20261220191941). No statement outside the tests removes
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than

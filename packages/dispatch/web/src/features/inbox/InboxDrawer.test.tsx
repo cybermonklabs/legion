@@ -133,7 +133,7 @@ test("picking an assignee inside the drawer lists that person there, writes noth
   }
 });
 
-test("Snooze inside the drawer folds the row into Later, same as the Inbox page", async () => {
+test("Snooze inside the drawer folds the row into Snoozed, same as the Inbox page", async () => {
   const user = userEvent.setup();
   let served: InboxRow[] = [issueAsk()];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);

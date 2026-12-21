@@ -18,7 +18,7 @@ import (
 
 // The refresh's record, search_items_refresh, comes with the migration that adds the words of
 // slash-joined tokens to search_items.
-const searchItemsRefreshVersion = 20261217015906
+const searchItemsRefreshVersion = 20261221014431
 
 // searchItemsRefreshRecord is the refresh's record: its cursor, whether it is done, and whether it
 // says when.
@@ -404,7 +404,7 @@ func TestSearchTableRefreshRecordFromTheMigration(t *testing.T) {
 	})
 }
 
-// searchItemsUpsertOfTheReleaseBefore is the upsert of the release before 20261217015906, which
+// searchItemsUpsertOfTheReleaseBefore is the upsert of the release before 20261221014431, which
 // its worker sends during a roll and after a rollback, written out whole so that a later change to
 // this build's upsert does not change it: the item's text and vector as its source reads them.
 const searchItemsUpsertOfTheReleaseBefore = `
@@ -424,7 +424,7 @@ const searchItemsUpsertOfTheReleaseBefore = `
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
 	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search)`
 
-// nameOfTheReleaseBefore is SearchNameWords as the release before 20261217015906 has it, which
+// nameOfTheReleaseBefore is SearchNameWords as the release before 20261221014431 has it, which
 // keeps a `/` inside a word.
 func nameOfTheReleaseBefore(text string) string {
 	return strings.Join(strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
@@ -432,7 +432,7 @@ func nameOfTheReleaseBefore(text string) string {
 	}), " ")
 }
 
-// documentNameOfTheReleaseBefore is SearchNameOfDocument as the release before 20261217015906 has
+// documentNameOfTheReleaseBefore is SearchNameOfDocument as the release before 20261221014431 has
 // it: its words keep `/`, so a name holding one never equals its slug's words, and the slug's
 // words are never left out as the name's.
 func documentNameOfTheReleaseBefore(name, slug string) string {
