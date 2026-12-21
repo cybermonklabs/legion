@@ -62,6 +62,13 @@ func r4RankCutoverEventPending(ctx context.Context, q r4FactReader) (string, err
 	return r4RankCutoverRead(ctx, q, unpublishedEventPredicate+` and actor ->> 'kind' = '`+model.DeliveryRankCutoverActor.Kind+`' and actor ->> 'id' = '`+model.DeliveryRankCutoverActor.ID+`'`)
 }
 
+// r4RankCutoverCheckPending is what the database q reads still owes of the delivery rank cutover's
+// check alone (r4RankCutoverMade), with none of its events: the reading for a database whose
+// serving process runs no outbox, which never publishes them (identifierAwaitRankCutover).
+func r4RankCutoverCheckPending(ctx context.Context, q r4FactReader) (string, error) {
+	return r4RankCutoverRead(ctx, q, "false")
+}
+
 func r4RankCutoverRead(ctx context.Context, q r4FactReader, unpublished string) (string, error) {
 	var made bool
 	if err := q.QueryRow(ctx, r4RankCutoverMade).Scan(&made); err != nil {

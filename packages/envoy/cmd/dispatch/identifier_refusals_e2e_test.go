@@ -4076,10 +4076,12 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 // ensureSeedProject creates the project key on s, after the delivery rank cutover where s's build
 // makes one (identifierAwaitRankCutover): the create then stores the cutover's one_board_order and
 // starts the project's revision row at 1, and the cutover appends no project.updated to the
-// project, which WB-17 binds a B project's rank_revision 1 to.
+// project, which WB-17 binds a B project's rank_revision 1 to. On a stack whose Dispatch runs
+// without NATS, which runs no outbox, it waits for the cutover alone, not for its events'
+// publication.
 func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 	t.Helper()
-	if err := identifierAwaitRankCutover(context.Background(), s.Pool, r4PreparedWait); err != nil {
+	if err := identifierAwaitRankCutover(context.Background(), s.Pool, r4PreparedWait, !s.natsDisabled); err != nil {
 		t.Fatalf("%s seed project %s: %v", s.Role, key, err)
 	}
 	h := s.credentialHeaders(t, credPersonalPerson, http.MethodPost, "/api/v1/projects")
@@ -4097,11 +4099,14 @@ func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 }
 
 // identifierAwaitRankCutover waits, on a database whose build makes the delivery rank cutover (its
-// migration, r4RankCutoverMigration, applied), until the cutover is made and its own events are
-// published (r4RankCutoverEventPending, as r4PreparedAwaitRankCutover reads it), asking every 200
-// ms, and fails after bound naming what the cutover still owes. A build without the migration, W's,
-// makes no cutover and is not waited for.
-func identifierAwaitRankCutover(ctx context.Context, q r4FactReader, bound time.Duration) error {
+// migration, r4RankCutoverMigration, applied), until the cutover is made and, where published is
+// set, its own events are published (r4RankCutoverEventPending, as r4PreparedAwaitRankCutover reads
+// it), asking every 200 ms, and fails after bound naming what the cutover still owes. A build
+// without the migration, W's, makes no cutover and is not waited for. A Dispatch process with NATS
+// disabled starts no outbox (startOutbox, cmd/dispatch/startup_outbox.go:18 and :41 at B e510ed74
+// and H), so nothing publishes the cutover's events on its database, and a wait for that process
+// reads the cutover's check alone (published false, r4RankCutoverCheckPending).
+func identifierAwaitRankCutover(ctx context.Context, q r4FactReader, bound time.Duration, published bool) error {
 	var cuts bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, r4RankCutoverMigration).Scan(&cuts); err != nil {
 		return fmt.Errorf("read whether the delivery rank cutover's migration is applied: %w", err)
@@ -4109,12 +4114,16 @@ func identifierAwaitRankCutover(ctx context.Context, q r4FactReader, bound time.
 	if !cuts {
 		return nil
 	}
+	pending := r4RankCutoverCheckPending
+	if published {
+		pending = r4RankCutoverEventPending
+	}
 	deadline := time.NewTimer(bound)
 	defer deadline.Stop()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		owed, err := r4RankCutoverEventPending(ctx, q)
+		owed, err := pending(ctx, q)
 		if err != nil {
 			return err
 		}
@@ -4131,31 +4140,50 @@ func identifierAwaitRankCutover(ctx context.Context, q r4FactReader, bound time.
 
 // TestIdentifierAwaitRankCutoverWaitsForTheCutover holds the wait a seed project's create takes
 // (identifierAwaitRankCutover) to its behaviour: on a database whose cutover never comes it fails
-// after its bound, naming the cutover it waited for; once the cutover has run, while it waits, it
-// returns; on a database without the cutover's migration, as W's, it returns at once although
-// nothing is cut over.
+// after its bound, naming the cutover it waited for, for a stack with NATS and one without alike;
+// once the cutover has run, while it waits, it returns; with the cutover made and its event
+// unpublished, a stack with NATS fails naming the event and one without returns, since no outbox
+// runs there to publish it; on a database without the cutover's migration, as W's, it returns at
+// once although nothing is cut over.
 func TestIdentifierAwaitRankCutoverWaitsForTheCutover(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	err := identifierAwaitRankCutover(ctx, database.Pool, time.Second)
-	if err == nil || !strings.Contains(err.Error(), "waited 1s for the delivery rank cutover") || !strings.Contains(err.Error(), "the delivery rank cutover is not made") {
-		t.Errorf("a cutover that never comes must fail the wait, named: %v", err)
+	for _, published := range []bool{true, false} {
+		err := identifierAwaitRankCutover(ctx, database.Pool, time.Second, published)
+		if err == nil || !strings.Contains(err.Error(), "waited 1s for the delivery rank cutover") || !strings.Contains(err.Error(), "the delivery rank cutover is not made") {
+			t.Errorf("published=%v: a cutover that never comes must fail the wait, named: %v", published, err)
+		}
 	}
 	waited := make(chan error, 1)
-	go func() { waited <- identifierAwaitRankCutover(ctx, database.Pool, time.Minute) }()
+	go func() { waited <- identifierAwaitRankCutover(ctx, database.Pool, time.Minute, true) }()
 	if _, err := database.Pool.Exec(ctx, `alter table project_rank_orders alter column rank_order set default 'one_board_order'`); err != nil {
 		t.Fatalf("make the cutover: %v", err)
 	}
 	if err := testwait.Receive(t, "the wait's end once the cutover has run", waited); err != nil {
 		t.Errorf("once the cutover has run the wait must return: %v", err)
 	}
+	var event int64
+	if err := database.Pool.QueryRow(ctx, `
+		with project as (insert into projects (key, name, default_assignee) values ('CUTEV', 'CUTEV', 'alice') returning key),
+		ranked as (insert into project_rank_orders (project_key) select key from project)
+		insert into events (project_key, seq, type, actor, payload, notify)
+		select key, 1, 'project.updated', '{"kind":"system","id":"delivery-rank-cutover"}', '{}', true from project
+		returning id`).Scan(&event); err != nil {
+		t.Fatalf("seed the cutover's unpublished event: %v", err)
+	}
+	if err := identifierAwaitRankCutover(ctx, database.Pool, time.Second, true); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("events the outbox has not published: %d project.updated", event)) {
+		t.Errorf("a stack with NATS must wait for the cutover's event, and fail naming it: %v", err)
+	}
+	if err := identifierAwaitRankCutover(ctx, database.Pool, time.Second, false); err != nil {
+		t.Errorf("a stack without NATS, which runs no outbox, must not wait for the cutover's event: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `
 		alter table project_rank_orders alter column rank_order drop default;
 		delete from schema_migrations where version = `+strconv.Itoa(r4RankCutoverMigration)); err != nil {
 		t.Fatalf("take the cutover and its migration away: %v", err)
 	}
-	if err := identifierAwaitRankCutover(ctx, database.Pool, time.Second); err != nil {
+	if err := identifierAwaitRankCutover(ctx, database.Pool, time.Second, true); err != nil {
 		t.Errorf("a build without the cutover's migration must not be waited for: %v", err)
 	}
 }
