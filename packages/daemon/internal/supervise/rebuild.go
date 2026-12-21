@@ -421,7 +421,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	switch {
 	case !m.bootReconciled():
 	case row.UnfinishedLaunch():
-		m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, row.LaunchFrom, m.launchFromTop(launchTry{from: row.LaunchFrom}))
+		m.relaunchAtProbe(launchTry{from: row.LaunchFrom})
 		m.publish()
 	case row.OwedBootRelaunch():
 		m.armBootRelaunch(nil)

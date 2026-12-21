@@ -3226,8 +3226,7 @@ func (m *Machine) RelaunchUnfinished() {
 	}
 	m.log.Info("supervise: the boot reconciliation succeeded; launching again at the probe interval a launch no process carries",
 		"generation", m.claim.Generation, "state", m.claim.State)
-	from := m.claim.LaunchFrom
-	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, from, m.launchFromTop(launchTry{from: from}))
+	m.relaunchAtProbe(launchTry{from: m.claim.LaunchFrom})
 	m.publish()
 }
 
@@ -4694,11 +4693,10 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 
 // launchGated is launchAfter with gate, a check made after the launch's own checks above and
 // before the wake gate, which ends the launch where it answers that the launch waits (true), with
-// the error it answers; a nil gate checks nothing. A retry the lifecycle check or a read arms
-// keeps the gate. The one gate is a waiting reviewer's read of its pull request
-// (reviewPullRequestWaits).
+// the error it answers; a nil gate checks nothing. A retry keeps the check but passes the active
+// launch provenance, so a reviewer waiting for its pull request can be taken over.
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
-	from LaunchFrom, gate func(context.Context) (bool, error)) error {
+	from LaunchFrom, gate func(context.Context, LaunchFrom) (bool, error)) error {
 	again := wakeLaunch(func(ctx context.Context, from LaunchFrom) error {
 		return m.launchGated(ctx, charged, exempt, false, nil, cause, from, gate)
 	})
@@ -4712,7 +4710,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt, from)
 	}
 	if gate != nil {
-		if waits, err := gate(ctx); waits || err != nil {
+		if waits, err := gate(ctx, from); waits || err != nil {
 			return err
 		}
 	}
@@ -5304,9 +5302,8 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	return err
 }
 
-// relaunchAtProbe is relaunchAfter at the probe interval: the retry of the two tries that started
-// nothing and were refused by nothing about the claim, a write the store did not take
-// (tryUnwritten) and a hold of the session the store did not answer (launchTries).
+// relaunchAtProbe retries at the claim's probe interval, including recovery of a launch that
+// has no recorded process.
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchAfter(l, m.deps.Timeouts.Probe)
 }
@@ -5314,9 +5311,8 @@ func (m *Machine) relaunchAtProbe(l launchTry) {
 // relaunchAfter leaves the launch launchTries was making to be tried again after delay
 // (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind that launch
 // waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin lane keeps the
-// refresh credit that launch was admitted on. Besides relaunchAtProbe's two, it is the retry of a
-// spec that waits for what it reads (ErrLaunchWaits, launchTries), after the probe interval or, for
-// a reviewer whose issue records no pull request yet, reviewPullRequestRetry.
+// refresh credit that launch was admitted on through the wait. The caller sets the delay and
+// supplies the intent only when the retry should keep that credit.
 func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
 	m.relaunchLater(delay, l.intent.waitsUnder(), l.from, m.launchFromTop(l))
 }
@@ -5336,9 +5332,13 @@ func (m *Machine) retryTry(ctx context.Context, l launchTry) error {
 	if l.intent != nil {
 		m.holdPluginRelaunch(l.intent)
 	}
-	var gate func(context.Context) (bool, error)
+	var gate func(context.Context, LaunchFrom) (bool, error)
 	if l.review {
-		gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
+		gate = func(ctx context.Context, from LaunchFrom) (bool, error) {
+			next := l
+			next.from = from
+			return m.reviewPullRequestWaits(ctx, next)
+		}
 	}
 	return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, l.from, gate)
 }
@@ -5483,9 +5483,7 @@ func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, 
 	m.logFarSideError(ctx, slog.LevelError, "supervise: the session store could not answer this start; trying it again every minute, charging nothing",
 		err, "generation", m.claim.Generation, "retry", sessionStoreRetry)
 	m.tellStoreFault(cause)
-	m.relaunchLater(sessionStoreRetry, WakeLaunch, from, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd, from)
-	})
+	m.relaunchAfter(launchTry{charged: charged, exempt: exempt, from: from}, sessionStoreRetry)
 	return errors.Join(err, m.persist(ctx))
 }
 
@@ -5520,9 +5518,7 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 	if !waiting {
 		m.log.Warn(podRoundWaitLine, "generation", m.claim.Generation, "retry", podRoundRetry, "error", err)
 	}
-	m.relaunchLater(podRoundRetry, WakeLaunch, from, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd, from)
-	})
+	m.relaunchAfter(launchTry{charged: charged, exempt: exempt, from: from}, podRoundRetry)
 	m.podRoundWaiting = true
 	prior := m.awaitsPod
 	m.awaitsPod = nil

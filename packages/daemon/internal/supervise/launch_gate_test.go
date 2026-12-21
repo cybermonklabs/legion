@@ -550,6 +550,99 @@ func TestAskedRetryStillOwnsAPacedStartWhenALifecycleReadDoesNotAnswer(t *testin
 	}
 }
 
+func TestReviewerWaitKeepsTheLaunchOwnerAfterARearmedWake(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		takeover bool
+		want     LaunchFrom
+	}{
+		{"operator takes over", true, LaunchFrom{Origin: "asked"}},
+		{"control: workflow start keeps the wait", false, LaunchFrom{Origin: "started", StartRow: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// One turn per minute: the initial try uses the free turn, and the retry 30
+			// seconds later can only park if its head read cannot answer.
+			h := pacedHarness(t, 1)
+			keep := h.clock.Now().Add(10 * time.Minute)
+			h.deps.FirstMessageKeepEnds = func(_ context.Context, c Claim) (time.Time, error) {
+				if c.Token == thirdToken && c.LastStartRow == 7 {
+					return keep, nil
+				}
+				return time.Time{}, nil
+			}
+			headReads := 0
+			head, headErr := "", errors.New("the review head read did not answer")
+			h.deps.ReviewHead = func(context.Context, string, claim.Role, claim.Token) (string, error) {
+				headReads++
+				return head, headErr
+			}
+			c := wakeClaim(thirdToken, StateQueued)
+			c.Role = claim.RoleReviewer
+			reviewer := h.machineFor(c)
+			h.specs.err = ErrNoReviewPullRequest
+			h.startedBy(reviewer, 7)
+			err := h.postTo(reviewer, RequestSpawn{Claim: c.Token, StartRow: 7})
+			if !errors.Is(err, ErrReviewPullRequestWaits) {
+				t.Fatalf("the initial spec found no pull request and answered %v, want a wait for the first pull request", err)
+			}
+			h.wantStarts(c.Token, 0)
+			delay := min(testProbe, reviewPullRequestRetry)
+			h.clock.Advance(delay)
+			h.settle(reviewer)
+			if wake := reviewer.View().WakeWaiting; headReads != 1 || wake == nil || wake.Kind != WakeLaunch {
+				t.Fatalf("the first retry should park after one failed head read, got %d reads and wake %+v", headReads, wake)
+			}
+
+			reads := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+			reviewer.deps.Store = reads
+			if tc.takeover {
+				if err := h.postTo(reviewer, RequestAskedRetry{Claim: c.Token, By: AskedByOperator}); err == nil {
+					t.Fatal("the takeover's lifecycle recheck answered nil while the store could not answer")
+				}
+			} else {
+				h.advanceToTurn(reviewer)
+			}
+			if got := h.store.load(c.Token); headReads != 1 || got.LaunchFrom != tc.want || got.Generation != 1 {
+				t.Fatalf("before the next head read: %d reads, generation %d, pair %+v; want 1 read, generation 1, pair %+v",
+					headReads, got.Generation, got.LaunchFrom, tc.want)
+			}
+
+			reads.failing = false
+			headErr = nil // No pull request yet, so its pre-wake check must rearm the wait.
+			h.clock.Advance(delay)
+			h.settle(reviewer)
+			rearmed := h.store.load(c.Token)
+			if headReads != 2 || rearmed.Generation != 1 || rearmed.Locator != nil {
+				t.Fatalf("the no-pull-request look should rearm without a new try; got %d head reads, generation %d, locator %v",
+					headReads, rearmed.Generation, rearmed.Locator)
+			}
+			if rearmed.LaunchFrom != tc.want {
+				t.Errorf("the rearmed review wait stored pair %+v, want %+v", rearmed.LaunchFrom, tc.want)
+			}
+			h.wantStarts(c.Token, 0)
+
+			head = "01234567890abcdef01234567890abcdef0123456"
+			h.specs.err = nil
+			h.specs.setReviewHead(head)
+			reviewer.deps.WakePace = WakePace{}
+			h.clock.Advance(delay)
+			h.settle(reviewer)
+			h.wantStarts(c.Token, 1)
+			finished := h.store.load(c.Token)
+			facts, read := h.store.lastTry(c.Token)
+			if !read || facts.Generation != finished.Generation || facts.LaunchFrom != tc.want {
+				t.Errorf("the late gate saw read=%t, generation %d, pair %+v; want generation %d and pair %+v",
+					read, facts.Generation, facts.LaunchFrom, finished.Generation, tc.want)
+			}
+			if finished.Locator == nil || finished.LaunchFrom != (LaunchFrom{}) {
+				t.Fatalf("the finished launch must record its process and clear the pair, got locator %v and pair %+v",
+					finished.Locator, finished.LaunchFrom)
+			}
+		})
+	}
+}
+
 // A Claude Code start the launch gate refuses forgets nothing: a claim whose recorded session ran
 // another role profile than this launch is to forget that session and start fresh
 // (SessionLossProfileChanged), and the forget is written only once the gate admits the try. Here
@@ -889,13 +982,16 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h, token := tc.raise(t)
-			got, read := h.store.lastTry(token)
-			if !read || got.State != StateLaunching || string(got.LaunchFrom.Origin) != tc.want || got.LaunchFrom.StartRow != tc.row {
-				t.Fatalf("the runtime's admission read %t in %s with (%q, %d), want launching with (%q, %d)",
-					read, got.State, got.LaunchFrom.Origin, got.LaunchFrom.StartRow, tc.want, tc.row)
+			stored := h.store.load(token)
+			if stored.Locator == nil || stored.LaunchFrom != (LaunchFrom{}) || stored.OwedBootRelaunch() {
+				t.Fatalf("the finished launch records locator %v, provenance %+v, boot relaunch owed %t",
+					stored.Locator, stored.LaunchFrom, stored.OwedBootRelaunch())
 			}
-			if c := h.store.load(token); c.Locator == nil || c.LaunchFrom != (LaunchFrom{}) || c.OwedBootRelaunch() {
-				t.Fatalf("the finished launch records locator %v, provenance %+v, boot relaunch owed %t", c.Locator, c.LaunchFrom, c.OwedBootRelaunch())
+			got, read := h.store.lastTry(token)
+			if !read || got.State != StateLaunching || got.Generation != stored.Generation ||
+				string(got.LaunchFrom.Origin) != tc.want || got.LaunchFrom.StartRow != tc.row {
+				t.Fatalf("the runtime's admission read %t in %s at generation %d with (%q, %d), want launching at generation %d with (%q, %d)",
+					read, got.State, got.Generation, got.LaunchFrom.Origin, got.LaunchFrom.StartRow, stored.Generation, tc.want, tc.row)
 			}
 		})
 	}

@@ -304,12 +304,12 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		other := h.machineFor(wakeClaim(secondToken, StateQueued))
 		h.mustPostTo(other, RequestSpawn{Claim: secondToken})
 		h.signOffStart(h.m, 41)
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, StartRow: 41})
 		h.wantStarts(h.token, 0)
 		// The daemon stops while the launch waits. Its boot restores the claim it finds launching
 		// with no process as uncertain, releases it and relaunches it, and runs no start row.
-		if stored := h.store.load(h.token); !stored.UnfinishedLaunch() || stored.LaunchFrom != automaticLaunch() {
-			t.Fatalf("the paced spawn left %s with locator %v and launch pair %+v, want an unfinished automatic launch",
+		if stored := h.store.load(h.token); !stored.UnfinishedLaunch() || stored.LaunchFrom != (LaunchFrom{Origin: "started", StartRow: 41}) {
+			t.Fatalf("the paced spawn left %s with locator %v and launch pair %+v, want unfinished workflow row 41",
 				stored.State, stored.Locator, stored.LaunchFrom)
 		}
 		h.restart()

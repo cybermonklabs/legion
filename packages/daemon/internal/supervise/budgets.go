@@ -433,9 +433,7 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
 		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
 		"launchFailures", m.claim.Budgets.LaunchFailures)
-	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, from, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd, from)
-	})
+	m.relaunchAfter(launchTry{charged: charged, exempt: exempt, from: from}, until.Sub(m.deps.Clock.Now()))
 	m.relaunch.until = until
 	m.awaitRecord(after)
 	return m.persist(ctx)

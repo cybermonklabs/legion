@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,12 +34,7 @@ const (
 	launchLegacy    launchOrigin = "legacy"
 )
 
-func (o launchOrigin) String() string {
-	if o == "" {
-		return "unset"
-	}
-	return string(o)
-}
+func (o launchOrigin) String() string { return cmp.Or(string(o), "unset") }
 
 // LaunchFrom identifies an unfinished launch. Only a workflow start has a start row; neither
 // Claim.Start nor Claim.LastStartRow identifies the row that raised the launch.
