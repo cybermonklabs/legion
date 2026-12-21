@@ -336,7 +336,6 @@ linux_tool(
         "go": [],
         "gofmt": [],
         "helm": ["helm"],
-        "ip": [],
         "jj": ["jj"],
         "jq": ["jq"],
         "lean": ["lean"],

@@ -27,7 +27,7 @@ The lane is `pull-request` on the pull_request route and `full` on every other r
 The step builds the program and runs it from the checkout's root, which it reads; under `bazel run` its working directory would be its runfiles.
 The job's `env` gives it the container's image and options, `BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, by YAML anchors on the `container:` keys, so the two cannot drift.
 A leg with no Playwright target writes `runtime-inputs services`' identities of that one container (its image and options), since every test of the class runs in it; a test-browser leg without `BROWSER_IMAGE` fails by name.
-The alone targets (`//packages/dispatch:e2e_chromium_alone`, `:e2e_chromium_bus`, `:e2e_firefox_alone` and `:e2e_webkit_alone`) declare what a shard takes from the leg: they run in the sandbox in a copy of their declared files, build the contracts and the API documents there, and start their stack's Postgres from the declared `//bazel/postgres` tree and their network namespace's links with the declared `ip` (`bazel/tools/defs.bzl`).
+The alone targets (`//packages/dispatch:e2e_chromium_alone`, `:e2e_chromium_bus`, `:e2e_firefox_alone` and `:e2e_webkit_alone`) declare what a shard takes from the leg: they run in the sandbox in a copy of their declared files, build the contracts and the API documents there, and and start their stack's Postgres from the declared `//bazel/postgres` tree.
 The browsers, their libraries, fonts, locale and zone data, and the `unshare` they run, are the image's, which those identities hold by its digest and options.
 No leg passes a job service: a test that reads one is external.
 A failed run, or output other than the two assignments, fails the leg by name.

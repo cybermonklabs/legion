@@ -39,11 +39,8 @@
 # What it writes beside them goes under a short directory of its own under /tmp, which it removes
 # when it exits.
 #
-# e2e/own-network.sh runs the Playwright run in a network namespace of its own, with a veth beside
-# its loopback: the target's sandbox has a loopback alone, where Chromium reads navigator.onLine as
-# false, which changes how a page recovers from a failed script download
-# (web/src/features/shell/DeploymentResilience.tsx). The script's header says what else it avoids.
-# The stack's Postgres is reached on its Unix socket, which the namespace does not change.
+# e2e/name-files.sh runs the Playwright run with the declared name files over /etc/hosts and
+# /etc/resolv.conf, which in the container hold Docker's own (the script's header says why).
 #
 # Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
 # packages/dispatch), with the built-input variables set:
@@ -131,7 +128,7 @@ export PLAYWRIGHT_JSON_OUTPUT_FILE="$report/playwright-report.json"
 # the target declares (@bun_checkout//:store, which the runner lays out): never a `bunx` of the
 # machine's.
 rm -f "$work/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" e2e/own-network.sh bun x playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "$report/test-results" --reporter=list,blob,json,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" e2e/name-files.sh bun x playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "$report/test-results" --reporter=list,blob,json,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
 [ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")

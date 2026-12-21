@@ -29,8 +29,6 @@
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
-# - for ip: `ip -V` names a release, and in a network namespace the runner's unshare makes, the
-#   pinned ip brings the loopback up and lists it alone;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
@@ -186,19 +184,6 @@ case $tool in
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
-  ip)
-    declared ip >/dev/null
-    out=$(ip -V 2>&1) || fail "ip -V failed: $out"
-    [[ $out =~ iproute2-[0-9]+\.[0-9]+ ]] || fail "ip -V printed '$out', which names no release"
-    echo "tools.test.sh $tool: ip -V printed: $out"
-    # The namespace packages/dispatch/e2e/own-network.sh makes, with its loopback up: the pinned
-    # ip, run inside it, sees that one link and none of the test's.
-    links=$(unshare --user --map-root-user --net -- sh -c 'ip link set lo up && ip -o link show' 2>&1) ||
-      fail "the pinned ip could not bring up and read a new network namespace: $links"
-    names=$(printf '%s\n' "$links" | awk -F': ' '{print $2}')
-    [ "$names" = lo ] || fail "the new namespace's links are '$names', not the loopback alone: $links"
-    echo "tools.test.sh $tool: the pinned ip read the new namespace: the loopback alone"
-    ;;
   tar)
     # Ubuntu's 1.35, which archives and lists a file with the package's own libraries.
     declared tar >/dev/null

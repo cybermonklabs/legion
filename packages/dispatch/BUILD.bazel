@@ -1152,15 +1152,15 @@ test_suite(
 # (.github/scripts/dispatch-browser-alone-suite.sh). Each runs in the sandbox through
 # bazel/bun/runner.sh, in a copy of its declared files with the declared install, and builds what
 # Playwright's Node resolution reads there first, as the host browser targets do
-# (_HOST_BROWSER_BEFORE). The browsers, and the unshare e2e/own-network.sh runs, are the browser
-# image's (PLAYWRIGHT_BROWSERS_PATH, which the container sets), whose digest and options are in
-# every test-browser leg's key (.github/ci-notes/ci-job-test-browser.md#the-browser-runtime-inputs);
-# its stack's Postgres starts from the declared PostgreSQL 18 tree, and its run's namespace gets
-# its links from the declared ip, which the image lacks (_ALONE_TOOLS). So each reads no job
-# service, no image's Postgres and no network, carries no no-sandbox and is no external test, and a
-# run whose inputs did not change takes its result from the cache. Four blocks and not a
-# comprehension: web/scripts/census/bazel-steps.ts reads a bun_script_test's command only as a
-# literal, and none inside one.
+# (_HOST_BROWSER_BEFORE). The browsers, and the unshare and mount e2e/name-files.sh runs, are the
+# browser image's (PLAYWRIGHT_BROWSERS_PATH, which the container sets), whose digest and options
+# are in every test-browser leg's key
+# (.github/ci-notes/ci-job-test-browser.md#the-browser-runtime-inputs); its stack's Postgres starts
+# from the declared PostgreSQL 18 tree (_ALONE_TOOLS). So each reads no job service, no image's
+# Postgres and no network, carries no no-sandbox and is no external test, and a run whose inputs
+# did not change takes its result from the cache. Four blocks and not a comprehension:
+# web/scripts/census/bazel-steps.ts reads a bun_script_test's command only as a literal, and none
+# inside one.
 # e2e-project: the identity the browser row reader expects records under (see above).
 _ALONE_DATA = _BUILT_DATA + [
     _RUN_IDENTITY_DATA,
@@ -1177,7 +1177,6 @@ _ALONE_ENV_INHERIT = _CI_IDENTITY + [
 ]
 
 _ALONE_TOOLS = [
-    "ip",
     "postgresql_server",
 ]
 
@@ -1511,10 +1510,10 @@ bun_script_test(
 # name: the bar's two tiers against a counting embedder, the search-tiers rows in the chromium
 # project (e2e/embedder-run.sh). It runs as a host browser target (_HOST_BROWSER_BEFORE,
 # _HOST_BROWSER_TOOLS): its stack's Postgres starts from the declared tree, Chromium is the
-# declared one and its run goes through e2e/own-network.sh, so it runs in the sandbox and a run
-# whose inputs did not change takes its result from the cache. The command writes the built-inputs
-# options out word by word, as :e2e_verified_github's does, since web/scripts/census/bazel-steps.ts
-# reads a bun_script_test's command only as a literal.
+# declared one and its run reads the declared name files (e2e/name-files.sh), so it runs in the
+# sandbox and a run whose inputs did not change takes its result from the cache. The command writes
+# the built-inputs options out word by word, as :e2e_verified_github's does, since
+# web/scripts/census/bazel-steps.ts reads a bun_script_test's command only as a literal.
 bun_script_test(
     name = "e2e_embedder",
     timeout = "moderate",

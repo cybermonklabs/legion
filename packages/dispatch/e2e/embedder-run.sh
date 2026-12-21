@@ -17,10 +17,14 @@
 # (.github/scripts/dispatch-browser-shard-suite.sh); without it the harness reads that spec's path
 # in the copy the target runs in, which does not hold it (e2e/harness-real-broker.ts).
 #
-# e2e/own-network.sh runs it in a network namespace of its own, with a veth beside its loopback:
-# the target's sandbox has a loopback alone, where Chromium reads navigator.onLine as false, which
-# changes how a page recovers from a failed script download
-# (web/src/features/shell/DeploymentResilience.tsx). The script's header says what else it avoids.
+# e2e/name-files.sh runs it with the declared name files over /etc/hosts and /etc/resolv.conf,
+# which on the machine name its own host name and name servers (the script's header says why).
+#
+# Its Chromium preloads e2e/chromium-netlink.c, as every Chromium of the browser suite does
+# (e2e/chromium-network.ts). The target's sandbox has a loopback alone, where Chromium would read
+# navigator.onLine as false, which changes how a page recovers from a failed script download
+# (web/src/features/shell/DeploymentResilience.tsx); refused its NETLINK_ROUTE socket, it reads
+# navigator.onLine as true.
 #
 # Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
 # packages/dispatch), after .github/scripts/dispatch-browser-built-inputs.sh has exported the built
@@ -33,4 +37,4 @@ echo "e2e/embedder-run.sh: the stack's Postgres starts from $DISPATCH_E2E_PG_BIN
 output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
 output=${output:-e2e/test-results/e2e_embedder}
 
-exec e2e/own-network.sh bun run e2e:embedder:run -- --output "$output"
+exec e2e/name-files.sh bun run e2e:embedder:run -- --output "$output"

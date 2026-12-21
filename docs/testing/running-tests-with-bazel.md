@@ -170,10 +170,6 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 
-- `ip` declares Ubuntu 24.04's `ip`, with the libbpf, libelf, libmnl and libcap it links: the iproute2 packages of `bazel/deb/packages.lock.json`, unpacked as `tmux`'s are, with the same `host-runtime.json` of the host libraries it loads.
-  The wrapper puts its `bin/ip` first on `PATH`, so `packages/dispatch/e2e/own-network.sh` makes its namespace's links with the pinned build in the browser image, which installs no iproute2; on the host runner `ip` is a runner tool, in every test's key through `LEGION_RUNNER_TOOLS`.
-  Its control brings up and lists the links of a new network namespace with it.
-
 - `patch` and `tar` declare Ubuntu 24.04's `patch` and `tar` (`bazel/deb/packages.lock.json`, unpacked by `bazel/deb/repositories.bzl` as the PostgreSQL clients are), in place of the runner image's copies, which differ between images.
   `bun_checkout` holds `tar` too, since its publisher extracts and archives the install with it.
 

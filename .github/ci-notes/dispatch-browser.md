@@ -899,7 +899,7 @@ do ([alone contracts](#alone-contracts)). Its browsers are the image's, under th
 PLAYWRIGHT_BROWSERS_PATH the container sets, and the image's digest and options are in every
 test-browser leg's key (.github/ci-notes/ci-job-test-browser.md#the-browser-runtime-inputs); its
 stack's Postgres is the declared PostgreSQL 18 tree ([alone Postgres](#alone-postgres)); its
-Playwright run goes through e2e/own-network.sh with the declared unshare and ip; and it writes
+Playwright run goes through e2e/name-files.sh with the image's unshare and mount; and it writes
 everything it keeps under its undeclared outputs. So it carries no `no-sandbox`, is no `external`
 test, and a run whose inputs did not change takes its result from the cache, as a shard target's
 may. The suite's run differs from a shard's in one worker rather than four and no file store on
@@ -1231,7 +1231,7 @@ The project stays in Playwright's default selection, so the duplicate-row and no
 
 The target is `//packages/dispatch:e2e_layout`, a `bun_script_test` of the `browser` class with the identity `e2e-project:chromium-layout`.
 Its command is `.github/scripts/dispatch-browser-alone-suite.sh chromium-layout 4`: the alone legs' script, with a worker count of 4, since these rows call no `measureDraw`, which refuses a run of more than one worker.
-It runs the project over four workers, one stack each, in the browser image the alone targets run in, and in the sandbox as they run ([alone jobs](#alone-jobs)): its stacks' Postgres is the declared PostgreSQL 18 tree ([alone Postgres](#alone-postgres)), its Playwright run goes through e2e/own-network.sh, and it keeps what it writes under its undeclared outputs.
+It runs the project over four workers, one stack each, in the browser image the alone targets run in, and in the sandbox as they run ([alone jobs](#alone-jobs)): its stacks' Postgres is the declared PostgreSQL 18 tree ([alone Postgres](#alone-postgres)), its Playwright run goes through e2e/name-files.sh, and it keeps what it writes under its undeclared outputs.
 So it carries no `no-sandbox`, is no `external` test, and a run whose inputs did not change takes its result from the cache.
 The project sets `retries: 0`.
 `packages/dispatch/e2e/harness-real-broker.ts` lists `chromium-layout` among the projects that select their own files alone, so a run of it starts no real broker.
@@ -1762,7 +1762,7 @@ The nightly's dispatch-browser job, this file's one caller, runs these rows; ci.
 
 Where the target runs.
 //packages/dispatch:e2e_embedder is a host browser target, as the [verified GitHub target](#verified-github-rows) is: it runs in the sandbox through bazel/bun/runner.sh, in a copy of its declared files with the declared install, builds the API documents and contracts' dist there first, launches the declared Chromium and starts its stack's Postgres from the declared PostgreSQL 18 tree (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), which e2e/embedder-run.sh hands the harness as DISPATCH_E2E_PG_BIN.
-Its run goes through e2e/own-network.sh, under TZ=UTC, and writes its traces and its Playwright JSON report under the target's undeclared outputs.
+Its run goes through e2e/name-files.sh, under TZ=UTC, and writes its traces and its Playwright JSON report under the target's undeclared outputs.
 It is tagged `x86_64` and `exclusive`, and not `external`, so a run whose inputs did not change takes its result from the cache, and the daily run with no cache compares it ([the daily run](ci-caches.md#the-daily-run-with-no-cache)).
 So this job runs no install, contracts build, Chromium install or image pull, and passes the target no HOME and no image reference.
 
@@ -1793,7 +1793,7 @@ command a person runs, builds both those and the dashboard (packages/dispatch/pa
 
 The ask-card target runs on the graph-selected x86 legs. Its rows also run in the full
 browser lane; the nightly workflow does not run a separate ask-card job.
-//packages/dispatch:e2e_ask_card is a host browser target, as [the embedder's](#embedder) is: its Chromium and its stack's Postgres are declared tools, the unshare and ip e2e/own-network.sh runs are runner tools in every host test's key (`LEGION_RUNNER_TOOLS`, tools/bazelci/runtimeinputs/runner_tools.txt), and e2e/ask-card-run.sh runs `bun run e2e:ask-card:run` under TZ=UTC, so it is not `external`.
+//packages/dispatch:e2e_ask_card is a host browser target, as [the embedder's](#embedder) is: its Chromium and its stack's Postgres are declared tools, the unshare and mount e2e/name-files.sh runs are programs of the runner key every host test holds (`LEGION_PLATFORM`, .github/scripts/platform-identity.sh), and e2e/ask-card-run.sh runs `bun run e2e:ask-card:run` under TZ=UTC, so it is not `external`.
 It keeps `merge-group-excluded` ([its placement](ci-job-test-x86_64.md#ask-card-placement)).
 
 ## The visual review, its docker run and its budgets

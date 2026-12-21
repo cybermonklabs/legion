@@ -74,12 +74,6 @@ TOOLS = {
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
-    # Ubuntu 24.04's ip with the libraries it links (bazel/deb, the iproute2 package): its wrapper's
-    # directory first on PATH, so packages/dispatch/e2e/own-network.sh makes its namespace's links
-    # with the pinned build in the browser image, which installs no iproute2, and the repository's
-    # host-runtime.json keys the host libraries it loads. On the host runner `ip` is a runner tool
-    # (LEGION_RUNNER_TOOLS) already.
-    "ip": struct(path = ["@iproute2//:ip"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.

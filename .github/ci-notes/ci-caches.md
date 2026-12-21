@@ -934,12 +934,9 @@ Source/data/tool edges and the public target's arguments, environment, constrain
 deadline options are Bazel inputs. A caller comment or unrelated job edit changes none of these
 unless the target declares that file as data. Browser run identity is not a test action input.
 Linked NATS server code and its version are Go dependencies, not job containers.
-No key holds host Docker/kernel state, the host image's programs listed above, or every
-generated payload. A browser, Postgres or SeaweedFS that a test takes from the host or the
-job rather than from a declared tool, test-owned judge and other containers, bind-mounted
-configuration and direct browser callers outside the sandbox still have coverage gaps; their affected
-targets stay `external`. No identity change removes that protection or makes an
-uncovered runtime dependency eligible for caching.
+No key holds host Docker/kernel state, the host image's programs listed above, or every generated payload.
+A browser, Postgres or SeaweedFS that a test takes from the host or the job rather than from a declared tool, test-owned judge and other containers, bind-mounted configuration and direct browser callers outside the sandbox still have coverage gaps; their affected targets stay `external`.
+No identity change removes that protection or makes an uncovered runtime dependency eligible for caching.
 The Dispatch browser targets that run in the sandbox close those gaps by declaring what they read.
 A host target names `playwright_chromium` (`bazel/chromium.bzl`), whose `host-runtime.json` holds the digests of the host libraries, the libraries its Chromium opens with `dlopen`, the fonts, locales and zone files it reads, and the Vulkan layer directories it lists; a `test-browser` target reads the browsers of the container image, whose digest and options every key of that job holds (`ci-job-test-browser.md`).
 Every Dispatch browser target holds `@dispatch_e2e_host//:host-runtime.json` (`bazel/host_files.bzl`, through `packages/dispatch:e2e_shared_inputs`), the digests of the host files the harness's programs read beside their binaries and the runner key does not hold: OpenSSL's configuration, the user database, the name service's configuration, the loader's cache and `os-release`.
@@ -947,8 +944,8 @@ It keys python3's standard library, `/usr/lib/python3.12`, whole: every file und
 It also records, for each directory above the output base up to `/`, what each name Bun's resolver reads in a directory it walks is there (`package.json`, `node_modules`, `tsconfig.json`, `jsconfig.json`): a target's Bun walks the output base's ancestors on its way to the sandbox and to `@bun_deps`, so one of those names above the output base would change what it resolves.
 Each path is watched, so a runner that gains one fetches the repository again and gives every browser target another key; the output base and what is under it are left out, since a target declares what it reads there.
 The harness runs `held-port.py` with `python3 -S`, so python3 reads its standard library, which ships with the binary the runner key holds, and no site file.
-Each starts its stack's Postgres from the declared `postgresql_server` tree, and runs its browser through `packages/dispatch/e2e/own-network.sh`: a host target's `unshare` and `ip` are runner tools its key holds (`tools/bazelci/runtimeinputs/runner_tools.txt`), and a container target uses the image's `unshare` with the declared `ip` (`bazel/tools/defs.bzl`).
-The script binds the declared `own-network.hosts` and `own-network.resolv.conf` over `/etc/hosts` and `/etc/resolv.conf` in its namespace, since the runner's copies, and Docker's in a container, name the machine's own name and name servers and differ from machine to machine; where either path then holds other bytes than its declared file, the script runs no command, so its target fails.
+Each starts its stack's Postgres from the declared `postgresql_server` tree, and runs its browser under `packages/dispatch/e2e/name-files.sh`, whose `unshare` and `mount` are programs of the runner key, `LEGION_PLATFORM` (`.github/scripts/platform-identity.sh`), on a host target and the image's in a container target.
+The script binds the declared `name-files.hosts` and `name-files.resolv.conf` over `/etc/hosts` and `/etc/resolv.conf` in a mount namespace of its own, since the runner's copies, and Docker's in a container, name the machine's own name and name servers and differ from machine to machine; where either path then holds other bytes than its declared file, the script runs no command, so its target fails.
 Use an executed test spawn's compact log or its observed environment to prove the values the real
 test consumed; an analysis query does not expose that environment and does not apply `test:ci` entries.
 For a test of a server the job starts, a matching key does not make a result eligible for reuse: the key holds nothing of that server's state (its roles, its rows, whether it answers), so a pass taken on one run says nothing of the same server on a later run.

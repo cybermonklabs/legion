@@ -781,7 +781,7 @@ playwright_browsers(
 # postgres, bash and unshare look this user up; and the loader's cache and os-release, which every
 # program the harness runs and Playwright read. The runner's /etc/hosts and /etc/resolv.conf hold
 # the machine's own name and name servers, which differ from runner to runner, so the harness reads
-# declared copies of them instead (packages/dispatch/e2e/own-network.sh).
+# declared copies of them instead (packages/dispatch/e2e/name-files.sh).
 host_files = use_repo_rule("//bazel:host_files.bzl", "host_files")
 
 host_files(
@@ -893,15 +893,6 @@ deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
-)
-
-# Ubuntu 24.04's ip, with the libbpf, libelf, libmnl and libcap it links, without a host apt
-# install: the ip packages/dispatch/e2e/own-network.sh runs, for the browser targets that run in the
-# browser image, which installs no iproute2 (bazel/tools/defs.bzl's ip tool).
-deb_package(
-    name = "iproute2",
-    executables = {"ip": "bin/ip"},
-    package = "iproute2",
 )
 
 # Ubuntu 24.04's tar and patch, the declared tools a cacheable test runs in place of the runner

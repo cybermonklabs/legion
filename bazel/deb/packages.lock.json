@@ -1,5 +1,5 @@
 {
-  "comment": "Debian packages unpacked without installation or maintainer scripts, for Ubuntu 24.04 on both CI architectures: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links; iproute2, Ubuntu's ip with the libbpf, libelf, libmnl and libcap it links; and Ubuntu's own tar and patch, the declared tools a cacheable test runs in place of the runner image's (whose bytes no key holds). Each fallback must serve the same SHA-256; an Ubuntu package's second URL is Launchpad's copy, which outlives the archive pool's. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "comment": "Debian packages unpacked without installation or maintainer scripts, for Ubuntu 24.04 on both CI architectures: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links; and Ubuntu's own tar and patch, the declared tools a cacheable test runs in place of the runner image's (whose bytes no key holds). Each fallback must serve the same SHA-256; an Ubuntu package's second URL is Launchpad's copy, which outlives the archive pool's. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
   "packages": {
     "postgresql": {
       "amd64": [
@@ -166,102 +166,6 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/patch_2.7.6-7ubuntu0.24.04.2_arm64.deb"
           ],
           "sha256": "4a553e82ea4277bdf514e45c6c3cb2fc3a467756dc8a670ca2ce7a70aad4ccfb"
-        }
-      ]
-    },
-    "iproute2": {
-      "amd64": [
-        {
-          "name": "iproute2",
-          "version": "6.1.0-1ubuntu6.4",
-          "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/i/iproute2/iproute2_6.1.0-1ubuntu6.4_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/iproute2_6.1.0-1ubuntu6.4_amd64.deb"
-          ],
-          "sha256": "f6c91ec6dba02f8965c88f901205c7db72bc8bf38ef1fdfaaee51030dfa145ea"
-        },
-        {
-          "name": "libbpf1",
-          "version": "1.3.0-2ubuntu0.1",
-          "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/libb/libbpf/libbpf1_1.3.0-2ubuntu0.1_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libbpf1_1.3.0-2ubuntu0.1_amd64.deb"
-          ],
-          "sha256": "1c0677a80d29c4b7c0a3c6904893bac922f60d1e4cc0d731024b4722a8d9d30b"
-        },
-        {
-          "name": "libelf1t64",
-          "version": "0.190-1.1ubuntu0.2",
-          "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/e/elfutils/libelf1t64_0.190-1.1ubuntu0.2_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libelf1t64_0.190-1.1ubuntu0.2_amd64.deb"
-          ],
-          "sha256": "5c801e4dcaa377b8d122f55551d9a1b846c75f126608ab053636c1472b44a008"
-        },
-        {
-          "name": "libmnl0",
-          "version": "1.0.5-2build1",
-          "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/libm/libmnl/libmnl0_1.0.5-2build1_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libmnl0_1.0.5-2build1_amd64.deb"
-          ],
-          "sha256": "5170658bf0eaf54a8c7d53061ca6b47a6cf33a83543a75fa521de7046cb7197a"
-        },
-        {
-          "name": "libcap2",
-          "version": "2.66-5ubuntu2.4",
-          "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/libc/libcap2/libcap2_2.66-5ubuntu2.4_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libcap2_2.66-5ubuntu2.4_amd64.deb"
-          ],
-          "sha256": "23c627c77c66552a658e62852f244f4946dc543898e0ec5428d5dc6bffde2d6a"
-        }
-      ],
-      "arm64": [
-        {
-          "name": "iproute2",
-          "version": "6.1.0-1ubuntu6.4",
-          "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/i/iproute2/iproute2_6.1.0-1ubuntu6.4_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/iproute2_6.1.0-1ubuntu6.4_arm64.deb"
-          ],
-          "sha256": "5cc0bfac0a176309c10c6ef2796c550c6a0ecfc53b9f428b4a632b4f4a2ce8df"
-        },
-        {
-          "name": "libbpf1",
-          "version": "1.3.0-2ubuntu0.1",
-          "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/libb/libbpf/libbpf1_1.3.0-2ubuntu0.1_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libbpf1_1.3.0-2ubuntu0.1_arm64.deb"
-          ],
-          "sha256": "0444357897e4400770b7d569db2d3af3d9c24e79fd70b20587183856c432c975"
-        },
-        {
-          "name": "libelf1t64",
-          "version": "0.190-1.1ubuntu0.2",
-          "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/e/elfutils/libelf1t64_0.190-1.1ubuntu0.2_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libelf1t64_0.190-1.1ubuntu0.2_arm64.deb"
-          ],
-          "sha256": "10ea480f1dffd40caf87639a0685d5b6a99dbb1649d4f2326cc1c1b21a320a50"
-        },
-        {
-          "name": "libmnl0",
-          "version": "1.0.5-2build1",
-          "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/libm/libmnl/libmnl0_1.0.5-2build1_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libmnl0_1.0.5-2build1_arm64.deb"
-          ],
-          "sha256": "9442f15a4bbc6148e527045adaf85c86ae3ffe159176d6a5f3b471b49150e470"
-        },
-        {
-          "name": "libcap2",
-          "version": "2.66-5ubuntu2.4",
-          "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/libc/libcap2/libcap2_2.66-5ubuntu2.4_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libcap2_2.66-5ubuntu2.4_arm64.deb"
-          ],
-          "sha256": "3c4459762b9ee61c773209bc45db1ca7cf34e1254cc047260d309a8db11b3490"
         }
       ]
     }
