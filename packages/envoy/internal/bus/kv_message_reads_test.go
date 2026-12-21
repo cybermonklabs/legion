@@ -256,9 +256,9 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 // (createFromLeader) is sent with a context that ends no later than the caller's deadline, so a
 // read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
 // with no context would run on its own 10 s.
+//
+//nolint:paralleltest // the marker read must start before the caller's 1 s deadline less noStreamMargin.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
-	// Not parallel: the marker read must start before the caller's 1 s deadline less
-	// noStreamMargin.
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_ctx", key)
 	gets := markerGetsOn(t, &kv, false)

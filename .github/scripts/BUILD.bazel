@@ -20,7 +20,7 @@ load(":families/workflow_limits.bzl", "workflow_limits_targets")
 # a target of this package (//.github/scripts:<name>).
 #
 # Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
-# check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh.
+# daemon-api-contract-merge-order.test.sh.
 
 browser_targets()
 
@@ -79,13 +79,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "reads_dispatch_harness",
-    # dispatch's full-lane and shard-split tests read the shard runner's project selection.
-    srcs = ["dispatch-browser-shard-suite.sh"],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
 # The scripts other packages' targets name, one a line in sorted order. Each is public: every file
 # of this package is already readable from any package through :all_files, so a list of reader
 # packages would guard nothing, and a script another package comes to read needs no edit here
@@ -117,14 +110,12 @@ exports_files(
         "go-vet-tool.sh",
         "go_build_tags.py",
         "gofmt-check.sh",
-        "leg_selection.py",
         "postgres-service-settings.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
         "test-intake-receiver-image.sh",
         "test-lib.sh",
         "with-legion-base.sh",
-        "workflow_expressions.py",
         "workflow_paths.py",
     ],
     visibility = ["//visibility:public"],

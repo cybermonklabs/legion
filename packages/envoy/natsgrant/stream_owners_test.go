@@ -41,8 +41,7 @@ func streamOwners() map[string]bool {
 // give one a republish into the CI lane. Every other row of grantTable holds none of those calls:
 // Host above all, the grant of the user every session on a host shares, and the edge listener's,
 // the daemon's, a session's and the readers'. A row that gains such a call, or an owner that
-// loses its last, fails here naming it. testnats's own test holds the reader
-// (TestStreamConfigurationsCountsEachEntryThatMayConfigureAStream).
+// loses its last, fails here naming it.
 func TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt(t *testing.T) {
 	owners, grants := streamOwners(), grantTable(t)
 	for name := range owners {

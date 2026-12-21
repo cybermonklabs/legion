@@ -79,8 +79,9 @@ func (h *heldConnectionLines) WithGroup(string) slog.Handler { return h }
 // callback of a connection on one goroutine, one after another, so a line any callback wrote
 // there would hold every callback behind it, the reconnect's among them, for as long as the write
 // waited on its sink. The row's setup writes its lines as they come, since it waits on them itself.
+//
+//nolint:paralleltest // the read must fail within 500 ms of the reconnect it times.
 func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) {
-	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	const (
 		bucket = "envoy_read_lost_under_every_held_line"
 		key    = "ses_read_lost_under_every_held_line"

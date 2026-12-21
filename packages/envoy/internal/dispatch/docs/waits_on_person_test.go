@@ -72,8 +72,8 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	}
 }
 
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	useInquiryAsTheWaitingType(t, database)
@@ -112,8 +112,9 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 // `inquiry` waiting and `ask` cleared, the read holds the document's inquiry block q1 as an ask
 // block and not its ask block a1, both in the block index's rows it selects and in the type it
 // reads off each. A read that names the type `ask` holds a1 and not q1.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	useInquiryAsTheWaitingType(t, database)
@@ -178,8 +179,9 @@ const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n::
 // to take a type from, is an ask block while ask waits; while ask does not wait its type is
 // unresolved, and the pass fails DOC-1 on it, writes no version of the spec, leaves the ask's row
 // as it was and counts nothing restored.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	const reworded = "Which wire protocol carries the calls?"
 	inquiry := func(id string) string { return strings.Replace(inquiryBlock, "#q1", "#"+id, 1) }
 	// sourceless gives the spec an answered block of typ, which the release before's agent then

@@ -12,9 +12,9 @@ import (
 // referencesClosureBound answers 503 REFERENCES_TIMEOUT at about that bound, as /api/v1 does. refs
 // is locked in another connection, so the read waits however fast it would run; the read before
 // the lock answers 200.
+//
+//nolint:paralleltest // it holds the read to a wall-clock budget, the route's 2 s (referencesClosureBound), which the package's parallel tests would share the machine with.
 func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
-	// Not parallel: it holds the read to a wall-clock budget, the route's 2 s
-	// (referencesClosureBound), which the package's parallel tests would share the machine with.
 	handler, database, _ := newTestServer(t, testServerOptions{referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")

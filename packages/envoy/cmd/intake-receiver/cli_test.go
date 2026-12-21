@@ -93,8 +93,8 @@ func awaitCLIHealth(t *testing.T, process *cmdtest.Process, base, path string, s
 	})
 }
 
+//nolint:paralleltest // it asserts the process's five-second pre-stop and 13-second exit bounds.
 func TestBuiltReceiverCLIStoresAndStops(t *testing.T) {
-	// Not parallel: it asserts the process's five-second pre-stop and 13-second exit bounds.
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	intaketest.MakeStores(t, conn)
@@ -172,8 +172,8 @@ func TestBuiltReceiverCLIStoresAndStops(t *testing.T) {
 	require.Zero(t, pending, "receiver created a consumer")
 }
 
+//nolint:paralleltest // it asserts the second signal's one-second process exit bound.
 func TestBuiltReceiverSecondSignalEndsBootAndDrain(t *testing.T) {
-	// Not parallel: it asserts the second signal's one-second process exit bound.
 	for _, boot := range []bool{true, false} {
 		t.Run(map[bool]string{true: "boot", false: "drain"}[boot], func(t *testing.T) {
 			url := "nats://" + testport.Refused(t)

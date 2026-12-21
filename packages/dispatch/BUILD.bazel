@@ -179,9 +179,8 @@ bun_test(
         # e2e/__tests__/catalog-inventory.test.ts reads (a Bun test holds only the manifest of the
         # directory it runs in, bazel/bun/defs.bzl).
         "//:bun_install_inputs",
-        # Workflow files and scripts the lane's tests read as text.
+        # Files the lane's tests read as text.
         "//:reads_dispatch_harness",
-        "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
         # it.
@@ -872,7 +871,7 @@ _ON_DEMAND_SPECS = {
 }
 
 # Every spec the parallel projects run: all but those the step targets below run
-# (e2e/browser-step-specs.bzl, which e2e/__tests__/full-lane.test.ts holds to the lane's selection).
+# (e2e/browser-step-specs.bzl).
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
     exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1600,10 +1599,10 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness
-# holds to its reason in its last case (//.github/scripts:check_fireevent_reasons_test), and every
-# scroll site of which the reader's-place check's harness holds to its module
-# (//.github/scripts:check_readers_place_test).
+# The web app's TypeScript, which the fireEvent reason check
+# (//.github/scripts:check_fireevent_reasons) holds to a reason at every fireEvent call and the
+# reader's-place check (//.github/scripts:check_readers_place) holds to its module at every scroll
+# site.
 filegroup(
     name = "reads_github_scripts",
     srcs = glob([
@@ -1662,7 +1661,7 @@ exports_files(
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# that check's package mode (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["e2e/visual-run.sh"],

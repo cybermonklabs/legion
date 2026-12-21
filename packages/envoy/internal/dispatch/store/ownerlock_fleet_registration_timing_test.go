@@ -26,9 +26,9 @@ import (
 //
 // It is a test of store_test, not of store, because benchtime imports store and this package's
 // own tests cannot import benchtime; it reaches the scene's helpers through export_test.go.
+//
+//nolint:paralleltest // it holds the refusal's time on the machine's clock to the function's bound and three seconds more, which the load of the package's parallel tests could push past.
 func TestAnEarlierBuildsRegistrationIsRefusedWithinItsBoundOnTheClock(t *testing.T) {
-	// Not parallel: it holds the refusal's time on the machine's clock to the function's bound and
-	// three seconds more, which the load of the package's parallel tests could push past.
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	s, owner := store.OpenFleetStore(t)
 	ctx := context.Background()

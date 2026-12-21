@@ -74,8 +74,9 @@ func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 // in-flight ProvisionTask checkout), the read fails without running jj in that working copy, so
 // the caller answers no read and keeps the pod. Once the holder lets go, the snapshot succeeds and
 // releases the lock again.
+//
+//nolint:paralleltest // asserts the flock is free right after SnapshotTaskWorkingCopies releases it; a parallel test that forks a child while the lock file is open gives that child a copy of the open file until it execs, so the flock can outlive the snapshot's close.
 func TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld(t *testing.T) {
-	// Not parallel: asserts the flock is free right after SnapshotTaskWorkingCopies releases it; a parallel test that forks a child while the lock file is open gives that child a copy of the open file until it execs, so the flock can outlive the snapshot's close.
 	ctx := context.Background()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
