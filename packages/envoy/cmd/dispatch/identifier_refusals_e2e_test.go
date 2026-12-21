@@ -8096,7 +8096,8 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 		var found bool
 		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
 	}
-	res := identifierWarningComparison(mode, id+"/"+form, wObs, right, req, built, identifierRequestLoneCRValues(req, h.ByID), identifierInboxCountsFixture(t, right, rightStack), binder, stored, h.effectConfig(t, req))
+	fixture := identifierRefusalBuildFixture(mode, right.Sent, identifierInboxCountsFixture(t, right, rightStack))
+	res := identifierWarningComparison(mode, id+"/"+form, wObs, right, req, built, identifierRequestLoneCRValues(req, h.ByID), fixture, binder, stored, h.effectConfig(t, req))
 	if failure := identifierWarningComparisonFailure(res, collect); failure != "" {
 		t.Errorf("%s (%s) %s", id, form, failure)
 	}
@@ -8108,7 +8109,9 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 // (identifierWToBRulesFor), and, W-to-H, req's R4 permissions. built holds req's paths with those
 // the binder declared; loneCR is each identifier value of req that holds a lone CR
 // (identifierRequestLoneCRValues), which no entry permits H or P to differ by; fixture is what the
-// case's stored rows give its new read routes (identifierInboxCountsFixture).
+// case's stored rows give its new read routes (identifierInboxCountsFixture), and, for a write
+// refusal-build compares W-to-B, its route class's prediction of B's recipients
+// (identifierRefusalBuildFixture).
 func identifierWarningComparison(mode identifierComparisonMode, caseID string, wObs, right identifierObservedAnswer, req, built identifierBuiltRequest, loneCR []string, fixture identifierWToBFixture, binder *identifierIDBinder, stored identifierWToBSourceCheck, effects identifierEffectConfig) identifierComparisonResult {
 	in := identifierRefusalBuildWToB{
 		Mode: mode, Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag, Stored: stored,
