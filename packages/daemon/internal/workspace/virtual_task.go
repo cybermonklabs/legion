@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -70,9 +71,18 @@ func provisionVirtualTask(ctx context.Context, run Runner, task Workspace, log f
 	default:
 		return Workspace{}, fmt.Errorf("task branch %s has no usable bookmark in %s; restore its local bookmark or cancel its local deletion before provisioning", task.Bookmark, task.Clone)
 	}
-	// The clone holds the complete commit history. A non-unique fork is refused rather than
-	// choosing a lower tree arbitrarily; the caller keeps the task unprovisioned.
-	result, err := runCheckedOnClone(ctx, run, task.Clone, "log", "-r", "heads(::"+byCommitID(revision)+" & ::trunk())", "--no-graph", "-T", `commit_id ++ "\n"`)
+	// jj may have indexed shallow boundaries before Git completed the history.
+	// Resolve trunk in jj, but walk the commit objects in Git, not jj's cached parents.
+	trunk, err := runCheckedOnClone(ctx, run, task.Clone, "log", "-r", "trunk()", "--no-graph", "-T", `commit_id ++ "\n"`)
+	if err != nil {
+		return Workspace{}, err
+	}
+	trunks := nonEmptyLines(trunk.Stdout)
+	if len(trunks) != 1 || !commitID.MatchString(trunks[0]) {
+		return Workspace{}, fmt.Errorf("task trunk has no unique Git commit: %v", trunks)
+	}
+	argv := slices.Concat([]string{"git"}, gitReadOptions(task.Clone), []string{"merge-base", "--all", revision, trunks[0]})
+	result, err := RunChecked(ctx, run, argv, isolatedGitConfig, task.Clone)
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -96,7 +106,23 @@ func provisionVirtualTask(ctx context.Context, run Runner, task Workspace, log f
 			return Workspace{}, fmt.Errorf("vwsd mounted task %s at %s, want %s", part, mounted.WorkspacePath, task.Dir)
 		}
 		log(fmt.Sprintf("virtual task copy mounted part=%s base=%s workspace=%s", part, base, task.Dir))
-	} else {
+		// A retained overlay hides its registration until the mount restores its upper.
+		// Never re-add a workspace that the clone and that restored .jj still share.
+		present, err = pathExists(filepath.Join(task.Dir, ".jj"))
+		if err != nil {
+			return Workspace{}, err
+		}
+		if present && registered {
+			if _, err := guardWorkspace(task.Dir, task.Clone, true); err != nil {
+				return Workspace{}, err
+			}
+			if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
+				return Workspace{}, err
+			}
+			return task, nil
+		}
+	}
+	if present {
 		if err := rolefile.RemoveTree(filepath.Join(task.Dir, ".jj")); err != nil {
 			return Workspace{}, err
 		}

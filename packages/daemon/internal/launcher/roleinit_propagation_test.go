@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -25,17 +26,86 @@ func TestRoleSeesMountMadeAfterStart(t *testing.T) {
 	}
 }
 
+// A mount namespace cloned in the same user namespace does not get the kernel's
+// automatic shared-to-slave conversion. Only privateMounts supplies the outbound guard.
 func TestRoleMountDoesNotReachContainer(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	report, output := microVMStageReport(t, microVMPlan{Case: "propagation"})
+	report, output := microVMStageReport(t, microVMPlan{Case: "outbound-propagation"})
 	for key, want := range map[string]string{
-		"agent-a own-mount": "from-role", "agent-b role-mount": "ENOENT", "stage role-mount": "ENOENT",
+		"stage-guarded own-mount": "from-role", "stage-guarded container": "ENOENT", "stage-guarded peer": "ENOENT",
+		"stage-control own-mount": "from-role", "stage-control container": "opened", "stage-control peer": "opened",
 	} {
 		if got := report[key]; got != want {
 			t.Errorf("%s = %q, want %q\n%s", key, got, want, output)
 		}
 	}
+}
+
+func (s *microVMStage) outboundPropagation() error {
+	self := fmt.Sprintf("/proc/%d/exe", os.Getpid())
+	for _, label := range []string{"guarded", "control"} {
+		root := filepath.Join(s.plan.Mount, label)
+		if err := os.MkdirAll(filepath.Join(root, "local"), 0o755); err != nil {
+			return err
+		}
+		if err := bindMount(root, root); err != nil {
+			return err
+		}
+		if err := unix.Mount("none", root, "", unix.MS_SHARED, ""); err != nil {
+			return err
+		}
+		cmd := exec.Command("unshare", append([]string{"--mount", "--propagation", "unchanged", self}, reentry(s.t, "TestOutboundMountHelper")...)...)
+		cmd.Env = append(os.Environ(), "LEGION_OUTBOUND_MOUNT="+root, "LEGION_OUTBOUND_GUARD="+label)
+		output, err := cmd.CombinedOutput()
+		fmt.Print(string(output))
+		if err != nil {
+			return fmt.Errorf("%s mount: %w", label, err)
+		}
+		fmt.Printf("stage-%s container=%s\n", label, opened(filepath.Join(root, "local", "visible")))
+		peer := exec.Command("unshare", "--mount", "--propagation", "unchanged", "/bin/cat", filepath.Join(root, "local", "visible"))
+		// A peer made before the write would inherit the same shared group; after the
+		// writer exits, a read here also proves the mount survived in that group.
+		bytes, err := peer.CombinedOutput()
+		if err == nil && string(bytes) == "from-role" {
+			fmt.Printf("stage-%s peer=opened\n", label)
+		} else if strings.Contains(string(bytes), "No such file") {
+			fmt.Printf("stage-%s peer=ENOENT\n", label)
+		} else {
+			return fmt.Errorf("peer read: %w: %s", err, bytes)
+		}
+	}
+	return nil
+}
+
+func TestOutboundMountHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
+	root := os.Getenv("LEGION_OUTBOUND_MOUNT")
+	if root == "" {
+		return
+	}
+	label := os.Getenv("LEGION_OUTBOUND_GUARD")
+	if label == "guarded" {
+		virtualRoot = root
+		if err := os.Setenv("LEGION_WORKSPACE", filepath.Join(root, "issue")); err != nil {
+			t.Fatal(err)
+		}
+		if err := privateMounts(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mountTmpfs(filepath.Join(root, "local"), "size=1m"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "local", "visible"), []byte("from-role"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bytes, err := os.ReadFile(filepath.Join(root, "local", "visible"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("stage-%s own-mount=%s\n", label, bytes)
+	exitHelper(t)
 }
 
 // The sidecar's shared mount is made before either role starts. Both roles are alive before
@@ -92,11 +162,7 @@ func (s *microVMStage) propagation() error {
 	if err := os.WriteFile(filepath.Join(control, "mounted"), nil, 0o644); err != nil {
 		return err
 	}
-	if !awaitPath(filepath.Join(control, "local-ready"), roles[0].ended, s.plan.Deadline) {
-		return errors.New("role A did not make its local mount")
-	}
-	fmt.Printf("stage role-mount=%s\n", opened(filepath.Join(root, "local", "visible")))
-	return os.WriteFile(filepath.Join(control, "inspect"), nil, 0o644)
+	return nil
 }
 
 func readPropagatedMount(plan microVMAgentPlan, say func(string, string)) error {
@@ -111,21 +177,6 @@ func readPropagatedMount(plan microVMAgentPlan, say func(string, string)) error 
 		say("later-mount", errnoName(err))
 	} else {
 		say("later-mount", string(body))
-	}
-	if plan.Role == "a" {
-		script := `mount -t tmpfs -o size=1m tmpfs "$1" && printf from-role > "$1/visible" && cat "$1/visible" && touch "$2/local-ready" && while [ ! -f "$2/done" ]; do sleep 0.01; done`
-		cmd := exec.Command("unshare", "-Urnm", "/bin/sh", "-c", script, "role-mount", filepath.Join(plan.Run, "local"), plan.Control)
-		var output []byte
-		output, err = cmd.Output()
-		if err != nil {
-			return fmt.Errorf("role's mount control: %w", err)
-		}
-		say("own-mount", string(output))
-	} else {
-		if !awaitPath(filepath.Join(plan.Control, "inspect"), nil, plan.Deadline) {
-			return errors.New("stage never inspected role mount")
-		}
-		say("role-mount", opened(filepath.Join(plan.Run, "local", "visible")))
 	}
 	return nil
 }
