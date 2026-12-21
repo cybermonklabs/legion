@@ -4363,6 +4363,52 @@ test.each(
   }
 );
 
+// Below 1280 px the same question back from X's reading view, with Y listed below X: its landing
+// takes X out of the reader's Inbox, which is their own act, so the view moves on to Y, as after
+// an Assign to me or a hand-on, rather than bringing the list back to say X left, and the focus
+// their press left in the view goes to Y's scroller.
+test("below 1280 px the reader's own question back from the reading view with another row listed moves the view to that row and hands the focus to its scroller", async () => {
+  const user = userEvent.setup();
+  const take = OWN_TAKES["a question back"](true);
+  let served = take.asks;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox(take.route, { main: true });
+  const readsSettled = () => expect(queryClient.isFetching({ queryKey: ["inbox"] })).toBe(0);
+  try {
+    expect(window.innerWidth).toBeLessThan(1280);
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    await user.click(shortRow("ask-a"));
+    await waitFor(() => expect(address()).toBe("/?item=ask-a"));
+    const pane = await within(screen.getByTestId("inbox-reading-view")).findByTestId("inbox-pane");
+    await take.press(user, pane);
+    await afterFrameAndTasks();
+    expect(pane.contains(document.activeElement)).toBe(true);
+
+    served = take.after;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["inbox"] });
+    });
+    await waitFor(readsSettled);
+    expect(rowIds()).toContain("ask-a");
+    await act(take.land);
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    await waitFor(readsSettled);
+    await afterFrameAndTasks();
+    expect(address()).toBe("/?item=ask-b");
+    expect({
+      focused: document.activeElement?.getAttribute("data-testid"),
+      left: screen.queryByText("This item left your Inbox.") !== null,
+      shows: within(screen.getByTestId("inbox-pane")).queryByTestId("ask-ask-b") !== null,
+    }).toEqual({ focused: "inbox-pane-scroller", left: false, shows: true });
+  } finally {
+    unmount();
+    take.restore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 /** What the priority list named `Priority of <issueKey>` inside `scope`, a CSS selector, draws
  *  (`drawnPick`), or `(none)` while none is drawn there. Its trigger is named by the list's name
  *  first (`MultiSelect`). */

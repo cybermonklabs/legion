@@ -35,6 +35,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
+import { pressMadeIn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -50,6 +51,7 @@ import { installInboxApiMocks, selectWords } from "./inbox-fixture";
 import {
   address,
   mockIssueReads,
+  onChangeAnswer,
   renderInbox,
   rowIds,
   setInboxViewport,
@@ -1614,14 +1616,36 @@ test("in Done, Cancel of a change pressed from the keyboard in a row kept for it
   }
 });
 
-/** Whether the focus is on the Change answer of the ask's card in the reading column. */
-function onChangeAnswer(): boolean {
-  const focused = document.activeElement;
-  return (
-    focused?.matches("[data-ask-change-answer]") === true &&
-    screen.getByTestId("inbox-pane").contains(focused)
-  );
-}
+// The same Cancel, focused while the row was still listed at its old place, between ask-0 and
+// ask-2: the place the focus had then is no place now. The column moves to the row below where
+// the kept row stood (`nextAfterSelected`), and the focus goes there, not to the first row or to
+// the row now at the old place (ask-1).
+test("in Done, Cancel of a change focused while its row was listed, pressed from the keyboard once the row is kept for it between two other rows, hands the focus to the row the column moves to", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread({ around: true });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    const { box, pane } = await reads.open(user);
+    await typeAndLeave(user, box);
+    const cancel = within(pane).getByRole("button", { name: "Cancel" });
+    act(() => cancel.focus());
+    await reads.back(queryClient);
+    keptInDone(pane, box, reads.listed);
+    expect(cancel).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(address()).toBe("/?item=ask-2&show=done"));
+    await afterFrameAndTasks();
+    expect({
+      cancel: cancel.isConnected,
+      focused: document.activeElement?.getAttribute("data-inbox-row") ?? null,
+    }).toEqual({ cancel: false, focused: "ask-2" });
+  } finally {
+    unmount();
+    width();
+  }
+});
 
 // Done draws a dismissed thread's ask in its change form in place of the thread, and the thread
 // again once the change ends: Cancel goes with the form it closes, so the focus goes to the
@@ -1740,6 +1764,97 @@ test("in Done, Cancel of a change pressed from the keyboard after Dispatch refus
       cancel: cancel.isConnected,
       onRow: document.activeElement === row("ask-1"),
     }).toEqual({ cancel: false, onRow: true });
+  } finally {
+    unmount();
+    width();
+  }
+});
+
+// A Save the reader pressed in a listed row is still out when another page's Move to Inbox takes
+// its thread back: the column keeps the row for the change, under the Save's press, which is no
+// act of the reader's on a row they saw kept. The Save that lands ends the change with that press
+// still live, but the row left by that other write, so the focus stays on the body and nothing
+// scrolls, as for a change out in the Inbox.
+test("in Done, a change's Save pressed in a listed row that another page's Move to Inbox drops while the Save is out leaves the focus on the body once it lands, and scrolls nothing", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const saved = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers().mockImplementation(async () => saved.promise);
+  restores.push(answerAsk);
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  const scrolls: WatchedScroll[] = [];
+  let stopWatching = () => {};
+  try {
+    const { box, pane } = await reads.open(user);
+    await typeAndLeave(user, box);
+    const save = within(pane).getByRole("button", { name: "Save answer" });
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+
+    stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+    await reads.back(queryClient);
+    keptInDone(pane, box);
+    await act(async () => {
+      expect(pressMadeIn(pane)).toBe(true);
+      saved.resolve(answeredQuestion({ ...SHIP_ANSWER, text: "Go now. Hold the rest." }));
+      await saved.promise;
+    });
+    await waitFor(() =>
+      expect(within(screen.getByTestId("inbox-pane")).queryByLabelText("Your answer")).toBeNull()
+    );
+    await afterFrameAndTasks();
+    expect({
+      onBody: document.activeElement === document.body,
+      save: save.isConnected,
+      scrolls,
+    }).toEqual({ onBody: true, save: false, scrolls: [] });
+  } finally {
+    stopWatching();
+    unmount();
+    width();
+  }
+});
+
+// A Save the reader pressed, then a press of Agree, which ends the Save's press: the Save that
+// lands ends the change, but no press of the act that ended it is live, so Done's swap, which
+// takes Agree with the frame, moves nothing of the reader's, and the focus stays on the body.
+test("in Done, a change's Save that lands after the reader pressed Agree leaves the focus where the swap put it, not on Change answer", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const saved = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers().mockImplementation(async () => saved.promise);
+  restores.push(answerAsk);
+  const agreed = Promise.withResolvers<never>();
+  const agreements = answerAgreements().mockImplementation(async () => agreed.promise);
+  restores.push(agreements);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const { box, pane } = await reads.open(user);
+    await typeAndLeave(user, box);
+    const save = within(pane).getByRole("button", { name: "Save answer" });
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    const agree = within(pane).getByRole("button", { name: "Agree" });
+    act(() => agree.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      saved.resolve(answeredQuestion({ ...SHIP_ANSWER, text: "Go now. Hold the rest." }));
+      await saved.promise;
+    });
+    await waitFor(() =>
+      expect(within(screen.getByTestId("inbox-pane")).queryByLabelText("Your answer")).toBeNull()
+    );
+    await afterFrameAndTasks();
+    expect({
+      agree: agree.isConnected,
+      onBody: document.activeElement === document.body,
+      onChangeAnswer: onChangeAnswer(),
+    }).toEqual({ agree: false, onBody: true, onChangeAnswer: false });
   } finally {
     unmount();
     width();

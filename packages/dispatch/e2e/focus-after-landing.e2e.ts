@@ -6,23 +6,29 @@
  * @stack real each row holds a real write's answer and the read it brings, and reads where the
  * focus lands once that read takes the row away
  */
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createIssue,
   createProject,
   dismissInbox,
+  getAsk,
+  getIssue,
+  patchIssue,
   requestApproval,
   snoozeAsk,
   withOpenedAsk,
 } from "./api";
-import { listOf, listTrigger } from "./filters";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import {
   afterPress,
   captureControl,
   expectFocus,
   expectRetainedFocus,
   holdRequests,
+  untilRoutesSeeRequests,
 } from "./held-press";
 import {
   askCard,
@@ -35,13 +41,21 @@ import {
   paneScroller,
   readingView,
   selectedRow,
+  selectRow,
 } from "./inbox-pane";
-import { asSession, replyRowId, seedAskThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  replyRowId,
+  seedAskThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
+import { answerTo, runClockUntil } from "./keyed-writes";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
 
@@ -435,58 +449,205 @@ function scrollPositions(page: Page): Promise<InboxScroll> {
   return inboxList(page).evaluate((list) => ({ list: list.scrollTop, window: window.scrollY }));
 }
 
+/** Where the reader changes the answer of an ask whose thread holds the session's reply: in Done,
+ *  once they dismissed that thread, or in the Inbox, which lists the thread beside an open ask. */
+type ChangeIn = "done" | "inbox";
+
+/** The ask's answer write, which Save answer and a kept Save's Retry send: the request as
+ *  `pressAndRead` holds it, and its path. */
+function answerWrite(askId: string) {
+  const pathname = `/api/v1/asks/${askId}/answer`;
+  return { method: "POST", path: new RegExp(`${pathname}$`), pathname };
+}
+
+/** A change of the answer of an ask, opened on its thread's row (`openThreadChange`). */
+interface ThreadChange {
+  readonly askId: string;
+  readonly at: ChangeIn;
+  readonly box: Locator;
+  readonly cancel: Locator;
+  readonly card: Locator;
+  readonly form: Locator;
+  readonly issue: string;
+  readonly movesTo: string;
+  readonly moveToInbox: Locator;
+  readonly save: Locator;
+  readonly thread: string;
+}
+
+/** Dismisses the reader's threads on `issue` through the real API, as another page of theirs
+ *  would: the ask's one thread there leaves the Inbox for Done. */
+async function dismissThreadsOf(issue: string) {
+  const { dismissed } = await dismissInbox({ dismiss_through: new Date().toISOString(), issue });
+  expect(dismissed, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
+}
+
 /**
- * An ask the reader answered, whose thread they dismissed after the session's reply in it, so
- * Done lists the ask under the thread's row id. Opens Done, presses that row's Change answer from
- * the keyboard and types into the change form's box. Answers the ask, the change form's box, the
- * thread's card, which the reading column draws again in place of the ask's card once the change
- * ends, the change form, the column's Move to Inbox and the thread's row id.
+ * An ask the reader answered, with the session's reply in its thread, listed under the thread's
+ * row id: in Done once the reader dismissed the thread, or in the Inbox beside an open ask. Opens
+ * the thread's row, presses its Change answer from the keyboard (`pressThreadChange`) and types
+ * into the change form's box. Answers the ask, the change form, its box, Save answer and Cancel,
+ * the thread's card, which the reading column draws again in place of the ask's card once the
+ * change ends, the column's Move to Inbox, the thread's row id, and the row the column moves to
+ * once the thread's row has gone (`keepChange`): in Done the ask's own, which Done lists once the
+ * thread is back in the Inbox, and in the Inbox the open ask.
  */
-async function openDismissedThreadChange(page: Page) {
+async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange> {
   await seedProject();
+  const next = at === "inbox" ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
   const issue = await createIssue({ project: "CORE", title: "Mirror rollout" });
   const askId = await seedAskThread(issue.key, "Ship the mirror tonight?", "Shipping it now.");
-  const { dismissed } = await dismissInbox({
-    dismiss_through: new Date().toISOString(),
-    issue: issue.key,
-  });
-  expect(dismissed, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
   const thread = replyRowId(askId);
-  await page.goto(DONE);
-  await expect(listedRow(page, thread), "Done lists the ask under its thread").toHaveCount(1);
+  if (at === "done") await dismissThreadsOf(issue.key);
+  await page.goto(at === "done" ? DONE : "/");
+  await expect(listedRow(page, thread), "the list holds the ask under its thread").toHaveCount(1);
   await expect(listedRow(page, askId)).toHaveCount(0);
-  await listedRow(page, thread).locator(`button[data-done-change="${askId}"]`).press("Enter");
-  const card = inboxPane(page).locator(`[data-inbox-thread="${askId}"]`);
-  const form = inboxPane(page).locator(`form[data-ask-answer-form="${askId}"]`);
-  await expect(form.getByRole("button", { exact: true, name: "Save answer" })).toBeVisible();
+  const form = await pressThreadChange(page, at, askId);
   const box = form.getByLabel("Your answer");
   await box.fill(CHANGED_WORDS);
   await expect(box).toHaveValue(CHANGED_WORDS);
   const moveToInbox = inboxPane(page).getByRole("button", { name: /^Move to Inbox/ });
-  await expect(moveToInbox, "the column shows the dismissed thread's row").toHaveCount(1);
-  return { askId, box, card, form, moveToInbox, thread };
+  await expect(
+    moveToInbox,
+    "the column shows Done's dismissed thread with its Move to Inbox, and no Inbox row has one"
+  ).toHaveCount(at === "done" ? 1 : 0);
+  return {
+    askId,
+    at,
+    box,
+    cancel: form.getByRole("button", { exact: true, name: "Cancel" }),
+    card: inboxPane(page).locator(`[data-inbox-thread="${askId}"]`),
+    form,
+    issue: issue.key,
+    movesTo: next?.ask.id ?? askId,
+    moveToInbox,
+    save: form.getByRole("button", { exact: true, name: "Save answer" }),
+    thread,
+  };
 }
 
-/** Presses the change form's Cancel from the keyboard. Answers the pressed control, and the
- *  list's and the window's scroll from just before the press. */
-async function pressCancel(form: Locator) {
-  const page = form.page();
-  const cancel = form.getByRole("button", { exact: true, name: "Cancel" });
-  const pressed = await captureControl(cancel, "Cancel");
+/** Presses Change answer of the ask `askId`'s thread from the keyboard: in Done its row's own, in
+ *  the Inbox its card's, in the column of the row the pointer opens and then leaves. Answers the
+ *  change form once it offers Save answer. */
+async function pressThreadChange(page: Page, at: ChangeIn, askId: string): Promise<Locator> {
+  const thread = replyRowId(askId);
+  if (at === "done") {
+    await listedRow(page, thread).locator(`button[data-done-change="${askId}"]`).press("Enter");
+  } else {
+    await selectRow(page, thread);
+    // Off the row, which the Inbox keeps drawn under the pointer after the list drops it.
+    await page.mouse.move(0, 0);
+    await inboxPane(page)
+      .locator(`[data-inbox-thread="${askId}"] [data-ask-change-answer]`)
+      .press("Enter");
+  }
+  const form = inboxPane(page).locator(`form[data-ask-answer-form="${askId}"]`);
+  await expect(form.getByRole("button", { exact: true, name: "Save answer" })).toBeVisible();
+  return form;
+}
+
+/**
+ * Another page of the reader's moves the thread of `change` through the real API: in Done back
+ * into the Inbox, after which Done lists the ask under its own id, and in the Inbox out of it. The
+ * thread's row leaves the list, and the column keeps the change form with its words.
+ */
+async function keepChange(page: Page, change: ThreadChange) {
+  const { askId, at, box, form, issue, moveToInbox, thread } = change;
+  if (at === "done") await dismissInbox({ restore: true, threads: [thread] });
+  else await dismissThreadsOf(issue);
+  await expect(
+    listedRow(page, askId),
+    "Done lists the ask under its own id, and the Inbox lists no answered ask"
+  ).toHaveCount(at === "done" ? 1 : 0);
+  await expect(listedRow(page, thread), "the thread's row leaves the list").toHaveCount(0);
+  await expect(form, "the column keeps the change form of the dropped row").toBeVisible();
+  await expect(box).toHaveValue(CHANGED_WORDS);
+  await expect(moveToInbox, "the kept row draws no Move to Inbox").toHaveCount(0);
+}
+
+/** A press `pressAndRead` made: the list's and the window's scroll from just before it, and
+ *  whether the pressed control is still in the page. */
+interface Pressed {
+  readonly before: InboxScroll;
+  readonly connected: () => Promise<boolean>;
+}
+
+/** Presses `control` from the keyboard. With `write`, the press sends that write, held until the
+ *  focus is read on the control and `beforeRelease` has run (`pressAndRelease`). */
+async function pressAndRead(
+  control: Locator,
+  write?: { method: string; path: RegExp; beforeRelease?: () => Promise<unknown> }
+): Promise<Pressed> {
+  const page = control.page();
+  const pressed = await captureControl(control, "the pressed control");
   await pressed.focus();
-  await expect(cancel).toBeFocused();
+  await expect(control).toBeFocused();
   const before = await scrollPositions(page);
-  await page.keyboard.press("Enter");
-  return { before, pressed };
+  if (write === undefined) await page.keyboard.press("Enter");
+  else {
+    await pressAndRelease(control, write.method, write.path, {
+      beforeRelease: write.beforeRelease,
+    });
+  }
+  return { before, connected: () => pressed.evaluate((node) => node.isConnected) };
 }
 
-/** The focus Cancel lost is on `target`, not on the body, and the list and the window are where
+/** The focus the press lost is on `target`, not on the body, and the list and the window are where
  *  they were before the press (`before`). */
-async function expectCancelHandoff(page: Page, before: InboxScroll, target: Locator, name: string) {
+async function expectHandoffInPlace(
+  page: Page,
+  before: InboxScroll,
+  target: Locator,
+  name: string
+) {
   await expectHandoff(target, name);
   await afterPress(page);
   const after = await scrollPositions(page);
   expect(after, "the hand-off scrolls neither the list nor the window").toEqual(before);
+}
+
+/** The press ended `change`, and the row the column kept went with its form: the focus the pressed
+ *  control lost is on the row `change.movesTo`, with nothing scrolled, and the column moved to that
+ *  row, which the address names. */
+async function expectMovedOn(page: Page, change: ThreadChange, { before, connected }: Pressed) {
+  await expect(change.form).toHaveCount(0);
+  expect(await connected()).toBe(false);
+  await expectHandoffInPlace(
+    page,
+    before,
+    listedRow(page, change.movesTo),
+    "the row the column moved to"
+  );
+  await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(change.movesTo);
+  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", change.movesTo);
+}
+
+/** Below the column's width, the reading view moved on to the row `id`, which the address names
+ *  beside what it `keeps`, and the focus is on that row's scroller. The page says no row left. */
+async function expectViewMovedOn(page: Page, id: string, keeps: Record<string, string>) {
+  await expect
+    .poll(() => Object.fromEntries(new URL(page.url()).searchParams), {
+      message: "the address names the next row",
+    })
+    .toEqual({ ...keeps, item: id });
+  await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", id);
+  await expectHandoff(paneScroller(page), "the next row's reading pane scroller");
+  await expect(page.getByText(/^This item left /)).toHaveCount(0);
+}
+
+/** Dispatch recorded the words typed into the change form as the ask's answer. */
+async function expectSaved(askId: string) {
+  await expect.poll(async () => (await getAsk(askId)).ask.answer?.text).toBe(CHANGED_WORDS);
+}
+
+/** The change's Save dismissed the reader's thread again, as any answer of theirs does, so Done
+ *  lists the ask under the thread's id once more: the row its change moves to in the end. */
+async function movedBackUnderThread(page: Page, change: ThreadChange): Promise<ThreadChange> {
+  await expect(
+    listedRow(page, change.thread),
+    "Done lists the ask under its thread again"
+  ).toHaveCount(1);
+  return { ...change, movesTo: change.thread };
 }
 
 // While the reader changes an answer, the column keeps the row it is in after the list drops
@@ -496,22 +657,9 @@ async function expectCancelHandoff(page: Page, before: InboxScroll, target: Loca
 test("Cancel of Change answer pressed from the keyboard in a row the column keeps after the list dropped it hands the focus on", async ({
   page,
 }) => {
-  const { askId, box, form, moveToInbox, thread } = await openDismissedThreadChange(page);
-  // Move to Inbox through the real API, as another page of the reader's would: Done then lists
-  // the ask under its own id, and the thread's row leaves the list.
-  await dismissInbox({ restore: true, threads: [thread] });
-  await expect(listedRow(page, askId), "Done lists the ask under its own id").toHaveCount(1);
-  await expect(listedRow(page, thread), "the thread's row leaves the list").toHaveCount(0);
-  await expect(form, "the column keeps the change form of the dropped row").toBeVisible();
-  await expect(box).toHaveValue(CHANGED_WORDS);
-  await expect(moveToInbox, "the kept row draws no Move to Inbox").toHaveCount(0);
-  const { before, pressed } = await pressCancel(form);
-
-  await expect(form).toHaveCount(0);
-  await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(askId);
-  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", askId);
-  expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
-  await expectCancelHandoff(page, before, listedRow(page, askId), "the row the column moved to");
+  const change = await openThreadChange(page, "done");
+  await keepChange(page, change);
+  await expectMovedOn(page, change, await pressAndRead(change.cancel));
 });
 
 // The same Cancel on a row the list still holds closes only the form, and Done draws the thread
@@ -520,19 +668,222 @@ test("Cancel of Change answer pressed from the keyboard in a row the column keep
 test("Cancel of Change answer pressed from the keyboard in a listed Done row whose thread stays dismissed hands the focus on", async ({
   page,
 }) => {
-  const { card, form, moveToInbox, thread } = await openDismissedThreadChange(page);
-  const { before, pressed } = await pressCancel(form);
+  const { cancel, card, form, moveToInbox, thread } = await openThreadChange(page, "done");
+  const { before, connected } = await pressAndRead(cancel);
 
   await expect(form).toHaveCount(0);
   await expect(card, "the row stays in the column").toHaveCount(1);
   await expect(listedRow(page, thread)).toHaveCount(1);
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", thread);
   await expect(moveToInbox).toHaveCount(1);
-  expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
-  await expectCancelHandoff(
+  expect(await connected()).toBe(false);
+  await expectHandoffInPlace(
     page,
     before,
     card.locator("[data-ask-change-answer]"),
     "the card's Change answer"
   );
+});
+
+// Their Save of the change ends the keep as their Cancel does, once it lands, and the read after
+// it lists the ask under its thread again: the column and the focus follow it to that row.
+// SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back and wait for the
+// real Save and redraw.
+test("Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands", async ({
+  page,
+}) => {
+  const change = await openThreadChange(page, "done");
+  await keepChange(page, change);
+  const pressed = await pressAndRead(change.save, answerWrite(change.askId));
+  await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);
+  await expectSaved(change.askId);
+});
+
+// In the Inbox the column keeps an answered ask's thread row the same way while its answer
+// changes, and a key's press that takes a thread item hands the focus to the row now at its place.
+// SLOW(>=2s): seed an answered ask's thread beside an open ask, open its change, dismiss the thread
+// elsewhere and wait for the real Save and redraw.
+test("Save answer of Change answer pressed from the keyboard in an Inbox thread row the column keeps after the list dropped it hands the focus on once its write lands", async ({
+  page,
+}) => {
+  const change = await openThreadChange(page, "inbox");
+  await keepChange(page, change);
+  await expectMovedOn(page, change, await pressAndRead(change.save, answerWrite(change.askId)));
+  await expectSaved(change.askId);
+});
+
+// A refusal of their Save that closes the form ends the change by that Save's press, as its
+// landing would: here another session of theirs changed the answer while the Save was out.
+// SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back, change the
+// answer elsewhere and wait for the real refusal and redraw.
+test("Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once Dispatch refuses it for an answer changed elsewhere", async ({
+  page,
+}) => {
+  const change = await openThreadChange(page, "done");
+  await keepChange(page, change);
+  const answer = answerWrite(change.askId);
+  const refusal = answerTo(page, answer.method, answer.pathname);
+  const pressed = await pressAndRead(change.save, {
+    ...answer,
+    beforeRelease: async () => {
+      const { ask } = await getAsk(change.askId);
+      await answerAsk(change.askId, {
+        expected_answer_at: ask.answer?.at,
+        expected_edited_at: null,
+        selected: ["Hold"],
+      });
+    },
+  });
+  const refused = await refusal;
+  expect(refused.status()).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: "ASK_ANSWER_CHANGED" });
+  await expectMovedOn(page, change, pressed);
+});
+
+// A Save still out when the page reloads, pressed longer ago than the page makes one again on its
+// own, comes back as a kept write of the ask, which the change form, opened again, offers to Retry.
+// That Retry is the reader's own act, as the Save was, and ends the change once it lands; the read
+// after it lists the ask under its thread again.
+// SLOW(>=2s): a Save the network loses, run past the resume window on the page's clock, a reload,
+// the change opened and kept again, and the real Retry and redraw.
+test("Retry of a kept Save answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands", async ({
+  page,
+}) => {
+  // The Save ages on the page's own clock, which jumps past the resume window rather than
+  // spending it: installed before the page's first load, so the reload reads the same clock.
+  await page.clock.install();
+  const change = await openThreadChange(page, "done");
+  const answer = answerWrite(change.askId);
+  let tried = 0;
+  const lost = (route: Route) => {
+    tried += 1;
+    return route.abort("failed");
+  };
+  await page.route(answer.path, lost);
+  await untilRoutesSeeRequests(page);
+  await change.save.press("Enter");
+  await expect.poll(() => tried, { message: "the network lost the Save" }).toBeGreaterThan(0);
+  await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1);
+  await page.reload();
+  await pressThreadChange(page, "done", change.askId);
+  const retry = change.form.getByRole("button", { exact: true, name: "Retry" });
+  await expect(change.form, "the change form opened again says the Save is kept").toContainText(
+    "Dispatch has not confirmed your answer"
+  );
+  await expect(retry, "the change form opened again offers the kept Save's Retry").toBeVisible();
+  await page.unroute(answer.path, lost);
+  await change.box.fill(CHANGED_WORDS);
+  await keepChange(page, change);
+  const pressed = await pressAndRead(retry);
+  await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);
+  await expectSaved(change.askId);
+});
+
+for (const end of ["Cancel", "Save answer"] as const) {
+  const lands = end === "Cancel" ? "" : " once its write lands";
+  // Below the column's width the reading view keeps the row as the column does, and the reader's
+  // own end of the change hands the view on to the next row, as their write that takes a row does.
+  // A Save's read lists the ask under its thread again, and the view follows it there.
+  // SLOW(>=2s): seed an answered ask, open its change in Done's reading view, move its thread back
+  // and redraw.
+  test(`below 1280 px ${end} of Change answer pressed from the keyboard in a Done row the reading view keeps after the list dropped it moves the view to the next row and hands the focus to its scroller${lands}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1024 });
+    const change = await openThreadChange(page, "done");
+    await keepChange(page, change);
+    if (end === "Cancel") {
+      await pressAndRead(change.cancel);
+      await expectViewMovedOn(page, change.movesTo, { show: "done" });
+      return;
+    }
+    await pressAndRead(change.save, answerWrite(change.askId));
+    const { movesTo } = await movedBackUnderThread(page, change);
+    await expectViewMovedOn(page, movesTo, { show: "done" });
+    await expectSaved(change.askId);
+  });
+}
+
+// The reader's question back hands the turn to the asker, which takes the open row out of Blocked
+// on you by their own act: the view goes on to the next row rather than back to the list.
+// SLOW(>=2s): seed two asks, open one in Blocked on you and wait for the real question back.
+test("below 1280 px the reader's own question back from the keyboard in Blocked on you moves the view to the next row and hands the focus to its scroller", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await seedProject();
+  const options = [{ label: "Ship" }, { label: "Hold" }];
+  const next = await seedAsk("Replay mirror", "Which mirror?", options);
+  const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?", options);
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Blocked on you: 2 items/ }).click();
+  await expect(page).toHaveURL(/\/\?section=needs-you$/);
+  const card = await askCard(page, ask.id);
+  await card.locator("[data-ask-answer]").fill("Which lease moves first?");
+  const askBack = card.locator("[data-ask-action]");
+  await expect(askBack, "no option is picked, so the action asks back").toHaveText("Ask back");
+  await pressAndRelease(askBack, "POST", new RegExp(`/api/v1/issues/${issue.key}/comments$`));
+
+  await expectViewMovedOn(page, next.ask.id, { section: "needs-you" });
+});
+
+// The reader's own Priority pick takes the open row out of the list's priority filter, though it
+// stays in their Inbox: the view goes on to the next row of the filter.
+// SLOW(>=2s): seed two asks on P1 issues, open one under the P1 filter and wait for the real pick.
+test("below 1280 px the reader's own Priority pick that takes the open row out of the priority filter moves the view to the next row and hands the focus to its scroller", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await seedProject();
+  const next = await seedAsk("Replay mirror", "Which mirror?");
+  const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?");
+  for (const key of [next.issue.key, issue.key]) await patchIssue(key, { priority: 1 });
+  await page.goto("/?priority=P1");
+  await selectRow(page, ask.id);
+  const picker = listTrigger(await headControls(page), `Priority of ${issue.key}`);
+  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+  await pickFromList(picker, "P2");
+
+  await expectViewMovedOn(page, next.ask.id, { priority: "P1" });
+  await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(2);
+});
+
+// A Send of a thread's reply that the reader stopped offers Discard draft beside its Retry. Their
+// press of it takes the stopped send and its draft away, and the focus goes to the box it was in.
+// SLOW(>=2s): seed a comment thread, refuse its reply on the page's clock until the send stops, and
+// discard it.
+test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbox comment thread at 1280 px hands the focus to the thread box's field", async ({
+  page,
+}) => {
+  await seedProject();
+  const issue = await createIssue({ project: "CORE", title: "Mirror rollout" });
+  const thread = await seedCommentThread(issue.key, "Ship the mirror tonight?", "Shipping it now.");
+  // A 5xx is no verdict, so the send is tried again under its key until it goes late on the page's
+  // clock, which runs past the deadline (`runClockUntil`) rather than spending it.
+  await page.route(`**/api/v1/issues/${issue.key}/comments`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          body: JSON.stringify({ code: "UNAVAILABLE", error: "Dispatch is down." }),
+          contentType: "application/json",
+          status: 500,
+        })
+      : route.fallback()
+  );
+  await page.clock.install();
+  await page.goto("/");
+  await selectRow(page, replyRowId(thread));
+  const pane = inboxPane(page);
+  const field = pane.getByRole("textbox", { name: "Reply" });
+  await field.fill(CHANGED_WORDS);
+  await pane.getByRole("button", { exact: true, name: "Send" }).press("Enter");
+  const stop = pane.getByRole("button", { exact: true, name: "Stop trying" });
+  await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
+  await stop.press("Enter");
+  const discard = pane.getByRole("button", { exact: true, name: "Discard draft" });
+  const { before, connected } = await pressAndRead(discard);
+
+  await expect(field).toHaveValue("");
+  expect(await connected()).toBe(false);
+  await expect(listedRow(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
+  await expectHandoffInPlace(page, before, field, "the thread box's field");
 });
