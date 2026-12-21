@@ -1539,6 +1539,24 @@ func wtobWB43Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]stri
 	return unexplained, nil
 }
 
+// wtobWB43JournalRoute is the merge bot's journal (api/route_api_v2_merge-bot_journal+get.go at B,
+// ee0fdefc9c, with 9d2a3f77f6's members), a read of the merge_bot_merges rows W's schema lacks.
+const wtobWB43JournalRoute = "/api/v2/merge-bot/journal"
+
+// wtobWB43JournalAbsence is the record of W's answer to GET wtobWB43JournalRoute under WB-43: W
+// mounts no merge-bot route, so its answer must be its router's 404 for a path under /api/v2
+// (writeNoRoute, routes/router.go:1321-1330 at W). Any other answer fails naming the entry.
+func wtobWB43JournalAbsence(status int, body []byte) (identifierBindingRecord, error) {
+	want := map[string]any{"code": "NO_ROUTE", "error": "no route for GET " + wtobWB43JournalRoute, "hint": "GET /api/v2 lists every route"}
+	var got any
+	if status != http.StatusNotFound || json.Unmarshal(body, &got) != nil || !jsonEqualExact(got, want) {
+		return identifierBindingRecord{}, fmt.Errorf("WB-43: W answered GET %s with %d (%d bytes, sha256 %s), where the entry holds W's router 404 NO_ROUTE alone, since W mounts no merge-bot route",
+			wtobWB43JournalRoute, status, len(body), sha256HexString(string(body)))
+	}
+	return identifierBindingRecord{Path: "route:GET " + wtobWB43JournalRoute, Kind: "w-absence",
+		Source: "WB-43: W mounts no merge-bot route, so not the journal of the merge_bot_merges rows its schema lacks (ee0fdefc9c, 9d2a3f77f6)"}, nil
+}
+
 // wtobWB43Records is a record of each of tables that WB-43 names, so that a B-to-H comparison of
 // the merge bot's tables shows which entry covers W's lack of them.
 func wtobWB43Records(tables []string) []identifierBindingRecord {

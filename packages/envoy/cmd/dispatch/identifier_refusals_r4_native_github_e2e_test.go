@@ -3696,6 +3696,16 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			if ans.status != http.StatusNotFound {
 				t.Errorf("W merge-bot shadow answered status=%d, want its observed absent route's 404", ans.status)
 			}
+			journal, _, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
+				Method: http.MethodGet, Path: wtobWB43JournalRoute + "?repo=" + repo + "&day=" + day, Credential: credPersonCookie,
+				UserAgent: h.nextUserAgent("d15-merge-bot-journal-" + role + "-" + stage),
+			})
+			record, err := wtobWB43JournalAbsence(journal.status, journal.body)
+			if err != nil {
+				t.Error(err)
+			} else {
+				t.Logf("w-absence case=r4/github/unlisted-merge-bot-workflow/%s %s: %s", stage, record.Path, record.Source)
+			}
 			return r4Observation{Role: role}
 		}
 		routeExchange := func(call r4NativeGitHubExchange) bool {
