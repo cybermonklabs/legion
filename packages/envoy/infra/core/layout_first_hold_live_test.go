@@ -200,7 +200,7 @@ func TestAResidualKeptPublishFromCLIENTSIsNotStored(t *testing.T) {
 			require.Equal(t, natslayout.ClientsAccount, r.s.account(t, c.Conn))
 			requireNotStored(t, c.Conn, notifications, "notifications.envoy.kept.zz.x")
 			t.Run("twin", func(t *testing.T) {
-				requireStored(t, c.Conn, notifications, "notifications.envoy.kept.expired.p1.s1")
+				requireStored(t, c.Conn, notifications, bus.KeptExpiredSubjectPrefix+"p1.s1")
 			})
 		})
 	}
