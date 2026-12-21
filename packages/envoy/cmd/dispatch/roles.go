@@ -148,7 +148,7 @@ var jobs = [...]struct {
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	// A count from a snapshot older than another worker's count of the same ask is refused, so it
 	// takes no lease.
-	jobKeptCounts: {"kept backlink counts", workerRole, nil, nil},
+	jobKeptCounts: {"kept backlink counts", apiRole, nil, nil},
 	// Each record is claimed for its read (mergestate.Record.Take), so it takes no lease.
 	jobMergeStateReads:      {"merge-state reads", workerRole, nil, nil},
 	jobMergeWindowReconcile: {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
