@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  A completed step record names the pull request the run worked on. The daemon uses the run's current branch pull request, or its saved selection when it has no pull request of its own. When GitHub merges before a merger starts, the merge record names the pull request whose head it records. Only the end write carries `repo` and `pull_request`. A start, a late report, and a retro's rating leave both out. Older Dispatch releases drop the pair, so deploy Dispatch first.
-  Migration `20261220033852_step_pull_request` changes no table; the last paragraph of its header holds its way back, which takes the two keys off each queued step record.
+  A completed step record names the pull request the run worked on. A review decision that supplies the end commit also supplies its pull request. Otherwise the daemon uses the pull request the run names, or its saved selection when it has none. When GitHub merges before a merger starts, the merge record names the pull request whose head it records. Only the end write carries `repo` and `pull_request`. Older Dispatch releases drop the pair, so deploy Dispatch first.
+  Migration `20261220033852_step_pull_request` changes no tables. Its rollback takes the two keys off queued step records only for the project rolling back.
 time: 2026-12-20T03:45:25Z
 custom:
   Issue: INFRA-3570

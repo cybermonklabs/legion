@@ -23,9 +23,9 @@ var stepPullRequestAddedFields = []string{"StepPullRequest"}
 // 20261220033852 changes no table: its release names the pull request of each step's run on the
 // step records it queues, under the payload's keys `repo` and `pull_request`, which the release
 // before decodes strictly and knows nothing of. The migration carries that release's way back, the
-// last paragraph of its header (migrations.WayBack): it takes the two keys off each queued
-// step_record row, leaves every other key and every other row, deletes the version row, and runs
-// again with no error. The roll forward then applies the migration again, which changes nothing.
+// last paragraph of its header (migrations.WayBack): it takes the two keys off queued step_record
+// rows of the rolling-back project, leaves every other key and project, deletes the version row,
+// and runs again with no error. The roll forward applies the migration again.
 //
 // The control is the release before's strict decode of an end as this release queues it
 // (decodeWithout): it refuses the pull request, and after the way back it takes the row. A row
@@ -61,9 +61,15 @@ func TestTheStepPullRequestWayBackTakesThePullRequestOffEachQueuedRecord(t *test
 		}
 		ids[name] = id
 	}
+	var otherID int64
+	if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ('step_record', 'OTHER-1', $1, 0, now(), '', '') returning id`, named).Scan(&otherID); err != nil {
+		t.Fatalf("queue the other project's named row: %v", err)
+	}
 
+	wayBack := strings.ReplaceAll(wayBackOf(t, stepPullRequestVersion, stepPullRequestRelease), "<PROJECT>", "LEGION")
 	for run := 1; run <= 2; run++ {
-		if _, err := store.Pool().Exec(ctx, wayBackOf(t, stepPullRequestVersion, stepPullRequestRelease)); err != nil {
+		if _, err := store.Pool().Exec(ctx, wayBack); err != nil {
 			t.Fatalf("way back run %d: %v", run, err)
 		}
 		if got := timesRecorded(t, store, stepPullRequestVersion); got != 0 {
@@ -79,6 +85,11 @@ func TestTheStepPullRequestWayBackTakesThePullRequestOffEachQueuedRecord(t *test
 			}
 			keptAllBut(t, "the queued "+name, queued, payload, "repo", "pull_request")
 		}
+		var other []byte
+		if err := store.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, otherID).Scan(&other); err != nil {
+			t.Fatalf("read the other project's row after way back run %d: %v", run, err)
+		}
+		keptAllBut(t, "the other project's queued record", named, other)
 	}
 
 	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {

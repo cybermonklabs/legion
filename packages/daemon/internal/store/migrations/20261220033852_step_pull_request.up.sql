@@ -13,12 +13,12 @@
 -- The way back below is one transaction, so a run that fails changes nothing, and each of its
 -- statements runs again with no error. Run it with every daemon of the database stopped, in a
 -- rollback to a release that does not hold this migration, in its place among the ways back of the
--- rollback ("The ways back a rollback runs" in docs/kubernetes.md). The update takes the two keys
--- off each queued step_record row and leaves every other key; such a row's write then reaches
--- Dispatch without the pull request, as the release before writes it. The delete makes the roll
--- forward apply this migration again, which changes nothing.
+-- rollback ("The ways back a rollback runs" in docs/kubernetes.md). Replace <PROJECT> with the
+-- key of each project that rolls back and run the block once per such project. The update takes
+-- the two keys off that project's queued step records and leaves other projects' rows unchanged.
+-- The delete makes the roll forward apply this no-op migration again.
 --
 -- begin;
--- update outbox set payload = payload - array['repo', 'pull_request'] where kind = 'step_record' and payload ?| array['repo', 'pull_request'];
+-- update outbox set payload = payload - array['repo', 'pull_request'] where kind = 'step_record' and project = '<PROJECT>' and payload ?| array['repo', 'pull_request'];
 -- delete from schema_version where version = 20261220033852;
 -- commit;

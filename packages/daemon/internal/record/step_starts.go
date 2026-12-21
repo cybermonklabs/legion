@@ -152,9 +152,8 @@ func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
 }
 
-// RunPullRequestOf selects the pull request for the run's end record. A pull request can be
-// replaced while a run is open, so its current branch pull request takes precedence over an
-// earlier selection given to the run.
+// RunPullRequestOf selects the pull request for the run's end record. The pull request the run
+// names can change while it is open, so it takes precedence over the saved selection.
 func RunPullRequestOf(run Run) *StepPullRequest {
 	if own := run.PullRequest; own != nil {
 		return (*StepPullRequest)(own)

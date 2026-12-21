@@ -639,6 +639,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	// Dispatch takes from 1 alone, and whose repository it takes in the owner/name form GitHub
 	// allows alone: a pair it refuses is a 400 STEP_INPUT that ends the row, and the run's end would
 	// be lost with it.
+	// Dispatch strips a trailing .git without regard to case before checking the name.
+	// It therefore rejects names such as acme/.GIT even though ghrepo.Parse accepts them.
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)

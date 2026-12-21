@@ -301,15 +301,17 @@ func StepID(issue string, generation uint64, place record.StepPlace, starts int6
 // named ("" for none) and the commit the end read: the head a review decision names, else the
 // commit the ending role's completion reported ("" for none, where endRun names the head of the
 // pull request the run names, runHead).
+// PullRequest is the recorded source of a review decision's commit, where known.
 // before is the generation of a relaunch of the run's agent on another role profile, which stops
 // the run there and opens another of the same step (splitAtProfile): the run's launches are those
 // before it (runLaunches). It is 0 for every other end.
 type StepEnd struct {
-	Result     StepResult
-	ReturnedTo *int
-	Report     string
-	before     uint64
-	Commit     string
+	Result      StepResult
+	ReturnedTo  *int
+	Report      string
+	before      uint64
+	Commit      string
+	PullRequest *record.StepPullRequest
 }
 
 // stepStopped is the end of a step that no completion and no move of the table ended: the issue
@@ -446,7 +448,10 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 		return false, err
 	}
 	write := identity(ended)
-	write.StepPullRequest = record.RunPullRequestOf(ended)
+	write.StepPullRequest = end.PullRequest
+	if write.StepPullRequest == nil {
+		write.StepPullRequest = record.RunPullRequestOf(ended)
+	}
 	if !ended.StartedAt.IsZero() {
 		write.StartedAt = new(ended.StartedAt)
 	}
@@ -852,6 +857,7 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 	}
 	if reviewed := reviewedCommitOf(trigger, handoff); reviewed != "" {
 		end.Commit = reviewed
+		end.PullRequest = handoff.Decision.PullRequestAt(reviewed)
 	}
 	return end
 }

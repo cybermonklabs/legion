@@ -739,7 +739,17 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
+	var pull *record.StepPullRequest
+	if s.Commit != "" && s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
+		rows, err := c.store.Phases(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		task, place := on.line.rowKey(s.Place)
+		row, _ := record.StepRowOf(rows, claim.Role(s.Role), task, place)
+		pull = row.Decision.PullRequestAt(s.Commit)
+	}
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
 	}
 	_, err = c.runStarts(ctx, tx)

@@ -175,3 +175,41 @@ func TestTheEndNamesThePullRequestItsEndCommitWasReadFrom(t *testing.T) {
 		assertEndPairs(t, "the owner's acceptance run", start, end)
 	})
 }
+
+func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
+	t.Parallel()
+	pool, engine := reviewingRun(t)
+	const repo = "sjawhar/legion"
+	branch := claim.IssueBranch("LEGION-208")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: repo, Number: 42,
+		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})
+	applyRefusingNothing(t, pool, engine, personApprovalAt(headOne, stepClock))
+	if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne {
+		t.Fatalf("the saved decision = %+v, want the approval of #42 at %s", got, headOne)
+	}
+	if _, end := runRecords(t, pool, 3, 1); end != nil {
+		t.Fatal("the person's approval ended the review before the reviewer completed")
+	}
+
+	// A replacement pull request can have the same head. The commit alone does not identify it.
+	applyRefusingNothing(t, pool, engine,
+		intake.PullRequestClosed{Repo: repo, Number: 42, HeadSHA: headOne},
+		intake.PullRequestOpened{Repo: repo, Number: 43, Branch: branch, Base: "main", HeadSHA: headOne},
+		intake.PullRequestMergeability{Repo: repo, Number: 43, Base: "main", HeadSHA: headOne,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		run, found, err := record.NewStore().LatestRun(t.Context(), tx, "LEGION-208", record.StepPlace{Task: "a", Kind: "step", Place: 3})
+		if err != nil || !found || !run.PullRequest.Names(repo, 43) {
+			return fmt.Errorf("the reviewer's open run names %+v, want #43 (found=%t, err=%v)", run.PullRequest, found, err)
+		}
+		return nil
+	})
+	applyRefusingNothing(t, pool, engine, reviewerCompletesAt(headOne))
+	start, end := runRecords(t, pool, 3, 1)
+	if start == nil || start.StepPullRequest != nil || end == nil {
+		t.Fatalf("the reviewer's start %+v and end %+v, want a start without a pull request and an end", start, end)
+	}
+	if got, commit := pullRequestOfWrite(end), commitOf(end.EndCommit); got != repo+"#42" || commit != headOne {
+		t.Fatalf("the reviewer's end names %q at %q, want %s#42 at %s", got, commit, repo, headOne)
+	}
+}
