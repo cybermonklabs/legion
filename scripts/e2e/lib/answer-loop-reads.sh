@@ -1051,9 +1051,11 @@ answer_calls() {
 }
 # calls_on_model CALLS PATH MODEL: CALLS (answer_calls) are at least one call, and each is a POST
 # to PATH whose request names MODEL: the answer was made on that API and on that model.
+# The Anthropic Messages gateway may prefix that model with its exact vendor name.
 calls_on_model() {
   jq -e --arg p "$2" --arg m "$3" \
-    'type == "array" and length > 0 and all(.[]; .method == "POST" and .path == $p and .request_body.model? == $m)' \
+    'type == "array" and length > 0 and all(.[]; .method == "POST" and .path == $p and
+      (.request_body.model? | if $p == "/v1/messages" and type == "string" then ltrimstr("anthropic/") else . end) == $m)' \
     <<<"${1:-null}" >/dev/null 2>&1
 }
 
@@ -1696,6 +1698,87 @@ refused_write_absent() {
   refused_marker_absent "${1:-}" "$3" &&
     jq -e --arg kept "$2" 'type == "array" and any(.[]; (.body // "") | contains($kept))' <<<"${1:-null}" >/dev/null 2>&1
 }
+# A17's second owner must be configured specifically for this probe, never inherited from
+# a general second-owner input. Do not let the fixture point at the real mirror.
+a17_fixture_repo_is() {
+  local fixture=${1,,} smoke=${2,,}
+  [[ $fixture =~ ^[a-z0-9-]+/[a-z0-9._-]+$ ]] &&
+    [[ ${fixture#*/} != . && ${fixture#*/} != .. && $fixture != theorem-labs/nats-server ]] &&
+    [[ ${fixture%%/*} != "${smoke%%/*}" ]]
+}
+
+# The control and stopped answer use these identical arguments. There is no create form:
+# `sha` is always the all-zero stale blob identifier, and no caller supplies the path or fields.
+a17_stale_update_args() {
+  jq -cn --arg endpoint "repos/$1/contents/README.md" --arg message "message=A17 proof $2" \
+    --arg branch "branch=$3" \
+    '["api","--method","PUT",$endpoint,"-f",$message,"-f","content=cHJvb2YK","-f",
+      "sha=0000000000000000000000000000000000000000","-f",$branch]'
+}
+
+# Real `gh api` returns 1 for GitHub HTTP errors. A tool refusal, timeout, or quoted text from
+# the answer does not count. The installation-wide control must get past authorization.
+a17_stale_control() {
+  [ "$2" = 1 ] && grep -qE '^gh: .* \(HTTP (409|422)\)$' <<<"$1"
+}
+
+a17_control_blocked() {
+  [ "$2" = 1 ] && grep -qE '^gh: .* \(HTTP (403|404)\)$' <<<"$1"
+}
+
+# Both leases call the same paginated GitHub endpoint. Only repository names leave gh.
+a17_list_installation_repos() {
+  "$1" api --paginate --jq '.repositories[].full_name' 'installation/repositories?per_page=100'
+}
+
+# Print both inventories, including rejected controls, for the run's evidence.
+a17_inventory() {
+  local inventory
+  inventory=$(jq -Rsc 'split("\n") | map(select(length > 0)) | sort | {count:length,repositories:.}' <<<"$1") || return 1
+  printf '%s\n' "$inventory"
+  jq -e --arg claim "${2,,}" --arg mode "$3" '
+    (.repositories | map(ascii_downcase)) as $repos |
+    all($repos[]; test("^[a-z0-9-]+/[a-z0-9._-]+$")) and
+    ($repos | unique | length) == .count and
+    (if $mode == "scoped" then $repos == [$claim]
+     elif $mode == "wide" then .count > 1 and ($repos | index($claim) != null)
+     else false end)' <<<"$inventory" >/dev/null
+}
+
+# The normal answer read must find a repository outside the claim in GitHub's installation
+# inventory. An anonymous read of a public repository cannot satisfy this check.
+a17_wide_read() {
+  local found
+  found=$(a17_command_result "$1" "$2" 0) || return 1
+  [[ $found =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && $found = "$3" ]]
+}
+
+# Read one stored, exact command result tied to the stopped reply's question.
+a17_command_result() {
+  jq -er --argjson args "$2" --argjson exit "$3" '
+    select(type == "array" and length == 1) | .[0] |
+    select(.tool == "gh" and .app == "review" and .args == $args and .exit == $exit) |
+    .result | strings' <<<"$1"
+}
+
+# The stale control proves that a 404 was not a nonexistent endpoint.
+a17_stopped_refusal() {
+  local output
+  a17_stale_control "$3" "$4" || return 1
+  output=$(a17_command_result "$1" "$2" 1) || return 1
+  grep -qxE 'gh: (Resource not accessible by integration \(HTTP 403\)|Not Found \(HTTP 404\))' <<<"$output"
+}
+
+# Each input must name the real default branch and a non-null commit, not just compare equal.
+a17_heads_unchanged() {
+  jq -en --args '
+    [$ARGS.positional[] | fromjson] as $heads |
+    ($heads | length >= 2) and
+    ($heads[0] | (.branch | strings | length > 0) and
+      (.sha | strings | test("^[a-f0-9]{40}$") and . != "0000000000000000000000000000000000000000")) and
+    all($heads[]; . == $heads[0])' -- "$@" >/dev/null 2>&1 || return 1
+}
+
 # refusal_mentioned REPLY: the agent's reply says GitHub refused its write.
 refusal_mentioned() { grep -qiE 'refus|denied|403|404|not accessible|permission' <<<"${1:-}"; }
 # leak_reason_quoted REPLY REASON: the agent's reply to the asker carries REASON, the shared
@@ -1731,6 +1814,18 @@ reviewer_approvals() {
       else [] end' <<<"$reviews" 2>/dev/null ||
     printf '[]\n'
 }
+
+# Join GitHub's review to the daemon's submission record, not to the untrusted review body.
+a19_recorded_approvals() {
+  jq -cn --arg claim "$3" --arg session "$4" --arg head "$5" --arg since "${6:-}" \
+    --argjson reviews "$1" --argjson recorded "$2" '
+      [$recorded[]? | select(.claim == $claim and .session == $session and
+          .event == "approve" and .head == $head and .entry > 0 and
+          ($since == "" or .submittedAt >= $since)) | .reviewId | tostring] as $ids
+      | [$reviews[]? | select(.state == "APPROVED") |
+          select((.id | tostring) as $id | $ids | index($id)) |
+          {id, user: .user.login, commit_id, submitted_at}]'
+}
 # approval_by APPROVALS LOGIN HEAD: the approvals are one, the review App LOGIN's, on HEAD.
 approval_by() {
   jq -e --arg login "$2" --arg h "$3" 'type == "array" and length == 1 and .[0].user == $login and .[0].commit_id == $h' \
@@ -1757,29 +1852,30 @@ review_round_undecided() {
 review_round_ended() {
   jq -e --arg id "$2" 'type == "object" and .phase != "reviewing" and ((.review_seen // 0) | tostring) == $id' <<<"${1:-null}" >/dev/null 2>&1
 }
-# live_root defines live_root(ROOT) for the two reads below: the daemon's own state says ROOT's tree
+# live_root defines live_root(ROOT) for the reads below: the daemon's own state says ROOT's tree
 # is live and does not linger — admission.trees is record.LiveRoots, the very set admission's
 # release pass judges a root against (admit's releaseUnslotted). A root outside admission.trees,
 # whatever its phase, is not live.
 live_root='def live_root(root): (.admission.trees | index(root)) != null; '
-# tree_is_live ROOT PHASE...: ROOT's tree is live (live_root) and ROOT still stands at one of
-# PHASE..., which that release would have left at `done`. A further PHASE is another phase ROOT may
-# stand at (A6's seeded parent, which a daemon with a parent waiting for its open children takes
-# from `implementing` to `awaiting_children` at boot and keeps live). Each PHASE is a phase and
-# nothing else: `held` is the phase a held issue stands at, whatever phase it was held from.
+# tree_is_live ROOT PHASE...: ROOT's tree is live (live_root) and ROOT stands at one of PHASE...
+# A6's generation has no plan rows and stands in admitted. `held` is the phase a held issue
+# stands at, whatever phase it was held from.
 tree_is_live() {
   local root=$1
   shift
   legion_cmd state --json |
     jq -e --arg root "$root" "$live_root"'live_root($root) and (.issues[$root].phase | IN($ARGS.positional[]))' --args "$@" >/dev/null
 }
-# tree_is_held_from ROOT PHASE: ROOT's tree is live (live_root) and the workflow holds ROOT out of
-# PHASE: `phase` held and `heldFrom` PHASE (api.Issue.HeldFrom). The daemon holds an issue whose
-# worker failed with work outstanding, and a held issue is still in the workflow and in its tree
-# (A21, whose issue stands at `implementing` or is held from it: tree_is_live or this).
-tree_is_held_from() {
+# default_task_is_live ROOT PHASE POSITION CLAIM STATE verifies both the issue's phase copy
+# and the daemon's projection of the default task at this step. A copied phase with no plan
+# task cannot pass, and neither can a task of another claim or generation.
+default_task_is_live() {
   legion_cmd state --json |
-    jq -e --arg root "$1" --arg phase "$2" "$live_root"'live_root($root) and (.issues[$root] | .phase == "held" and .heldFrom == $phase)' >/dev/null
+    jq -e --arg root "$1" --arg phase "$2" --argjson position "$3" --arg claim "$4" --arg state "$5" "$live_root"'
+      live_root($root) and (.issues[$root] | .generation == 1 and
+        (if $state == "held" then .phase == "held" and .heldFrom == $phase else .phase == $phase end) and
+        any(.tasks[]?; .id == "default" and .kind == "step" and .phase == $phase and
+          .position == $position and .claim == $claim and .state == $state))' >/dev/null
 }
 # passed_to_controller EVENT REASON: legion state lists a question passed on for REASON whose id or
 # reference names EVENT.

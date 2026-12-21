@@ -95,9 +95,11 @@ func TestTheBootLogsEveryAnswerLineConfigCheckPrints(t *testing.T) {
 	for _, row := range []struct {
 		name, runtime, probe                                    string
 		pod, runner, listening, missing, mismatch, unconfigured bool
+		tokenCommand                                            bool
 	}{
 		{name: "host_scope_on", runtime: "kubernetes", probe: "echo 2147483648; exit"},
 		{name: "host_scope_off", runtime: "tmux", probe: "echo max; exit"},
+		{name: "review_app_token_command", runtime: "tmux", probe: "echo max; exit", tokenCommand: true},
 		{name: "host_release_unread", runtime: "tmux", probe: "echo max; exit", missing: true},
 		{name: "host_release_mismatch", runtime: "kubernetes", probe: "echo max; exit", mismatch: true},
 		{name: "pod_with_runner", runtime: "kubernetes", pod: true, runner: true, listening: true},
@@ -109,6 +111,12 @@ func TestTheBootLogsEveryAnswerLineConfigCheckPrints(t *testing.T) {
 			t.Parallel()
 			state := t.TempDir()
 			cfg := config.Config{StateDir: state, Runtime: config.Runtime{Name: row.runtime}, Answers: answersConfig("unused", "")}
+			cfg.GitHubApps.Implement.PrivateKeyCommand = "key-source"
+			if row.tokenCommand {
+				cfg.GitHubApps.Review.TokenCommand = "installation-token-source"
+			} else {
+				cfg.GitHubApps.Review.PrivateKeyCommand = "key-source"
+			}
 			cfg.Answers.RoutesFile = answerRoutesFile(t)
 			options := answerLaunchOptions{}
 			if row.runner {
@@ -156,6 +164,14 @@ func TestTheBootLogsEveryAnswerLineConfigCheckPrints(t *testing.T) {
 				t.Fatalf("attached answer loop = %t, want %t; log: %s", got, wantLoop, logs.String())
 			}
 			check := CheckAnswerStatus(t.Context(), cfg, lookup)
+			const refusedWrites = "gh writes are refused for roles using github_apps.review.token_command because it cannot attest a repository-scoped token"
+			line, _ := check.AnswersToolsLine()
+			if strings.Contains(line, refusedWrites) != row.tokenCommand {
+				t.Errorf("config-check tools line %q: want token-command warning = %t", line, row.tokenCommand)
+			}
+			if strings.Contains(logs.String(), refusedWrites) != row.tokenCommand {
+				t.Errorf("boot log: want token-command warning = %t: %s", row.tokenCommand, logs.String())
+			}
 			var wantCount int
 			got := make(map[string]int)
 			for _, record := range loggedLines(t, logs.String(), "answers:") {

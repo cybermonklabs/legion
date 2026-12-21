@@ -602,8 +602,8 @@ func CallWrites(args string) bool {
 // writeCommand is the command words and repository of argv, a call the tool ran, and whether it
 // writes (Writes). A call whose arguments parseArgs cannot read is judged by its words alone: it
 // writes unless they name a read, and it names no repository, so no write is left out for want of
-// a reading. A gh api POST to graphql, in any spelling apiPath reads as it, is a query, since the
-// tool refuses a mutation before it runs (apiWithFooter).
+// a reading. A GraphQL POST is a read only when it explicitly carries a query; mutations
+// are refused before execution (apiWithFooter).
 func writeCommand(argv []string) (string, string, bool) {
 	words := commandWords(argv)
 	spec, key := specOf(words)
@@ -620,7 +620,7 @@ func writeCommand(argv []string) (string, string, bool) {
 			return "api", "", true
 		}
 		endpoint, method := apiPath(parsed.positionals[1]), apiMethod(parsed)
-		if method == "GET" || method == "HEAD" || strings.EqualFold(endpoint, "graphql") {
+		if method == "GET" || method == "HEAD" || method == "POST" && strings.EqualFold(endpoint, "graphql") && apiGraphQLQuery(parsed) {
 			return "", "", false
 		}
 		repository := ""
@@ -909,6 +909,22 @@ func apiMethod(parsed parsedArgs) string {
 	return method
 }
 
+func apiGraphQLQuery(parsed parsedArgs) bool {
+	queries := 0
+	for _, opt := range parsed.options {
+		if opt.name != "field" && opt.name != "raw-field" {
+			continue
+		}
+		if name, query, _ := strings.Cut(opt.value, "="); name == "query" {
+			if strings.TrimSpace(query) == "" || graphQLMutation.MatchString(query) {
+				return false
+			}
+			queries++
+		}
+	}
+	return queries == 1
+}
+
 // apiWithFooter is withFooter's gh api: run the call's arguments, parsed as gh api reads them.
 func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, string) {
 	if len(parsed.given("hostname")) > 0 {
@@ -916,6 +932,15 @@ func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, stri
 	}
 	if len(parsed.given("input")) > 0 {
 		return nil, "--input reads the request's body from a file or standard input, to which the gh tool cannot add the agent's footer; pass each field with -f"
+	}
+	for _, header := range parsed.given("header") {
+		name, _, _ := strings.Cut(header.value, ":")
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "authorization":
+			return nil, "the gh tool sets its own Authorization header; remove the header option"
+		case "x-http-method-override", "x-http-method", "x-method-override":
+			return nil, "the gh tool takes the HTTP method only from --method; remove the method override header"
+		}
 	}
 	fields := append(parsed.given("raw-field"), parsed.given("field")...)
 	for _, field := range parsed.given("field") {

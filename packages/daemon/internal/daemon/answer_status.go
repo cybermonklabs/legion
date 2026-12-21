@@ -28,7 +28,9 @@ type AnswerStatus struct {
 	// kubernetes says boot compares the answering release with the worker image's release.
 	kubernetes bool
 	// tools lists the configured tools, independently of whether the loop can start.
-	tools loopTools
+	tools                 loopTools
+	implementTokenCommand bool
+	reviewTokenCommand    bool
 	// host is the release that the host check read, when it could run.
 	host answer.HostOMP
 	// releaseErr is why the host release was not read, or why a pod without a runner cannot read it.
@@ -41,7 +43,11 @@ type AnswerStatus struct {
 
 // newAnswerStatus records the configured loop and whether boot checks the worker image's release.
 func newAnswerStatus(cfg config.Config) AnswerStatus {
-	return AnswerStatus{answers: cfg.Answers, kubernetes: cfg.Runtime.Name == "kubernetes"}
+	return AnswerStatus{
+		answers: cfg.Answers, kubernetes: cfg.Runtime.Name == "kubernetes",
+		implementTokenCommand: cfg.GitHubApps.Implement.TokenCommand != "",
+		reviewTokenCommand:    cfg.GitHubApps.Review.TokenCommand != "",
+	}
 }
 
 // CheckAnswerStatus reads what config check can know. It leaves runner readiness and the worker
@@ -73,7 +79,14 @@ func (s AnswerStatus) AnswersToolsLine() (string, bool) {
 	if s.answers == nil {
 		return "", false
 	}
-	return s.tools.String(), true
+	line := s.tools.String()
+	if s.implementTokenCommand {
+		line += "; gh writes are refused for roles using github_apps.implement.token_command because it cannot attest a repository-scoped token"
+	}
+	if s.reviewTokenCommand {
+		line += "; gh writes are refused for roles using github_apps.review.token_command because it cannot attest a repository-scoped token"
+	}
+	return line, true
 }
 
 // AnswersOMPLine reports the host release or why it could not be read. With a runner, it names

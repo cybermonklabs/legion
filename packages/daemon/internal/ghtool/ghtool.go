@@ -1,17 +1,14 @@
-// Package ghtool is the `gh` tool of the daemon's answer loop: GitHub's own command line, run for
-// an agent that is not running, with the GitHub access that agent's pane has. Per answer, Open
-// writes the agent's credential bundle as a pane gets its own (one directory per owner its role's
-// App is installed on, each holding that installation's lease at the role's own permissions, and
-// the configured renames it routes by) and Close removes it; Run runs one call the model makes.
+// Package ghtool runs the GitHub CLI for a stopped agent's answer. Open writes an
+// installation-wide read bundle, with one directory per owner and configured rename routing.
+// Writes use a separate credential for the claim's repository only. Close removes both.
 // A call runs only when it is one of the tool's commands (the allow list, checked before any
-// process starts), routed to the one gh directory its repositories route to as a pane's
-// `legion gh` routes it (internal/ghroute), cleared by the shared leak guard as every Legion
-// write to a public repository is (internal/leakguard, the guard a pane's `legion gh` runs), with
+// process starts), parsed using the pane's repository routing rules (internal/ghroute), and cleared
+// by the same public leak guard as a pane's `legion gh` (internal/leakguard), with
 // the agent's Legion footer on every comment or review it posts, under a scrubbed environment, a
 // time bound and an output bound, and recorded before it runs and finished after
-// (answer_tool_calls). A review runs only while its pull request's head is the head the agent's
-// recorded round read, which its footer names. Lookup tells a restarted answer whether a comment
-// or review call whose outcome was never recorded reached GitHub, by its footer.
+// (answer_tool_calls). A review runs only while its pull request's head matches the head the
+// agent's recorded round read. The daemon submits stopped approvals through its recorded review
+// route; the footer identifies the call for Lookup, not the reviewer to the workflow.
 package ghtool
 
 import (
@@ -24,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -82,10 +80,11 @@ type Recorder interface {
 // host; Git the host's git, whose directory joins gh's on the call's PATH ("" for none); Legion
 // this binary, absolute, which the wrapper GH_PATH names runs as `legion gh`. StateDir is the
 // daemon's state directory, under whose answers/ each answer's directory lives. Credential is the
-// function a pane's bundle comes from, appauth.GitHubCredential over the daemon's App tokens,
-// every owner the role's App is installed on and the roles the deployment and the issue's plan
-// define (appauth.RoleApps): it mints the bundle, for the agent's issue, as the App the agent's
-// role acts as there (appauth.RoleApps.Of), implement for an implementer or a merger, review for
+// function the installation-wide read bundle comes from, appauth.GitHubReadCredential over the
+// daemon's App tokens. It routes the same owners and renames as a pane's bundle. WriteCredential
+// mints only for the claim's repository, never for the repository named by the call. A missing
+// WriteCredential disables writes without disabling reads. Both use the App the agent's role acts
+// as on its issue (appauth.RoleApps.Of), implement for an implementer or a merger, review for
 // every other role of Legion's, a role of the deployment's as its github_app names and a role of
 // the issue's plan as the App of its type, and refuses a role that acts as no App before anything
 // is minted. The App each call's record and log line name is the one the bundle's default
@@ -122,6 +121,7 @@ type Host struct {
 	Legion                  string
 	StateDir                string
 	Credential              appauth.RoleCredential
+	WriteCredential         func(context.Context, appauth.AppRole, ghrepo.Repository) (appauth.Lease, error)
 	Calls                   Recorder
 	Log                     *slog.Logger
 	Now                     func() time.Time
@@ -129,6 +129,9 @@ type Host struct {
 	LeakCheckManifestSHA256 string
 	PrivateNameRules        string
 	Environ                 []string
+
+	// SubmitApproval is the daemon's recorded submission route for a stopped answer's pr review --approve.
+	SubmitApproval func(context.Context, Agent, string, int, string) (int64, error)
 }
 
 // Answer is one answer's gh environment, Open's: the agent, the question, the agent's credential
@@ -149,8 +152,8 @@ type Answer struct {
 	owners string
 	// defaultDir is the gh directory of the bundle's default owner, the issue's own repository's,
 	// under owners (ghconfig.Dir): the one a call naming no repository runs with, and every help
-	// read's (Answer.route).
-	defaultDir                            string
+	// read's (Answer.route). writeDir holds only the claim's write credential.
+	defaultDir, writeDir                  string
 	home, config, cache, data, state, cwd string
 	// copies is dir's leak-check-copies, where the guard of each call makes its private copy of
 	// the check under the deployment's digest (Answer.leakGuard, leakguard.Options.PrivateCopyBase).
@@ -169,9 +172,9 @@ type Answer struct {
 
 // Open builds question's gh environment for agent once, before its first call: a fresh 0700
 // directory <state_dir>/answers/<question>/gh (MakeAnswerDir: whatever an earlier run of the same
-// question left there removed first) holding the agent's bundle (host.Credential for its issue,
-// its role and that issue's repository, written with ghconfig.WriteBundle, exactly as a tmux
-// pane's is), the empty HOME, XDG and working directories every call runs with, the 0700
+// question left there removed first) holding the agent's read bundle (host.Credential for its issue,
+// its role and that issue's repository, written with ghconfig.WriteBundle), the empty HOME, XDG
+// and working directories every call runs with, the 0700
 // directory the leak guard copies the check into, the deployment's private-name rule file, 0600,
 // where it names one (host.PrivateNameRules), and the GH_PATH wrapper. A step that fails removes
 // what the earlier ones made (RemoveAnswerDir). It logs the App and owners the bundle holds, never
@@ -198,6 +201,7 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	}
 	a := &Answer{host: host, agent: agent, question: question, dir: dir, usage: agent.Usage().String(), helps: map[string]string{}}
 	a.owners = filepath.Join(a.dir, "owners")
+	a.writeDir = filepath.Join(a.dir, "write")
 	a.home, a.cwd = filepath.Join(a.dir, "home"), filepath.Join(a.dir, "work")
 	a.config, a.cache = filepath.Join(a.dir, "xdg", "config"), filepath.Join(a.dir, "xdg", "cache")
 	a.data, a.state = filepath.Join(a.dir, "xdg", "data"), filepath.Join(a.dir, "xdg", "state")
@@ -396,7 +400,8 @@ func Run(ctx context.Context, call Call) Result {
 			return a.refuse(ctx, call, run, started, why)
 		}
 	}
-	target, owner, dir, err := a.route(ctx, argv)
+	_, _, writing := writeCommand(run)
+	target, owner, dir, err := a.routeCall(ctx, argv, writing)
 	if err != nil {
 		return a.refuse(ctx, call, run, started, err.Error())
 	}
@@ -406,12 +411,66 @@ func Run(ctx context.Context, call Call) Result {
 	if err := a.leakGuard(ctx, check, bytecodeEnv, run, target, dir); err != nil {
 		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}
+	var approvalNumber int
+	var approvalBody string
+	if review && !target.PrintsOnly && writeOf(words) == "pr review" && a.host.SubmitApproval != nil {
+		parsed, err := parseArgs(run, reviewSpec, "pr review")
+		if err != nil {
+			return a.refuse(ctx, call, run, started, err.Error())
+		}
+		if parsed.set("approve") {
+			number, err := strconv.Atoi(pr.number)
+			if err != nil || number <= 0 || number != a.agent.PullRequest ||
+				len(parsed.positionals) != 3 || !strings.EqualFold(pr.repo, targetRepo(target)) {
+				return a.refuse(ctx, call, run, started, "the approval must name exactly the pull request of the stopped agent's issue")
+			}
+			if parsed.set("request-changes") || parsed.set("comment") {
+				return a.refuse(ctx, call, run, started, "choose just one of --approve, --request-changes and --comment")
+			}
+			if a.app != appauth.Review {
+				return a.refuse(ctx, call, run, started, "only a stopped reviewer acting as the review App can submit a recorded approval")
+			}
+			bodies := parsed.given("body")
+			// withFooter added a body if the call named none.
+			approvalNumber, approvalBody = number, bodies[len(bodies)-1].value
+		}
+	}
+	if approvalNumber == 0 && writing && !target.PrintsOnly {
+		if a.host.WriteCredential == nil {
+			return a.refuse(ctx, call, run, started, "no repository-scoped GitHub write credential is configured")
+		}
+		lease, err := a.host.WriteCredential(ctx, a.app, a.agent.Repository)
+		if err != nil {
+			return a.refuse(ctx, call, run, started, fmt.Sprintf("get the claim's repository-scoped GitHub write credential: %v", err))
+		}
+		if lease.Token == "" {
+			return a.refuse(ctx, call, run, started, "the claim's repository-scoped GitHub write credential is empty")
+		}
+		dir = a.writeDir
+		if _, err := ghconfig.Write(dir, ghconfig.Render(lease.Token, string(a.app), lease.ExpiresAt), paneuser.Modes{}); err != nil {
+			return a.refuse(ctx, call, run, started, fmt.Sprintf("write the claim's repository-scoped GitHub credential: %v", err))
+		}
+	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, owner, started)); err != nil {
 		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", store.RefusedPrefix, err), Exit: -1}
 		a.log(call.Seq, run, owner, result)
 		return result
 	}
-	result := a.runGH(ctx, run, dir, call.Bounds)
+	var result Result
+	if approvalNumber != 0 {
+		id, err := a.host.SubmitApproval(ctx, a.agent, pr.repo, approvalNumber, approvalBody)
+		out := NewCappedOutput(call.Bounds.GHOutputChars)
+		result.Ran = true
+		if err != nil {
+			result.Exit = 1
+			_, _ = fmt.Fprintf(out, "could not submit the approval: %v\n", err)
+		} else {
+			_, _ = fmt.Fprintf(out, "Submitted approval as review %d.\n", id)
+		}
+		result.Output = out.String()
+	} else {
+		result = a.runGH(ctx, run, dir, call.Bounds)
+	}
 	if result.Ran && result.Exit != 0 && strings.Contains(result.Output, noRepository) {
 		result.Output += "\n" + a.usage
 	}
@@ -431,11 +490,7 @@ func Run(ctx context.Context, call Call) Result {
 // for none: its current head, read from GitHub by the daemon's own read (Answer.read: routed, the
 // scrubbed environment, the answer's empty working directory, gh's answer at most limit
 // characters, one `answers: gh head read` line), is not Agent.Head, the head the agent's recorded
-// round read and the review's footer names, or could not be read. A review App's review decides a
-// round only when the head its footer names is the pull request's current one (workflow's
-// refusesRound), so a review naming the head the round read decides nothing once a push has moved
-// the pull request past it, and naming the new one would say the agent read code it never read:
-// the round waits for the reviewer itself.
+// round read, or could not be read. A push can leave the reviewer owing a review of the new code.
 func (a *Answer) headRefusal(ctx context.Context, pr pullRequest, limit int) string {
 	out, err := a.read(ctx, headReadLine, []string{"api", "repos/" + pr.repo + "/pulls/" + pr.number, "--jq", ".head.sha"}, limit)
 	current := strings.TrimSpace(string(out))
@@ -446,7 +501,7 @@ func (a *Answer) headRefusal(ctx context.Context, pr pullRequest, limit int) str
 		return fmt.Sprintf("the gh tool reads the head of the pull request a review is on before it submits the review, and gh answered no head for %s#%s", pr.repo, pr.number)
 	case current != a.agent.Head:
 		return fmt.Sprintf("%s#%s stands at %s now, and the head your recorded round read is %s: you have not read the new head, "+
-			"so no review is submitted from here (a review decides a round only when its footer names the pull request's current head, and the head it names is the one you read). "+
+			"so no review is submitted from here. "+
 			"The round waits for the reviewer itself to read and review %s; answer with that.", pr.repo, pr.number, current, a.agent.Head, current)
 	}
 	return ""

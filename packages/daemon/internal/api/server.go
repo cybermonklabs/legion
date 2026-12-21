@@ -716,7 +716,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 				r = r.WithContext(ctx)
 			}
 			handler.ServeHTTP(w, r)
-		})},
+		}), reviews: s},
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
@@ -736,7 +736,9 @@ const daemonContractHeader = "Legion-Daemon-Contract"
 // It is a type of its own rather than a closure so that a test can read the server's Handler and
 // see that the mux is wrapped, which is what makes a route that misses the header impossible.
 type statingContract struct {
+	// The stopped-answer tool calls this same server's review submission service in process.
 	handler http.Handler
+	reviews *server
 }
 
 func (s statingContract) ServeHTTP(w http.ResponseWriter, r *http.Request) {

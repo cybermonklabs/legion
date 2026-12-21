@@ -35,7 +35,15 @@ type RoleCredential func(ctx context.Context, issue string, role claim.Role, rep
 // repositories. A definitive mint refusal leaves a non-default owner's directory out.
 func GitHubCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, apps RoleApps, log *slog.Logger) RoleCredential {
-	mint := mintAs(source, served, renames, installed, left, log)
+	return roleCredential(source, mintAs(source, served, renames, installed, left, log, false), apps)
+}
+
+// GitHubReadCredential keeps the role's normal installation and rename routing but uses read leases.
+func GitHubReadCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames, apps RoleApps, log *slog.Logger) RoleCredential {
+	return roleCredential(source, mintAs(source, served, renames, nil, nil, log, true), apps)
+}
+
+func roleCredential(source Source, mint appMint, apps RoleApps) RoleCredential {
 	names := leaseRoleNames(source)
 	return func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		app, leaseRole, err := apps.lease(ctx, issue, role, names)
@@ -51,13 +59,19 @@ type appMint func(ctx context.Context, app AppRole, issue string, role claim.Rol
 
 // mintAs reads the App's installations and builds the role's bundle.
 func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
-	installed *Installed, left *LeftOut, log *slog.Logger) appMint {
+	installed *Installed, left *LeftOut, log *slog.Logger, read bool) appMint {
 	return func(ctx context.Context, app AppRole, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		layout, err := installedLayout(ctx, source, app, role, served, renames, installed, repo)
+		owners := source.InstalledOwners
+		if reader, ok := source.(interface {
+			readBundleOwners(context.Context, AppRole) ([]string, error)
+		}); read && ok {
+			owners = reader.readBundleOwners
+		}
+		layout, err := installedLayout(ctx, owners, app, role, served, renames, installed, repo)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		return mintBundle(ctx, source, app, role, false, layout.dflt, layout, left, log)
+		return mintBundle(ctx, source, app, role, read, layout.dflt, layout, left, log)
 	}
 }
 
@@ -67,7 +81,7 @@ func GitHubBundles(source Source, served func(ghrepo.Repository) bool, renames g
 	names := leaseRoleNames(source)
 	return func() *Bundles {
 		walk := &walkInstallations{Source: source, names: names, read: map[AppRole][]string{}}
-		bundles := memosOver(mintAs(walk, served, renames, installed, left, log), apps)()
+		bundles := memosOver(mintAs(walk, served, renames, installed, left, log, false), apps)()
 		bundles.names = names
 		return bundles
 	}
@@ -195,9 +209,9 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 }
 
 // installedLayout reads the App's installed owners and describes their bundle.
-func installedLayout(ctx context.Context, installations OwnerInstallations, appRole AppRole, role claim.Role,
+func installedLayout(ctx context.Context, ownersOf func(context.Context, AppRole) ([]string, error), appRole AppRole, role claim.Role,
 	served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, repo ghrepo.Repository) (bundleLayout, error) {
-	owners, err := installations.InstalledOwners(ctx, appRole)
+	owners, err := ownersOf(ctx, appRole)
 	if err != nil {
 		return bundleLayout{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, role, err)
 	}

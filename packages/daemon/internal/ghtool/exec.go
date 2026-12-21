@@ -21,6 +21,11 @@ import (
 // and git's directories, HOME and the XDG directories at the answer's empty ones, the wrapper
 // GH_PATH names, gh's switches (ghSettings), and nothing of the daemon's own environment.
 func (a *Answer) env(configDir string) []string {
+	ghPath := a.wrapper
+	if configDir == a.writeDir {
+		// A subprocess asking gh for a git credential may use only this write's token.
+		ghPath = a.host.GH
+	}
 	env := make([]string, 0, 8+len(ghSettings))
 	env = append(env,
 		"PATH="+a.toolPath(),
@@ -30,7 +35,7 @@ func (a *Answer) env(configDir string) []string {
 		"XDG_DATA_HOME="+a.data,
 		"XDG_STATE_HOME="+a.state,
 		"GH_CONFIG_DIR="+configDir,
-		"GH_PATH="+a.wrapper,
+		"GH_PATH="+ghPath,
 	)
 	return append(env, ghSettings...)
 }
@@ -270,6 +275,14 @@ var guardNames = map[string]bool{
 // directory for (an owner the role's App is not installed on), and one naming a repository a
 // configured rename moved to such an owner.
 func (a *Answer) route(ctx context.Context, argv []string) (ghroute.Target, string, string, error) {
+	return a.routeCall(ctx, argv, false)
+}
+
+// routeCall routes preflight reads, including the guard's visibility check. For a write to an
+// owner the bundle does not have, the guard may use the default read token to check visibility;
+// the write itself will use the claim's token. Preserve separate identities for those owners
+// while parsing so that naming conflicting repositories is still refused.
+func (a *Answer) routeCall(ctx context.Context, argv []string, writing bool) (ghroute.Target, string, string, error) {
 	env := a.env(a.defaultDir)
 	vars := make(map[string]string, len(env))
 	for _, pair := range env {
@@ -277,7 +290,16 @@ func (a *Answer) route(ctx context.Context, argv []string) (ghroute.Target, stri
 		vars[name] = value
 	}
 	noRemotes := func() ([]ghroute.Remote, error) { return nil, nil }
-	dirFor := func(owner, name string) (string, error) { return ghroute.DirFor(a.owners, owner, name) }
+	var missingDir string
+	dirFor := func(owner, name string) (string, error) {
+		dir, err := ghroute.DirFor(a.owners, owner, name)
+		var absent *leakguard.OwnerNotServedError
+		if writing && errors.As(err, &absent) {
+			missingDir = filepath.Join(a.dir, "unserved", absent.Owner)
+			return missingDir, nil
+		}
+		return dir, err
+	}
 	target, err := ghroute.TargetOf(argv, vars, a.help(ctx, env), noRemotes, dirFor)
 	if err != nil {
 		return ghroute.Target{}, "", "", err
@@ -285,6 +307,9 @@ func (a *Answer) route(ctx context.Context, argv []string) (ghroute.Target, stri
 	dir := target.Dir
 	if dir == "" {
 		dir = a.defaultDir
+	}
+	if dir == missingDir {
+		return target, filepath.Base(dir), a.defaultDir, nil
 	}
 	return target, filepath.Base(dir), dir, nil
 }

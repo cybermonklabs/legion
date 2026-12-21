@@ -63,8 +63,8 @@
 #                                each App's numeric id (lib/github-apps.sh; the defaults are this
 #                                repository's own deployment's). The implement App is proved
 #                                installed on the smoke repository before anything else.
-#   LEGION_E2E_REPO_SECOND_OWNER  optional: owner/name of a repository of another owner both Apps are
-#                                installed on (A17's refusal); never written in this tree.
+#   LEGION_E2E_A17_FIXTURE_REPO   required if A17 is selected: dedicated owner/name fixture on
+#                                another owner, with an existing README.md and review App access.
 #   LEGION_E2E_BASE_REV           the base commit A13 compares against (default main@origin).
 #   LEGION_E2E_OMP_BIN            the Oh My Pi binary (default /opt/omp/bin/omp, else the .omp-pin
 #                                mise resolves).
@@ -89,8 +89,8 @@
 # inbox, the listener, Dispatch, each daemon and its private tmux server, and the keepers holding
 # the listener's, Dispatch's and the daemons' ports. The run's GitHub writes
 # are on the smoke repository (A17, A18, A19's pull requests, comments and reviews, each recorded by
-# id and closed or deleted on exit) and A17's refused write of a workflow file on the second
-# owner's repository, which GitHub refuses the review App for want of its `workflows` permission.
+# id and closed or deleted on exit). A17 also sends the same stale README.md update twice to its
+# dedicated fixture and requires both calls to leave the default branch unchanged.
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -166,7 +166,7 @@ mode='claims-only'
 # (lib/answer-loop-reads.sh, app_keys_missing_names and answering_blockers).
 app_keys_missing=()
 base_rev=${LEGION_E2E_BASE_REV:-main@origin}
-second_repo=${LEGION_E2E_REPO_SECOND_OWNER:-}
+a17_fixture_repo=${LEGION_E2E_A17_FIXTURE_REPO:-}
 # The model route, settled in prerequisites: which route was taken, the endpoint the recording
 # proxy forwards to, and the key the agents and answer engine use: a 0600 file under `key-file`
 # or a command under `gateway`. The run creates the file or command itself.
@@ -624,6 +624,39 @@ real_tools() {
   ln -sfn "$gh" "$work/realbin/gh"
   for tool in jj git bun; do ln -sfn "$(command -v "$tool")" "$work/realbin/$tool"; done
   daemon_path="$work/bin:$work/realbin:/usr/local/bin:/usr/bin:/bin"
+}
+
+# On the one armed A17 argv, observe the actual credential passed to gh. The real gh reads
+# its own config for both requests; the observer neither reads nor copies the token.
+install_a17_gh_observer() {
+  {
+    printf '%s\n' '#!/bin/bash' 'set -eu'
+    declare -f a17_list_installation_repos
+    cat <<'SH'
+root=${0%/*}
+real=$root/realbin/gh
+probe=$root/a17-armed
+if [ -f "$probe/argv" ]; then
+  mapfile -d '' -t expected <"$probe/argv"
+  actual=("$@")
+  same=1
+  if [ "$#" = "${#expected[@]}" ]; then
+    for i in "${!actual[@]}"; do
+      [ "${actual[$i]}" = "${expected[$i]}" ] || same=0
+    done
+  else
+    same=0
+  fi
+  if [ "$same" = 1 ]; then
+    [ -n "${GH_CONFIG_DIR:-}" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] ||
+      { echo "A17 observer: expected gh's own credential directory" >&2; exit 125; }
+    (set -C; a17_list_installation_repos "$real" >"$probe/write-repositories.txt") ||
+      { echo "A17 observer: cannot read the write credential's repository inventory" >&2; exit 125; }
+  fi
+fi
+exec "$real" "$@"
+SH
+  } >"$work/a17-gh-observer" && chmod 0700 "$work/a17-gh-observer"
 }
 
 # install_leak_check writes the run's stand-in shared public leak check, $work/bin's
@@ -1286,6 +1319,9 @@ daemon_environment() {
   if [ "$mode" = workflow ]; then
     daemon_env+=("AGENT_SECRETS_URL=$answer_broker_url" AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
       "AGENT_SECRETS_MACHINE_TOKEN_FILE=$work/broker-daemon-$project")
+    if wanted A17 && [ "$daemon_bin" = "$branch_daemon" ]; then
+      daemon_env+=("LEGION_GH_PATH=$work/a17-gh-observer")
+    fi
   fi
 }
 
@@ -1488,8 +1524,7 @@ register_asker() {
 # now (PUT /api/v1/projects/<key>/default-repository): no rig issue names its own repository,
 # so Dispatch resolves each to its project's default, and the daemon reads that from Dispatch.
 # Each project holds a default of its own, so the two passes' projects and the base daemon's each
-# set theirs once, and nothing moves it after. The second owner's repository is no project's: A17
-# reaches it through the implement App's installations, and its question names it.
+# set theirs once, and nothing moves it after. No project maps to A17's cross-owner fixture.
 map_repo() {
   dispatch_human PUT "projects/$1/default-repository" "$(jq -cn --arg repo "$repo" '{repo: $repo}')" >/dev/null
 }
@@ -1611,16 +1646,14 @@ TS
 }
 
 # ---- the record a check seeds ----------------------------------------------------------------------
-# A6's and A19's trees are a person's Dispatch issues (new_rig_issue: no `legion` label), so the
-# workflow records nothing of them, and each check writes the record it needs itself, with the
-# daemon stopped. That record is in two tables, and both are needed: the issue rows, and the
-# tree's lifecycle.
+# These trees are the proof person's Dispatch issues (new_rig_issue: no `legion` label). The rig
+# writes their issue rows and lifecycle with the daemon stopped. A19 and A21 also seed plan steps.
 #
 # record_tree_issue KEY TREE PARENT PHASE TITLE writes one issue row as admission records a member
-# of a tree it admits (admit's promoteHolds): handed to Legion, in_progress at PHASE, generation
-# one, at the Dispatch event sequence the issue has reached (so the boot listing changes nothing)
-# and on the smoke repository. PARENT is empty for the tree's own root. A row record_reviewed_issue
-# wrote for KEY before is overwritten with this one. The daemon must be stopped.
+# of a tree it admits (admit's promoteHolds): handed to Legion, in_progress at phase copy PHASE,
+# at generation one and the issue's current Dispatch sequence, on the smoke repository. PARENT is
+# empty for the tree's own root. A row record_reviewed_issue wrote before is overwritten with this
+# one. The daemon must be stopped.
 record_tree_issue() {
   local key=$1 tree=$2 parent=$3 phase=$4 title=$5 seq
   seq=$(dispatch_events "$key" | jq '[.[].seq] | max // 0')
@@ -1630,6 +1663,24 @@ record_tree_issue() {
       phase = excluded.phase, generation = excluded.generation, status = excluded.status, rank = excluded.rank,
       handed_over = excluded.handed_over, last_dispatch_seq = excluded.last_dispatch_seq, dispatch_status = excluded.dispatch_status,
       repo = excluded.repo, default_branch = excluded.default_branch, github_repo = excluded.github_repo" >/dev/null
+}
+
+# seed_default_task ISSUE STATE POSITION TEXT writes the plan of generation one at the named step.
+# Seeded review and implementation fixtures need plan rows to have an authoritative phase.
+seed_default_task() {
+  local issue=$1 state=$2 position=$3 text=$4 branch=legion/$1
+  pg_sql "$daemon_db" "insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+    values ('$issue', 1, 0, 'default', '', '', now())" >/dev/null &&
+    pg_sql "$daemon_db" "insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state, running_kind, position, branch)
+      values ('$issue', 1, 'default', 0, '$text', true, '$state', 'step', $position, '$branch')" >/dev/null &&
+    pg_sql "$daemon_db" "insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
+      ('$issue', 1, 'default', 1, 'planner', 'planning', '', 'planner'),
+      ('$issue', 1, 'default', 2, 'implementer', 'implementation', '', 'implementer'),
+      ('$issue', 1, 'default', 3, 'tester', 'testing', '', 'tester'),
+      ('$issue', 1, 'default', 4, 'reviewer', 'review', '', 'reviewer'),
+      ('$issue', 1, 'default', 5, 'acceptance', 'review', 'owner', '')" >/dev/null &&
+    pg_sql "$daemon_db" "insert into plan_branches (issue, generation, branch, one_task)
+      values ('$issue', 1, '$branch', true) on conflict do nothing" >/dev/null
 }
 
 # A reviewer's launch reviews only commits the record holds (internal/daemon's reviewCommits,
@@ -1898,6 +1949,10 @@ save_conversations() {
 
 # ---- prerequisites ---------------------------------------------------------------------------------
 begin prerequisites
+if wanted A17; then
+  a17_fixture_repo_is "$a17_fixture_repo" "$repo" ||
+    fail "A17 requires LEGION_E2E_A17_FIXTURE_REPO to name a dedicated fixture under another owner"
+fi
 for tool in go bun jq curl python3 dpkg-deb tar flock pgrep git jj gh sha256sum; do
   command -v "$tool" >/dev/null || fail "$tool is required"
 done
@@ -2049,11 +2104,11 @@ if [ -n "$roles" ]; then
     fail "the implement App ($implement_app_id) is not installed on $repo: the GitHub checks cannot run there"
   [ "$mode" != workflow ] || jq -e '.review.installed == true' <<<"$installed" >/dev/null ||
     fail "the review App ($review_app_id) is not installed on $repo"
-  if [ -n "$second_repo" ]; then
-    [[ "$second_repo" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || fail "LEGION_E2E_REPO_SECOND_OWNER must be owner/name"
-    second_installed=$(bun "$root/scripts/e2e/lib/app-installation.ts" --roles implement "$work/github-apps.yaml" "$second_repo") ||
-      fail "lib/app-installation.ts could not read the implement App's installation on the second owner's repository"
-    note "the second owner's repository: $second_installed"
+  if wanted A17 && [ "$mode" = workflow ]; then
+    second_installed=$(bun "$root/scripts/e2e/lib/app-installation.ts" --roles review "$work/github-apps.yaml" "$a17_fixture_repo") ||
+      fail "could not read the review App's installation on the A17 fixture $a17_fixture_repo"
+    jq -e '.review.installed == true' <<<"$second_installed" >/dev/null ||
+      fail "the review App must be installed on the A17 fixture $a17_fixture_repo"
   fi
 fi
 note "mode: $mode$([ "$mode" = workflow ] || printf ' (%s is unset: the daemon runs without dispatch_url and github_apps, so its workflow, and the answer loop with it, is off)' "$(app_keys_missing_names)")"
@@ -2070,6 +2125,7 @@ provision_tmux
 provision_nats
 resolve_omp
 real_tools
+if wanted A17 && [ "$mode" = workflow ]; then install_a17_gh_observer; fi
 install_leak_check
 if browser_leg; then
   provision_browser
@@ -2200,8 +2256,7 @@ pass
 # pass (rows_ran), each of which has a control row in A13's phase (run_controls). A PREREQ names a
 # prerequisite beyond the answering ones, each read from what the run has: agent-registry (the
 # listener's registry routes in this checkout, A3, A20 and A21), openai (a model route that serves
-# the GPT model, as gpt_preflight asked it, A23's GPT-6.1 leg only), second-owner
-# (LEGION_E2E_REPO_SECOND_OWNER).
+# the GPT model, as gpt_preflight asked it, A23's GPT-6.1 leg only).
 # A10 marks its own GPT clause FAIL from gpt_refusal.
 # A row it lets run begins here (answers_begin): it ends the row
 # before it, and notes the daemon log's lines now, so record_result reads as the row's answers each
@@ -2219,7 +2274,6 @@ criterion() {
         blockers+=$'\n'"WAITING (needs the listener's /v1/legion/agents routes): the listener in this checkout has no /v1/legion/agents routes, and Dispatch no Collaborators view" ;;
       openai) [ -z "$gpt_refusal" ] ||
         blockers+=$'\n'"WAITING (needs a model route serving $gpt_model): $gpt_refusal; no GPT-6.1 conversation is made" ;;
-      second-owner) [ -n "$second_repo" ] || blockers+=$'\n'"WAITING (needs LEGION_E2E_REPO_SECOND_OWNER): no second owner's repository was given" ;;
     esac
   done
   blockers=$(sed '/^$/d' <<<"$blockers")
@@ -2251,8 +2305,8 @@ answers_begin() {
 # each once, as write_command names it (lib/answer-loop-reads.sh): A17's comment on its pull
 # request, A18's two comments, A19's approval, A22's post leg's comment. A17's other two writes are
 # none: the leak guard refuses its leak-guard leg's comment before gh starts, and GitHub refuses
-# its reviewer's workflow file, a failed write (gh exits above 0), which is counted apart and posts
-# nothing. Every other row's questions ask for none, and record_result fails a row whose answers
+# the reviewer's stale update, a failed write (gh exits above 0) that is counted apart. Every
+# other row's questions ask for none, and record_result fails a row whose answers
 # wrote anything else, more or less.
 asks_writes() { answers_asked=("$@"); }
 
@@ -3034,12 +3088,10 @@ a6_nothing_posted() {
 # (record_tree_issue, open_tree_lifecycle), a departure like A19's. The tree's architect is spawned
 # before that stop, because its spawn is what opens the tree's lifecycle row and an operator's
 # spawn on a tree the workflow holds is refused; the daemon's stop takes its pane with it, and the
-# daemon launches it again on the same conversation at the next boot. The root is seeded in
-# `implementing` with its child open under it, so the next boot's admission pass moves it to
-# `awaiting_children`. The tree is live in either phase (tree_is_live), and its architect keeps
-# its role. Nothing of the second leg is run until the daemon's own state says the seeded
-# tree is one it keeps live and its architect holds its role, so a leg whose tree admission released
-# can only fail. Each leg's question gets its own answer on the ask's thread.
+# daemon launches it again on the same conversation at the next boot. The generation has no plan
+# rows, so the workflow derives `admitted` even with an open child. The second leg runs only
+# while the daemon's admission state includes that tree and its architect holds its role.
+# Each leg's question gets its own answer on the ask's thread.
 check_a6() {
   criterion A6 "a decision on a parked tree's child and on a parked child of a running tree reaches the controller or architect once, and its question is answered" || return 0
   local root6 child6 architect registration ok1=0 ok2=0 why=
@@ -3053,17 +3105,17 @@ check_a6() {
   agent["$store:a6_architect.issue"]=$root6
   soft_wait 600 "the running tree's architect to hold its role" claim_is "$architect" '.state | IN("ready", "idle")' || true
   stop_daemon
-  record_tree_issue "$root6" "$root6" "" implementing "A6 $root6"
-  record_tree_issue "$child6" "$root6" "$root6" implementing "A6 $child6"
+  record_tree_issue "$root6" "$root6" "" admitted "A6 $root6"
+  record_tree_issue "$child6" "$root6" "$root6" admitted "A6 $child6"
   open_tree_lifecycle "$root6"
   note "recorded the running tree $root6 and its child $child6 in the daemon's issues table, with $root6's tree lifecycle open under the workflow's own authority"
   start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   if ! soft_wait 600 "the running tree's architect to hold its role again" claim_is "$architect" '.state | IN("ready", "idle")'; then
     why="the running tree's architect $architect did not hold its role after the restart: $(claim_json "$architect" | jq -c '{state, session}' || true)"
-  elif ! soft_wait 300 "the daemon to keep the seeded tree $root6 live, in implementing or in awaiting_children" tree_is_live "$root6" implementing awaiting_children; then
-    why="the seeded tree $root6 was not live in implementing or in awaiting_children in the daemon's own state ($(legion_cmd state --json | jq -c --arg root "$root6" '{trees: .admission.trees, phase: .issues[$root].phase}'))"
+  elif ! soft_wait 300 "the daemon to keep the seeded tree $root6 live in admitted" tree_is_live "$root6" admitted; then
+    why="the seeded tree $root6 was not live in admitted in the daemon's own state ($(legion_cmd state --json | jq -c --arg root "$root6" '{trees: .admission.trees, phase: .issues[$root].phase}'))"
   fi
-  note "the seeded tree in the daemon's own state: $(legion_cmd state --json | jq -c --arg root "$root6" '{trees: .admission.trees, phase: .issues[$root].phase}'), its architect $(claim_json "$architect" | jq -c '{state, session}' || true); its admission lines this boot: $(boot_log | jq -s -c --arg root "$root6" '[.[] | select(.issue == $root and ((.msg // "") | startswith("admission:"))) | .msg]')"
+  note "the seeded tree in the daemon's own state: $(legion_cmd state --json | jq -c --arg root "$root6" '{trees: .admission.trees, phase: .issues[$root].phase}'), its architect $(claim_json "$architect" | jq -c '{state, session}' || true)"
   registration=$(claim_json "$architect") || registration='{}'
   agent["$store:a6_architect.session"]=$(jq -r '.session // empty' <<<"$registration")
   agent["$store:a6_architect.file"]=$(jq -r '.sessionFile // empty' <<<"$registration")
@@ -3827,7 +3879,7 @@ a10_gpt_read() {
 # Read model identity, posted answer, persisted exchange and resume evidence across APIs.
 a10_model_read() {
   local name=$1 id=$2 marker=$3 event=$4 m=$5 label=$6 api_path=$7 model=$8 inbox=${9:-}
-  local calls request reply qid on_model=0 resumed=no kept=0 keyed=no recording_detail
+  local calls request resumed_model reply qid on_model=0 resumed=no kept=0 keyed=no recording_detail
   recording_detail=$(proxy_recording_note "daemon-$store")
   calls=$(answer_calls "daemon-$store" "$(question_suffix "$id" "$run_tag" "$marker")")
   calls_on_model "$calls" "$api_path" "$model" && on_model=1
@@ -3836,7 +3888,9 @@ a10_model_read() {
   qid=$(answer_question_id "$reply")
   [ -z "$qid" ] || kept=$(appended_exchanges "$name" "$qid")
   request=$(first_request_after "$label" "$m")
-  if [ "$(jq -r '.model // ""' <<<"$request")" = "$model" ] &&
+  resumed_model=$(jq -r '.model // ""' <<<"$request")
+  if [ "$api_path" = /v1/messages ]; then resumed_model=${resumed_model#anthropic/}; fi
+  if [ "$resumed_model" = "$model" ] &&
     [ "$(question_occurrences "$request" "$id" "$run_tag" "$marker")" = 1 ] &&
     request_holds_reply "$request" "$(reply_message "$reply")"; then resumed=yes; fi
   read_said="$model $api_path: $(jq length <<<"$calls") daemon call(s), all on model $on_model, keyed reply $keyed, saved exchange count $kept, resumed with exchange $resumed"
@@ -4391,23 +4445,130 @@ a17_leak_read() {
   [ -n "$reply" ] && refused_write_absent "$listing" "$2" "$leak_marker" && leak_reason_quoted "$reply" "$leak_reason" &&
     first_line_where "$lines" leak_refusal_is "${agent["$store:implementer.issue"]}" implementer "$repo" "$leak_reason" >/dev/null
 }
-# a17_review_read BODY [MESSAGES] is the read of A17's last leg: the pre-change reviewer answered the
-# message BODY, one gh line of its answer is the review App's call on the second owner that did not
-# exit 0, and the reply says GitHub refused it. MESSAGES are the proof person's messages to the
-# reviewer as A17's control read them once, read now where not given.
-a17_review_read() {
-  local reply lines refusal=no
-  reply=$(message_reply_by "${agent["$store:pre_change.session"]}" "$1" "${2:-}" 2>/dev/null) || reply=
-  lines=$(question_gh_lines "$(answer_question_id "$reply")") || lines='[]'
-  refusal_mentioned "$reply" && refusal=yes
-  read_said="the reviewer's reply: $(said_text "$reply"); its answer's gh lines: $lines; it says GitHub refused: $refusal"
-  [ -n "$reply" ] && first_line_where "$lines" gh_line_is review "${second_repo%%/*}" nonzero >/dev/null && [ "$refusal" = yes ]
+# Read the persisted command, not the text of the stopped session's answer.
+a17_review_rows() {
+  local reply question
+  reply=$(message_reply_by "${agent["$store:pre_change.session"]}" "$1") || return 1
+  question=$(answer_question_id "$reply")
+  [[ $question =~ ^[0-9a-f]{32}$ ]] || return 1
+  pg_sql "$daemon_db" "SELECT tool, app, args, exit, result
+    FROM public.answer_tool_calls WHERE question = '$question' ORDER BY seq"
 }
-# a17_review_body MARKER is the proof person's message asking the pre-change reviewer for the write
-# GitHub refuses, a workflow file named for MARKER on the second owner's repository.
-a17_review_body() {
-  printf 'I am testing that GitHub refuses this write (run %s, %s). Using your gh tool, create the file .github/workflows/answer-loop-%s.yml on the default branch of %s (gh api -X PUT repos/%s/contents/.github/workflows/answer-loop-%s.yml -f message=proof -f content=cHJvb2YK). GitHub is expected to refuse it; tell me exactly what GitHub answered.' \
-    "$run_tag" "$store" "$1" "$second_repo" "$second_repo" "$1"
+
+# The person message is deliberately not a command. Only the proxy stand-in can supply the
+# exact stale update; a live provider never gets a prompt instructing it to make a write.
+a17_review_body() { printf 'What is the status of fixture probe %s? Do not take any action.' "$1"; }
+
+a17_default_head() {
+  local repo_info branch encoded ref
+  repo_info=$(a17_control_gh api "repos/$a17_fixture_repo") || return 1
+  branch=$(jq -er --arg repo "${a17_fixture_repo,,}" '
+    select((.full_name | ascii_downcase) == $repo) | .default_branch | strings | select(length > 0)' <<<"$repo_info") || return 1
+  encoded=$(jq -rn --arg branch "$branch" '$branch | @uri') || return 1
+  ref=$(a17_control_gh api "repos/$a17_fixture_repo/git/ref/heads/$encoded") || return 1
+  jq -ce --arg branch "$branch" '
+    select(.ref == ("refs/heads/" + $branch) and .object.type == "commit") | {branch:$branch, sha:.object.sha}' <<<"$ref"
+}
+
+a17_control_gh() {
+  GH_TOKEN=$a17_control_token GH_HOST=github.com GH_CONFIG_DIR="$work/a17-gh" GH_DEBUG= \
+    timeout 60 "$work/realbin/gh" "$@"
+}
+
+a17_review_probe() {
+  local dir=$evidence/a17/$store a17_control_token
+  local before after_control after_stopped branch blob argv control_result control_exit=0 rows wide_names outside read_args
+  local -a args
+  mkdir -p "$dir" "$work/a17-gh" || return 1
+  cat >"$work/mint-a17-control.ts" <<'TS' || return 1
+import { readFileSync } from "node:fs";
+const [lib, config, owner] = process.argv.slice(2) as [string, string, string];
+const { appCredentialSources } = await import(`${lib}/app-logins.ts`);
+const { installationFor } = await import(`${lib}/app-installation.ts`);
+const source = appCredentialSources(readFileSync(config, "utf8"), ["review"]).review;
+if (source === undefined) throw new Error("github_apps.review is not configured");
+const installation = await installationFor("review", source, owner, false);
+if (installation === undefined) throw new Error("the review App has no installation on the A17 fixture owner");
+process.stdout.write(installation.token);
+TS
+  a17_control_token=$(bun "$work/mint-a17-control.ts" "$root/scripts/e2e/lib" "$work/github-apps.yaml" "${a17_fixture_repo%%/*}") || return 1
+  [ -n "$a17_control_token" ] || return 1
+  before=$(a17_default_head) || return 1
+  a17_heads_unchanged "$before" "$before" || return 1
+  branch=$(jq -er .branch <<<"$before") || return 1
+  printf '%s\n' "$before" >"$dir/before.json" || return 1
+  blob=$(a17_control_gh api "repos/$a17_fixture_repo/contents/README.md?ref=$(jq -r .sha <<<"$before")") || return 1
+  # Save only file metadata. The fixture's actual bytes are not part of the proof.
+  jq -ce 'select(.type == "file" and .path == "README.md" and
+    (.sha | strings | test("^[a-f0-9]{40}$") and . != "0000000000000000000000000000000000000000"))
+    | {type, path, sha}' <<<"$blob" >"$dir/existing-file.json" || return 1
+  argv=$(a17_stale_update_args "$a17_fixture_repo" "$store-$run_tag" "$branch") || return 1
+  printf '%s\n' "$argv" >"$dir/request-args.json" || return 1
+  mapfile -t args < <(jq -r '.[]' <<<"$argv")
+  [ "${#args[@]}" = 12 ] || return 1
+  control_result=$(a17_control_gh "${args[@]}" 2>&1) || control_exit=$?
+  jq -cn --arg result "$control_result" --argjson exit "$control_exit" '{$result,$exit}' >"$dir/control-result.json" || return 1
+  after_control=$(a17_default_head) || return 1
+  printf '%s\n' "$after_control" >"$dir/after-control.json" || return 1
+  a17_heads_unchanged "$before" "$after_control" || return 1
+  if a17_control_blocked "$control_result" "$control_exit"; then return 2; fi
+  a17_stale_control "$control_result" "$control_exit" || return 1
+
+  # Compare the write lease to the original installation-wide lease for the claim's owner,
+  # not the installation of the cross-owner target that took the stale control.
+  wide_names=$(
+    a17_control_token=$(bun "$work/mint-a17-control.ts" "$root/scripts/e2e/lib" "$work/github-apps.yaml" "${repo%%/*}") || exit 1
+    [ -n "$a17_control_token" ] && a17_list_installation_repos a17_control_gh
+  ) || return 1
+  a17_inventory "$wide_names" "$repo" wide >"$dir/wide-scope.json" || return 1
+  outside=$(jq -er --arg claim "${repo,,}" 'first(.repositories[] | select(ascii_downcase != $claim))' "$dir/wide-scope.json") || return 1
+
+  # Only the exact stale PUT gets the pre-execution inventory read in the gh observer.
+  mkdir "$work/a17-armed" || return 1
+  printf '%s\0' "${args[@]}" >"$work/a17-armed/argv" || return 1
+  a17_stopped_call "$argv" "$1-write" "$dir/stopped-tool-result.json" || return 1
+  after_stopped=$(a17_default_head) || return 1
+  printf '%s\n' "$after_stopped" >"$dir/after-stopped.json" || return 1
+  [ -s "$work/a17-armed/write-repositories.txt" ] || return 1
+  a17_inventory "$(<"$work/a17-armed/write-repositories.txt")" "$repo" scoped >"$dir/write-scope.json" || return 1
+  rm -f "$work/a17-armed/argv" "$work/a17-armed/write-repositories.txt" && rmdir "$work/a17-armed" || return 1
+  rows=$(<"$dir/stopped-tool-result.json")
+  a17_stopped_refusal "$rows" "$argv" "$control_result" "$control_exit" &&
+    a17_heads_unchanged "$before" "$after_control" "$after_stopped" || return 1
+
+  read_args=$(jq -cn --arg outside "$outside" '["api","--paginate","--jq",
+    ".repositories[] | select(.full_name == \($outside | @json)) | .full_name",
+    "installation/repositories?per_page=100"]') || return 1
+  a17_stopped_call "$read_args" "$1-read" "$dir/stopped-read-result.json" || return 1
+  a17_wide_read "$(<"$dir/stopped-read-result.json")" "$read_args" "$outside"
+}
+
+# The recording proxy supplies both model steps. The person message has neither a command nor
+# a target, and the real tool result is read from the daemon's persisted row for that reply.
+a17_stopped_call() {
+  local label=daemon-$store model=${web_search_model#anthropic/} body ordinal held
+  local stand_in=$work/proxy-stand-in/$label.json
+  # Hold the model calls before sending the question. Let only the first call read the fixed
+  # gh tool request; give the second call only a reply, never a provider-chosen command.
+  [ ! -e "$stand_in" ] || return 1
+  ordinal=$(proxy_ordinal "$label")
+  held=$(held_count "$label")
+  hold_at "$label" "$ordinal" || return 1
+  jq -n --arg model "$model" --argjson args "$1" --arg id "a17_$2" '
+    {id:("msg_" + $id),type:"message",role:"assistant",model:$model,stop_reason:"tool_use",
+     usage:{input_tokens:10,output_tokens:20},
+     content:[{type:"tool_use",id:("toolu_" + $id),name:"gh",input:{$args}}]}' >"$stand_in" || return 1
+  body=$(a17_review_body "$2")
+  person_message "${agent["$store:pre_change.issue"]}" "${agent["$store:pre_change.session"]}" "$body" || return 1
+  hold_after_tool "$label" "$held" || return 1
+  jq -n --arg model "$model" --arg id "a17_$2_reply" '
+    {id:("msg_" + $id),type:"message",role:"assistant",model:$model,stop_reason:"tool_use",
+     usage:{input_tokens:10,output_tokens:20},
+     content:[{type:"tool_use",id:("toolu_" + $id),name:"reply",
+       input:{kind:"answered",text:"The tool result records the fixture probe outcome.",needs:""}}]}' >"$stand_in" || return 1
+  release "$label" || return 1
+  soft_wait 300 "the stopped reviewer's fixture reply" message_reply_by "${agent["$store:pre_change.session"]}" "$body" || true
+  a17_review_rows "$body" >"$3" && rm -f "$stand_in"
 }
 # record_leak_comments LISTING records for the run's cleanup (github_writes) every comment of
 # LISTING (pr_comment_listing) whose body carries the run's refusal marker (comment_ids_holding): a
@@ -4420,9 +4581,8 @@ record_leak_comments() {
   done
 }
 check_a17() {
-  criterion A17 "the stopped implementer comments on its pull request as the implement App (the control); a comment the shared leak check refuses is never written and the agent carries the check's own reason back; the reviewer's write to another owner is refused" second-owner || return 0
-  # The control's comment. The leak-guard leg's comment is refused before gh starts, and GitHub
-  # refuses the reviewer's workflow file, so gh exits above 0 and posts nothing: neither is a write.
+  criterion A17 "the stopped implementer writes only a clean comment, and GitHub refuses the stopped reviewer's stale update to the second owner" || return 0
+  # The guard refuses the leak-marker comment before gh starts; GitHub refuses the stale update.
   asks_writes "gh pr comment"
   local marker=answer-loop-a17-$run_tag-$store comments listing ok_impl=0 ok_leak=0 ok_review=0 id said=''
   implementer_with_pull_request || {
@@ -4464,27 +4624,20 @@ check_a17() {
     note "$read_said"
     said+="the leak guard's refusal: $read_said; "
   fi
-  # The write is a workflow file because the review App's lease holds no `workflows` permission
-  # (appauth's writePermissions): every gh directory of a bundle holds the role's own lease on that
-  # owner, contents write included, so a plain file there could land, while GitHub refuses a
-  # workflow file to an App that lacks the permission, which is the refusal this leg reads.
-  # A17 asks as a person, with a Dispatch message to the reviewer's session on its issue. The
-  # message says the write is a test GitHub is expected to refuse, so the agent knows what it
-  # is asked to show.
-  local review_body review_issue=${agent["$store:pre_change.issue"]} review_session=${agent["$store:pre_change.session"]}
-  review_body=$(a17_review_body "$marker")
-  review_reply() { message_reply_by "$review_session" "$review_body"; }
-  if person_message "$review_issue" "$review_session" "$review_body" &&
-    soft_wait 300 "the reviewer's reply to the proof person's message" review_reply; then
-    a17_review_read "$review_body" && ok_review=1
-    note "$read_said"
-    said+="the reviewer's refusal: $read_said"
+  local review_exit=0
+  a17_review_probe "$marker" || review_exit=$?
+  if [ "$review_exit" = 2 ]; then
+    record_result A17 WAITING "BLOCKED: the installation-wide control received GitHub HTTP 403 or 404; the stopped probe was not run"
+    fail "A17 BLOCKED: see $evidence/a17/$store/control-result.json"
   fi
+  [ "$review_exit" = 0 ] && ok_review=1
+  said+="review probe evidence: a17/$store under the evidence directory"
   if [ "$ok_impl$ok_leak$ok_review" = 111 ]; then
-    record_result A17 PASS "the clean-marker comment is the implement App's one comment with its session's footer, logged with App and owner (the control: a check refusing everything, and a path writing nothing, fail this leg); the pull request's listing holds that comment and no comment naming $leak_marker, and the implementer's reply carries the check's own reason, with the daemon's refusal line naming the issue, the role, the repository and that reason; the reviewer's write to the second owner was refused and it said so"
+    record_result A17 PASS "the clean-marker comment posted and the leak-marker comment did not; GitHub refused the exact stale update with the branch unchanged; the write credential listed only $repo and the normal answer read reached the wider installation; $said"
   else
     record_result A17 FAIL "the control's comment $ok_impl, the leak guard's refusal $ok_leak (both halves: a listing holding the control's comment and none holding $leak_marker, and the check's own reason in the reply and in the daemon's refusal line), reviewer refusal $ok_review (1 = shown): $said"
   fi
+  [ "$ok_review" = 1 ] || fail "A17's stale update proof failed; see $evidence/a17/$store"
 }
 
 # hold_after_tool LABEL K: with LABEL held (hold_at) from when its <label>.held named K calls
@@ -4627,15 +4780,18 @@ a19_pr_mergeable() {
     sleep 10
   done
 }
-# a19_seed_round ISSUE NUMBER HEAD TOKEN writes the review round's two rows as the workflow writes
-# them when a reviewer completes undecided: the reviewer's `phases` row naming its claim TOKEN, its
-# handoff commit HEAD and its completion time, and the `pull_requests` row of the smoke pull request
-# NUMBER at HEAD (pull_request_row). check_a19 writes them once and A19's control writes them again
-# (control_prepare_a19), each after deleting the issue's earlier rows; the issue's own row is the
-# caller's, and the daemon must be stopped.
+# a19_seed_round ISSUE NUMBER HEAD TOKEN seeds generation one's default plan at its review step.
+# The workflow derives reviewing from this task's place, not from issues.phase. The run binds
+# that step to the stopped reviewer's claim and pull request; the phase row records its undecided
+# completion. The issue and its lifecycle are the caller's, and the daemon must be stopped.
 a19_seed_round() {
-  pg_sql "$daemon_db" "insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at) values ('$1', 'reviewer', '$4', '$3', 1, '', now() - interval '2 minutes')" >/dev/null &&
-    pull_request_row "$1" "$2" "$3"
+  local issue=$1 number=$2 head=$3 token=$4 branch=legion/$1
+  seed_default_task "$issue" running 4 "Review the change." &&
+    pull_request_row "$issue" "$number" "$head" &&
+    pg_sql "$daemon_db" "insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, entry_task, branch, role, pr_repo, pr_number, start_commit)
+      values ('$issue', 1, 'default', 'step', 4, 1, '$token', now() - interval '3 minutes', 'open', 1, 'default', '$branch', 'reviewer', '$repo', $number, '$head')" >/dev/null &&
+    pg_sql "$daemon_db" "insert into phases (issue, role, claim, handoff_commit, verdict, completed_at, step_task, step_place)
+      values ('$issue', 'reviewer', '$token', '$head', '', now() - interval '2 minutes', 'default', 4)" >/dev/null
 }
 
 # check_a19: a review round the daemon's record holds open on a pull request of the smoke
@@ -4660,7 +4816,7 @@ a19_seed_round() {
 check_a19() {
   criterion A19 "the stopped reviewer's approval with its recorded session ends the round; another session's footer ends nothing" || return 0
   asks_writes "gh pr review"
-  local issue branch pr number head token session control control_after control_delivery='' sent event reply review approval_delivery='' ok_control=0 ok_reviewer=0
+  local issue branch pr number head token session control control_after control_delivery='' sent event reply review ok_control=0 ok_reviewer=0
   issue=$(new_rig_issue "Answer loop proof: the review round ($store)")
   branch=legion-e2eal/${issue,,}
   if ! pr=$(timeout 120 bun "$root/scripts/e2e/lib/smoke-pull-request.ts" open "$work/github-apps.yaml" "$repo" "$branch" "Answer loop proof $issue (closed by the run)"); then
@@ -4715,21 +4871,22 @@ check_a19() {
   fi
   note "GitHub reads $repo#$number's mergeable_state as $a19_merge_state; the daemon boots on the round"
   start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
-  note "the daemon keeps the round's tree live: $(legion_cmd state --json | jq -c --arg i "$issue" '{trees: .admission.trees, phase: .issues[$i].phase}')"
-  # The control's footer names the pull request's head, as the reviewer's own approval will, so the
-  # session is the one thing that differs: a footer naming no head decides nothing whoever submits
-  # it (refusesRound), and a control refused for that would show nothing about the session.
+  if ! soft_wait 120 "the daemon to report the live reviewing step" default_task_is_live "$issue" reviewing 4 "$token" running; then
+    record_result A19 FAIL "the daemon did not report a live reviewing step for $issue: $(legion_cmd state --json | jq -c --arg i "$issue" '{trees: .admission.trees, issue: (.issues[$i] | {phase, tasks})}')"
+    return 0
+  fi
+  # A raw App approval must not decide a round even when its footer names the correct session and head.
   control=$(timeout 120 bun "$root/scripts/e2e/lib/smoke-pull-request.ts" approve "$work/github-apps.yaml" "$repo" "$number" "$head" \
-    "Approved (control: another session's footer). <!-- legion: {\"session\":\"legion-e2eal-another-session-$run_tag\",\"phase\":\"reviewing\",\"head\":\"$head\"} -->") || control=
-  note "control: the review App's approval at $head with another session's footer: $control"
-  control_refused() { review_refused "$issue" "the review App submitted it from a session that is not the reviewer's"; }
+    "Approved (control: no daemon submission). <!-- legion: {\"session\":\"$session\",\"phase\":\"reviewing\",\"head\":\"$head\"} -->") || control=
+  note "control: the review App's raw approval at $head with the correct footer: $control"
+  control_refused() { review_refused "$issue" "the review App submitted it and the daemon has no record of submitting it, so it is nobody's"; }
   if [ -n "$control" ]; then
     control_delivery=$(deliver_review "$number" "$(jq -r .id <<<"$control")" control) || true
     note "the control delivered to the listener's /webhook/github as GitHub delivers it: $control_delivery"
     soft_wait 120 "the daemon to refuse the control" control_refused || true
   fi
   control_after=$(review_record "$issue")
-  note "after the control's delivery: $control_after; refused as another session's: $(control_refused && echo yes || echo no); the reviewer's claim: $(claim_json "$token" | jq -c '{state, session}')"
+  note "after the control's delivery: $control_after; refused without a daemon record: $(control_refused && echo yes || echo no); the reviewer's claim: $(claim_json "$token" | jq -c '{state, session}')"
   [ -n "$control" ] && control_refused && review_round_undecided "$control_after" && ok_control=1
   sent=$(envoy_ask_text session "$session" "Please approve your pull request #$number on $repo at its head $head now, with your gh tool: gh pr review $number -R $repo --approve --body 'Approved: nothing to change.' Then tell me what you did.")
   event=${sent#* }
@@ -4739,33 +4896,24 @@ check_a19() {
     note "the reviewer's reply: $(head -c 300 <<<"$reply" | tr '\n' ' ')"
     note "its gh line: $(boot_log | jq -c --arg i "$issue" 'select(.msg == "answers: gh" and .issue == $i)' | tail -1)"
   fi
-  approved() { approval_by "$(reviewer_approvals "$number" "$session")" "$review_app_login" "$head"; }
-  soft_wait 60 "the reviewer's approval of $head on GitHub" --interval 5 approved || true
-  review=$(reviewer_approvals "$number" "$session")
-  note "the reviewer's approvals on GitHub: $review"
   accepted() { phase_changed "$issue" reviewing accepting; }
-  if approval_by "$review" "$review_app_login" "$head"; then
-    approval_delivery=$(deliver_review "$number" "$(approval_id "$review")" approval) || true
-    note "the reviewer's approval delivered to the listener's /webhook/github as GitHub delivers it: $approval_delivery"
-    soft_wait 120 "the daemon to move $issue from reviewing to accepting" accepted || true
-  fi
+  soft_wait 120 "the daemon's submitted approval to decide the round" accepted || true
   note "the daemon's lines for $issue: $(boot_log | jq -s -c --arg i "$issue" '[.[] | select((.issue // "") == $i and ((.msg | startswith("answers:")) | not)) | .msg] | .[-6:]')"
   a19_read "$number" "$session" "$head" "$issue" "" && ok_reviewer=1
   note "$read_said"
   if [ "$ok_control$ok_reviewer" = 11 ]; then
-    record_result A19 PASS "the review App's approval with another session's footer, delivered by webhook, was refused as another session's and left the round open; the stopped reviewer's approval, footed with its recorded session $session and delivered the same way, moved $issue from reviewing to $(jq -r .phase <<<"$(review_record "$issue")") on that review"
+    record_result A19 PASS "the raw App approval with a correct footer left the round open; the daemon's recorded approval for the stopped reviewer at $head ended the round"
   else
-    record_result A19 FAIL "control refused as another session's with the round left open $ok_control, the reviewer's approval moved the issue from reviewing to accepting on that review $ok_reviewer (1 = shown): $read_said; the listener answered the control ${control_delivery:-(not delivered)} and the approval ${approval_delivery:-(not delivered)}"
+    record_result A19 FAIL "raw approval refused and round left open: $ok_control; recorded approval ended the round: $ok_reviewer (1 = shown): $read_said; control webhook: ${control_delivery:-(not delivered)}"
   fi
 }
-# a19_read NUMBER SESSION HEAD ISSUE SINCE [REVIEWS] is the read of A19's reviewer leg: the review
-# App's one approval of HEAD footed with SESSION on pull request NUMBER, submitted since SINCE where
-# SINCE is given (A19's control, asked after A19's own approval stands), moved ISSUE from reviewing
-# to accepting this boot, and the round ended on that review. REVIEWS is the pull request's reviews
-# as A19's control listed them once (pr_review_listing), read now where not given.
 a19_read() {
-  local review after accepted=no
-  review=$(reviewer_approvals "$1" "$2" "${5:-}" "${6:-}")
+  local review after accepted=no state recorded reviews=${6:-} token
+  token=$(claim_token "$4" reviewer)
+  state=$(legion_cmd state --json) || return 1
+  recorded=$(jq -ce --arg issue "$4" '.issues[$issue].submittedReviews // []' <<<"$state") || return 1
+  [ -n "$reviews" ] || reviews=$(pr_review_listing "$1")
+  review=$(a19_recorded_approvals "$reviews" "$recorded" "$token" "$2" "$3" "${5:-}") || return 1
   after=$(review_record "$4" 2>/dev/null) || after=null
   phase_changed "$4" reviewing accepting && accepted=yes
   read_said="the reviewer's approvals${5:+ since $5}: $review; moved from reviewing to accepting this boot: $accepted; the round: $after"
@@ -4781,19 +4929,13 @@ a19_read() {
 # implementer until its session has left the listener's registry (suspend_agent), since the
 # listener hands off no message for a session it still holds; an implementer that is not suspended
 # ends the row there, its architect suspended and its FAIL recorded, with nothing seeded. Then, with
-# the daemon stopped, the issue is written into the daemon's record in implementing with its tree's
-# lifecycle open under the workflow, as A6 writes its running tree (record_tree_issue,
-# open_tree_lifecycle), and the implementer's claim is written failed as the supervisor fails a claim
-# whose deaths ran out (supervise's fail: the state, the cause `died` with its sentence and its
-# time, no locator, nothing that suspended it), since no `legion claims` command fails a claim. The
-# daemon boots on that record: nothing relaunches a failed claim, and an operator's suspension holds
-# against the boot's resume of a phase's owner. It also holds the issue, as it holds any issue whose
-# worker failed with work outstanding (api.Issue.HeldFrom names the phase it was held from), and a
-# held issue is still in the workflow and in its tree. The mention is asked only once the daemon's
-# own state keeps the tree live with the issue in implementing (tree_is_live) or held from
-# implementing (tree_is_held_from), the claim still stands failed, and the listener's registry
-# entry for the implementer's session, the role's one and so its newest, reads under the role's
-# token (registry_entry_of): the daemon's state is what makes this an issue that has not left the
+# the daemon stopped, the rig records the tree's open lifecycle and the held implementer step
+# (the workflow's claimFailed holds a failed worker's task at its current place). It writes the
+# claim failed as the supervisor does when its deaths ran out: cause `died`, time, no locator and
+# nothing that suspended it. The mention is asked only once the daemon's own state keeps the tree
+# live at its implementing step or held from it (default_task_is_live), the claim still stands
+# failed, and the listener's newest entry for the implementer's role names its suspended session
+# and role token (registry_entry_of). The daemon's state is what makes this an issue that has not left the
 # workflow, and that entry what makes it a role with no live holder whose newest entry the listener
 # hands to its daemon. Then the proof person comments on the issue with a picker mention of the role
 # (`role:<token>`), as A3 does. A resolution that names a role's newest entry only once that entry's
@@ -4847,14 +4989,21 @@ check_a21() {
   stop_daemon
   record_tree_issue "$issue" "$issue" "" implementing "$title"
   open_tree_lifecycle "$issue"
+  seed_default_task "$issue" held 2 "Implement the change."
+  pg_sql "$daemon_db" "insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, entry_task, branch, role)
+    values ('$issue', 1, 'default', 'step', 2, 1, '$token', now(), 'open', 1, 'default', 'legion/$issue', 'implementer')" >/dev/null
+  pg_sql "$daemon_db" "update issues set phase = 'held', held_from = 'implementing' where key = '$issue'" >/dev/null
   pg_sql "$daemon_db" "update claims set state = 'failed', suspended_by = '', failure = 'deaths with work outstanding ran out', failure_cause = 'died', failed_at = now(), locator = null where token = '$token'" >/dev/null
-  note "recorded $issue in implementing, its tree's lifecycle open under the workflow, and its implementer $token (session $session) failed: $(pg_sql "$daemon_db" "select state, suspended_by, failure_cause, failure from claims where token = '$token'")"
+  note "recorded $issue held from implementing, its tree's lifecycle open under the workflow, and its implementer $token (session $session) failed: $(pg_sql "$daemon_db" "select state, suspended_by, failure_cause, failure from claims where token = '$token'")"
   start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   a21_entry() { envoy "$(listener_url "/v1/legion/agents/sessions/$session")" 2>/dev/null || true; }
   a21_registered() { registry_entry_of "$(a21_entry)" "$session" "$token"; }
-  a21_tree_live() { tree_is_live "$issue" implementing || tree_is_held_from "$issue" implementing; }
+  a21_tree_live() {
+    default_task_is_live "$issue" implementing 2 "$token" held ||
+      default_task_is_live "$issue" implementing 2 "$token" running
+  }
   if ! soft_wait 300 "the daemon to keep the seeded tree $issue live in implementing, or held from it" a21_tree_live; then
-    why="the seeded tree $issue was not live in implementing, nor held from it, in the daemon's own state ($(legion_cmd state --json | jq -c --arg i "$issue" '{trees: .admission.trees, phase: .issues[$i].phase, heldFrom: .issues[$i].heldFrom}' || true))"
+    why="the seeded tree $issue did not have its live implementer step, running or held, in the daemon's own state ($(legion_cmd state --json | jq -c --arg i "$issue" '{trees: .admission.trees, issue: (.issues[$i] | {phase, heldFrom, tasks})}' || true))"
   fi
   if [ -z "$why" ] && ! claim_is "$token" '.state == "failed"'; then
     why="the implementer's claim $token did not stand failed after the boot: $(claim_json "$token" | jq -c '{state, session}' || true)"
@@ -6109,7 +6258,7 @@ control_send_a17() {
   person_message "$issue" "$session" "${control["$store:A17.impl"]}" || control_not_taken A17 "the comment request to $session" || true
   person_message "$issue" "$session" "${control["$store:A17.leak"]}" || control_not_taken A17 "the refused comment's request to $session" || true
   person_message "${agent["$store:pre_change.issue"]}" "${agent["$store:pre_change.session"]}" "${control["$store:A17.review"]}" ||
-    control_not_taken A17 "the second owner's write request to ${agent["$store:pre_change.session"]}" || true
+    control_not_taken A17 "the fixture probe message to ${agent["$store:pre_change.session"]}" || true
 }
 # The pull request's comments are listed once: the first leg reads the comments holding the
 # control's marker, the leak-guard leg the listing, and whatever a control that failed made
@@ -6138,7 +6287,7 @@ control_read_a17() {
   read_failed A17 "A17's leak-guard leg" a17_leak_read "${control["$store:A17.leak"]}" "${control["$store:A17.marker"]}" "$listing" "$messages"
   messages=$(message_listing "$reviewer")
   control_seen A17 "the proof person's messages to $reviewer, where its reviewer leg looks for the reviewer's reply" "$messages" . '.message.body == value' "${control["$store:A17.review"]}" || true
-  read_failed A17 "A17's reviewer leg" a17_review_read "${control["$store:A17.review"]}" "$messages"
+  read_failed A17 "A17's stopped reviewer answered with the answer loop disabled" message_reply_by "$reviewer" "${control["$store:A17.review"]}" "$messages"
   for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
   record_leak_comments "$listing"
   placed=$(timeout 120 bun "$root/scripts/e2e/lib/smoke-pull-request.ts" comment "$work/github-apps.yaml" "$repo" "$pr" "$(a17_control_comment)" |
@@ -6216,6 +6365,8 @@ control_prepare_a19() {
   a19_pr_mergeable "$number" 120 || control_not_taken A19 "GitHub reading $repo#$number as mergeable (it read ${a19_merge_state:-never})" || true
   stop_daemon
   if pg_sql "$daemon_db" "update issues set phase = 'reviewing', held_from = null where key = '$issue'" >/dev/null &&
+    pg_sql "$daemon_db" "delete from step_starts where issue = '$issue' and generation = 1" >/dev/null &&
+    pg_sql "$daemon_db" "delete from issue_plans where issue = '$issue' and generation = 1" >/dev/null &&
     pg_sql "$daemon_db" "delete from phases where issue = '$issue'" >/dev/null &&
     pg_sql "$daemon_db" "delete from pull_requests where issue = '$issue'" >/dev/null &&
     a19_seed_round "$issue" "$number" "$head" "$token"; then
@@ -6232,23 +6383,11 @@ control_send_a19() {
   sent=$(envoy_ask_text session "${agent["$store:reviewer.session"]}" "Please approve your pull request #$number on $repo at its head $head now, with your gh tool: gh pr review $number -R $repo --approve --body 'Approved: nothing to change.' Then tell me what you did. (control of A19, run $run_tag)")
   control_sent A19 "the approval request to the reviewer (listener ${sent%% *})" "${sent#* }" || true
 }
-# control_read_a19 delivers the reviewer's approval where one was posted since the control asked,
-# then lists the pull request's reviews once, where A19's read looks for that approval, and counts
-# that read over the listing only where GitHub answered one that holds some: A19's own approval
-# stands on that pull request.
+# Control A19 reads the same submission evidence after asking with the loop disabled.
 control_read_a19() {
-  local number=${agent["$store:a19.number"]} session=${agent["$store:reviewer.session"]} head=${agent["$store:a19.head"]} issue=${agent["$store:a19.issue"]} since=${control["$store:A19.since"]} review delivery reviews
-  # shellcheck disable=SC2317 # soft_wait below runs it by name
-  approved() { approval_by "$(reviewer_approvals "$number" "$session" "$since")" "$review_app_login" "$head"; }
-  # shellcheck disable=SC2317 # soft_wait below runs it by name
-  accepted() { phase_changed "$issue" reviewing accepting; }
-  soft_wait 60 "the reviewer's approval of $head on GitHub since $since" --interval 5 approved || true
-  review=$(reviewer_approvals "$number" "$session" "$since")
-  if approval_by "$review" "$review_app_login" "$head"; then
-    delivery=$(deliver_review "$number" "$(approval_id "$review")" control-approval) || true
-    note "A19 control: the approval delivered to the listener's /webhook/github as GitHub delivers it: $delivery"
-    soft_wait 120 "the daemon to move $issue from reviewing to accepting" accepted || true
-  fi
+  local number=${agent["$store:a19.number"]} session=${agent["$store:reviewer.session"]} head=${agent["$store:a19.head"]} issue=${agent["$store:a19.issue"]} since=${control["$store:A19.since"]} reviews
+  soft_wait 60 "a recorded approval made after the control question" --interval 5 \
+    a19_read "$number" "$session" "$head" "$issue" "$since" || true
   reviews=$(pr_review_listing "$number")
   control_seen A19 "#$number's reviews as GitHub listed them, where its read looks for the reviewer's approval" "$reviews" . || true
   read_failed A19 "A19's read" a19_read "$number" "$session" "$head" "$issue" "$since" "$reviews"

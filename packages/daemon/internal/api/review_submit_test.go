@@ -20,11 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -41,6 +43,7 @@ type reviewGitHub struct {
 	reviews  map[string][]json.RawMessage
 	comments map[int64][]ReviewComment
 	created  []map[string]any
+	bearers  []string
 	lose     bool
 	reject   int
 	attempts int
@@ -75,6 +78,11 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 			_ = json.NewEncoder(w).Encode(comments)
 		case reviews && r.Method == http.MethodGet:
 			g.mu.Lock()
+			token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !bearer {
+				token = ""
+			}
+			g.bearers = append(g.bearers, r.Method+" "+token)
 			if g.listFail {
 				g.mu.Unlock()
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -88,6 +96,13 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 			}
 			_, _ = w.Write(listed)
 		case reviews && r.Method == http.MethodPost:
+			g.mu.Lock()
+			token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !bearer {
+				token = ""
+			}
+			g.bearers = append(g.bearers, r.Method+" "+token)
+			g.mu.Unlock()
 			g.create(t, w, r, number)
 		default:
 			http.NotFound(w, r)
@@ -167,6 +182,13 @@ func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 	lease, err := t.handoffTokens.Token(ctx, role, owner)
 	lease.Identity.Name = owedReviewApp
 	return lease, err
+}
+
+func (reviewTokens) RepositoryWriteToken(_ context.Context, role appauth.AppRole, repo ghrepo.Repository) (appauth.Lease, error) {
+	if role != appauth.Review || repo.String() != "acme/widgets" {
+		return appauth.Lease{}, fmt.Errorf("unexpected scoped write lease for %s on %s", role, repo)
+	}
+	return appauth.Lease{Token: "review-write-for-acme/widgets", Identity: appauth.GitIdentity{Name: owedReviewApp}}, nil
 }
 
 // newReviewHarness serves the daemon's routes with the workflow deciding every fact they apply, a
@@ -306,6 +328,93 @@ func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
 		t.Fatalf("the round holds %+v, want no decision from a review the daemon has no record of", decision)
 	}
+}
+
+func TestStoppedReviewersRecordedApprovalEndsItsRound(t *testing.T) {
+	h, engine, github := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	entry := roleEntry(t, h, "LEGION-208", claim.RoleReviewer)
+	_, _, pr := handoffRecord(t, h, "LEGION-208")
+	if pr == nil || entry == 0 {
+		t.Fatalf("review round fixture has pull request %+v, entry %d", pr, entry)
+	}
+	completed := time.Now().UTC().Add(-time.Minute)
+	row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
+	if row == nil {
+		t.Fatal("review round fixture has no reviewer phase row")
+	}
+	row.HandoffCommit, row.CompletedAt = headSHA, completed
+	pr.MergeState, pr.Mergeability = record.MergeStateClean, record.MergeabilityMergeable
+	c := h.stored(reviewer.token)
+	c.State = supervise.StateSuspended
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		if err := h.store.PutClaimTx(ctx, tx, c); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, *row); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, *pr)
+	})
+	assertUndecided := func() {
+		t.Helper()
+		assertIssuePhase(t, h, phase.Reviewing)
+		if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
+			t.Fatalf("review round holds %+v, want no decision", decision)
+		}
+	}
+	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"reviewing","head":%q,"entry":"%d"} -->`, reviewer.session, headSHA, entry)
+	event := intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7001, SubmittedAt: time.Now().UTC(),
+		State: "approved", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: footer}
+	applyEntryFact(t, h, engine, "stopped-review-raw-app-approval", event)
+	assertUndecided()
+
+	event.ID++
+	other := claim.Token("another-claim")
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutSubmittedReview(ctx, tx, record.SubmittedReview{Request: strings.Repeat("a", 64), Issue: "LEGION-208",
+			Repo: event.Repo, Number: event.Number, Head: headSHA, Event: record.ReviewApprove, Claim: other, Session: reviewer.session,
+			Entry: entry, RecordedAt: event.SubmittedAt, ReviewID: event.ID, SubmittedAt: event.SubmittedAt})
+	})
+	applyEntryFact(t, h, engine, "stopped-review-wrong-claim", event)
+	assertUndecided()
+
+	submitter, ok := h.handler.(interface {
+		SubmitStoppedApproval(context.Context, string, claim.Token, string, ReviewSubmitRequest) (ReviewSubmitResponse, error)
+	})
+	if !ok {
+		t.Fatal("the daemon has no recorded submission path for an approval from a stopped answer")
+	}
+	answer, err := submitter.SubmitStoppedApproval(t.Context(), "LEGION-208", reviewer.token, reviewer.session,
+		ReviewSubmitRequest{Head: headSHA, Event: record.ReviewApprove, PullRequest: &ReviewPullRequest{Repo: "acme/widgets", Number: 42}, Body: footer})
+	if err != nil {
+		t.Fatalf("submit stopped approval: %v", err)
+	}
+	if answer.ReviewID != 4201 || answer.Head != headSHA {
+		t.Fatalf("approval answered %+v, want review 4201 at %s", answer, headSHA)
+	}
+	if creates := github.creates(); len(creates) != 1 || creates[0]["pull"] != "42" || creates[0]["event"] != "APPROVE" ||
+		creates[0]["commit_id"] != headSHA || creates[0]["body"] != footer {
+		t.Fatalf("GitHub creates = %+v, want one APPROVE with body and head on acme/widgets#42", creates)
+	}
+	github.mu.Lock()
+	bearers := append([]string(nil), github.bearers...)
+	github.mu.Unlock()
+	if want := []string{"GET review-token-for-acme-read", "POST review-write-for-acme/widgets"}; !reflect.DeepEqual(bearers, want) {
+		t.Fatal("GET did not use the read credential or POST did not use the scoped write credential")
+	}
+	assertIssuePhase(t, h, phase.Accepting)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		got, err := records.SubmittedReviewOf(ctx, tx, "acme/widgets", answer.ReviewID)
+		if err != nil {
+			return err
+		}
+		if got == nil || got.Claim != reviewer.token || got.Session != reviewer.session || got.Entry != entry ||
+			got.Head != headSHA || got.Issue != "LEGION-208" || got.Number != 42 || got.Event != record.ReviewApprove {
+			t.Fatalf("recorded approval = %+v, want the stopped reviewer's claim, session, entry, issue, pull request and exact head", got)
+		}
+		return nil
+	})
 }
 
 // A retry of a submission whose reply was lost posts no second review: once on the daemon's way

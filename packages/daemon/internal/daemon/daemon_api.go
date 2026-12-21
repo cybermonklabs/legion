@@ -216,6 +216,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PodReleases:             st,
 		IssuePods:               issuePods,
 	})
+	if workflow != nil && workflow.answers != nil && workflow.answers.reviewReady != nil {
+		workflow.answers.reviews = server.Handler.(api.StoppedApprovalSubmitter)
+		close(workflow.answers.reviewReady)
+	}
 
 	group, serving := errgroup.WithContext(ctx)
 	serverStarted := make(chan struct{})

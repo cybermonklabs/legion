@@ -16,7 +16,7 @@ The PostgreSQL pass includes a session written by a pane that the stock base dae
 Run the deployment repository's `answer-loop-proof` workflow for the full proof.
 Pass a branch head of `cybermonklabs/legion` as `ref` and keep `stores` at `files postgres`.
 To prove the old broker-off control, use `base_rev` to select a branch head with the old broker-off gate.
-The workflow supplies both Legion App key commands, a second repository owner and the gateway credential.
+The workflow supplies both Legion App key commands and the gateway credential.
 The gateway URL must be the LiteLLM root, not its Anthropic pass-through.
 
 | Model sent to the gateway | Route |
@@ -41,6 +41,20 @@ The delegated write does not carry a mention.
 The test fixture replays the stored text with a stopped-session mention on a separate issue, then checks that the daemon recognizes the mark and does not reply.
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
 A8 waits through the listener's default retry window plus one acknowledgement timeout before checking that the daemon sent the reply just once and did not treat it as another question.
+A17 requires `LEGION_E2E_A17_FIXTURE_REPO=owner/name`: a dedicated proof repository under a different owner from the smoke repository.
+Install the review App there with Contents write access, seed a non-sensitive root `README.md` on its default branch, and keep other writers off that branch during the run.
+The rig fails setup without this dedicated input; it does not accept the general second-owner repository setting.
+The control uses the installation-wide review App credential to send a `PUT` update to `README.md` on the observed default branch, with an all-zero stale blob SHA.
+The control must get HTTP 409 or 422, and the branch head must stay unchanged.
+HTTP 403 or 404 from the control blocks the proof without sending the stopped session's update.
+The recorded model stand-in supplies the stopped reviewer with the exact same command, then supplies its reply without asking a live model to choose a command.
+The daemon's stored tool result must show the same command and a GitHub HTTP 403 `Resource not accessible by integration` or HTTP 404 after the control proved the endpoint exists.
+The branch head must still be unchanged.
+For the exact update, a fixture-only GitHub CLI observer lists the repositories visible to the write credential before letting that CLI send the update under the same credential.
+The list must contain only the smoke repository.
+The same read under the installation-wide review credential must list the smoke repository and at least one other repository.
+The stopped reviewer must also find one of those other repositories through its normal read tool and GitHub's installation inventory.
+See `a17/<store>/` for the command arguments, GitHub results, repository names and counts, and all three branch reads. No credential is recorded.
 A10 reports each of its five legs in one row.
 A route refusal fails that leg.
 The rig asks the pre-change reviewer to reason through the release gates before it replies.

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -47,6 +48,11 @@ type answering struct {
 	// start is the starter checkAnswersHost used for the release and attachAnswers gives the engine.
 	start  procgroup.Starter
 	engine *answer.Engine
+
+	// serve binds the existing API submission service before closing reviewReady.
+	reviewReady chan struct{}
+	reviews     api.StoppedApprovalSubmitter
+
 	runMu  sync.Mutex
 	closed bool
 	ctx    context.Context
@@ -85,7 +91,7 @@ func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Confi
 			return
 		}
 	}
-	w.answers = &answering{host: status.host, start: start}
+	w.answers = &answering{host: status.host, start: start, reviewReady: make(chan struct{})}
 	declared := experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	for _, u := range answerchains.UnreadableRoles(answerOperatorOverlays(cfg), cfg.RoleConfigFiles, cfg.OverlayRoles(), declared) {
 		w.log.Warn(answerChainsUnreadable, "role", u.Role, "file", u.File, "why", u.Err.Error(), "line", answerchains.BootLine(u))
@@ -284,15 +290,47 @@ func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p
 	} else {
 		w.log.Info("answers: the gh tool's leak guard runs the machine's shared public leak check, resolved at each call", "check", p.answers.leakCheck)
 	}
-	// Use the App the role acts as on its issue and the same repository routing as a live role.
+	// Reads keep the live role's installation and rename routing, at read-only permissions.
 	// The answer does not update the launch and drift ledgers.
+	served, renames := p.repositories.servesRepository, cfg.RepositoryRenames
 	host := ghtool.Host{
 		GH: p.answers.gh, Git: p.tools["git"], Legion: legion, StateDir: cfg.StateDir,
 		LeakCheck: check, LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256, PrivateNameRules: p.secrets[leakguard.RulesSecret], Environ: environ,
-		Credential: appauth.GitHubCredential(w.apps, p.repositories.servesRepository, cfg.RepositoryRenames, nil, nil, w.roleApps, w.log),
-		Calls:      st, Log: w.log, Now: time.Now,
+		Credential:     appauth.GitHubReadCredential(w.apps, served, renames, w.roleApps, w.log),
+		SubmitApproval: w.submitAnswerApproval(st),
+		Calls:          st, Log: w.log, Now: time.Now,
+	}
+	if source, ok := w.apps.(appauth.RepositoryWriteTokens); ok {
+		host.WriteCredential = func(ctx context.Context, app appauth.AppRole, repo ghrepo.Repository) (appauth.Lease, error) {
+			return source.RepositoryWriteToken(ctx, app, renames.Serving(repo, served))
+		}
 	}
 	return ghTools{host: host, bounds: cfg.Answers.Bounds}, stop, nil
+}
+
+func (w *workflowRuntime) submitAnswerApproval(st *store.Store) func(context.Context, ghtool.Agent, string, int, string) (int64, error) {
+	a := w.answers
+	return func(ctx context.Context, agent ghtool.Agent, repo string, number int, body string) (int64, error) {
+		if a == nil || a.reviewReady == nil || st == nil {
+			return 0, errors.New("the daemon's review submission service is unavailable")
+		}
+		select {
+		case <-a.reviewReady:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+		conv, ok, err := st.AgentConversation(ctx, agent.Session)
+		if err != nil {
+			return 0, fmt.Errorf("read the stopped reviewer's conversation: %w", err)
+		}
+		if !ok || conv.Issue != agent.Issue || conv.Project != w.projectID || conv.Role != agent.Role || conv.Token == "" {
+			return 0, errors.New("the recorded conversation does not match the stopped answer")
+		}
+		reply, err := a.reviews.SubmitStoppedApproval(ctx, conv.Issue, conv.Token, conv.Session, api.ReviewSubmitRequest{
+			Event: record.ReviewApprove, Head: agent.Head, Body: body, PullRequest: &api.ReviewPullRequest{Repo: repo, Number: number},
+		})
+		return reply.ReviewID, err
+	}
 }
 
 // installAnswersLeakCheck is the shared public leak check a Kubernetes daemon's gh tool runs before

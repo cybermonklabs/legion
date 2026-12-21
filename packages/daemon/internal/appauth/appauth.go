@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -367,6 +368,19 @@ func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Le
 	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
 }
 
+// RepositoryWriteTokens mints a write lease limited to the named repository.
+type RepositoryWriteTokens interface {
+	RepositoryWriteToken(context.Context, AppRole, ghrepo.Repository) (Lease, error)
+}
+
+// RepositoryWriteToken does not use an owner-wide lease, even when one is cached.
+func (m *Manager) RepositoryWriteToken(ctx context.Context, role AppRole, repo ghrepo.Repository) (Lease, error) {
+	if repo.IsZero() {
+		return Lease{}, errors.New("a repository-scoped GitHub write token requires the claim's repository")
+	}
+	return m.lease(ctx, mintRequest{role: role, owner: repo.Owner(), permissions: writePermissions[role], repository: repo})
+}
+
 // Forgetter drops the leases a token source holds for an App role and owner, so the next one is
 // minted: a token GitHub refused (401) is not served again from the cache.
 type Forgetter interface {
@@ -418,12 +432,13 @@ func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string) {
 	delete(m.refusals, leaseScope(true, role, owner))
 }
 
-// scope identifies a lease by App, owner, read/write permissions and, in token mode, role.
+// scope identifies a lease by App, owner, permissions, optional repository and token-command role.
 type scope struct {
-	read      bool
-	role      AppRole
-	owner     string
-	leaseRole string
+	read       bool
+	role       AppRole
+	owner      string
+	leaseRole  string
+	repository string
 }
 
 // leaseScope normalizes the account name as GitHub compares it.
@@ -431,19 +446,21 @@ func leaseScope(read bool, role AppRole, owner string) scope {
 	return scope{read: read, role: role, owner: strings.ToLower(strings.TrimSpace(owner))}
 }
 
-// mintRequest carries the App, owner, permission set and token-command role of a lease.
+// mintRequest carries the scope and permission set of a lease.
 type mintRequest struct {
 	role        AppRole
 	owner       string
 	read        bool
 	permissions map[string]string
 	leaseRole   string
+	repository  ghrepo.Repository
 }
 
 // scope is the key the request's lease is cached and awaited under (leaseScope), with its role.
 func (r mintRequest) scope() scope {
 	key := leaseScope(r.read, r.role, r.owner)
 	key.leaseRole = r.leaseRole
+	key.repository = strings.ToLower(r.repository.Name())
 	return key
 }
 
@@ -593,6 +610,10 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		return Lease{}, err
 	}
 	if app.TokenCommand != "" {
+		if !request.repository.IsZero() {
+			// The existing command selects an owner, and its release attests no repository scope.
+			return Lease{}, fmt.Errorf("%s cannot attest a repository-scoped GitHub write credential", m.tokenCommandField(request.role))
+		}
 		return m.mintFromCommand(ctx, app, request)
 	}
 	installation, err := m.installation(ctx, request.role, app, request.owner)
@@ -805,6 +826,26 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// readBundleOwners lists the owners available to a read bundle. A token_command lists them
+// through its read profile, not the ordinary bundle's owner-wide write profile.
+func (m *Manager) readBundleOwners(ctx context.Context, role AppRole) ([]string, error) {
+	role = m.entryRole(role)
+	app, err := m.app(role)
+	if err != nil {
+		return nil, err
+	}
+	if app.TokenCommand == "" {
+		return m.InstalledOwners(ctx, role)
+	}
+	bounded, cancel := context.WithTimeout(ctx, installationReadLimit)
+	defer cancel()
+	released, err := m.runTokenCommand(bounded, app, mintRequest{role: role, read: true})
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(released)), nil
 }
 
 // installationReadLimit bounds the one installation read every overlapping caller of an App

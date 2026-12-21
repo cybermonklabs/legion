@@ -73,6 +73,10 @@ func (f *fakeTokens) ReadToken(_ context.Context, role appauth.AppRole, owner st
 	return f.lease("ghs_" + string(role) + "_" + owner + "_read")
 }
 
+func (f *fakeTokens) RepositoryWriteToken(_ context.Context, role appauth.AppRole, repo ghrepo.Repository) (appauth.Lease, error) {
+	return f.lease("scoped-" + string(role) + "-" + repo.String())
+}
+
 func (f *fakeTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"acme", "sjawhar", "zephyr"}, nil
 }
@@ -258,7 +262,8 @@ func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture
 	f.host = Host{
 		GH: filepath.Join(f.stand, "gh"), Git: filepath.Join(root, "gitbin", "git"), Legion: filepath.Join(root, "legion"),
 		StateDir: filepath.Join(root, "state"), Calls: f.calls, Log: slog.New(slog.NewJSONHandler(f.logs, nil)), Now: time.Now,
-		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
+		Credential:      appauth.GitHubReadCredential(f.tokens, servedRepositories, ghrepo.Renames{}, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
+		WriteCredential: f.tokens.RepositoryWriteToken,
 		// The guard's own seams, as the daemon fills them: the check an installed one, as a
 		// Kubernetes daemon's is once its install lands, a stand-in of this test's, since the real
 		// one is a script no clone of this repository holds, recording in the fixture's record
@@ -413,6 +418,29 @@ func (f *fixture) wantEnv(owner string) []string {
 		"GH_CONFIG_DIR=" + filepath.Join(a.dir, "owners", owner), "GH_PATH=" + filepath.Join(a.dir, "bin", "gh"),
 		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_SPINNER_DISABLED=1", "NO_COLOR=1",
 	}))
+}
+
+func (f *fixture) wantWriteEnv() []string {
+	a := f.answer
+	return slices.Sorted(slices.Values([]string{
+		"PATH=" + f.stand + ":" + filepath.Dir(f.host.Git),
+		"HOME=" + a.home, "XDG_CONFIG_HOME=" + a.config, "XDG_CACHE_HOME=" + a.cache, "XDG_DATA_HOME=" + a.data, "XDG_STATE_HOME=" + a.state,
+		"GH_CONFIG_DIR=" + filepath.Join(a.dir, "write"), "GH_PATH=" + f.host.GH,
+		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_SPINNER_DISABLED=1", "NO_COLOR=1",
+	}))
+}
+
+func TestAnswerWriteWithoutScopedCredentialDoesNotRun(t *testing.T) {
+	f := newFixture(t, implementer, behaviour{Stdout: "executed\n"})
+	f.answer.host.WriteCredential = nil
+	read := f.run(1, "api", "repos/acme/widgets")
+	if !read.Ran || read.Exit != 0 {
+		t.Fatalf("ordinary read did not run: %+v", read)
+	}
+	write := f.run(2, "api", "-X", "PUT", "repos/acme/widgets/contents/fixture.yml", "-f", "sha=stale")
+	if write.Ran || !strings.Contains(write.Output, "no repository-scoped GitHub write credential") {
+		t.Fatalf("write without a scoped source: %+v", write)
+	}
 }
 
 // Open writes one directory per installed owner, even when the agent's claim names no repository
@@ -690,7 +718,8 @@ func TestRefusedFormsNeverRun(t *testing.T) {
 		{argv: []string{"pr", "create", "-R", "acme/widgets", "--recover", "state.json"}, want: "reads a file on the daemon's host"},
 		{raw: `pr view 5`, want: "takes gh's arguments as a JSON array of strings"},
 		{raw: `["pr", 5]`, want: "takes gh's arguments as a JSON array of strings"},
-		{argv: []string{"api", "-X", "POST", "repos/other/thing/issues/5/comments", "-f", "body=Done."}, want: `the role's GitHub App is not installed on "other"`, readHelp: true},
+		{argv: []string{"api", "-X", "POST", "repos/other/thing/issues/5/comments", "-H", "aUtHoRiZaTiOn: Bearer wrong", "-f", "body=Done."}, want: "sets its own Authorization header"},
+		{argv: []string{"api", "repos/acme/widgets", "--header=X-HTTP-Method-Override: DELETE"}, want: "remove the method override header"},
 		{argv: []string{"pr", "view", "5", "-R", "acme/widgets", "--bogus"}, want: "an option the command's help does not list is given to `gh pr view`", readHelp: true},
 		{argv: []string{"pr", "view", "https://github.com/sjawhar/legion/pull/1", "-R", "acme/widgets"}, want: "more than one owner", readHelp: true},
 		// An absolute endpoint that is not GitHub's own https://api.github.com/…: gh sends the
@@ -839,32 +868,35 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 	ranAtFinish := map[int]int{}
 	f.calls.onFinish = func(_ string, seq int) { ranAtFinish[seq] = len(f.invocations(false)) }
 	for i, tc := range []struct {
-		argv  []string
-		owner string
+		argv    []string
+		owner   string
+		writing bool
 	}{
-		{[]string{"pr", "view", "5", "-R", "sjawhar/legion", "--json", "title"}, "sjawhar"},
-		{[]string{"pr", "view", "5", "-R", "zephyr/independent", "--json", "title"}, "zephyr"},
-		{[]string{"-R", "acme/widgets", "pr", "ls"}, "acme"},
-		{[]string{"pr", "diff", "5", "-R", "acme/widgets"}, "acme"},
-		{[]string{"pr", "checks", "5", "-R", "acme/widgets"}, "acme"},
-		{[]string{"api", "repos/sjawhar/legion/contents/README.md"}, "sjawhar"},
-		{[]string{"api", "user"}, "acme"},
-		{[]string{"search", "issues", "repo:sjawhar/legion", "is:open"}, "sjawhar"},
-		{[]string{"run", "list", "-R", "acme/widgets"}, "acme"},
-		{[]string{"run", "view", "7", "-R", "acme/widgets", "--log-failed"}, "acme"},
-		{[]string{"workflow", "list", "-R", "acme/widgets"}, "acme"},
-		{[]string{"repo", "view", "sjawhar/legion", "--json", "name"}, "sjawhar"},
-		{[]string{"release", "list", "-R", "sjawhar/legion"}, "sjawhar"},
-		{[]string{"release", "view", "v1", "-R", "sjawhar/legion"}, "sjawhar"},
-		{[]string{"issue", "list", "-R", "acme/widgets"}, "acme"},
-		{[]string{"issue", "view", "3", "-R", "acme/widgets"}, "acme"},
-		{[]string{"label", "list", "-R", "acme/widgets"}, "acme"},
-		{[]string{"cache", "list", "-R", "acme/widgets"}, "acme"},
-		// Writes that post no comment or review run as they are.
-		{[]string{"pr", "merge", "5", "-R", "acme/widgets", "--squash"}, "acme"},
-		{[]string{"run", "rerun", "7", "-R", "acme/widgets", "--failed"}, "acme"},
-		{[]string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-f", "level=1"}, "acme"},
-		{[]string{"api", "repos/acme/widgets/issues/5/comments"}, "acme"},
+		{[]string{"pr", "view", "5", "-R", "sjawhar/legion", "--json", "title"}, "sjawhar", false},
+		{[]string{"pr", "view", "5", "-R", "zephyr/independent", "--json", "title"}, "zephyr", false},
+		{[]string{"-R", "acme/widgets", "pr", "ls"}, "acme", false},
+		{[]string{"pr", "diff", "5", "-R", "acme/widgets"}, "acme", false},
+		{[]string{"pr", "checks", "5", "-R", "acme/widgets"}, "acme", false},
+		{[]string{"api", "repos/sjawhar/legion/contents/README.md"}, "sjawhar", false},
+		{[]string{"api", "user"}, "acme", false},
+		{[]string{"search", "issues", "repo:sjawhar/legion", "is:open"}, "sjawhar", false},
+		{[]string{"run", "list", "-R", "acme/widgets"}, "acme", false},
+		{[]string{"run", "view", "7", "-R", "acme/widgets", "--log-failed"}, "acme", false},
+		{[]string{"workflow", "list", "-R", "acme/widgets"}, "acme", false},
+		{[]string{"repo", "view", "sjawhar/legion", "--json", "name"}, "sjawhar", false},
+		{[]string{"release", "list", "-R", "sjawhar/legion"}, "sjawhar", false},
+		{[]string{"release", "view", "v1", "-R", "sjawhar/legion"}, "sjawhar", false},
+		{[]string{"issue", "list", "-R", "acme/widgets"}, "acme", false},
+		{[]string{"issue", "view", "3", "-R", "acme/widgets"}, "acme", false},
+		{[]string{"label", "list", "-R", "acme/widgets"}, "acme", false},
+		{[]string{"cache", "list", "-R", "acme/widgets"}, "acme", false},
+		{[]string{"api", "repos/acme/widgets/issues/5/comments"}, "acme", false},
+		// Writes that post no comment or review run as they are with the claim token.
+		{[]string{"pr", "merge", "5", "-R", "acme/widgets", "--squash"}, "acme", true},
+		{[]string{"run", "rerun", "7", "-R", "acme/widgets", "--failed"}, "acme", true},
+		{[]string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-f", "level=1"}, "acme", true},
+		{[]string{"api", "-X", "PUT", "repos/other/thing/contents/fixture.yml", "-f", "sha=stale"}, "other", true},
+		{[]string{"api", "-X", "PUT", "repos/acme/other/contents/fixture.yml", "-f", "sha=stale"}, "acme", true},
 	} {
 		seq := i + 1
 		f.clearInvocations()
@@ -881,7 +913,15 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 		if !slices.Equal(inv.Argv, tc.argv) {
 			t.Errorf("gh %q ran gh with %q, want its arguments as given", tc.argv, inv.Argv)
 		}
-		if want := f.wantEnv(tc.owner); !slices.Equal(inv.Env, want) {
+		want := f.wantEnv(tc.owner)
+		if tc.writing {
+			want = f.wantWriteEnv()
+			token, err := ghconfig.DirToken(filepath.Join(f.answer.dir, "write"))
+			if err != nil || token != "scoped-implement-acme/widgets" {
+				t.Errorf("gh %q did not use a credential minted for the claim: %v", tc.argv, err)
+			}
+		}
+		if !slices.Equal(inv.Env, want) {
 			t.Errorf("gh %q ran with the environment\n%q\nwant exactly\n%q", tc.argv, inv.Env, want)
 		}
 		if inv.Cwd != f.answer.cwd {
@@ -1008,7 +1048,7 @@ func TestTheFooterIsAddedToEveryWriteForm(t *testing.T) {
 		if len(reads) != wantReads {
 			t.Errorf("gh %q read the pull request's head %d times, want %d", tc.argv, len(reads), wantReads)
 		}
-		if env := f.wantEnv("acme"); !slices.Equal(ran[0].Env, env) {
+		if env := f.wantWriteEnv(); !slices.Equal(ran[0].Env, env) {
 			t.Errorf("gh %q ran with %q, want %q", tc.argv, ran[0].Env, env)
 		}
 	}
@@ -1065,7 +1105,7 @@ func TestACallIsRoutedByTheModelsArgumentsAndRunsWithItsFooter(t *testing.T) {
 			t.Errorf("gh %q = %+v, ran %+v; want gh run once with its footer, %q", tc.argv, got, ran, run)
 			continue
 		}
-		if env := f.wantEnv(owner); !slices.Equal(ran[0].Env, env) {
+		if env := f.wantWriteEnv(); !slices.Equal(ran[0].Env, env) {
 			t.Errorf("gh %q ran with %q, want %q", tc.argv, ran[0].Env, env)
 		}
 		if checked := f.checked(); !strings.Contains(checked, checkedCall(run)) {
@@ -1166,7 +1206,7 @@ func TestAFooterAddedToACallGoesBeforeTheDashDashEndingItsOptions(t *testing.T) 
 			t.Errorf("gh %q = %+v, ran %+v; want gh run once with %q", tc.argv, got, ran, want)
 			continue
 		}
-		if env := f.wantEnv(owner); !slices.Equal(ran[0].Env, env) {
+		if env := f.wantWriteEnv(); !slices.Equal(ran[0].Env, env) {
 			t.Errorf("gh %q ran with %q, want %q", tc.argv, ran[0].Env, env)
 		}
 	}
@@ -1276,6 +1316,41 @@ func TestAReviewAtTheRecordedHeadRunsAfterItsHeadRead(t *testing.T) {
 			t.Errorf("gh %q ran the review with %q, which carries no footer", argv, ran[1].Argv)
 			continue
 		}
+	}
+}
+
+func TestApprovalUsesDaemonSubmissionAfterHeadAndLeakChecks(t *testing.T) {
+	t.Parallel()
+	agent := reviewer
+	agent.PullRequest = 5
+	f := newFixture(t, agent, behaviour{Stdout: "unexpected CLI write\n", Responses: headAt(roundHead)})
+	argv := []string{"pr", "review", "5", "-R", "acme/widgets", "--approve", "--body", "Approved."}
+	calls := 0
+	f.answer.host.SubmitApproval = func(_ context.Context, got Agent, repo string, number int, body string) (int64, error) {
+		calls++
+		if got.Issue != "LEG-1" || got.Session != "s-2" || got.Head != roundHead || repo != "acme/widgets" || number != 5 ||
+			!strings.HasPrefix(body, "Approved.\n\n<!-- legion: ") || !strings.Contains(body, `"session":"s-2"`) {
+			t.Errorf("submission took agent %+v, %s#%d, body %q; want the stopped reviewer's issue, session, head and body", got, repo, number, body)
+		}
+		if calls == 1 {
+			return 0, errors.New("no scoped write lease")
+		}
+		return 42, nil
+	}
+	f.leakCheck(checkRefuses)
+	if result := f.run(1, argv...); result.Ran || calls != 0 || !strings.Contains(result.Output, checkRefusal) {
+		t.Fatalf("leak-guard refusal = %+v with %d submissions; want no submission", result, calls)
+	}
+	f.leakCheck(checkPasses)
+	if result := f.run(2, argv...); !result.Ran || result.Exit == 0 || calls != 1 || !strings.Contains(result.Output, "no scoped write lease") {
+		t.Fatalf("submission failure = %+v with %d submissions; want the refusal without a CLI fallback", result, calls)
+	}
+	if result := f.run(3, argv...); !result.Ran || result.Exit != 0 || calls != 2 || !strings.Contains(result.Output, "review 42") {
+		t.Fatalf("submission result = %+v with %d submissions; want review 42", result, calls)
+	}
+	reads, writes := f.headReads()
+	if len(reads) != 3 || len(writes) != 0 {
+		t.Fatalf("CLI ran %d head reads and %d other calls; want three head reads and no raw write", len(reads), len(writes))
 	}
 }
 
@@ -2108,7 +2183,7 @@ func TestACallTheLeakGuardClearsRunsAsBefore(t *testing.T) {
 			if !slices.Equal(ran[0].Argv, want) {
 				t.Errorf("gh ran with %q, want %q", ran[0].Argv, want)
 			}
-			if env := f.wantEnv("acme"); !slices.Equal(ran[0].Env, env) {
+			if env := f.wantWriteEnv(); !slices.Equal(ran[0].Env, env) {
 				t.Errorf("gh ran with the environment\n%q\nwant exactly\n%q", ran[0].Env, env)
 			}
 			if checked := f.checked(); !strings.Contains(checked, checkedCall(want)) {
@@ -2442,6 +2517,8 @@ func TestCallWritesIsWritesReadingOfTheModelsArguments(t *testing.T) {
 		`["api","repos/acme/widgets/pulls/7"]`:                                 false,
 		`["api","-X","HEAD","repos/acme/widgets"]`:                             false,
 		`["api","graphql","-f","query={ viewer { login } }"]`:                  false,
+		`["api","graphql","-X","DELETE"]`:                                      true,
+		`["api","graphql","-X","POST"]`:                                        true,
 		`["pr","merge","--help"]`:                                              false,
 		`["pr"]`:                                                               false,
 		`"pr merge 7"`:                                                         false,

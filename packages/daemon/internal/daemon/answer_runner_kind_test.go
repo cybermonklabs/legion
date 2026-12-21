@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -61,20 +63,100 @@ func runAnswerKindDaemon(ctx context.Context, file string) error {
 	if err != nil {
 		return err
 	}
-	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets" {
-			io.WriteString(w, `{"full_name":"acme/widgets","default_branch":"main","visibility":"public"}`)
-			return
-		}
-		// Do not forward an unhandled call to GitHub.
-		slog.Info("kind GitHub fixture refusal", "method", r.Method, "path", r.URL.Path)
-		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-	}))
+	gh := httptest.NewServer(answerKindGitHub(cfg.StateDir))
 	defer gh.Close()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	return run(ctx, cfg, log, overrides{
 		githubAPI: gh.URL, workflowTokens: idleRigAppTokens{&workflowTokenRecorder{}},
+	})
+}
+
+func answerKindGitHub(stateDir string) http.Handler {
+	const repo = "/repos/acme/widgets"
+	const mainRef = repo + "/git/ref/heads/main"
+	const architectRole = repo + "/contents/.legion/roles/architect.md"
+	gitDir := filepath.Join(stateDir, "repos", "github.com", "acme", "widgets", ".git")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == repo {
+			io.WriteString(w, `{"full_name":"acme/widgets","default_branch":"main","visibility":"public"}`)
+			return
+		}
+		if r.Method == http.MethodGet && (r.URL.Path == mainRef || r.URL.Path == architectRole) {
+			// The kind script creates this local clone only after the daemon is ready.
+			out, err := exec.CommandContext(r.Context(), "git", "--git-dir="+gitDir, "rev-parse", "--verify", "refs/heads/main").Output()
+			if err != nil {
+				slog.Error("kind GitHub fixture cannot read the seed branch", "err", err)
+				http.Error(w, "cannot read the seed branch", http.StatusInternalServerError)
+				return
+			}
+			seed := strings.TrimSpace(string(out))
+			switch {
+			case r.URL.Path == mainRef && r.URL.RawQuery == "":
+				fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, seed)
+				return
+			case r.URL.Path == architectRole && r.URL.RawQuery == "ref="+seed:
+				w.WriteHeader(http.StatusNotFound)
+				io.WriteString(w, `{"message":"Not Found"}`)
+				return
+			}
+		}
+		// Do not forward an unhandled call to GitHub.
+		slog.Info("kind GitHub fixture refusal", "method", r.Method, "path", r.URL.Path)
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	})
+}
+
+func TestAnswerRunnerKindGitHubServesSeedRoleLookup(t *testing.T) {
+	stateDir := t.TempDir()
+	handler := answerKindGitHub(stateDir)
+	repo := filepath.Join(stateDir, "repos", "github.com", "acme", "widgets")
+	git := fixturegit.Isolated(t, stateDir)
+	git.Run(stateDir, fixturegit.InitWorkTree(repo, "main")...)
+	git.Run(repo, "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "seed")
+	seed := git.Run(repo, "git", "rev-parse", "HEAD")
+	call := func(method, target string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, target, nil))
+		return w
+	}
+
+	const headPath = "/repos/acme/widgets/git/ref/heads/main"
+	const rolePath = "/repos/acme/widgets/contents/.legion/roles/architect.md"
+	t.Run("seed branch", func(t *testing.T) {
+		w := call(http.MethodGet, headPath)
+		var ref struct {
+			Ref    string `json:"ref"`
+			Object struct {
+				SHA string `json:"sha"`
+			} `json:"object"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &ref); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || ref.Ref != "refs/heads/main" || ref.Object.SHA != seed {
+			t.Fatalf("GET %s = %d %s; want main at seed %s", headPath, w.Code, w.Body, seed)
+		}
+	})
+	t.Run("missing architect role at seed", func(t *testing.T) {
+		w := call(http.MethodGet, rolePath+"?ref="+seed)
+		if w.Code != http.StatusNotFound || w.Header().Get("Content-Type") != "application/json" ||
+			strings.TrimSpace(w.Body.String()) != `{"message":"Not Found"}` {
+			t.Fatalf("GET %s at seed = %d %s %s; want the GitHub JSON 404 for a missing role file", rolePath, w.Code, w.Header().Get("Content-Type"), w.Body)
+		}
+	})
+	t.Run("unrelated requests remain refused", func(t *testing.T) {
+		for _, req := range []struct{ method, target string }{
+			{http.MethodGet, "/repos/acme/other/git/ref/heads/main"},
+			{http.MethodGet, rolePath + "?ref=main"},
+			{http.MethodGet, "/repos/acme/widgets/contents/.legion/roles/tester.md?ref=" + seed},
+			{http.MethodPost, headPath},
+		} {
+			w := call(req.method, req.target)
+			if w.Code != http.StatusNotFound || w.Header().Get("Content-Type") == "application/json" {
+				t.Errorf("%s %s = %d %s %s; want the fixture's refusal", req.method, req.target, w.Code, w.Header().Get("Content-Type"), w.Body)
+			}
+		}
 	})
 }
 

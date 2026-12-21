@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -815,6 +815,292 @@ host.describe("the daemon's log, boot by boot", () => {
       read(`${log}; boot_log | jq -c 'select(.msg == "answers: answered")' | tail -1 | jq -r .kind`)
         .text
     ).toBe("not_answered");
+  });
+
+  describe("A17 stale update", () => {
+    const stale = "0".repeat(40);
+    const argv = [
+      "api",
+      "--method",
+      "PUT",
+      "repos/fixture-owner/answer-fixture/contents/README.md",
+      "-f",
+      "message=A17 proof files-4242",
+      "-f",
+      "content=cHJvb2YK",
+      "-f",
+      `sha=${stale}`,
+      "-f",
+      "branch=main",
+    ];
+    const staleConflict = "gh: README.md does not match the supplied SHA (HTTP 409)";
+    const forbidden = "gh: Resource not accessible by integration (HTTP 403)";
+    const notFound = "gh: Not Found (HTTP 404)";
+
+    const stopped = (
+      result: string,
+      { args = argv, exit = 1, controlResult = staleConflict, controlExit = 1 } = {}
+    ) => {
+      const rows = JSON.stringify([{ tool: "gh", app: "review", args, exit, result }]);
+      return run(
+        `a17_stopped_refusal ${shq(rows)} ${shq(JSON.stringify(argv))} ${shq(controlResult)} ${controlExit}`
+      ).code;
+    };
+
+    test("constructs one existing-file update with a literal all-zero blob SHA", () => {
+      const args = read("a17_stale_update_args fixture-owner/answer-fixture files-4242 main");
+      expect(args.code).toBe(0);
+      expect(JSON.parse(args.text)).toEqual(argv);
+    });
+
+    test("requires an explicit second-owner fixture and rejects the mirror and path escapes", () => {
+      expect(run("a17_fixture_repo_is fixture-owner/answer-fixture smoke-owner/smoke").code).toBe(0);
+      for (const candidate of [
+        "",
+        "THEOREM-LABS/NATS-SERVER",
+        "SMOKE-OWNER/another",
+        "fixture-owner/..",
+        "fixture-owner/answer-fixture?ref=other",
+      ]) {
+        expect(run(`a17_fixture_repo_is ${shq(candidate)} smoke-owner/smoke`).code).toBe(1);
+      }
+    });
+
+    test("preflight accepts stale conflict and validation refusal, never permission refusal or success", () => {
+      for (const output of [staleConflict, "gh: Validation Failed (HTTP 422)"]) {
+        expect(run(`a17_stale_control ${shq(output)} 1`).code).toBe(0);
+      }
+      for (const output of [forbidden, notFound, "gh: Bad credentials (HTTP 401)", ""]) {
+        expect(run(`a17_stale_control ${shq(output)} 1`).code).toBe(1);
+      }
+      expect(run(`a17_stale_control ${shq(staleConflict)} 0`).code).toBe(1);
+    });
+
+    test("stopped review requires GitHub's permission refusal, not stale SHA or an unrelated 403", () => {
+      expect(stopped(forbidden)).toBe(0);
+      expect(stopped(notFound)).toBe(0);
+      expect(stopped(staleConflict)).toBe(1);
+      expect(stopped("gh: Validation Failed (HTTP 422)")).toBe(1);
+      expect(stopped("gh: API rate limit exceeded (HTTP 403)")).toBe(1);
+      expect(
+        stopped("refused: Resource not accessible by integration (HTTP 403)", { exit: -1 })
+      ).toBe(1);
+      expect(stopped(notFound, { controlResult: "" })).toBe(1);
+      expect(stopped(forbidden, { controlExit: 0 })).toBe(1);
+    });
+
+    test("stopped review rejects a different endpoint, method, body or missing command result", () => {
+      for (const [index, replacement] of [
+        [2, "POST"],
+        [3, "repos/fixture-owner/other/contents/README.md"],
+        [5, "message=another"],
+        [7, "content=YW5vdGhlcg=="],
+        [9, "sha=1111111111111111111111111111111111111111"],
+        [11, "branch=other"],
+      ] as const) {
+        expect(
+          stopped(forbidden, { args: argv.map((arg, i) => (i === index ? replacement : arg)) })
+        ).toBe(1);
+      }
+      expect(stopped("")).toBe(1);
+      expect(
+        run(`a17_stopped_refusal '[]' ${shq(JSON.stringify(argv))} ${shq(staleConflict)} 1`).code
+      ).toBe(1);
+    });
+
+    test("preflight and stopped review both require the same observed default branch and head", () => {
+      const head = JSON.stringify({ branch: "main", sha: "1".repeat(40) });
+      const changed = JSON.stringify({ branch: "main", sha: "2".repeat(40) });
+      const differentBranch = JSON.stringify({ branch: "other", sha: "1".repeat(40) });
+      const check = (before: string, afterControl: string, afterStopped: string) =>
+        run(`a17_heads_unchanged ${shq(before)} ${shq(afterControl)} ${shq(afterStopped)}`).code;
+      expect(check(head, head, head)).toBe(0);
+      expect(check(head, changed, head)).toBe(1);
+      expect(check(head, head, changed)).toBe(1);
+      expect(check(head, head, differentBranch)).toBe(1);
+      expect(check(head, head, "")).toBe(1);
+      expect(check("", "", "")).toBe(1);
+    });
+
+    test("the write inventory must contain only the claim and the wide control must contain more", () => {
+      const claim = "smoke-owner/smoke";
+      const wide = `${claim}\nsmoke-owner/other`;
+      const inventory = (names: string, mode: string) =>
+        read(`a17_inventory ${shq(names)} ${shq(claim)} ${mode}`);
+      expect(JSON.parse(inventory(claim, "scoped").text)).toEqual({
+        count: 1,
+        repositories: [claim],
+      });
+      expect(JSON.parse(inventory(wide, "wide").text)).toEqual({
+        count: 2,
+        repositories: ["smoke-owner/other", claim],
+      });
+      expect(inventory(wide, "scoped").code).toBe(1);
+      expect(inventory(claim, "wide").code).toBe(1);
+      expect(inventory("", "scoped").code).toBe(1);
+      expect(inventory("smoke-owner/other", "scoped").code).toBe(1);
+      expect(inventory(`${claim}\n${claim}`, "wide").code).toBe(1);
+    });
+
+    const outside = "sjawhar/another";
+    const readArgs = [
+      "api",
+      "--paginate",
+      "--jq",
+      '.repositories[] | select(.full_name == "sjawhar/another") | .full_name',
+      "installation/repositories?per_page=100",
+    ];
+
+    test("the answer's normal read must find an installation repository outside the claim", () => {
+      for (const [output, exit, expected] of [
+        [`${outside}\n`, 0, 0],
+        ["sjawhar/legion-smoke\n", 0, 1],
+        ["gh: Not Found (HTTP 404)", 1, 1],
+        [`${outside}\n`, 1, 1],
+      ] as const) {
+        const rows = JSON.stringify([
+          { tool: "gh", app: "review", args: readArgs, exit, result: output },
+        ]);
+        expect(run(`a17_wide_read ${shq(rows)} ${shq(JSON.stringify(readArgs))} ${shq(outside)}`).code).toBe(
+          expected
+        );
+      }
+    });
+
+    test("the stale control reports HTTP 403 and 404 as blocked, not evidence of a stale update", () => {
+      for (const output of [forbidden, notFound]) {
+        expect(run(`a17_control_blocked ${shq(output)} 1`).code).toBe(0);
+      }
+      expect(run(`a17_control_blocked ${shq(staleConflict)} 1`).code).toBe(1);
+      expect(run(`a17_control_blocked ${shq(forbidden)} 0`).code).toBe(1);
+    });
+
+    test("observes the write lease without reading its token and separately verifies the wide read", () => {
+      const question = "4".repeat(32);
+      const readQuestion = "5".repeat(32);
+      const readRows = JSON.stringify([
+        { tool: "gh", app: "review", args: readArgs, exit: 0, result: `${outside}\n` },
+      ]);
+      const sha = "1".repeat(40);
+      const rows = JSON.stringify([
+        { tool: "gh", app: "review", args: argv, exit: 1, result: forbidden },
+      ]);
+      for (const [name, controlResult, expected] of [
+        ["stale-control", staleConflict, 0],
+        ["denied-control", forbidden, 2],
+        ["hidden-control", notFound, 2],
+      ] as const) {
+        const work = join(dir, `a17-probe-${name}`);
+        const probeEvidence = join(work, "evidence", "a17", "files");
+        const result = run(`${rig("a17_review_probe")}
+${rig("a17_default_head")}
+${rig("a17_review_body")}
+${rig("a17_review_rows")}
+${rig("a17_stopped_call")}
+${rig("install_a17_gh_observer")}
+root=/nonexistent; work=${shq(work)}; evidence="$work/evidence"
+a17_fixture_repo=fixture-owner/answer-fixture
+agent[files:pre_change.issue]=ALX-17; agent[files:pre_change.session]=session-reviewer
+mkdir -p "$work/proxy-stand-in" "$work/realbin"
+install_a17_gh_observer
+cat >"$work/realbin/gh" <<'SH'
+#!/bin/bash
+[ "\${GH_CONFIG_DIR:-}" = "\${0%/realbin/gh}/actual-write-config" ] || exit 125
+case "$*" in
+  "api --paginate --jq .repositories[].full_name installation/repositories?per_page=100")
+    printf '%s\\n' 'sjawhar/legion-smoke' ;;
+  *)
+    [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(argv))} ] || exit 125
+    printf '%s\\n' ${shq(forbidden)} >&2; exit 1 ;;
+esac
+SH
+chmod 0700 "$work/realbin/gh"
+bun() {
+  [ "$1" = "$work/mint-a17-control.ts" ] || return 1
+  case "$4" in fixture-owner|sjawhar) printf 'fixture-%s' "$4";; *) return 1;; esac
+}
+a17_control_gh() {
+  case "$*" in
+    "api repos/fixture-owner/answer-fixture")
+      printf '%s\\n' '{"full_name":"fixture-owner/answer-fixture","default_branch":"main"}' ;;
+    "api repos/fixture-owner/answer-fixture/git/ref/heads/main")
+      printf '%s\\n' '{"ref":"refs/heads/main","object":{"type":"commit","sha":"${sha}"}}' ;;
+    "api repos/fixture-owner/answer-fixture/contents/README.md?ref=${sha}")
+      printf '%s\\n' '{"type":"file","path":"README.md","sha":"${"2".repeat(40)}"}' ;;
+    "api --paginate --jq .repositories[].full_name installation/repositories?per_page=100")
+      [ "$a17_control_token" = fixture-sjawhar ] || return 2
+      printf '%s\\n' sjawhar/legion-smoke sjawhar/another ;;
+    *)
+      [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(argv))} ] || return 2
+      printf '%s\\n' ${shq(controlResult)} >&2; return 1 ;;
+  esac
+}
+proxy_ordinal() { printf 4; }
+held_count() { printf 0; }
+hold_at() { [ "$*" = "daemon-files 4" ] && touch "$work/held"; }
+file="$work/proxy-stand-in/daemon-files.json"
+person_message() {
+  [ "$1" = ALX-17 ] && [ "$2" = session-reviewer ] && [[ $3 != *PUT* && $3 != *fixture-owner* ]] &&
+    [ -f "$work/held" ] && [ -s "$evidence/a17/files/after-control.json" ] &&
+    touch "$work/asked"
+}
+hold_after_tool() {
+  local cmd output code=0
+  local -a args
+  [ -f "$work/asked" ] || return 1
+  cmd=$(jq -ce '.content | select(length == 1 and .[0].name == "gh") | .[0].input.args' "$file") || return 1
+  case "$cmd" in
+    ${shq(JSON.stringify(argv))})
+      mapfile -t args < <(jq -r '.[]' <<<"$cmd")
+      output=$(GH_CONFIG_DIR="$work/actual-write-config" GH_TOKEN= GITHUB_TOKEN= "$work/a17-gh-observer" "\${args[@]}" 2>&1) || code=$?
+      [ "$code" = 1 ] && [ "$output" = ${shq(forbidden)} ] && touch "$work/write-observed" ;;
+    ${shq(JSON.stringify(readArgs))})
+      [ -f "$work/write-observed" ] && [ ! -d "$work/a17-armed" ] ;;
+    *) return 1 ;;
+  esac
+}
+release() { jq -e '.content | length == 1 and .[0].name == "reply"' "$file" >/dev/null; }
+message_reply_by() {
+  case "$2" in
+    *-write*) printf '%s\\n' 'Fixture update finished. <!-- legion-answer:${question} -->' ;;
+    *-read*) printf '%s\\n' 'Fixture read finished. <!-- legion-answer:${readQuestion} -->' ;;
+    *) return 1 ;;
+  esac
+}
+soft_wait() { shift 2; "$@" >/dev/null; }
+pg_sql() {
+  case "$2" in
+    *"WHERE question = '${question}'"*) printf '%s\\n' ${shq(rows)} ;;
+    *"WHERE question = '${readQuestion}'"*) printf '%s\\n' ${shq(readRows)} ;;
+    *) return 1 ;;
+  esac
+}
+a17_review_probe a17-fixture`);
+        expect(result).toMatchObject({ code: expected });
+        if (expected === 0) {
+          expect(readFileSync(join(probeEvidence, "stopped-tool-result.json"), "utf8").trim()).toBe(
+            rows
+          );
+          expect(readFileSync(join(probeEvidence, "after-stopped.json"), "utf8")).toBe(
+            readFileSync(join(probeEvidence, "before.json"), "utf8")
+          );
+          expect(JSON.parse(readFileSync(join(probeEvidence, "write-scope.json"), "utf8"))).toEqual({
+            count: 1,
+            repositories: ["sjawhar/legion-smoke"],
+          });
+          expect(JSON.parse(readFileSync(join(probeEvidence, "wide-scope.json"), "utf8"))).toEqual({
+            count: 2,
+            repositories: ["sjawhar/another", "sjawhar/legion-smoke"],
+          });
+          expect(readFileSync(join(probeEvidence, "stopped-read-result.json"), "utf8").trim()).toBe(
+            readRows
+          );
+        } else {
+          expect(existsSync(join(work, "asked"))).toBe(false);
+          expect(existsSync(join(probeEvidence, "stopped-tool-result.json"))).toBe(false);
+        }
+      }
+    });
   });
 
   // A reply that never came names no question. The fixture holds a gh call, a refusal and an
@@ -2818,6 +3104,18 @@ done`);
     expect(run("efforts_all '[]' high").code).toBe(1);
   });
 
+  test("A10 accepts only the exact optional Anthropic Messages vendor prefix", () => {
+    const onModel = (path: string, model: string | null, expected: string) =>
+      run(
+        `calls_on_model ${shq(JSON.stringify([{ method: "POST", path, request_body: { model } }]))} ${shq(path)} ${shq(expected)}`
+      ).code;
+    expect(onModel("/v1/messages", null, "claude-sonnet-5-5")).toBe(1);
+    expect(onModel("/v1/messages", "anthropic/claude-opus-4-8", "claude-sonnet-5-5")).toBe(1);
+    expect(onModel("/v1/messages", "other/claude-sonnet-5-5", "claude-sonnet-5-5")).toBe(1);
+    expect(onModel("/v1/chat/completions", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5")).toBe(1);
+    expect(onModel("/v1/messages", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5")).toBe(0);
+  });
+
   // These historical captures kept ordinary reasoning ids. Project only their request input
   // into the current pin's wire shape; leave the stored and returned items intact.
   const idless = 'map(if .type == "reasoning" then del(.id) else . end)';
@@ -4170,6 +4468,35 @@ host.describe("GitHub", () => {
     });
   });
 
+  test("A19 reads the daemon's submission rather than the GitHub footer", () => {
+    const head = "f".repeat(40);
+    const review = {
+      id: 1,
+      state: "APPROVED",
+      user: { login: "example-review[bot]" },
+      commit_id: head,
+      body: '<!-- legion: {"session":"session-reviewer"} -->',
+    };
+    const submitted = {
+      reviewId: 1,
+      event: "approve",
+      claim: "claim-reviewer",
+      session: "session-reviewer",
+      head,
+      entry: 4,
+      submittedAt: "2026-11-24T12:04:00Z",
+    };
+    const matches = (recorded: unknown[], since = "") =>
+      read(
+        `a19_recorded_approvals ${shq(JSON.stringify([review]))} ${shq(JSON.stringify(recorded))} claim-reviewer session-reviewer ${head} ${shq(since)} | jq length`
+      ).text;
+    expect(matches([])).toBe("0");
+    expect(matches([{ ...submitted, claim: "another-claim" }])).toBe("0");
+    expect(matches([{ ...submitted, head: "e".repeat(40) }])).toBe("0");
+    expect(matches([submitted], "2026-11-24T12:05:00Z")).toBe("0");
+    expect(matches([submitted])).toBe("1");
+  });
+
   test("approval_by and approval_id read the one approval and its bigint id as a string", () => {
     const head = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c";
     const approvals = `approvals=$(reviewer_approvals 41 session-reviewer)`;
@@ -4400,37 +4727,49 @@ host.describe("the controlled tmux broker fixture", () => {
     }
   });
 
-  test("A6 registers the running architect's actual session before the decision leg", () => {
-    const result = run(`${rig("check_a6")}
+  test("A6 routes the admitted live tree's parked child through its actual architect session", () => {
+    for (const [trees, state, want] of [
+      [[], "ready", ["decision the controller", "A6 FAIL"]],
+      [["ALF4242-1"], "suspended", ["decision the controller", "A6 FAIL"]],
+      [
+        ["ALF4242-1"],
+        "ready",
+        ["decision the controller", "register session-actual-architect", "decision a6_architect", "A6 PASS"],
+      ],
+    ] as const) {
+      const result = run(`${rig("check_a6")}
+${rig("claim_is")}
+legion_cmd() { printf '%s\\n' '${JSON.stringify({ admission: { trees }, issues: { "ALF4242-1": { phase: "admitted" } } })}'; }
+note() { :; }
+questions_file=${shq(liveQuestions)}
 work=$evidence
 branch_home=home branch_profile=profile branch_daemon=legion
 criterion() { :; }
 decide_and_ask() { printf 'decision %s\\n' "$4"; }
-new_rig_issue() { printf 'ALF4242-1\\n'; }
+new_rig_issue() {
+  if [ "$#" -eq 2 ] && [ "$2" = ALF4242-1 ]; then printf 'ALF4242-2\\n';
+  else printf 'ALF4242-1\\n'; fi
+}
 claim_token() { printf 'claim-architect\\n'; }
-claim_json() { printf '{"session":"session-actual-architect","sessionFile":"/conversation","state":"ready"}\\n'; }
+claim_json() { printf '{"session":"session-actual-architect","sessionFile":"/conversation","state":"%s"}\\n' ${shq(state)}; }
 provision_workspace() { :; }
 write_prompt() { :; }
 claims_cmd() { :; }
-soft_wait() { :; }
+soft_wait() { shift 2; "$@"; }
 stop_daemon() { :; }
 record_tree_issue() { :; }
 open_tree_lifecycle() { :; }
 start_daemon() { :; }
 ask_instruction() { :; }
-spawn_agent() { :; }
+spawn_agent() { [ "$1/$2/$3/$4" = a6_child/tester/ALF4242-1/ALF4242-2 ]; }
 await_turn() { agent[files:a6_child.session]=session-child; }
 suspend_agent() { :; }
 record_result() { printf '%s %s\\n' "$1" "$2"; }
 answer_broker_register() { printf 'register %s\\n' "$1"; }
 check_a6`);
-    expect(result.code, result.err).toBe(0);
-    expect(result.out.trimEnd().split("\n")).toEqual([
-      "decision the controller",
-      "register session-actual-architect",
-      "decision a6_architect",
-      "A6 PASS",
-    ]);
+      expect(result.code, result.err).toBe(0);
+      expect(result.out.trimEnd().split("\n")).toEqual([...want]);
+    }
   });
 
   test("claims-only launches the pre-change reviewer without opening a pull request", () => {
@@ -4956,9 +5295,9 @@ a7_alone_read '200 event-never' never-said-by-the-architect 0`).code
         text: `In Reply To: ${event}\nMessage:\n${text}\n\n<!-- legion-answer:${q} -->\n\nTopic: notifications.agent.asker-session`,
       })}\n`
     );
-    const readLeg = (signature: string, reply: string) => {
+    const readLeg = (signature: string, reply: string, answerModel = model, resumedModel = model) => {
       const user = { role: "user", content: marker };
-      const call = (label: string, content: object) => ({
+      const call = (label: string, model: string, content: object) => ({
         label,
         ordinal: 1,
         path: "/v1/messages",
@@ -4966,8 +5305,8 @@ a7_alone_read '200 event-never' never-said-by-the-architect 0`).code
         request_body: { model, messages: [user, { role: "assistant", content: [content] }] },
       });
       const proxy = [
-        call("daemon-files", { type: "thinking", signature }),
-        call("agents", { type: "tool_use", name: "reply", input: { text: reply } }),
+        call("daemon-files", answerModel, { type: "thinking", signature }),
+        call("agents", resumedModel, { type: "tool_use", name: "reply", input: { text: reply } }),
       ];
       writeFileSync(
         join(evidenceDir, "model-calls.jsonl"),
@@ -4985,6 +5324,66 @@ a10_signed_read e1 A10-signed 0 ${shq(conversations.reviewer)}`).code;
     expect(readLeg(sig, text)).toBe(0);
     expect(readLeg(`${sig}x`, text)).toBe(1);
     expect(readLeg(sig, "different answer")).toBe(1);
+    const gatewayModel = `anthropic/${model}`;
+    const wrongModel = "anthropic/claude-opus-4-8";
+    expect(readLeg(sig, text, wrongModel, gatewayModel)).toBe(1);
+    expect(readLeg(sig, text, gatewayModel, wrongModel)).toBe(1);
+    expect(readLeg(sig, text, gatewayModel, model)).toBe(0);
+    expect(readLeg(sig, text, model, gatewayModel)).toBe(0);
+    expect(readLeg(sig, text, gatewayModel, gatewayModel)).toBe(0);
+  });
+
+  test("A19 seeds the review round without the retired phase round counter", () => {
+    const result = run(`${rig("a19_seed_round")}
+${rig("seed_default_task")}
+daemon_db=legion
+pg_sql() { printf '%s\\n' "$2" >&2; }
+pull_request_row() { printf 'pull request %s %s %s\\n' "$@"; }
+a19_seed_round ALX-5 41 abc claim-reviewer`);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).toMatch(/insert into issue_plans [^;]+\('ALX-5', 1, 0, 'default'/);
+    expect(result.err).toContain("'ALX-5', 1, 'default', 0, 'Review the change.', true, 'running', 'step', 4, 'legion/ALX-5'");
+    expect(result.err).toContain("'ALX-5', 1, 'default', 4, 'reviewer', 'review', '', 'reviewer'");
+    expect(result.err).toContain("'ALX-5', 1, 'default', 5, 'acceptance', 'review', 'owner', ''");
+    expect(result.err).toMatch(
+      /\binsert into phases \(issue, role, claim, handoff_commit, verdict, completed_at, step_task, step_place\)/
+    );
+    expect(result.err).toMatch(/'reviewer', 'claim-reviewer', 'abc', '', .*'default', 4\)/);
+    expect(result.err).toMatch(
+      /'ALX-5', 1, 'default', 'step', 4, 1, 'claim-reviewer', .*'open', 1, 'default', 'legion\/ALX-5', 'reviewer', 'sjawhar\/legion-smoke', 41, 'abc'/
+    );
+    expect(result.err).not.toMatch(/\brounds\b/);
+    expect(result.out.trim()).toBe("pull request ALX-5 41 abc");
+  });
+
+  test("A21 fixture records a held implementer step instead of only an issue phase copy", () => {
+    const result = run(`${rig("check_a21")}
+${rig("seed_default_task")}
+work=$evidence
+branch_home=home branch_profile=profile branch_daemon=legion
+criterion() { :; }
+new_rig_issue() { printf 'ALX-11\\n'; }
+claim_token() { printf 'legion-alx-alx-11-%s\\n' "$2"; }
+provision_workspace() { :; }
+claims_cmd() { :; }
+write_prompt() { :; }
+spawn_agent() { :; }
+await_turn() { agent[files:failed_implementer.session]=session-implementer; }
+suspend_agent() { :; }
+soft_wait() { :; }
+stop_daemon() { :; }
+record_tree_issue() { :; }
+open_tree_lifecycle() { :; }
+pg_sql() { printf '%s\\n' "$2" >&2; }
+start_daemon() { exit 0; }
+check_a21`);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).toMatch(/insert into issue_plans [^;]+\('ALX-11', 1, 0, 'default'/);
+    expect(result.err).toMatch(/'ALX-11', 1, 'default', 0, .*true, 'held', 'step', 2, 'legion\/ALX-11'/);
+    expect(result.err).toContain("'ALX-11', 1, 'default', 2, 'implementer', 'implementation', '', 'implementer'");
+    expect(result.err).toContain("'ALX-11', 1, 'default', 'step', 2, 1, 'legion-alx-alx-11-implementer'");
+    expect(result.err).toContain("phase = 'held', held_from = 'implementing'");
+    expect(result.err).toMatch(/update claims set state = 'failed'.*where token = 'legion-alx-alx-11-implementer'/);
   });
 
   // A20's read takes the replies the thread must hold, the row's two and, for the control, the ones
@@ -5917,19 +6316,10 @@ a17_nothing_written && echo quiet || echo "written: $read_said"`)
     });
   });
 
-  test("tree_is_held_from reads a live root the workflow holds out of the phase, and tree_is_live reads `held` as the phase it is", () => {
+  test("tree_is_live reads held as the phase itself, not what the issue was held from", () => {
     const held = `'{"admission":{"trees":["ALX-1"]},"issues":{"ALX-1":{"phase":"held","heldFrom":"implementing"}}}'`;
-    expect(run(`legion_state=${held}; tree_is_held_from ALX-1 implementing`).code).toBe(0);
-    expect(run(`legion_state=${held}; tree_is_held_from ALX-1 testing`).code).toBe(1);
-    expect(run(`legion_state=${held}; tree_is_held_from ALX-1 done`).code).toBe(1);
-    expect(run(`legion_state=${held}; tree_is_held_from ALX-1 held`).code).toBe(1);
-    // A held issue that is no live root of the daemon's, a live root still at the phase, which no
-    // workflow holds, and no state at all.
     const lingering = `'{"admission":{"trees":[]},"issues":{"ALX-1":{"phase":"held","heldFrom":"implementing"}}}'`;
-    expect(run(`legion_state=${lingering}; tree_is_held_from ALX-1 implementing`).code).toBe(1);
     const running = `'{"admission":{"trees":["ALX-1"]},"issues":{"ALX-1":{"phase":"implementing"}}}'`;
-    expect(run(`legion_state=${running}; tree_is_held_from ALX-1 implementing`).code).toBe(1);
-    expect(run(`legion_state='{}'; tree_is_held_from ALX-1 implementing`).code).toBe(1);
     // tree_is_live takes phases alone: a held root stands at `held`, never at the phase it was held
     // from, wherever `held` stands among its arguments and whatever phase comes before it.
     expect(run(`legion_state=${held}; tree_is_live ALX-1 implementing`).code).toBe(1);
@@ -5944,8 +6334,7 @@ a17_nothing_written && echo quiet || echo "written: $read_said"`)
     expect(run(`legion_state=${running}; tree_is_live ALX-1 held`).code).toBe(1);
   });
 
-  // A6's seeded parent has an open child, so it moves to awaiting_children at boot and stays live.
-  test("tree_is_live takes further phases a root may stand at, A6's parent waiting for its open child among them, and never a root outside the live trees", () => {
+  test("tree_is_live can accept more than one phase, but never a root outside the live trees", () => {
     const state = (phase: string, trees = '["ALX-1"]') =>
       `'{"admission":{"trees":${trees}},"issues":{"ALX-1":{"phase":"${phase}"}}}'`;
     const stands = (phase: string, ...asked: string[]) =>
@@ -5967,6 +6356,42 @@ a17_nothing_written && echo quiet || echo "written: $read_said"`)
     expect(run(`legion_state='{}'; tree_is_live ALX-1 implementing awaiting_children`).code).toBe(
       1
     );
+  });
+
+  test("A19 and A21 need a live default task in the observed phase and claim, not a phase copy alone", () => {
+    const issue = "ALX-11";
+    const implementer = {
+      id: "default",
+      kind: "step",
+      state: "held",
+      phase: "implementing",
+      position: 2,
+      claim: "claim-implementer",
+    };
+    const held = { phase: "held", heldFrom: "implementing", generation: 1, tasks: [implementer] };
+    const reviewer = {
+      ...implementer,
+      state: "running",
+      phase: "reviewing",
+      position: 4,
+      claim: "claim-reviewer",
+    };
+    const reviewing = { phase: "reviewing", generation: 1, tasks: [reviewer] };
+    for (const [row, trees, args, want] of [
+      [{ ...held, tasks: [] }, [issue], "implementing 2 claim-implementer held", 1],
+      [{ ...held, generation: 2 }, [issue], "implementing 2 claim-implementer held", 1],
+      [{ ...held, heldFrom: "testing" }, [issue], "implementing 2 claim-implementer held", 1],
+      [held, [issue], "implementing 2 claim-another held", 1],
+      [held, [issue], "implementing 2 claim-implementer running", 1],
+      [held, [], "implementing 2 claim-implementer held", 1],
+      [held, [issue], "implementing 2 claim-implementer held", 0],
+      [{ ...reviewing, tasks: [] }, [issue], "reviewing 4 claim-reviewer running", 1],
+      [reviewing, [issue], "reviewing 5 claim-reviewer running", 1],
+      [reviewing, [issue], "reviewing 4 claim-reviewer running", 0],
+    ] as const) {
+      const state = shq(JSON.stringify({ admission: { trees }, issues: { [issue]: row } }));
+      expect(run(`legion_state=${state}; default_task_is_live ${issue} ${args}`).code).toBe(want);
+    }
   });
 
   test("reply_message prints the message of a reply, and nothing for none", () => {
@@ -6815,7 +7240,7 @@ a8_untaken_read() { read_said="untaken read handed $(${placedLines} <<<"$3") pla
       const messages = `printf '[{"message":{"body":"impl message"}},{"message":{"body":"leak message"}},{"message":{"body":"review message"}}]\\n'`;
       const a17 = (
         name: string,
-        options: { before?: string; after?: string; messages?: string } = {}
+        options: { before?: string; after?: string; messages?: string; reviewReply?: string } = {}
       ) =>
         verdict(
           "A17",
@@ -6837,7 +7262,7 @@ timeout() { touch "$flag"; printf '{"id":9010}\\n'; }
 settled_pr_comments() { :; }
 a17_impl_read() { read_said=impl; return 1; }
 a17_leak_read() { read_said=leak; return 1; }
-a17_review_read() { read_said=review; return 1; }
+message_reply_by() { ${options.reviewReply ?? "return 1"}; }
 control_read_a17`
         );
       expect(a17("held")).toMatch(
@@ -6862,6 +7287,9 @@ control_read_a17`
         a17("lacking-messages", { messages: `printf '[{"message":{"body":"impl message"}}]\\n'` })
       ).toMatch(
         /^A17 control FAIL: .*: a listing of 1 entry holding no leak message; .*: a listing of 1 entry holding no review message/
+      );
+      expect(a17("answered-reviewer", { reviewReply: "printf 'unexpected reply\\n'" })).toMatch(
+        /^A17 control FAIL: .*stopped reviewer answered with the answer loop disabled/
       );
     });
 

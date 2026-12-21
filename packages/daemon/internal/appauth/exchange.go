@@ -1,7 +1,5 @@
 package appauth
 
-// The token exchange asks for the role's permissions on every repository the installation holds.
-
 import (
 	"bytes"
 	"context"
@@ -14,13 +12,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
 // accessTokensBody is the permission set sent to GitHub. Omitting repositories gives the token
 // the installation's full repository reach.
 type accessTokensBody struct {
-	Permissions map[string]string `json:"permissions"`
+	Permissions  map[string]string `json:"permissions"`
+	Repositories []string          `json:"repositories,omitempty"`
 }
 
 // mintedToken is GitHub's answer to a token exchange.
@@ -80,8 +80,12 @@ func askedFor(permissions map[string]string) string {
 // headers and the body, or a refusal like any other. An account that suspends the installation
 // between that read and this request fails this one mint, and the next mint's read finds the
 // suspension.
-func (m *Manager) exchange(ctx context.Context, jwt, installation string, permissions map[string]string) (Lease, error) {
-	encoded, err := json.Marshal(accessTokensBody{Permissions: permissions})
+func (m *Manager) exchange(ctx context.Context, jwt, installation string, permissions map[string]string, repo ghrepo.Repository) (Lease, error) {
+	body := accessTokensBody{Permissions: permissions}
+	if !repo.IsZero() {
+		body.Repositories = []string{repo.Name()}
+	}
+	encoded, err := json.Marshal(body)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -121,12 +125,12 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 		}
 		return Lease{}, refused
 	}
-	body, err := readBody(response, "GitHub App token exchange", exchangeAnswerBound)
+	answer, err := readBody(response, "GitHub App token exchange", exchangeAnswerBound)
 	if err != nil {
 		return Lease{}, err
 	}
 	var payload mintedToken
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := json.Unmarshal(answer, &payload); err != nil {
 		return Lease{}, fmt.Errorf("GitHub App token exchange returned an invalid response")
 	}
 	expiresAt, err := time.Parse(time.RFC3339, payload.ExpiresAt)
@@ -135,6 +139,18 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 	}
 	if err := payload.narrowedTo(permissions); err != nil {
 		return Lease{}, err
+	}
+	if !repo.IsZero() {
+		var scope struct {
+			Selection    string `json:"repository_selection"`
+			Repositories []struct {
+				FullName string `json:"full_name"`
+			} `json:"repositories"`
+		}
+		if err := json.Unmarshal(answer, &scope); err != nil || scope.Selection != "selected" ||
+			len(scope.Repositories) != 1 || !strings.EqualFold(scope.Repositories[0].FullName, repo.String()) {
+			return Lease{}, fmt.Errorf("GitHub App token exchange did not attest scope to exactly %s", repo)
+		}
 	}
 	m.register(payload.Token, installation)
 	return Lease{Token: payload.Token, ExpiresAt: expiresAt, Minted: m.now(), Installation: installation}, nil

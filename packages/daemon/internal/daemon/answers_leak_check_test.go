@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -386,6 +387,146 @@ func TestTheAnswerLoopsGhBundleUsesTheRolesAppInstallations(t *testing.T) {
 			t.Errorf("the %s's bundle has owners %q and default %q; want %q and globex", tc.role, got, bundle.Default, tc.owners)
 		}
 	}
+}
+
+func TestAnswerDaemonRoutesReadsAndWritesWithDifferentGitHubCredentials(t *testing.T) {
+	ctx := t.Context()
+	var scoped, broadWrites atomic.Int32
+	apps, _ := appTokensWith(t, func(w http.ResponseWriter, _ *http.Request, app string, _ int) {
+		if app != "2" {
+			t.Errorf("installation list used App %s, want reviewer App 2", app)
+		}
+		fmt.Fprint(w, `[{"id":77,"account":{"login":"acme"}},{"id":78,"account":{"login":"globex"}}]`)
+	}, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			return false
+		}
+		var request struct {
+			Repositories []string          `json:"repositories"`
+			Permissions  map[string]string `json:"permissions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode token request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if len(request.Repositories) == 0 {
+			if slices.Contains(slices.Collect(maps.Values(request.Permissions)), "write") {
+				broadWrites.Add(1)
+			}
+			mintedToken(w, "owner-read-"+strings.Split(r.URL.Path, "/")[3], request.Permissions)
+			return true
+		}
+		scoped.Add(1)
+		if r.URL.Path != "/app/installations/77/access_tokens" || !slices.Equal(request.Repositories, []string{"widgets"}) || request.Permissions["contents"] != "write" {
+			t.Errorf("scoped exchange was %s %+v; want reviewer App on acme/widgets with contents write", r.URL.Path, request)
+		}
+		held, _ := json.Marshal(request.Permissions)
+		fmt.Fprintf(w, `{"token":"claim-write-token","expires_at":%q,"permissions":%s,"repository_selection":"selected","repositories":[{"name":"widgets","full_name":"acme/widgets"}]}`,
+			time.Now().Add(time.Hour).UTC().Format(time.RFC3339), held)
+		return true
+	})
+	t.Cleanup(apps.Close)
+	renames := ghrepo.MustRenames(ghrepo.MustRename("legacy/old-widgets", "acme/widgets"))
+	tool := openAnswerScopeTool(t, apps, ghrepo.MustParse("legacy/old-widgets"), renames, `
+case "$*" in
+  'api repos/globex/elsewhere')
+    /bin/grep -q 'owner-read-78' "$GH_CONFIG_DIR/hosts.yml" || exit 2
+    printf 'installation-wide read\n';;
+  'api repos/globex/elsewhere/contents/fixture.yml -X PUT -f sha=stale'|'api repos/acme/widgets/contents/fixture.yml -X PUT -f sha=stale')
+    /bin/grep -q 'claim-write-token' "$GH_CONFIG_DIR/hosts.yml" || exit 3
+    [ "$GH_PATH" = "$0" ] || exit 4
+    [ -z "${GH_TOKEN}${GITHUB_TOKEN}" ] || exit 5
+    if [ "$2" = repos/globex/elsewhere/contents/fixture.yml ]; then
+      printf 'GitHub fixture refused the cross-owner write\n'; exit 1
+    fi
+    printf 'GitHub fixture accepted the claim write\n';;
+  *) exit 6;;
+esac
+`)
+	for i, tc := range []struct {
+		args, output string
+		exit         int
+	}{
+		{`["api","repos/globex/elsewhere"]`, "installation-wide read", 0},
+		{`["api","repos/globex/elsewhere/contents/fixture.yml","-X","PUT","-f","sha=stale"]`, "GitHub fixture refused the cross-owner write", 1},
+		{`["api","repos/acme/widgets/contents/fixture.yml","-X","PUT","-f","sha=stale"]`, "GitHub fixture accepted the claim write", 0},
+	} {
+		result := tool.Run(ctx, answer.GHCall{Seq: i + 1, N: i + 1, Args: tc.args})
+		if !result.Ran || result.Exit != tc.exit || strings.TrimSpace(result.Output) != tc.output {
+			t.Errorf("gh %s: %+v; want exit %d and %q", tc.args, result, tc.exit, tc.output)
+		}
+	}
+	if scoped.Load() != 1 || broadWrites.Load() != 0 {
+		t.Errorf("wanted one scoped exchange and no owner-wide write exchange; got %d scoped and %d wide write", scoped.Load(), broadWrites.Load())
+	}
+}
+
+func TestAnswerDaemonTokenCommandNeverRequestsAWriteCredential(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "command-calls")
+	apps := commandTokensWith(t, func(http.ResponseWriter, *http.Request) bool { return false }, func(role appauth.AppRole) string {
+		return fmt.Sprintf("printf '%%s|%%s|%%s\\n' %q \"$LEGION_GITHUB_OWNER\" \"$LEGION_GITHUB_READ_ONLY\" >>%q; ", role, calls)
+	})
+	t.Cleanup(apps.Close)
+	tool := openAnswerScopeTool(t, apps, ghrepo.MustParse("acme/widgets"), ghrepo.Renames{}, `
+if [ "$*" = 'api repos/acme/widgets' ]; then
+  /bin/grep -q 'ghs_review_acme_1' "$GH_CONFIG_DIR/hosts.yml" || exit 2
+  printf 'read with the broker read profile\n'
+  exit 0
+fi
+exit 3
+`)
+	read := tool.Run(t.Context(), answer.GHCall{Seq: 1, N: 1, Args: `["api","repos/acme/widgets"]`})
+	if !read.Ran || read.Exit != 0 || strings.TrimSpace(read.Output) != "read with the broker read profile" {
+		t.Errorf("token-command read: %+v; want the broker read profile", read)
+	}
+	write := tool.Run(t.Context(), answer.GHCall{Seq: 2, N: 2, Args: `["api","-X","PUT","repos/acme/widgets/contents/fixture.yml","-f","sha=stale"]`})
+	if write.Ran || !strings.Contains(write.Output, "github_apps.review.token_command cannot attest a repository-scoped GitHub write credential") {
+		t.Errorf("token-command write: %+v; want refusal before gh runs", write)
+	}
+	log, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(log), "review||1\nreview|acme|1\n"; got != want {
+		t.Errorf("token_command received %q; want only the all-installations and acme reads %q", got, want)
+	}
+}
+
+func openAnswerScopeTool(t *testing.T, apps appauth.Source, repo ghrepo.Repository, renames ghrepo.Renames, script string) answerloop.Tool {
+	t.Helper()
+	cfg := config.Config{Project: "LEGION", StateDir: t.TempDir(), RepositoryRenames: renames, Answers: &config.Answers{
+		Bounds: config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 4096, GHCalls: 5},
+	}}
+	gh := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(gh, []byte(`#!/bin/sh
+case "$*" in
+  --help)
+    printf 'USAGE\n  gh <command> <subcommand> [flags]\n\nAVAILABLE COMMANDS\n  api: Make an authenticated HTTP request\n'
+    exit 0 ;;
+  'api --help')
+    printf 'USAGE\n  gh api <endpoint> [flags]\n\nFLAGS\n  -X, --method string   HTTP method\n  -f, --raw-field string   Field\n\nINHERITED FLAGS\n      --help   Show help for command\n'
+    exit 0 ;;
+esac
+`+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w := &workflowRuntime{log: quietLogger(), apps: apps}
+	p := plan{answers: answersReads{gh: gh}, repositories: newRepositories(cfg.Project, renames)}
+	check := leakguardtest.Write(t, t.TempDir(), "exit 0\n")
+	env := append(os.Environ(), leakguard.CheckVar+"="+check)
+	tools, stop, err := w.answersTools(t.Context(), cfg, p, nil, nil, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	tools.host.Calls = &answerCalls{}
+	tool, err := tools.Open(t.Context(), ghtool.Agent{Issue: "LEGION-2", Role: claim.RoleReviewer, Repository: repo}, "answer-scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tool.Close() })
+	return tool
 }
 
 // A failure of the check's read that is GitHub's trouble (appTransient, over the read as
