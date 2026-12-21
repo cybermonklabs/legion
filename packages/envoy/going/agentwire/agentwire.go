@@ -33,6 +33,9 @@ const (
 	// through the server's route table as the run's person. A write runs only as a row of the
 	// run's plan that the person approved, or that Auto-review let through (CallRequest.Row).
 	KindRoute = "route"
+	// KindReadType describes an installed type, not its records. CallRequest.Arguments
+	// names one type as {"type":"…"}; an unknown type returns only the installed type names.
+	KindReadType = "read_type"
 	// KindGitHub is a read of a repository through the server's GitHub App.
 	KindGitHub = "github"
 	// KindWeb is a read of a public web address.
@@ -551,8 +554,8 @@ type CallRequest struct {
 	Step       int    `json:"step"`
 	Call       int    `json:"call"`
 	Kind       string `json:"kind"`
-	// Tool and Arguments are a route call's: the tool's name and the arguments its schema takes.
-	// Row names the plan row a write runs, nil for a read and for the model's own call.
+	// Tool names a route call's tool. Arguments holds the arguments for KindRoute or KindReadType.
+	// Row names the plan row a write runs; it is nil for other calls.
 	Tool      string          `json:"tool,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Row       *PlanRow        `json:"row,omitempty"`
