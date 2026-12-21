@@ -1307,12 +1307,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
 		return false, false, err
 	}
 	defer tx.Rollback(ctx)
-	queued, _ := queueWrites(ctx, tx)
+	// Every statement of the transaction runs under wholeVersionStatementTimeout from its begin, so
+	// the index of the version sets no bound of its own (withWholeVersionBound).
+	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
 	owner, _, err := lockArtifactOwner(queued, tx, document.id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil

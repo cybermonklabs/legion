@@ -8,9 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
+
+// ownerLockStatement is the statement of the read phase's exclusive owner lock as the registry
+// sends it.
+var ownerLockStatement, _ = advisorystore.OwnerLocks(advisorystore.Exclusive, nil).SQL()
 
 // ownerLockTrace records the keys of each owner-lock statement, grouped by round trip.
 type ownerLockTrace struct {
@@ -45,7 +50,7 @@ func (*ownerLockTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchE
 
 func TestLockOwnersTakesEachKindInItsOwnStatement(t *testing.T) {
 	t.Parallel()
-	s, owners := openFleetStore(t)
+	s, owners := openOwnerLockStore(t)
 	ctx := testwait.Context(t)
 	// storetest.Traced also reopens the pool with a tracer, but imports package store. The
 	// test's tracer runs after the store's own chain, so the registry's tracer still times and
@@ -87,7 +92,7 @@ func TestLockOwnersTakesEachKindInItsOwnStatement(t *testing.T) {
 
 func TestAMixedLockAndAnInboxMarkOnOneIssueAndOneDocumentBothCommit(t *testing.T) {
 	t.Parallel()
-	s, owners := openFleetStore(t)
+	s, owners := openOwnerLockStore(t)
 	ctx := testwait.Context(t)
 	issue := owners.issueA
 	var documentID string

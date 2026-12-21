@@ -87,7 +87,7 @@ func (r timerTest) sql(q Execer, sql string, args ...any) {
 
 func (r timerTest) ownerLocks(q Querier, mode Mode, keys ...string) {
 	r.t.Helper()
-	rows, err := OwnerLocks(mode, keys, 600, 3600).Query(r.ctx, q)
+	rows, err := OwnerLocks(mode, keys).Query(r.ctx, q)
 	must(r.t, err)
 	for rows.Next() {
 	}
@@ -238,14 +238,14 @@ func TestTheHoldTable(t *testing.T) {
 			tx := r.tx()
 			var batch pgx.Batch
 			var tracked Batch
-			item := tracked.Queue(&batch, OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME"}, 600, 3600))
+			item := tracked.Queue(&batch, OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME"}))
 			batch.Queue(`select 1`)
 			results := tracked.Send(r.ctx, tx, &batch)
 			defer func() { _ = results.Close() }()
 			rows, err := item.Query(results)
 			must(r.t, err)
 			if !rows.Next() {
-				r.t.Fatalf("owner lock gave no fleet row: %v", rows.Err())
+				r.t.Fatalf("owner lock gave no row: %v", rows.Err())
 			}
 			rows.Close()
 			must(r.t, rows.Err())
@@ -266,6 +266,29 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&OwnerIssue, 1, 0)
 			r.counts(&OwnerProject, 1, 1)
+		}},
+		{"a select that answers its grants holds the key of each ask it answers", func(r timerTest) {
+			holder, tx, refused := r.tx(), r.tx(), r.tx()
+			r.sql(holder, `select pg_advisory_xact_lock(hashtext('backlink_counts'), hashtext($1))`, "ask-2")
+			fill := func(q Querier, asks ...string) []string {
+				lock := TryBacklinkCountsAsksToFill()
+				try, _ := lock.Fragment()
+				rows, err := lock.Embed(`select a from unnest($1::text[]) a where `+try, asks).Query(r.ctx, q)
+				must(r.t, err)
+				taken, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				must(r.t, err)
+				return taken
+			}
+			if taken := fill(tx, "ask-1", "ask-2"); !slices.Equal(taken, []string{"ask-1"}) {
+				r.t.Fatalf("the select took %q; want ask-1 alone, since another transaction holds ask-2's key", taken)
+			}
+			r.counts(&BacklinkCountsAsk, 1, 0)
+			if taken := fill(refused, "ask-2"); len(taken) != 0 {
+				r.t.Fatalf("the select took %q; want none, since another transaction holds ask-2's key", taken)
+			}
+			r.counts(&BacklinkCountsAsk, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&BacklinkCountsAsk, 1, 1)
 		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
@@ -336,6 +359,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"SQL gate and trigger takes emit no series", func(r timerTest) {
 			tx := r.tx()
 			r.sql(tx, `insert into delivery_session_groups (name,created_by,updated_by) values ('test', '{}', '{}')`)
+			r.sql(tx, `select public.owner_lock_fleet(600, 3600)`)
 			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
 			var sqlOnly int
 			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid in (6900,1331121735)`).Scan(&sqlOnly))

@@ -20,6 +20,13 @@ type Take struct {
 // OwnerWrite is the write phase's take of an owner's lock.
 func OwnerWrite(key string) Take { return Take{sql: ownerWriteLock, args: []any{key}} }
 
+// ownerTry is a try of the owner lock of each row of a select, over the select's column id: a
+// fragment for the select's where.
+const ownerTry = `pg_try_advisory_xact_lock(1, hashtext(id))`
+
+// OwnerTry is the try of each row's owner lock, for the where of a select of the caller's.
+func OwnerTry() Take { return Take{sql: ownerTry} }
+
 // Embed gives the take a statement of the caller's that embeds its row's statement.
 func (t Take) Embed(sql string, args ...any) Take {
 	t.sql, t.args = sql, args

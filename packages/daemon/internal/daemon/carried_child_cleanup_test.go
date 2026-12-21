@@ -70,7 +70,7 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t
 	if !strings.Contains(logs.String(), "wait for its new pod") {
 		t.Fatalf("the implementer's resume did not reach its wait for a new pod:\n%s", logs.String())
 	}
-	stored, err := st.EveryClaimOfProject(ctx, "legion")
+	stored, err := snapshotClaims(ctx, st, "legion")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 	newRuntime := func() *sandbox.Runtime {
 		t.Helper()
 		rt, err := sandbox.New(runtimeCtx, sandboxRESTConfig(server.URL), sandbox.Options{
-			Namespace: "legion", Project: "legion", Store: st, Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
+			Namespace: "legion", Project: "legion", DispatchProject: "LEGION", Store: st, Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
 			StorageClass: "standard", IssueVolume: resource.MustParse("1Gi"), StreamURL: "tcp://127.0.0.1:13371", Resources: defaultReservations(t),
 			SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 			Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},

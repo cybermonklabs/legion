@@ -267,7 +267,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, build indexBuildKe
 	if err != nil {
 		// As the migration runner's failed lock (inMigrationLockTx): the key may have been
 		// granted, and no unlock can tell, so the close alone ends it.
-		s.closeAndDrop(ctx, pooled)
+		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return nil, fmt.Errorf("try %s: %w", build.name, err)
 	}
 	if !granted {

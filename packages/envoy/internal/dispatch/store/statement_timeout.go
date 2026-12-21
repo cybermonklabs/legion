@@ -13,7 +13,7 @@ import (
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
-// 20261221053000_role_statement_timeout gives the role it runs as, the server's role, in the
+// 20261221120000_role_statement_timeout gives the role it runs as, the server's role, in the
 // database it runs in (alter role … in database … set), so that every session of that role there,
 // of every process, starts with it: a statement that runs or waits past it is ended with SQLSTATE
 // 57014 and fails its caller, unless its transaction sets a bound of its own
@@ -69,9 +69,12 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 // advisorystore.DefaultStatementTimeout, beside the lift that reads it.
 const defaultStatementTimeout = advisorystore.DefaultStatementTimeout
 
-// recordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
-// defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it.
-const recordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false)`
+// RecordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
+// defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it. A
+// test that counts what a request sends on the wire (storetest.SentStore) sees it as the first
+// statement of each connection a pool opens (storetest.SentStatement.ConnectionFirst), whichever
+// request opens it, and leaves that one out of the request's count.
+const RecordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false)`
 
 // recordDefaultStatementTimeout is the connect hook of every connection PoolConfig and ConnConfig
 // configure (pgconn's AfterConnect): it records the session's default statement_timeout in
@@ -84,7 +87,7 @@ const recordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatem
 // its statement. A `discard all` or `reset all` clears the value, and nothing records it again:
 // LiftDefaultStatementTimeout then reads pg_settings for that connection's later lock waits.
 func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) error {
-	if _, err := conn.Exec(ctx, recordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
+	if _, err := conn.Exec(ctx, RecordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
 		return fmt.Errorf("record the session's default statement_timeout: %w", err)
 	}
 	return nil

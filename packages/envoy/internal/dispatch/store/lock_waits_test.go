@@ -40,15 +40,11 @@ const (
 // row holds the lock in one transaction, runs the wait in another and lets the lock go
 // lockWaitPastTheDefault after the waiter's backend queued behind it. The wait answers nil, and
 // its transaction reads the role's default again. A shared wait waits behind an exclusive hold.
-// The last row registers a process of an earlier build, so the owner lock takes the owner's row
-// too, and the holder holds the row alone, as that build's writer does (lockOwnerRows); the mark
-// that registration leaves keeps the fleet beside an earlier build for the rest of the test, so
-// the row comes last.
 func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	// Not parallel: every statement of each row runs under the role's default of 200 ms, a
 	// wall-clock bound the parallel tests' load could push a statement around the wait past.
 	ctx := context.Background()
-	s, owners := openFleetStore(t)
+	s, owners := openOwnerLockStore(t)
 	var name string
 	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
 		t.Fatalf("read the test's database: %v", err)
@@ -84,8 +80,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
-		// earlier registers a process of an earlier build before the row.
-		earlier bool
 	}{
 		{name: "an owner (LockOwner)", hold: lock(owners.issueA), wait: func(ctx context.Context, tx pgx.Tx) error {
 			return LockOwner(ctx, tx, owners.issueA)
@@ -103,19 +97,8 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the priority_members lock (lockPriorityMembers)", hold: lockPriorityMembers, wait: lockPriorityMembers},
 		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
-		{
-			name: "an owner's row beside an earlier build (LockOwner, lockOwnerRows)",
-			hold: func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `select 1 from issues where key = $1 for no key update`, owners.issueA.Key)
-				return err
-			},
-			wait: lock(owners.issueA), earlier: true,
-		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.earlier {
-				registerFleetProcess(t, s, 0, 0)
-			}
 			holder, err := slow.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the transaction that holds the lock: %v", err)

@@ -102,14 +102,6 @@ select public.owner_lock_fleet(600, 3600) \g /dev/null
 select 'owner-lock-gate', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql:106,123-124
--- Protocol 0 fires the base's exclusive arrival trigger.
-begin;
-insert into public.dashboard_builds (build, entry, owner_lock_protocol)
-values ('fixture-build', 'index.html', 0);
-select 'owner-lock-gate', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/store/access_rule.go:50,73,97-100
 begin;
 select count(pg_advisory_xact_lock(hashtext('dispatch-session-owner'), hashtext(lost.login)))
@@ -519,5 +511,34 @@ select pg_advisory_unlock_all() \g /dev/null
 select pg_try_advisory_lock(0x5245544952454958) \g /dev/null
 \echo '# captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)'
 select 'index-retirement', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:197, the kept backlink counts' try of the
+-- expansion of the pending rows
+begin;
+select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0) \g /dev/null
+\echo '# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:197)'
+select 'backlink-counts-expansion', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:253,317, the try of an ask's key in the
+-- where of the recount's select, over one marked ask; the fill's try of an ask is the same key
+\set ask 00000000-0000-4000-8000-000000000002
+begin;
+select m.target_id from (values (:'ask')) m (target_id) where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id)) \g /dev/null
+\echo '# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:253)'
+select 'backlink-counts-ask', 'tried', 'transaction', 'ask=' || :'ask', * from fixture_advisory_locks;
+rollback;
+
+-- 2823edb399 internal/dispatch/store/text_tree_partitions.go:455, an ensure's take of the display
+-- tree partition key for its transaction; and text_tree_partitions.go:483, a repair's try of it
+-- for its session. One capture line names both, the commit that added the key.
+\echo '# captured at 2823edb399 (internal/dispatch/store/text_tree_partitions.go:455)'
+begin;
+select pg_advisory_xact_lock(0x5454524550415254) \g /dev/null
+select 'text-tree-partition', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+select pg_try_advisory_lock(0x5454524550415254) \g /dev/null
+select 'text-tree-partition', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 \endif

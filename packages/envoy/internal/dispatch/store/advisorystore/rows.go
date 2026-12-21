@@ -147,6 +147,7 @@ const (
 	IndexRetirementKey             int64 = 0x5245544952454958
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
+	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	SessionOwnerName                     = "dispatch-session-owner"
@@ -154,9 +155,9 @@ const (
 )
 
 const (
-	ownerLockStatement         = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
-	ownersLockShared           = `select locked_key, legacy_fleet from public.owner_lock('shared', $1, $2::text[], $3, $4) as owner_lock`
-	ownersTryLock              = `select locked_key, legacy_fleet from public.owner_lock('try', $1, $2::text[], $3, $4) as owner_lock`
+	ownerLockStatement         = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
+	ownersLockShared           = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
+	ownersTryLock              = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
 	ownerWriteLock             = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
 	sessionOwnerSharedFragment = `select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))`
 	sessionOwnersHead          = `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerName + `'), hashtext(lost.login)))
@@ -230,6 +231,9 @@ const (
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
 	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
 	indexRetirementUnlock    = `select pg_advisory_unlock($1)`
+	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
+	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
+	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
 	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
 	// relation pr(number) that the statement around it binds.
 	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
@@ -256,6 +260,12 @@ const (
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
+	backlinkCountsExpansionTry    = `select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0)`
+	// backlinkCountsMarkedAskTry and backlinkCountsAskToFillTry try an ask's backlink-count key in
+	// the where of a select over asks, each over the column its select names the ask by: the
+	// recount's marked asks m(target_id), and the fill's elements a of its array.
+	backlinkCountsMarkedAskTry = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`
+	backlinkCountsAskToFillTry = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`
 )
 
 // The two storetest template locks take their class as $1, so a scheme of storetest's own rows
@@ -291,12 +301,15 @@ var (
 	OwnerIssue    = ownerRow("issue", "An issue's state, its event order and the reads that decide its writes.")
 	OwnerArtifact = ownerRow("artifact", "An artifact's state, its event order and the reads that decide its writes.")
 	OwnerProject  = ownerRow("project", "A project's state, its event order and the reads that decide its writes.")
+	// No statement of this tree reaches OwnerLockGate: owner_lock and the protocol-0 refusals take
+	// no gate (migration 20261221082654_owner_lock_gate_retired), and the row stands only while
+	// owner_lock_fleet, which tries it, does.
 	OwnerLockGate = Row{
 		Name: "owner-lock-gate", Key: pair(literal(int64(OwnerLockGateNamespace)), literal(int64(OwnerLockGateKey))),
-		Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:    "An earlier build's arrival and the read phase's choice of owner locking protocol.",
-		Why:       "An earlier build must be seen by every writer before it can use a different locking protocol, regardless of the owner it writes.",
-		ReachedBy: "public.owner_lock calls owner_lock_fleet, which tries the gate shared. Protocol-zero inserts into dashboard_builds and server_processes fire the exclusive arrival and registration triggers.",
+		Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:    "The last release's read-phase choice of owner locking protocol against an earlier build's arrival.",
+		Why:       "An earlier build had to be seen by every writer before it could use a different locking protocol, regardless of the owner it writes.",
+		ReachedBy: "owner_lock_fleet tries the gate shared; only the last release's owner_lock body calls it, in a call that resumes after migration 20261221082654_owner_lock_gate_retired commits.",
 	}
 	SessionOwner = Row{
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
@@ -571,6 +584,17 @@ var (
 		KeyCapturedAt: "297b4489",
 		Statements:    []Statement{{Tried, Transaction, meaningVectorPartitionSQL}},
 	}
+	// An ensure of a display tree version's partition takes TextTreePartition's key for its
+	// transaction, waiting under the ensure's own lock_timeout; a repair of a detach-pending partition
+	// tries it for its session, one repair at a time, and the ensure that repair runs on its
+	// connection takes it again at once.
+	TextTreePartition = Row{
+		Name: "text-tree-partition", Key: single(literal(TextTreePartitionLockKey)), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: Deployment,
+		Guards:        "The partitions of text_trees: an ensure's read of them and its create and attach of a version's partition, and a repair's FINALIZE of a detach-pending partition and its attach again.",
+		Why:           "Every process ensures and repairs the same partitions of the one text_trees: two sessions making one version's partition at once both create the table and one fails on pg_type's unique key, and the processes repairing one pending partition must run its FINALIZE once.",
+		KeyCapturedAt: "2823edb399",
+		Statements:    []Statement{{Exclusive, Transaction, textTreePartitionSQL}, {Tried, Session, textTreePartitionTry}}, unlockSQL: textTreePartitionUnlock,
+	}
 	// No Go statement takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings and in the fill's batch, which Go calls through FillMeaningVectorsBatch.
 	MeaningVectorsOwner = Row{
@@ -610,6 +634,23 @@ var (
 		KeyCapturedAt: "23442222",
 		Statements:    []Statement{{Tried, Session, hnswFreezeWorkTry}, {Exclusive, Session, hnswFreezeWorkExclusive}}, unlockSQL: hnswFreezeWorkUnlock,
 	}
+	// The kept counts' worker (refs.KeptCounts), which every process runs, tries
+	// BacklinkCountsExpansion before it turns pending rows into marks, and BacklinkCountsAsk for each
+	// ask it counts, in the where of the select that picks the asks.
+	BacklinkCountsExpansion = Row{
+		Name: "backlink-counts-expansion", Key: pair(hashName("backlink_counts"), literal(0)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The kept backlink counts' expansion: a unit of the worker turns the oldest pending rows (backlink_pending) into marks of the asks they reach, and deletes them.",
+		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (40001), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
+		KeyCapturedAt: "848e8ab9",
+		Statements:    []Statement{{Tried, Transaction, backlinkCountsExpansionTry}},
+	}
+	BacklinkCountsAsk = Row{
+		Name: "backlink-counts-ask", Key: pair(hashName("backlink_counts"), hashInput("")), Modes: Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (40001).",
+		ChanceMeeting: chance32 + " An ask whose id hashes to 0 gives backlink-counts-expansion's key. Every take of either row is a try, so such a meeting only leaves an ask's count, or the expansion, to a later unit.",
+		KeyCapturedAt: "848e8ab9",
+		Statements:    []Statement{{Tried, Transaction, backlinkCountsMarkedAskTry}, {Tried, Transaction, backlinkCountsAskToFillTry}},
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -622,8 +663,8 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
-	&MeaningVectorIndexBuild, &MeaningVectorPartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement,
+	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
@@ -634,8 +675,6 @@ var SQLFunctions = map[string][]*Row{
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
 	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
-	"owner_lock_legacy_arrival":             {&OwnerLockGate},
-	"owner_lock_legacy_registration":        {&OwnerLockGate},
 	"owner_lock_fleet":                      {&OwnerLockGate},
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":                 {&PriorityMembers},

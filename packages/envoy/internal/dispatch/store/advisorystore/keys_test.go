@@ -157,7 +157,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		if statement.sql == ownerWriteLock {
 			return OwnerWrite(key)
 		}
-		return OwnerLocks(mode, []string{key}, 600, 3600)
+		return OwnerLocks(mode, []string{key})
 	case &SessionOwner:
 		if mode == Shared {
 			take := TieSession(in["session"], in["login"])
@@ -256,6 +256,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockMeaningVectorIndexBuild()
 	case &MeaningVectorPartition:
 		return TryMeaningVectorPartition()
+	case &TextTreePartition:
+		if mode == Tried {
+			return TryTextTreePartition()
+		}
+		return LockTextTreePartition()
 	case &GitHubSnippetCache:
 		return LockGitHubSnippetCache()
 	case &MergeBotStagingStart:
@@ -266,6 +271,17 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
 		return LockClickHouseMigration()
+	case &BacklinkCountsExpansion:
+		return TryBacklinkCountsExpansion()
+	case &BacklinkCountsAsk:
+		if statement.sql == backlinkCountsAskToFillTry {
+			take := TryBacklinkCountsAsksToFill()
+			try, _ := take.Fragment()
+			return take.Embed(`select a from unnest($1::text[]) a where `+try, []string{in["ask"]})
+		}
+		take := TryBacklinkCountsMarkedAsks()
+		try, _ := take.Fragment()
+		return take.Embed(`select m.target_id from (values ($1::text)) m (target_id) where `+try, in["ask"])
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
@@ -403,15 +419,10 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
 	case row == &OwnerLockGate:
-		if statement.Mode == Tried {
-			var legacy bool
-			must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
-			if legacy {
-				t.Fatal("clean database reported a legacy server")
-			}
-		} else {
-			_, err = q.Exec(ctx, `insert into public.dashboard_builds (build, entry, owner_lock_protocol) values ('fixture-build', 'index.html', 0)`)
-			must(t, err)
+		var legacy bool
+		must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
+		if legacy {
+			t.Fatal("clean database reported a legacy server")
 		}
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
@@ -430,6 +441,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			}
 			rows.Close()
 			must(t, rows.Err())
+		case take.answersGrants:
+			rows, err := take.Query(ctx, q)
+			must(t, err)
+			asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			must(t, err)
+			if !slices.Equal(asks, []string{want.input["ask"]}) {
+				t.Fatalf("an uncontended try of an ask's key answered %q, want the ask %q", asks, want.input["ask"])
+			}
 		case take.firstRefused:
 			rows, err := take.Query(ctx, q)
 			must(t, err)

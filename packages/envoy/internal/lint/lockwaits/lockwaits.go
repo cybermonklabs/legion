@@ -50,13 +50,12 @@
 // heldAnswerStatement holds its row lock in locking. And it reads a select or a perform whose only
 // work is a call of a function, in schema public or none, that the migrations define with a body
 // that does nothing but take a lock that waits (LockFunctions), as a statement of
-// `select public.priority_members_lock()` does. What reads a field is beyond it. A value that is
-// not text, as store's ownerLockExclusive is, holds its statements in fields (ownerLockLevel{
-// rowLocks: …}) that lockOwnerRows reads, and no call carries their text: the claim of such a site
-// rests on review and on its package's lock-wait test. A reference to a value that is no call's
-// argument, as that field is, gives the check no call to hold to a helper, and passes. A
-// helper-listed function that passes its lock in a local the rule does not fold, a variable that
-// holds the whole statement for one, is reported, since no call there carries the text.
+// `select public.priority_members_lock()` does. What reads a field is beyond it: a value that is
+// not text, whose statements are in fields that no call carries, gives the check no call to hold
+// to a helper, and passes, so the claim of such a site rests on review and on its package's
+// lock-wait test. A helper-listed function that passes its lock in a local the rule does not fold,
+// a variable that holds the whole statement for one, is reported, since no call there carries the
+// text.
 //
 // These forms of a lock are beyond the rule, each for its reason (cmd/dispatch/doc.go lists them
 // too). A bare `lock` and a name, with no mode, no `table` and no `;` (or after another statement,
@@ -84,7 +83,8 @@
 // of a lock function; one whose caller reads whether a row answered is a row lock of a constant; a
 // lock inside a larger statement is a with, or an insert or a delete from rows it locks; a lock
 // behind its own statement_timeout is an embedded take whose statement sets that bound first; a
-// migration's lock wait is in internal/pgmigrate.
+// migration's lock wait is in internal/pgmigrate; an embedded try's statement takes no lock that
+// waits beside the try, which it shows as a gap.
 //
 // Each package that holds a helper site holds a test, in a test file of the package itself, whose
 // name ends in PastTheRolesDefault, which holds that package's lock waits past a short role default
@@ -186,6 +186,10 @@ const (
 	lockUnderItsOwnStatementTimeout reason = "a lock behind the statement_timeout its own statement list sets"
 	// migrationLockWait is a migration's lock wait, which pgmigrate.LockTimeout bounds.
 	migrationLockWait reason = "a migration's lock wait under pgmigrate.LockTimeout"
+	// embeddedTryWaitsForNothing is a registry take of a try embedded in a statement of the
+	// caller's: pg_try_advisory_xact_lock answers at once and waits for nothing, so the lift has no
+	// wait to cover.
+	embeddedTryWaitsForNothing reason = "an embedded try of an advisory lock, which answers at once and waits for nothing"
 )
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
@@ -211,7 +215,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/item_blocks.go":                 {"queueStateLock"},
 	"internal/dispatch/store/github_link_flow.go":           {"lockPendingLink"},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx"},
-	"internal/dispatch/store/ownerlock.go":                  {"ownerLockExclusive", "ownerLockShared"},
+	"internal/dispatch/store/text_tree_partitions.go":       {"guardedDropTextTreePartition"},
 	"internal/dispatch/textversions/restore.go":             {"lockCursorRow"},
 }
 
@@ -336,6 +340,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/refs/kept_counts_worker.go": {
+		"fillNext": {{"select a from unnest($1::text[]) a where not exists ( select 1 from backlink_counts c", embeddedTryWaitsForNothing}},
+		"recount":  {{"select m.target_id from ( select distinct target_id from backlink_marks", embeddedTryWaitsForNothing}}},
 	"internal/dispatch/store/cursor_fill.go": {
 		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {
@@ -832,6 +839,10 @@ func (why reason) problem(at site, lockFunctions map[string]bool) string {
 	case migrationLockWait:
 		if !strings.HasPrefix(at.file, "internal/pgmigrate/") {
 			fault = "it is outside internal/pgmigrate"
+		}
+	case embeddedTryWaitsForNothing:
+		if takesALockThatWaits(at.statement, lockFunctions) {
+			fault = "its statement takes a lock that waits beside the try"
 		}
 	default:
 		fault = "that is not a reason this rule names"

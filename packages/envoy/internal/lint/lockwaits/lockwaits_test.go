@@ -29,6 +29,9 @@ var testExemptions = map[string]map[string][]exemption{
 		"tieUnderItsStatement": {{"with locked as ( ), written as (insert into ties", lockInsideALargerStatement}},
 		"countUnderItsBound":   {{"set local statement_timeout = ?;", lockUnderItsOwnStatementTimeout}},
 		"embeddedWithNoBound":  {{"select 2;", lockUnderItsOwnStatementTimeout}},
+		"tryInItsSelect":       {{"select id from messages where", embeddedTryWaitsForNothing}},
+		"tryBesideARowLock":    {{"select m.id from (select id from messages for update) m where", embeddedTryWaitsForNothing}},
+		"tryAndAnotherEmbed":   {{"select id from messages where", embeddedTryWaitsForNothing}},
 		"readTwoAnswers":       {{"where id = $1 for update", rowLockReadsItsAnswer}},
 		"readWithTwoEntries": {
 			{"select body from messages", rowLockReadsItsAnswer},
@@ -55,25 +58,27 @@ var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 // lock, a row lock, a table lock in each spelling Postgres takes (with and without its table word,
 // its names filled at run time, a semicolon after them, after another statement), a call of a lock
 // function, the owner lock function, a row lock clause held in a folded local, a lock's constant,
-// a registry take embedded in a statement of the caller's, and a lock planted in an exempt function
-// that no entry names, a table lock and an advisory lock from a list. A helper site that runs its
-// lock through a call that is no helper (tx.Exec, a Queue before the lift) or holds it in a local
-// the rule does not fold is reported, and so is each call of a builder (a function, a function that
-// builds several, a field's function literal, and another package's function, through its fact)
-// whose answer reaches no helper, and each call that passes a lock value (this package's, and
-// another package's, through its fact) to no helper. An exemption whose reason its statement does
-// not bear out (an embedded take as a lock behind its own statement_timeout whose statement sets
-// none among them), two entries that name one lock, an entry that names two, a site on both lists,
-// and an entry of either list that names no lock (its function's, its function gone, its file
-// gone) are reported, and so is a package with a helper site whose test files declare no test
-// whose name ends in PastTheRolesDefault, or that has no test file. The helpers themselves, a Queue
-// after a lift of the default, a registry take sent through its take path, a builder whose answer
-// reaches a helper (as an argument, or through a range each element of which reaches one), a value
-// that is not text, the exemptions whose reasons hold (an insert from rows it locks, an embedded
-// take inside the statement that writes from it, one behind its own statement_timeout among them),
-// locks that wait for nothing (a try, skip locked, nowait), the two spellings of a table lock
-// beyond the rule's reach, a test file, test support, the registry's own statements and a package
-// outside the scope roots are not.
+// a registry take embedded in a statement of the caller's (a try among them), and a lock planted in
+// an exempt function that no entry names, a table lock, an advisory lock from a list and a registry
+// take embedded beside a listed try. A helper site that runs its lock through a call that is no
+// helper (tx.Exec, a Queue before the lift) or holds it in a local the rule does not fold is
+// reported, and so is each call of a builder (a function, a function that builds several, a
+// field's function literal, and another package's function, through its fact) whose answer reaches
+// no helper, and each call that passes a lock value (this package's, and another package's, through
+// its fact) to no helper. An exemption whose reason its statement does not bear out (an embedded
+// take as a lock behind its own statement_timeout whose statement sets none, and an embedded try
+// whose statement locks rows beside it, among them), two entries that name one lock, an entry that
+// names two, a site on both lists, and an entry of either list that names no lock (its function's,
+// its function gone, its file gone) are reported, and so is a package with a helper site whose test
+// files declare no test whose name ends in PastTheRolesDefault, or that has no test file. The
+// helpers themselves, a Queue after a lift of the default, a registry take sent through its take
+// path, a builder whose answer reaches a helper (as an argument, or through a range each element of
+// which reaches one), a value that is not text, the exemptions whose reasons hold (an insert from
+// rows it locks, an embedded take inside the statement that writes from it, one behind its own
+// statement_timeout, and an embedded try in the where of its select among them), locks that wait
+// for nothing (a try, skip locked, nowait), the two spellings of a table lock beyond the rule's
+// reach, a test file, test support, the registry's own statements and a package outside the scope
+// roots are not.
 //
 // api's plain pass, which holds none of its test files, cannot see its lock-wait test, and reports
 // the package as one with none; go vet runs no such pass, since it runs a package's analyzers once,

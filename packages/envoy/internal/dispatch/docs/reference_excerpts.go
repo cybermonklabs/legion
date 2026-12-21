@@ -117,6 +117,12 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
+	// It reads the document's whole stored index and every block's typed facts, so it runs under
+	// the bound of a whole version's index (boundWholeVersionIndex).
+	end, err := boundWholeVersionIndex(ctx, tx)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
 	blocks := offsetBlocks(rendered.offsets)
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
@@ -140,8 +146,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
-	return changes, decisions.Stated(), err
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, decisions.Stated(), endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
 // indexDocument indexes one document version, written at versionAt, in its writer's transaction,
@@ -193,6 +202,96 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 	return blocks
 }
 
+// wholeVersionBeginQuery begins a transaction that indexes a whole version of a document and whose
+// waits need not stay unbounded - a settlement's (settleRoomWithin), the block-index
+// reconciliation's (indexOwedDocument) - with wholeVersionStatementTimeout in force for every
+// statement of it, its reads and its write phase, before any of them runs: one query of the simple
+// protocol, which pgx sends for a begin query that carries no argument (pgx.TxOptions.BeginQuery),
+// so the bound takes no round trip of its own. A statement in it that keeps a bound of its own (the
+// version insert, the tuple append) gives the transaction this bound back after it
+// (store.WriteBatch.QueueStatementTimeout), and each of its lock waits keeps this bound
+// (store.ExecLockWait), so such a transaction waits for its document's locks up to
+// wholeVersionStatementTimeout, not without limit.
+var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
+
+// wholeVersionStatementTimeout is the statement_timeout of each statement that indexes a whole
+// version of a document, past the role's default (store.RoleStatementTimeout): the index's reads
+// and writes grow with the version's blocks, and a 150,000-block version's settlement measured its
+// graph_nodes insert at 17.8 s and its document_blocks insert at 23.1 s alone on a build runner,
+// and past 30 s under load. It is the bound of the version's insert, and more than three times the
+// longest hold of a document's owner lock measured, 44 s, by a block-index pass.
+const wholeVersionStatementTimeout = versionInsertStatementTimeout
+
+// withWholeVersionBound marks ctx as the context of a transaction wholeVersionBeginQuery began,
+// whose every statement runs under wholeVersionStatementTimeout already, so the index of a version
+// in it sets no bound of its own (boundWholeVersionIndex).
+func withWholeVersionBound(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wholeVersionBound{}, true)
+}
+
+// underWholeVersionBound reports whether withWholeVersionBound marked ctx.
+func underWholeVersionBound(ctx context.Context) bool {
+	bounded, _ := ctx.Value(wholeVersionBound{}).(bool)
+	return bounded
+}
+
+type wholeVersionBound struct{}
+
+// The settings boundWholeVersionIndex keeps the bound in force before an index in, transaction-local:
+// one for the index's reads and one for its writes, since writes that run at once run inside the
+// reads' bound (joinAtOnce). Neither is the one setting store.QueueStatementTimeout and the lock
+// waits keep theirs in, so a statement inside that keeps a bound of its own, or waits for a lock,
+// does not overwrite the bound these give back.
+const (
+	wholeVersionReadsBefore = "dispatch.whole_version_reads_before"
+	wholeVersionWriteBefore = "dispatch.whole_version_write_before"
+)
+
+// boundWholeVersionIndex runs the index of a whole version that its caller runs next in tx, its
+// reads and every write it queues, under wholeVersionStatementTimeout, where wholeVersionBeginQuery
+// did not begin ctx's transaction (underWholeVersionBound): it sets that bound now for the reads, in
+// one round trip, and queues a statement that sets it for the writes (write), keeping each bound in
+// force before in a setting of its own. It answers end, which the caller runs once it has queued
+// the index's last write: end queues the give-back of the writes' earlier bound, so the statements
+// queued after them keep theirs whenever the write phase runs, and gives the reads' earlier bound
+// back now, so the transaction's other statements and its lock waits keep theirs.
+func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, err error) {
+	if underWholeVersionBound(ctx) {
+		return func() error { return nil }, nil
+	}
+	keep := func(setting string) string {
+		return `select set_config('` + setting + `', current_setting('statement_timeout'), true)`
+	}
+	giveBack := func(setting string) string {
+		return `select set_config('statement_timeout', current_setting('` + setting + `'), true)`
+	}
+	reads := &pgx.Batch{}
+	reads.Queue(keep(wholeVersionReadsBefore))
+	reads.Queue(store.StatementTimeoutConfig(wholeVersionStatementTimeout))
+	if err := tx.SendBatch(ctx, reads).Close(); err != nil {
+		return nil, fmt.Errorf("bound the reads of a whole version's index: %w", err)
+	}
+	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("bound a whole version's index", keep(wholeVersionWriteBefore))
+		b.Queue("bound a whole version's index", store.StatementTimeoutConfig(wholeVersionStatementTimeout))
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return func() error {
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			b.Queue("give back the bound before a whole version's index", giveBack(wholeVersionWriteBefore))
+			return nil
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, giveBack(wholeVersionReadsBefore)); err != nil {
+			return fmt.Errorf("give back the bound in force before a whole version's index: %w", err)
+		}
+		return nil
+	}, nil
+}
+
 // indexRenderedVersion indexes one document version, written at versionAt, in a transaction
 // holding the document owner's lock: its references, the excerpt of each mention, and its blocks
 // with the links each holds (refs.PlanBlocks), all from one reading of markdown over that
@@ -227,7 +326,17 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocksIndexed). A pass that lost - a newer version's
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
+//
+// Every statement of the index, its reads and every write it queues, runs under
+// wholeVersionStatementTimeout, since they grow with the version's blocks
+// (boundWholeVersionIndex): in a transaction wholeVersionBeginQuery began as every statement of it
+// does, and in any other under the bound the index sets and then gives back, so that
+// transaction's other statements and its lock waits keep theirs.
 func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	end, err := boundWholeVersionIndex(ctx, tx)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -254,8 +363,11 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
-	return changes, stated, err
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, stated, endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
 // versionTree is the tree a version's markdown was rendered from: tree, when its caller holds it,
@@ -296,14 +408,38 @@ func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointe
 // for the version's writer (versionWriterOf). It indexes no blocks, so it leaves the document owed
 // to the forms queue (blocksIndexed false), and owes the document's excerpts whole, in one row
 // (refs.OweExcerpts, replaceVersionRefs), for the excerpt reconciliation, which reads the document
-// itself, or the block-index pass, whichever records the version first.
+// itself, or the block-index pass, whichever records the version first. Its reads and writes grow
+// with the version's mentions, so they run under the bound of a whole version's index
+// (boundWholeVersionIndex).
 func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string) (model.ReferenceChanges, error) {
+	end, err := boundWholeVersionIndex(ctx, tx)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
 	writer, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	return changes, endWholeVersionIndex(ctx, tx, end, clearOwed)
+}
+
+// endWholeVersionIndex runs end, the end of a whole version's index (boundWholeVersionIndex), and
+// then queues clearOwed, the excerpt clear the index's references owe where it is not nil
+// (replaceVersionRefs): the clear's lock wait runs under the bound the transaction had before the
+// index, so a wait the transaction's own bound lifts stays unbounded.
+func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clearOwed WriteStep) error {
+	if err := end(); err != nil {
+		return err
+	}
+	if clearOwed == nil {
+		return nil
+	}
+	return write(ctx, tx, clearOwed)
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -328,47 +464,48 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // a live server process reads the owed state from each refs row alone (fleetOwesExcerptsByRow,
 // read here in tx before the write), it also sets each mention row null (refs.ClearExcerpts), as
 // that build's own version write does, so that build serves no excerpt of an older version and its
-// reconciliation finds the document.
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
+// reconciliation finds the document. That clear waits for the rows' locks, so it is answered as
+// clearOwed, for the caller to queue after the index's bound ends (endWholeVersionIndex), and nil
+// otherwise.
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (changes model.ReferenceChanges, clearOwed WriteStep, err error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
 	if blocksIndexed {
 		replacement = replacement.SettlingForms()
 	}
 	counted := slices.Concat(replacement.Changed(), moved)
-	var writeExcerpts func(b *store.WriteBatch)
 	if excerpts != nil {
 		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
 		if err != nil {
-			return model.ReferenceChanges{}, err
+			return model.ReferenceChanges{}, nil, err
 		}
 		counted = append(counted, recorded...)
-		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
 	} else {
 		byRow, err := fleetOwesExcerptsByRow(ctx, tx)
 		if err != nil {
-			return model.ReferenceChanges{}, err
+			return model.ReferenceChanges{}, nil, err
 		}
-		writeExcerpts = func(b *store.WriteBatch) {
-			refs.OweExcerpts(b, artifactID, version)
-			if byRow {
+		if byRow {
+			clearOwed = func(b *store.WriteBatch) error {
 				refs.ClearExcerpts(b, artifactID)
+				return nil
 			}
 		}
 	}
-	changes, err := refs.CountedChanges(ctx, tx, counted)
+	changes, err = refs.CountedChanges(ctx, tx, counted)
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
-	return changes, write(ctx, tx, func(b *store.WriteBatch) error {
+	return changes, clearOwed, write(ctx, tx, func(b *store.WriteBatch) error {
 		if excerpts != nil {
 			replacement.QueueWithExcerpts(b, version, excerpts)
+			refs.QueueRecordExcerpts(b, artifactID, version, excerpts)
 		} else {
 			replacement.Queue(b)
+			refs.OweExcerpts(b, artifactID, version)
 		}
-		writeExcerpts(b)
 		return nil
 	})
 }

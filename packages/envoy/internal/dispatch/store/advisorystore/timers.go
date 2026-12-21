@@ -55,11 +55,11 @@ import (
 // counts as exclusive. A skipped key observes no wait, starts no hold, counts no cancellation and
 // is not among the recorder line's takes, although the line's held classes still list the earlier
 // hold. Each row of the statement with an unheld key observes one wait, except where a batched
-// owner try answers no row, which observes none (a try that answers false keeps its wait); it
-// starts one hold for its unheld keys and adds one take to the recorder line only when the
-// statement succeeded and, for a try, the key was granted. A statement whose every key is held
-// writes no recorder line. An exclusive take under a shared hold is a new grant, timed, held and
-// recorded.
+// owner try answers no row, or a select that answers its grants (answersGrants) answers none, which
+// observes none (a try that answers false keeps its wait); it starts one hold for its unheld keys
+// and adds one take to the recorder line only when the statement succeeded and, for a try, the key
+// was granted. A statement whose every key is held writes no recorder line. An exclusive take under
+// a shared hold is a new grant, timed, held and recorded.
 const (
 	waitMetric      = "envoy_dispatch_advisory_lock_wait_seconds"
 	holdMetric      = "envoy_dispatch_advisory_lock_hold_seconds"
@@ -311,7 +311,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 }
 
 func (a *attempt) hasGrant(key string) bool {
-	if a.take.statement.Mode != Tried {
+	if a.take.statement.Mode != Tried || a.take.answersGrants {
 		return true
 	}
 	if a.take.firstRefused {

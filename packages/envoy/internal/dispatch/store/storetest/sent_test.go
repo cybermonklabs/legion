@@ -344,6 +344,43 @@ func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) 
 	}
 }
 
+// A connection's first statement is its pool's connect hook's record of the session's default
+// statement_timeout (store.RecordDefaultStatementTimeoutQuery), marked ConnectionFirst; no later
+// statement of that connection is, the same text sent again included, and the first statement of a
+// second connection is.
+func TestSentStatementsMarkEachConnectionsFirstStatement(t *testing.T) {
+	ctx := context.Background()
+	database := Open(t)
+	sent := &SentStatements{}
+	recorded := SentStore(t, database, sent)
+	first, err := recorded.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	defer first.Release()
+	second, err := recorded.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a second connection: %v", err)
+	}
+	defer second.Release()
+	for _, conn := range []*pgx.Conn{first.Conn(), second.Conn()} {
+		if _, err := conn.PgConn().Exec(ctx, store.RecordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
+			t.Fatalf("send the record again: %v", err)
+		}
+	}
+	var got []string
+	for _, statement := range sent.Statements() {
+		if statement.SQL == store.RecordDefaultStatementTimeoutQuery {
+			got = append(got, fmt.Sprintf("%t %s", statement.ConnectionFirst, statement.SQL))
+		}
+	}
+	record := store.RecordDefaultStatementTimeoutQuery
+	want := []string{"true " + record, "true " + record, "false " + record, "false " + record}
+	if !slices.Equal(got, want) || len(sent.Blind()) != 0 {
+		t.Fatalf("recorded %q, blind %v; want %q: each connection's connect hook first, then the same text sent again", got, sent.Blind(), want)
+	}
+}
+
 // What the server refuses or skips is not a statement it ran: a Bind it refuses binds nothing, and
 // the Execute after it is skipped with every message up to the Sync; an Execute in a transaction
 // that already failed is refused; an Execute after a Parse the server refuses is skipped. In each
