@@ -2,6 +2,9 @@ package gcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -21,7 +24,8 @@ import (
 const (
 	// clusteredHubClusterPort is the chart's route port (config.cluster.port), on which the hub's
 	// servers reach one another.
-	clusteredHubClusterPort = 6222
+	clusteredHubClusterPort   = 6222
+	clusteredHubWebsocketPort = 8080
 	// clusteredHubExporterPort and clusteredHubExporterPortName are the chart's Prometheus exporter
 	// port (promExporter.port) and the name its container gives it
 	// (files/stateful-set/prom-exporter-container.yaml).
@@ -38,7 +42,8 @@ const (
 	// change in auth.conf among them. A store change therefore rolls the pods, each starting on the
 	// new nats.conf (the StatefulSet is applied after the ConfigMap), as a session-user change does;
 	// a raise rolls them as well, which costs a restart and keeps one rule. The pod template's other
-	// annotations are the authorization's own (core.PodTemplateAnnotations): the session user's key
+	// annotations, but the websocket block's (clusteredHubWebsocketAnnotation), are the
+	// authorization's own (core.PodTemplateAnnotations): the session user's key
 	// (nats-server refuses a reload that changes no_auth_user), the SHA-256 of auth.conf's callout
 	// lines with authCallout (it refuses a reload that changes the callout, CalloutLines; a user
 	// added or removed changes auth_users among them, and clusteredhub_callout_live_test.go measures
@@ -47,6 +52,9 @@ const (
 	// server took the deny nor that each callout connection took the new grant. A change of an allow
 	// alone leaves every annotation as it was, and only reloads.
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
+	// nats-server refuses to reload a changed websocket block, so the SHA-256 of the rendered
+	// block rolls the pods; the static users' connection types arrive with the same roll.
+	clusteredHubWebsocketAnnotation = "envoy-infra.sjawhar.dev/websocket"
 	// clusteredHubAuthConf is the file of the chart's ConfigMap holding the users' authorization,
 	// which nats.conf includes and the reloader watches.
 	clusteredHubAuthConf = "auth.conf"
@@ -255,7 +263,8 @@ func plainChartValue(value pulumi.Input, path string) (any, error) {
 // forward the tailnet's NATS port to it, and with a session listener from that listener, which is
 // a pod of neither kind: it carried the tailnet hosts' labels while it was a container of their
 // pods, and without a rule of its own it would reach NATS only while clientNamespaces happened to
-// name the hub's namespace; the route port from the hub pods alone, which is
+// name the hub's namespace; with websocket, its port from any source, including a load balancer;
+// the route port from the hub pods alone, which is
 // all that keeps anything else from joining the cluster, since routes carry no credential unless
 // routeAuthorization has reached authorization; the
 // monitoring port from each monitor namespace, and from none without one, as an empty from would
@@ -267,6 +276,9 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	}
 	if s.listener != nil {
 		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubListenerSelector(s.name))}))
+	}
+	if s.websocket != nil {
+		ingress = append(ingress, ingressFrom(clusteredHubWebsocketPort, nil))
 	}
 	ingress = append(ingress, ingressFrom(clusteredHubClusterPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubSelector(s.name))}))
 	if len(s.monitorNamespaces) > 0 {
@@ -379,30 +391,38 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	for key, value := range s.podAnnotations {
 		annotations[key] = pulumi.String(value)
 	}
+	websocket := clusteredHubWebsocketValues(s)
+	if websocket != nil {
+		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
+	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
 	servicePorts := pulumi.Map{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
-		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats")}
+		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats" || port == "websocket" && s.websocket != nil)}
 	}
 	env := pulumi.Map{"GOMEMLIMIT": pulumi.String(s.size.goMemLimit)}
 	if s.route != nil {
 		maps.Copy(env, s.route.env(s.name, s.namespace))
 	}
+	config := pulumi.Map{
+		"cluster": clusteredHubCluster(s),
+		"jetstream": pulumi.Map{
+			"enabled":     pulumi.Bool(true),
+			"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
+			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+		},
+		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+	}
+	if websocket != nil {
+		config["websocket"] = websocket
+	}
 	return pulumi.Map{
 		"fullnameOverride": pulumi.String(s.name),
 		"natsBox":          pulumi.Map{"enabled": pulumi.Bool(false)},
-		"config": pulumi.Map{
-			"cluster": clusteredHubCluster(s),
-			"jetstream": pulumi.Map{
-				"enabled":     pulumi.Bool(true),
-				"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
-				"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
-			},
-			"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-			"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
-		},
-		"configMap": pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
+		"config":           config,
+		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
@@ -425,7 +445,8 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		// auth.conf, is. The pod annotations roll the pods for a value nats-server cannot reload
 		// or that a reload does not prove taken: no-auth-user for a new no_auth_user in auth.conf,
 		// max-file-store for a lower max_file_store in nats.conf, auth-callout for a changed
-		// auth_callout block in auth.conf and deny-render for a changed deny. Each pod they roll
+		// auth_callout block in auth.conf, deny-render for a changed deny and websocket for a
+		// changed websocket block in nats.conf. Each pod they roll
 		// must start on the new ConfigMap: a pod restarted on the old files keeps the old value, the
 		// reload that later brings the new one is refused, and so is every reload after it.
 		// Applied in parallel, a pod could restart on the old files, and a failed ConfigMap update
@@ -437,6 +458,40 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name)),
 		}}}},
 	}
+}
+
+// clusteredHubWebsocketValues is the chart's config.websocket for s, nil without websocket.
+func clusteredHubWebsocketValues(s clusteredHubSettings) pulumi.Map {
+	if s.websocket == nil {
+		return nil
+	}
+	merge := pulumi.Map{
+		"advertise":         pulumi.String(s.websocket.Hostname + ":443"),
+		"handshake_timeout": pulumi.String("2s"),
+	}
+	if key := s.podAnnotations[core.NoAuthUserAnnotation]; key != "" {
+		merge["no_auth_user"] = pulumi.String(key)
+	}
+	return pulumi.Map{
+		"enabled": pulumi.Bool(true), "port": pulumi.Int(clusteredHubWebsocketPort),
+		"tls":   pulumi.Map{"enabled": pulumi.Bool(true), "secretName": pulumi.String(s.websocket.TLSSecretName)},
+		"merge": merge,
+	}
+}
+
+// chartValuesDigest is the hex SHA-256 of values as JSON with sorted keys. Taken over the whole
+// rendered block, a change to any of its values, constants included, rolls the pods.
+func chartValuesDigest(values pulumi.Map) string {
+	plain, err := plainChartValues(values)
+	if err != nil {
+		panic(fmt.Sprintf("chart values have no plain form: %v", err))
+	}
+	encoded, err := json.Marshal(plain)
+	if err != nil {
+		panic(fmt.Sprintf("chart values do not encode: %v", err))
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 // clusteredHubCluster is the chart's cluster values: three servers that advertise no pod address

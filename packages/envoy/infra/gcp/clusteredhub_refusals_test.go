@@ -389,6 +389,12 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
 			a.AccountLayoutEdgeMachines = []string{s}
 		}},
+		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
+			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}
+		}},
+		{"websocket.tlsSecretName", "websocket.tlsSecretName", "websocket.tlsSecretName", func(a *A, s string) {
+			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: s}
+		}},
 		{"a user's machine id", "users[0].machineId", "users[0].machineId", func(a *A, s string) { a.Users[0].MachineID = str("host-" + s) }},
 		{"a user's Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *A, s string) {
 			a.Users[2].DispatchMachineID = str(splitSeed(s, " "))
@@ -520,7 +526,7 @@ func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
 			case reflect.TypeFor[int](), reflect.TypeFor[*int](), reflect.TypeFor[bool](), reflect.TypeFor[*bool]():
 				continue
 			case reflect.TypeFor[*gcp.ClusteredHubTailnetArgs](), reflect.TypeFor[*gcp.ClusteredHubListenerArgs](), reflect.TypeFor[*nats.AuthCalloutArgs](),
-				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs]():
+				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs](), reflect.TypeFor[*gcp.ClusteredHubWebsocketArgs]():
 				names = append(names, stringFields(f.Type.Elem(), prefix+name+".")...)
 				continue
 			}
