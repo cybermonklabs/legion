@@ -603,11 +603,15 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Reviewing)
 		seedAt(t, pool, root, phase.Reviewing)
-		seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
+		const entry = 1
+		seedStandingEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: entry}, stepClock)
+		token := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+		seedGivenEntry(t, pool, token, entry)
 		if reads := ready(t, pool, claim.RoleReviewer); reads != 1 {
 			t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
 		}
-		if starts := superviseRowsOf(t, pool, "LEGION-208", "start"); len(starts) != 1 || starts[0].Role != claim.RoleReviewer || !starts[0].ResumeTask {
+		if starts := superviseRowsOf(t, pool, "LEGION-208", "start"); len(starts) != 1 ||
+			starts[0].Role != claim.RoleReviewer || starts[0].Entry != entry || !starts[0].ResumeTask {
 			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task", starts)
 		}
 	})

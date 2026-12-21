@@ -64,8 +64,6 @@ func approvedCapture(t *testing.T, pool *store.Pool) {
 	clearCaptureMergeState(t, pool)
 }
 
-// seedPassedMergeReadReview records a completed pass without queuing the completion's own read.
-// The tests exercise the read requested by a later fact or a restart.
 func seedPassedMergeReadReview(t *testing.T, pool *store.Pool, issue, head string) {
 	t.Helper()
 	ctx := t.Context()

@@ -103,18 +103,7 @@ func daemonsLines(t *testing.T, who, task, text string) string {
 	return task[:at]
 }
 
-// withoutRoundsSentences is the reviewer's task without the two sentences of the review round that
-// end each task of the reviewer in reviewing, after all the task composed (queuedRow): the commit
-// its last deciding review read, none in these tests, and its entry, the reviewer's run's now.
-func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) string {
-	t.Helper()
-	tail := reviewedPartOf("none")
-	cut, ok := strings.CutSuffix(task, tail)
-	if !ok {
-		t.Fatalf("the reviewer's task = %q, want it to end with the review round's sentences %q", task, tail)
-	}
-	return cut
-}
+const reviewLaunchHeads = " Pull request heads at launch: sjawhar/legion#42 at head."
 
 // The task each agent of an owner's plan is told opens with its working copy line, then, after a
 // line break, its continue line, then names its task and its step in it, each step of the task in
@@ -141,7 +130,17 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	lacks(t, "implementer", implementer, "reported:")
 
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-	reviewer := daemonsLines(t, "reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
+	reviewerWork := func(who string) string {
+		t.Helper()
+		task := lastStart(t, pool, root.Key, claim.RoleReviewer)
+		tail := reviewLaunchHeads + reviewedPartOf("none")
+		work, ok := strings.CutSuffix(task, tail)
+		if !ok {
+			t.Fatalf("the %s's task = %q, want it to end with %q", who, task, tail)
+		}
+		return daemonsLines(t, who, work, text)
+	}
+	reviewer := reviewerWork("reviewer")
 	hasPrefix(t, "reviewer", reviewer, continued+"reviewing. Task: a. Step 2 of 2: reviewer."+steps+
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
@@ -157,7 +156,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
 	})
 
-	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
+	resumed := reviewerWork("resumed reviewer")
 	if !namesInOrder(resumed, "legion/LEGION-208", "/work/LEGION-208", string(phase.Reviewing),
 		" Task: a.", " Step 2 of 2: reviewer.", steps, " Step 1 (implementer) reported: implement version 1.",
 		handoffPartOf(t, "LEGION-208", "implement", 1), " Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
@@ -956,7 +955,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				return work
 			},
 		},
-		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none")},
+		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewLaunchHeads + reviewedPartOf("none")},
 		{
 			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
 			wantAfter: " " + baseMergeRun, named: []string{cwChild, "sjawhar/legion#43"},

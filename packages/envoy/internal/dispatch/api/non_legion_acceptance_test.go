@@ -125,6 +125,9 @@ func noSideReviewRegistration(routes []apiRoute, tools []toolspec.DispatchTool) 
 			continue
 		case "PUT /issues/{key}/steps/{id}/commit-set", "PUT /issues/{key}/steps/{id}/rating", "PUT /issues/{key}/steps/{id}/experiment":
 			continue
+		case "PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}":
+			// The assignee cannot write this route; TestOnlyTheDaemonWritesAnAttestation checks it.
+			continue
 		case "POST /issues/{key}/results":
 			resultMounts++
 			continue

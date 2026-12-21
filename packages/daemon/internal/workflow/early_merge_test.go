@@ -76,11 +76,9 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 // classify.CodeOnItsWay's rule. The deletion a release before the deletion guard stored as a push
 // takes no approval back. A push delivered before a merge that names its head takes none back
 // either: the merge drops the pushes the record holds. A push to the branch after the merge is not
-// recorded. On a merged record that holds the stored deletion, an approval of another head is set
-// aside: once its reviewer has completed, the round is stuck on other code, and the architect is
-// told once, by the completion. A merged record at a head its merge did not name, holding a push
-// from that head, keeps the round open and tells no one: a merge the release before recorded, or a
-// merge that names no head, leaves that push on its way.
+// recorded. A completion at a different head is refused before recording a decision. A merged
+// record at a head its merge did not name, holding a push from that head, keeps the round open:
+// a merge that names no head leaves that push on its way.
 //
 // The merge can be the first observation of its head. A comparison must prove a forward move
 // before the prior approval can end the round there.
@@ -130,6 +128,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		// notice; each is checked only where it is set.
 		head, stuckBy  string
 		checkApproval bool
+		refusesHead   bool
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			facts: []intake.Fact{deletion, approval},
@@ -158,9 +157,9 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		{name: "a push to the branch after the merge, then the approval", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			facts: []intake.Fact{pushFromHead, approval},
 			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}, head: headOne},
-		{name: "an approval of another head on a merged record that holds a push", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			at: headTwo, pushes: storedDeletion(headTwo), facts: []intake.Fact{approval},
-			want: phase.Reviewing, notices: []record.NoticeKind{"review-stuck"}, held: storedDeletion(headTwo), head: headTwo, stuckBy: byCompletion},
+		{name: "an approval of a different head after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
+			at: headTwo, pushes: storedDeletion(headTwo), facts: []intake.Fact{approval}, refusesHead: true,
+			want: phase.Reviewing, held: storedDeletion(headTwo), head: headTwo},
 		{name: "a merged record at a head its merge did not name, holding a push from it", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			pushes: heldPush, facts: []intake.Fact{approval},
 			want: phase.Reviewing, notices: []record.NoticeKind{}, held: heldPush, head: headOne},
@@ -200,7 +199,17 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 					report = reviewCompletion(t, pool, key, report.Commit, report.Verdict)
 					fact = report
 				}
-				if result := apply(fmt.Sprintf("fact-%d", i), fact); result.Refusal != nil {
+				result := apply(fmt.Sprintf("fact-%d", i), fact)
+				if reviewing && tc.refusesHead {
+					if refusalCode(result) != "REVIEW_HEAD_MOVED" || result.Refusal.Status != 409 || !result.Unspent {
+						t.Fatalf("completion at %s after the merge at %s = %+v, want an unspent REVIEW_HEAD_MOVED refusal", report.Commit, at, result)
+					}
+					if row := phaseRowOf(t, pool, claim.RoleReviewer); row.HandoffCommit != "" || row.HandoffRecord != "" || row.Decision != nil {
+						t.Fatalf("refused completion recorded a report or decision: %+v", row)
+					}
+					continue
+				}
+				if result.Refusal != nil {
 					t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
 				}
 				if reviewing {

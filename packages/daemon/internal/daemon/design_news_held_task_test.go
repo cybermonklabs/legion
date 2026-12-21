@@ -162,8 +162,6 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing}, pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.told(pathChild, record.AudienceHolder, 4)
 
-	// The reviewer takes its phase task before version 5 is owed, so its turn cannot take
-	// the news this case needs the architect to hold.
 	r.complete(pathChild)
 	if got := r.run(startOf(pathChild, claim.RoleReviewer, false)); len(got) != 1 {
 		t.Fatalf("the reviewer's start rows = %d, want the one the tester's completion wrote", len(got))
@@ -179,7 +177,6 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 			run, worker.Token, sent.Generation, sent.Entry, pathHead(pathChild))
 	}
 
-	// Seed the new approval without a gate event, so the move into accepting queues the news.
 	r.marks++
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: pathRoot, Step: record.DesignStepSpec, ArtifactID: pathDoc,

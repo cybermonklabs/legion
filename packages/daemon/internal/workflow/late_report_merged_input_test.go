@@ -32,7 +32,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			c := tasksOf(t, f.pool, f.engine, key)["c"]
 			decision := record.ReviewDecision{State: "changes_requested", Head: "head-c", Body: "A fails.", Entry: review.Entry.Entry}
 			evidence := record.Attestation{Issue: key, Generation: generation, Task: "a", Attester: "c", Position: 1,
-				Entry: review.Entry.Entry, Attempt: c.JoinAttempt, SourceHead: "head-a", ReadHead: "head-c", Verdict: "fail"}
+				Step: review.Kept.ID, Entry: review.Entry.Entry, Attempt: c.JoinAttempt, SourceHead: "head-a", ReadHead: "head-c", Verdict: "fail"}
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), record.NewStore()
 				id := storedTaskID(t, tx, records, key, generation, "a")
@@ -82,7 +82,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				got, err := record.NewStore().Attestations(t.Context(), tx, key, generation)
 				if err == nil && (len(got) != 1 || got[0] != evidence) {
-					t.Fatalf("the late report changed the saved failure evidence: %+v", got)
+					t.Fatalf("the late report changed the saved failure evidence: got %+v, want [%+v]", got, evidence)
 				}
 				return err
 			})

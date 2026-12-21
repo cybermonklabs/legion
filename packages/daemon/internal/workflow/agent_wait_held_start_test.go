@@ -22,18 +22,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// legacyWaitConversionStamp is the stamp of 20261218200127_legacy_agent_waits, the migration that
-// gives each wait for an agent an earlier release wrote the workflow core's held start at the deploy.
-// A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
-// seedColumnsMigration is the stamp of 20261221053235_pull_request_approval, which adds
-// pull_requests.approval and plan_tasks.reruns (INFRA-3570 S3). The fixtures write and read through
-// this release's store, which names both columns, so the database of the release before gets that
-// migration too, before its fixtures. It only adds two columns with their defaults, which the
-// conversion of legacy waits neither reads nor writes, so the deploy (Migrate, which applies each
-// version its schema_version has no row of) checks the same conversion.
-const seedColumnsMigration = 20261221053235
+// The fixture uses current record writers on both sides of the legacy wait conversion.
+// Apply their schema prerequisites without running the conversion before the wait is seeded.
+const (
+	seedApprovalColumns     = 20261221053235
+	seedAttestationPulls    = 20261221103934
+	seedAttestationBlockIDs = 20261221105704
+)
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -79,13 +76,6 @@ func waitingTasks(s coreworkflow.State) []string {
 	return waiting
 }
 
-// poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
-// conversion of legacy waits left it: every embedded migration stamped below
-// legacyWaitConversionStamp, and seedColumnsMigration, applied as the store applies one (the SQL
-// and its schema_version row in one transaction), so 20261217084907_core_agent_wait has marked each
-// wait for an agent 0. It answers a pool for the fixtures, with migratedPool's legacy-mode runs, and
-// the store whose Migrate is the deploy of this release: it applies what the binary embeds at or
-// above that stamp, but seedColumnsMigration.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -101,8 +91,12 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != seedColumnsMigration {
-			continue
+		if migration.Version >= legacyWaitConversionStamp {
+			switch migration.Version {
+			case seedApprovalColumns, seedAttestationPulls, seedAttestationBlockIDs:
+			default:
+				continue
+			}
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

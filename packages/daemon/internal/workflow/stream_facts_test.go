@@ -33,7 +33,7 @@ import (
 // phase, queues one through the same consumer and engine, so the recorder of reads sees one.
 func TestStreamFactsApplyNothingYet(t *testing.T) {
 	t.Parallel()
-	const head = "stream-head"
+	const head, movedHead = headOne, headTwo
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
@@ -81,7 +81,7 @@ func TestStreamFactsApplyNothingYet(t *testing.T) {
 	}
 
 	publish("notifications.github.sjawhar.legion.pr.42", "github", map[string]any{"kind": "pr", "action": "synchronize", "repo": "sjawhar/legion",
-		"number": "42", "head_ref": "legion/LEGION-209", "head_repo": "sjawhar/legion", "head_sha": "moved-head", "before": head,
+		"number": "42", "head_ref": "legion/LEGION-209", "head_repo": "sjawhar/legion", "head_sha": movedHead, "before": head,
 		"base_ref": "main", "updated_at": readAt.Add(13 * time.Minute).Format(time.RFC3339)})
 	if read := testwait.Receive(t, "the synchronize's read of the merge state", reads); read != (PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
 		t.Fatalf("the synchronize queued a read of %+v, want sjawhar/legion#42", read)

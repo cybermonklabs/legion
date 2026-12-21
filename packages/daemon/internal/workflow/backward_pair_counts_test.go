@@ -62,12 +62,6 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
-func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
-	t.Helper()
-	startWorkBackReview(t, pool)
-	reviewAppRequestsChanges(t, pool, engine, round, head)
-}
-
 func startWorkBackReview(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -77,8 +71,9 @@ func startWorkBackReview(t *testing.T, pool *pgxpool.Pool) {
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 }
 
-func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
+func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
+	startWorkBackReview(t, pool)
 	report := reviewCompletion(t, pool, "LEGION-208", head, "fail")
 	report.HandoffRecord = "review-changes-" + round
 	report.Summary = "the round " + round + " findings"
@@ -187,7 +182,7 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 
 	marksConflicting(t, pool, engine, headOne)
 	asksMergeAfterTechnicalReview(t, pool, engine, "2", headOne)
-	reviewAppRequestsChanges(t, pool, engine, "2", headOne)
+	reviewerRequestsChanges(t, pool, engine, "2", headOne)
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("the failing completion left the issue in %s, want implementing even with an open merge request", got)
 	}
