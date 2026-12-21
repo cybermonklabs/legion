@@ -164,16 +164,18 @@ func (c *creates) RequestWithContext(ctx context.Context, subject string, data [
 }
 
 // A start with ENVOY_STREAMS_OPERATOR_MADE=1 (bus.StreamsOperatorMadeEnvVar) makes no stream: on a
-// hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with bus.ErrStreamNotMade,
-// naming the stream, and once the stream exists it starts on it.
+// hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with a
+// *bus.StoreNotMadeError of the stream, whose repair is its maker's, the topology Job that applies
+// its row, and once the stream exists it starts on it.
 func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
 	sent := &creates{Requester: hub.conn}
 	began := time.Now()
 	err := ensureCIEventsStream(context.Background(), sent, true, 2*time.Minute, logging.New("test"))
-	if !errors.Is(err, bus.ErrStreamNotMade) || !strings.Contains(err.Error(), ciLaneStreamName) {
-		t.Fatalf("the operator-made start on a hub with no %s = %v, want bus.ErrStreamNotMade naming the stream", ciLaneStreamName, err)
+	var notMade *bus.StoreNotMadeError
+	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName || notMade.Repair() != bus.RepairTopologyJob {
+		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream whose repair is bus.RepairTopologyJob", ciLaneStreamName, err)
 	}
 	if got := sent.sent.Load(); got != 0 || time.Since(began) > 30*time.Second {
 		t.Fatalf("the operator-made start sent %d stream creates over %s, want none and an end at once", got, time.Since(began))

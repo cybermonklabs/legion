@@ -1,0 +1,156 @@
+package bus
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// operatorMadeEnvironment is a program's environment with StreamsOperatorMadeEnvVar set to 1 and
+// nothing else.
+func operatorMadeEnvironment(name string) (string, bool) {
+	if name == StreamsOperatorMadeEnvVar {
+		return "1", true
+	}
+	return "", false
+}
+
+// lookupAnswers is a JetStream context that answers each read of a stream and each lookup of a
+// bucket with answer, as the server or the connection's grant would, and sends every other request
+// to the server. A stream not found is a bucket not found to the lookup, as nats.go's KeyValue
+// answers it.
+type lookupAnswers struct {
+	nats.JetStreamContext
+	answer error
+}
+
+func (js lookupAnswers) StreamInfo(string, ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return nil, js.answer
+}
+
+func (js lookupAnswers) KeyValue(string) (nats.KeyValue, error) {
+	if errors.Is(js.answer, nats.ErrStreamNotFound) {
+		return nil, nats.ErrBucketNotFound
+	}
+	return nil, js.answer
+}
+
+// With StreamsOperatorMadeEnvVar set, only the server's answer that a store does not exist (10059)
+// makes the store missing. A read the grant refuses, one the server never answers, and the answer
+// 10008, which a cluster gives while it has no meta leader, end the ensure of the notification
+// stream and the open of a bucket with that answer and not with ErrStreamNotMade, and neither
+// sends a create or an update. The row of 10059 is the control: both end with ErrStreamNotMade.
+func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_answered_open"
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	made := *streamCfg
+	made.Replicas = 1
+	if _, err := adminJS.AddStream(&made); err != nil {
+		t.Fatalf("make the notification stream: %v", err)
+	}
+	// The guard bounds the rows whose read is never answered, which are sent again until it ends.
+	client, err := ConnectOwningStream([]string{uri}, WithEnvironment(operatorMadeEnvironment), WithStartHangGuard(2*time.Second))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	writes := testnats.WatchStreamWrites(t, uri)
+
+	for _, row := range []struct {
+		name    string
+		answer  error
+		missing bool
+	}{
+		{"refused by the grant", fmt.Errorf("%w: nats: Permissions Violation for Publish to %q", ErrPublishDenied, "$JS.API.STREAM.INFO."+Stream), false},
+		{"never answered", nats.ErrTimeout, false},
+		{"temporarily unavailable", &nats.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}, false},
+		{"not found", nats.ErrStreamNotFound, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			js := lookupAnswers{JetStreamContext: client.JS(), answer: row.answer}
+			streamErr := client.ensureStream(t.Context(), js, capsAnUnsetStream, atStart)
+			_, bucketErr := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
+			for _, open := range []struct {
+				what string
+				err  error
+			}{{"the stream's ensure", streamErr}, {"the bucket's open", bucketErr}} {
+				if open.err == nil {
+					t.Errorf("%s went on after the answer %v", open.what, row.answer)
+				} else if missing := errors.Is(open.err, ErrStreamNotMade); missing != row.missing {
+					t.Errorf("%s after the answer %v = %v; ErrStreamNotMade %v, want %v", open.what, row.answer, open.err, missing, row.missing)
+				}
+			}
+			if got := writes.Take(t); len(got) != 0 {
+				t.Errorf("after the answer %v the client asked for stream writes: %v", row.answer, got)
+			}
+			if _, err := adminJS.StreamInfo("KV_" + bucket); !errors.Is(err, nats.ErrStreamNotFound) {
+				t.Errorf("after the answer %v KV_%s reads %v, want it never made", row.answer, bucket, err)
+			}
+		})
+	}
+}
+
+// A client with StreamsOperatorMadeEnvVar set whose stream is deleted while it runs makes no
+// stream when it reconnects: its reconnect hook reads the stream, fails naming it with
+// ErrStreamNotMade's text, and the hub still holds no stream. The wait ends at the first failed
+// hook or at a stream the hub holds, so a reconnect that makes the stream fails the test at once.
+func TestAnOperatorMadeReconnectMakesNoStream(t *testing.T) {
+	t.Parallel()
+	srv, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	adminJS, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	made := *streamCfg
+	made.Replicas = 1
+	if _, err := adminJS.AddStream(&made); err != nil {
+		t.Fatalf("make the notification stream: %v", err)
+	}
+	logs := captureLogs()
+	client, err := ConnectOwningStream([]string{uri}, WithEnvironment(operatorMadeEnvironment), WithLogger(logs.logger))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	if err := adminJS.DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	admin.Close()
+
+	srv.Stop(t)
+	srv.Start(t)
+
+	checker := testnats.Connect(t, uri)
+	t.Cleanup(checker.Close)
+	checkerJS, err := checker.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	const failed = "envoy nats reconnect hook failed; it is retried"
+	testwait.UntilPolling(t, 100*time.Millisecond, "the client's reconnect hook to fail or the hub to hold the stream (the last read is the stream read's error)", func() (string, bool) {
+		_, err := checkerJS.StreamInfo(Stream)
+		return fmt.Sprint(err), err == nil || len(logs.recordsWithMsg(t, failed)) != 0
+	})
+	if _, err := checkerJS.StreamInfo(Stream); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("after the reconnect %s reads %v, want it still missing", Stream, err)
+	}
+	logged := fmt.Sprint(logs.recordsWithMsg(t, failed)[0]["error"])
+	if !strings.Contains(logged, Stream) || !strings.Contains(logged, ErrStreamNotMade.Error()) {
+		t.Fatalf("the failed reconnect hook logged %q, want it to name %s and %q", logged, Stream, ErrStreamNotMade)
+	}
+}

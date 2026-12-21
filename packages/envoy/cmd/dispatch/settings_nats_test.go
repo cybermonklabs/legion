@@ -149,8 +149,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the start check returned %v, want a missing stream", got)
 		}
 		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
-		if !errors.Is(err, bus.ErrStreamNotMade) || !strings.Contains(err.Error(), "KV_"+bus.WebhookRedeliveryBucket) {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want bus.ErrStreamNotMade naming the bucket", err)
+		var notMade *bus.StoreNotMadeError
+		if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != "KV_"+bus.WebhookRedeliveryBucket || !notMade.ProcessMakesIt || notMade.Repair() == bus.RepairBucketsCreate {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want a *bus.StoreNotMadeError of the bucket, which the sweep makes with the variable unset, whose repair is no copied bucket's", err)
 		}
 		for _, stream := range []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket} {
 			if _, err := client.JS().StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {

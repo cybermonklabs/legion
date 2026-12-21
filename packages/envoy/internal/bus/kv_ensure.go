@@ -133,7 +133,7 @@ func namedRequest(request string, err error) error {
 // it, and its writer was told it landed. The operator creates such a bucket with
 // `envoy-infra buckets create` (CreateMissingCopiedBucket). Every other bucket is created when
 // missing, but on the connection of a client with StreamsOperatorMadeEnvVar set, where a missing
-// one stops the start naming the stream (ErrStreamNotMade).
+// one is StoreNotMade, naming the stream and the step that makes it.
 //
 // Its lines, the WARNs of its waits and of a request it sends again, go where the client that owns
 // conn writes, and where slog.Default() points at each line when no client owns it (loggerOwning),
@@ -228,14 +228,16 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	// A start with StreamsOperatorMadeEnvVar set makes and raises no bucket: its maker made it, at
 	// the deployment's copies. A missing copied bucket is ErrBucketMissing there as everywhere,
 	// read first: `envoy-infra buckets create` makes it, and a listener's start waits for it again
-	// on that error alone (cmd/listener's openExisting), holding at its gates.
+	// on that error alone (cmd/listener's openExisting), holding at its gates. Any other missing
+	// bucket is StoreNotMade, of a store the process makes with the variable unset where this open
+	// would create it (openOrCreate).
 	operatorMade := owner != nil && owner.operatorMade
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
 	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
-		err = streamNotMade(stream, err)
+		err = StoreNotMade(stream, mode == openOrCreate, err)
 	case errors.Is(err, nats.ErrBucketNotFound):
 		// A create the server leaves unanswered is sent again, where an unanswered update is not
 		// (updateStream, internal/bus/stream.go). A second identical create finds the
@@ -532,14 +534,14 @@ func copiesBehind(info *nats.StreamInfo, replicas int) string {
 
 // SetKeyValueMaxAge sets the maximum age of the existing bucket's stream to maxAge when it carries
 // another, and returns the age the bucket carries once it has: maxAge, whether it was written now
-// or already there; with StreamsOperatorMadeEnvVar set, where it writes no age,
-// the age the bucket carries, whatever maxAge is; and 0 only when no age was asked for and the
-// bucket was left alone - so a caller that must know the age it is expiring against is answered by
-// this call and makes no second read of its own. As raiseStream does for the copies, the update
-// writes back the stream's deployed configuration with only its MaxAge changed, so the bucket's
-// replicas, history, discard policy, direct get, rollup, delete settings, metadata and the rest
-// stay as they are. A non-positive maxAge sets none: a caller whose setting is unset leaves the
-// bucket's own age standing (ParseSessionMaxAge), as it leaves one copy alone.
+// or already there; with StreamsOperatorMadeEnvVar set, where it writes no age, the age the
+// bucket carries, whatever maxAge is; and 0 only when no age was asked for and the bucket was left
+// alone - so a caller that must know the age it is expiring against is answered by this call and
+// makes no second read of its own. As raiseStream does for the copies, the update writes back the
+// stream's deployed configuration with only its MaxAge changed, so the bucket's replicas, history,
+// discard policy, direct get, rollup, delete settings, metadata and the rest stay as they are. A
+// non-positive maxAge sets none: a caller whose setting is unset leaves the bucket's own age
+// standing (ParseSessionMaxAge), as it leaves one copy alone.
 // An age an answer never came for succeeds when the stream, read again, carries it, and is sent
 // again, set on that read, while it does not; one the server refused as overlapping the bucket's
 // own stream is sent again (updateStream). Its error names the bucket's stream:
