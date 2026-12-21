@@ -1,6 +1,7 @@
 package claudelaunch
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -11,21 +12,28 @@ import (
 // the row of Legion's role of its step's type; with no type, or a type with no row (design, or a
 // deployment's own), it loads the implementer's Legion plugin alone.
 func TestClaudeLaunchesLoadOnlyTheRebuiltRolePlugins(t *testing.T) {
-	implementerLegion := []string{rolePluginDir(testPaths.PluginDir, claim.RoleImplementer, "legion")}
+	roleRoot := filepath.Join(testPaths.PluginDir, "legion", "roles")
+	implementerLegion := []string{filepath.Join(roleRoot, "implementer", "legion")}
+	wantRolePlugins := func(row string) []string {
+		return []string{
+			filepath.Join(roleRoot, row, "legion"),
+			filepath.Join(roleRoot, row, "superpowers"),
+			filepath.Join(roleRoot, row, "compound-engineering"),
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		args Args
 		want []string
 	}{
-		{"Legion's tester", Args{Role: claim.RoleTester}, RolePluginDirs(testPaths.PluginDir, claim.RoleTester)},
-		{"Legion's tester told a type", Args{Role: claim.RoleTester, Type: "review"}, RolePluginDirs(testPaths.PluginDir, claim.RoleTester)},
+		{"Legion's tester told a type", Args{Role: claim.RoleTester, Type: "review"}, wantRolePlugins("tester")},
 		{"a role with no type", Args{Role: "custom-checker"}, implementerLegion},
 		{"a role of the design type", Args{Role: "custom-checker", Type: "design"}, implementerLegion},
 		{"a role of a deployment's own type", Args{Role: "custom-checker", Type: "security"}, implementerLegion},
-		{"a role of the planning type", Args{Role: "custom-checker", Type: "planning"}, RolePluginDirs(testPaths.PluginDir, claim.RolePlanner)},
-		{"a role of the implementation type", Args{Role: "custom-checker", Type: "implementation"}, RolePluginDirs(testPaths.PluginDir, claim.RoleImplementer)},
-		{"a role of the testing type", Args{Role: "custom-checker", Type: "testing"}, RolePluginDirs(testPaths.PluginDir, claim.RoleTester)},
-		{"a role of the review type", Args{Role: "custom-checker", Type: "review"}, RolePluginDirs(testPaths.PluginDir, claim.RoleReviewer)},
+		{"a role of the planning type", Args{Role: "custom-checker", Type: "planning"}, wantRolePlugins("planner")},
+		{"a role of the implementation type", Args{Role: "custom-checker", Type: "implementation"}, wantRolePlugins("implementer")},
+		{"a role of the testing type", Args{Role: "custom-checker", Type: "testing"}, wantRolePlugins("tester")},
+		{"a role of the review type", Args{Role: "custom-checker", Type: "review"}, wantRolePlugins("reviewer")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := tc.args

@@ -15057,6 +15057,33 @@ describe("envoy OMP extension", () => {
     expect(unset.records()).toEqual([]);
   });
 
+  // A transcript that spells the launch's role another way (`_.fan-cloud` for `fan-cloud`, or the
+  // reverse) names the same claim. Each pass claims the role hard in the transcript's spelling,
+  // and only the first writes a record, as for the same spelling (the last row).
+  for (const [launchRole, recordedRole] of [
+    ["fan-cloud", "_.fan-cloud"],
+    ["_.fan-cloud", "fan-cloud"],
+    ["fan-cloud", "fan-cloud"],
+  ] as const) {
+    test(`claims launch role ${launchRole} hard, recording it once, when its transcript uses ${recordedRole}`, async () => {
+      const session = "ses_pod_alias";
+      const listener = sessionPodListener();
+      const pod = await bootSessionPod(
+        `session-role-alias-${launchRole}-${recordedRole}`,
+        session,
+        listener,
+        { role: launchRole, session },
+        [{ type: "custom", customType: "envoy-role-claim", data: { role: recordedRole } }]
+      );
+      await pod.heartbeat();
+      await pod.heartbeat();
+      await pod.shutdown();
+      const claim = roleClaimBody(session, recordedRole);
+      expect(listener.claims(session)).toEqual([claim, claim, claim]);
+      expect(pod.records().slice(1)).toEqual([roleClaimRecord(recordedRole, session)]);
+    });
+  }
+
   // The launch's role is the session's until the session records another: a move the model makes
   // with envoy_role_set is the session's newest record, and no heartbeat undoes it.
   test("a session that moves off its ENVOY_SESSION_ROLE keeps the role it moved to", async () => {
@@ -15286,6 +15313,7 @@ describe("envoy OMP extension", () => {
     // takes U+0085), so a padded name is the same role there, and the gate reads it the same way.
     const padded = await roleTool.execute("", { role: " fan-cloud" });
     const nextLine = await roleTool.execute("", { role: "\u0085fan-cloud" });
+    const qualified = await roleTool.execute("", { role: "_.fan-cloud" });
     const paddedBridge = await claimEnvoyRole("ses_pod_asked", "fan-cloud ", review.context).then(
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -15298,18 +15326,27 @@ describe("envoy OMP extension", () => {
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error))
     );
+    const qualifiedBridge = await claimEnvoyRole(
+      "ses_pod_asked",
+      "_.fan-cloud",
+      review.context
+    ).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
     expect(listener.claims()).toEqual([]);
     const refusal =
       "envoy: ENVOY_SESSION_ROLE fan-cloud belongs to session ses_pod_named; this session ses_pod_asked claims nothing";
     expect(refused.isError).toBe(true);
     expect(refused.content[0]?.text).toContain(refusal);
     expect(bridged).toBe(refusal);
-    for (const result of [padded, nextLine]) {
+    for (const result of [padded, nextLine, qualified]) {
       expect(result.isError).toBe(true);
       expect(result.content[0]?.text).toContain(refusal);
     }
     expect(paddedBridge).toBe(refusal);
     expect(nextLineBridge).toBe(refusal);
+    expect(qualifiedBridge).toBe(refusal);
 
     const moved = await roleTool.execute("", { role: "librarian" });
     expect(moved.isError).not.toBe(true);
@@ -27387,7 +27424,8 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
 // one asked on nats.go's own request inbox is refused by the
 // server and reaches nobody; the session then answers on its own prefix again. This row keeps the
 // extension's own boot, connection and shutdown. Docker-backed: //packages/pi-envoy:bun_test runs
-// this suite with LEGION_E2E=1 under the runner's Docker, in ci.yaml's test-x86_64 leg.
+// this suite with LEGION_E2E=1 on the NATS image it loads into its test Docker (requires-docker),
+// in ci.yaml's test-x86_64 leg.
 const replyGrantServerDirectory = useNatsServerDirectory();
 
 describe.skipIf(process.env.LEGION_E2E !== "1")(

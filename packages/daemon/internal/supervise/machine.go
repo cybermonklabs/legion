@@ -1682,6 +1682,23 @@ type Deps struct {
 	// turn is in another task's working copy holds nothing, and one whose working copy its machine
 	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// TakeAdoption takes the one running adoption of the clone the adoption's working copy belongs
+	// to for adoption.Claim and answers true, or names the claim whose send holds it and answers
+	// false: another claim, or adoption.Claim itself where a let-go or a rebuild cleared its send
+	// while that send's adoption still runs. A send that adopts a working copy or starts one at the
+	// issue's branch takes it before it starts (startSend) and gives it back once that work is done,
+	// before its prompt (ReleaseAdoption): the shim's jj commands of every working copy of one clone
+	// wait on one lock of that clone, so two such sends at once each spend their budget waiting on
+	// the other's. A send it refuses is not started and is charged nothing: the task stays pending
+	// for the release's wake, the next sweep or the next hello. The daemon answers it under one lock
+	// (its takeAdoption), and names the clone by the issue in a pod runtime and by the repository on
+	// the tmux runtime (its adoptionClone). nil takes every adoption.
+	TakeAdoption func(adoption AdoptionCopy) (claim.Token, bool)
+	// ReleaseAdoption gives back the adoption TakeAdoption took for adoption.Claim and wakes the
+	// claims whose sends TakeAdoption refused while it was held (IssueTurnEnded), so such a send
+	// goes now. It wakes no claim whose own send failed: that one waits for the next sweep, hello,
+	// turn end or ready, as every failed send does (refused). nil releases nothing.
+	ReleaseAdoption func(adoption AdoptionCopy)
 	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
 	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
 	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the
@@ -1737,7 +1754,7 @@ type Deps struct {
 	// Such a task names no phase, so no phase drops it, and its text says whether the issue is
 	// closed and that the retro moves it nowhere, which is false once a todo takes the issue into a
 	// new run or a next change takes it into a new generation (workflow's EndOpenRetro, with its
-	// cause) or the merger's return sends it back into its steps (workflow's endRetroAtReturn);
+	// cause) or its task leaves its merge (workflow's endRetroBesideMerge);
 	// once the retro has ended any way, nothing of it is owed: false drops it
 	// rather than sends it. It is asked only about the task of such a retro. nil holds every
 	// delivery.
@@ -2289,6 +2306,24 @@ type Machine struct {
 	// the prompt still on its way to its turn. Its outcome reads the mark (refused) and clears it,
 	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
 	heldSend string
+	// unansweredPrompt is the pending task's send that wrote its prompt's frame and had no answer
+	// within its wait (runtime.ErrPromptUnanswered, refused): its delivery id and the request id the
+	// frame went out under. The frame went out, so Oh My Pi may have taken it and be about to run
+	// its turn, which starts naming no prompt. It is set also where a turn took the task while that
+	// send was out (a kept confirmation), since that turn may have been another input's and the
+	// prompt's own turn may still come. A turn that starts while it stands is taken for that task's,
+	// in doubt (turnByUnansweredPrompt, confirmInDoubt), so the claim is read on the task's own
+	// entry through that turn and the task's own result settles it. A re-send that fails before its
+	// prompt is written leaves it standing, since that says nothing of the first prompt, and keeps
+	// in doubt a confirmation that a turn took while that re-send was out (refused); the agent's own
+	// answer to a re-send (busy, refused, or a refusal with no code) clears it, since the shim
+	// answers a re-send of the same id with Oh My Pi's answer to the first prompt (refused); so does
+	// the agent's late refusal of that very request (unansweredRefused), which is why the request is
+	// kept: a late refusal of an earlier send's request leaves a newer send's mark. An
+	// acknowledgement, a let-go, a turn taken for the task and the task's result clear it too
+	// (takeAck, forgetSend, beginTurn, promptResulted), except a turn taken for a send still out
+	// (turnBySend), which leaves it for that send's outcome to read. It is memory only.
+	unansweredPrompt unansweredSend
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row another write the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
@@ -2533,17 +2568,19 @@ type Machine struct {
 	// workAdvance retains uncommitted invalidations through claim writes and rereads.
 	workAdvance WorkAdvance
 	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
-	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
-	// things leave such a confirmation. One is a build from the store over a row whose delivery is
-	// confirmed with no successful result recorded (Delivery.Ran): a daemon start's (NewMachine,
-	// event "daemon restart") and the read after a refused claim write's (reread, event "refused
-	// claim write"), since the send, the prompts outstanding and ranTask, which said whether a
-	// result came, were memory and are gone (build). The other is the question a restart leaves
-	// (askFirst), which confirms on the agent's word alone (confirmByQuestion; event "restart
-	// question"). Such a confirmation waits for the task's own result (confirmationInDoubt,
-	// resultPending), and the task goes out again when none comes within the bound
-	// (TimerRestoredResult, whose due it keeps once armed). Each reader also compares its delivery
-	// with the pending id and reads ranTask, which ends it at the task's successful result
+	// no send or prompt of its own whose answer could settle it, and the event that left it so.
+	// Three things leave such a confirmation. One is a build from the store over a row whose
+	// delivery is confirmed with no successful result recorded (Delivery.Ran): a daemon start's
+	// (NewMachine, event "daemon restart") and the read after a refused claim write's (reread,
+	// event "refused claim write"), since the send, the prompts outstanding and ranTask, which said
+	// whether a result came, were memory and are gone (build). Another is the question a restart
+	// leaves (askFirst), which confirms on the agent's word alone (confirmByQuestion; event
+	// "restart question"). The third is a turn taken for a prompt whose frame was written and whose
+	// answer never came (unansweredPrompt; event "unanswered prompt"), confirmed by the turn's start
+	// or kept by the send's outcome (refused). Such a confirmation waits for the task's own result
+	// (confirmationInDoubt, resultPending), and the task goes out again when none comes within the
+	// bound (TimerRestoredResult, whose due it keeps once armed). Each reader also compares its
+	// delivery with the pending id and reads ranTask, which ends it at the task's successful result
 	// (restoredDoubtStands). Every change of the confirmation this machine makes clears it
 	// (clearRestoredDoubt), and a take-back that keeps the confirmation for a prompt still
 	// outstanding keeps it (takeBackPending). It is memory only, and each build from the store
@@ -3057,14 +3094,21 @@ type restoredDoubt struct {
 	due      time.Time
 }
 
+// unansweredSend is a send whose prompt frame went out and had no answer within its wait
+// (Machine.unansweredPrompt): the delivery it carried and the request id it went out under, each
+// "" for none.
+type unansweredSend struct{ delivery, request string }
+
 // The events that leave a confirmation in doubt with nothing of the machine's own to settle it
 // (restoredDoubt.event): a build from the store, the read after a refused claim write's (reread)
-// or a daemon start's (NewMachine), and the confirmation the question a restart leaves makes on the
-// agent's word (confirmByQuestion).
+// or a daemon start's (NewMachine), the confirmation the question a restart leaves makes on the
+// agent's word (confirmByQuestion), and the turn taken for a prompt whose frame was written and
+// whose answer never came (Machine.unansweredPrompt).
 const (
 	doubtEventRefusedWrite = "refused claim write"
 	doubtEventRestart      = "daemon restart"
 	doubtEventQuestion     = "restart question"
+	doubtEventUnanswered   = "unanswered prompt"
 )
 
 // armed is one scheduled timer: its arming's sequence and delivery, how to cancel it, and when it
@@ -3133,7 +3177,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
-	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
+	m.send, m.helloDuringSend, m.heldSend, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", unansweredSend{}, false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
@@ -3756,7 +3800,7 @@ const (
 // What is left is a daemon that dies between a delivered publish and the write of its mark, a
 // crash rather than a stop, which the write outlives. It boots with the row still queued and the
 // claim unmarked, so the row publishes once more, under the row's own dedupe key
-// (record.OutboxKey), which the listener answers as a repeat, forwarding nothing, to a holder it
+// (record.UpdateAskKey), which the listener answers as a repeat, forwarding nothing, to a holder it
 // already forwarded that key to within its dedupe window (ten minutes, in the listener's memory).
 // Past that window, or across a listener restart, the role reads the ask twice: one message more,
 // never an ask lost (dispatch://INFRA-4109 R4 accepts it).
@@ -7395,8 +7439,9 @@ const (
 // is fenced out (fenceOutcome), so a
 // confirmation left standing would be retired as served by the settle after the let-go, and a
 // suspension that keeps the task — an operator's, a release's — would resume with nothing to send.
-// So is a confirmation in doubt that a build from the store or a restart's question left
-// (Machine.restoredDoubt) with no acknowledged prompt of the task outstanding: only the task's own
+// So is a confirmation in doubt that a build from the store, a restart's question or an unanswered
+// prompt's turn left (Machine.restoredDoubt) with no acknowledged prompt of the task outstanding:
+// only the task's own
 // result could settle it, and the process that would send that result is going. The doubt goes with
 // the let-go either way, since what it waits on goes with the process: a confirmation an
 // acknowledged prompt backs stands, as it does with no doubt.
@@ -8102,7 +8147,7 @@ func (m *Machine) disarmAll() {
 // forgetSend drops everything the machine knew about talking to the agent it had: a new process,
 // or none, has no memory of the old one's prompts.
 func (m *Machine) forgetSend() {
-	m.send, m.helloDuringSend, m.askFirst, m.heldSend = nil, false, false, ""
+	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.unansweredPrompt = nil, false, false, "", unansweredSend{}
 }
 
 // write runs one store write of a decision under the claim-write deadline (bounded), derived from

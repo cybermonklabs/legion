@@ -51,6 +51,7 @@ import {
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import pkg from "../package.json";
+import { REQUEST_LABEL } from "./controller-open-records";
 
 /** This plugin's own build, which `read_build` answers with: the manifest of the module this
  * process loaded, never a path on the image. A relaunch installs the plugin pair fresh under
@@ -1321,6 +1322,8 @@ export function createLegionTool(deps: {
         "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
         "phase or settings returns the full records it names; " +
         "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
+        `For each open request from a person, put the \`${REQUEST_LABEL}\` label on the issue that records it. The controller's re-read uses this label to find the request after a restart or compaction. ` +
+        "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
         "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +
         "that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'. The daemon writes the " +
