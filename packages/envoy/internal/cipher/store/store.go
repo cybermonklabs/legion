@@ -40,6 +40,9 @@ var migrationFiles embed.FS
 type Store struct {
 	Pool *pgxpool.Pool
 
+	// PolicyChangeFault is a test hook for failure between the revision and item writes.
+	PolicyChangeFault func(stage string) error
+
 	// locking is the lock discipline migrate applies the broker's migrations under
 	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, the budget its
 	// timed-out attempts at its step on the version table and the pauses between them may spend,

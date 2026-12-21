@@ -104,8 +104,7 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 	candidate.Started = candidate.Started.UTC().Truncate(time.Microsecond)
 	var committed policyrev.Head
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		var locked *int64
-		if err := tx.QueryRow(ctx, `select revision from policy_head where singleton for update`).Scan(&locked); err != nil {
+		if err := lockPolicyHead(ctx, tx); err != nil {
 			return err
 		}
 		head, err := ReadPolicyIdentity(ctx, tx)
@@ -127,16 +126,24 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 		if candidate.Base != head.Revision {
 			return policyrev.ErrHeadMoved
 		}
-		if candidate.SnapshotDigest != head.SnapshotDigest || head.Revision == 0 {
-			previous := head.Revision
-			if err := tx.QueryRow(ctx, `insert into policy_revisions
-				(snapshot_digest,profile_generation,profile_file_digest,configuration_digest,descriptor_version,snapshot)
-				values ($1,$2,$3,$4,$5,$6) returning revision`, candidate.SnapshotDigest, candidate.ProfileGeneration,
-				candidate.ProfileFileDigest, candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot).Scan(&head.Revision); err != nil {
+		if candidate.Conversion != nil {
+			if head.Revision != 0 && candidate.ProfileGeneration <= head.ProfileGeneration {
+				return fmt.Errorf("%w: raise the profiles generation to convert policy", policyrev.ErrConfiguration)
+			}
+			if err := checkPolicyConversion(ctx, tx, *candidate.Conversion); err != nil {
 				return err
 			}
-			head.SnapshotDigest, head.ProfileGeneration, head.ProfileFileDigest = candidate.SnapshotDigest, candidate.ProfileGeneration, candidate.ProfileFileDigest
-			head.ConfigurationDigest, head.DescriptorVersion, head.Snapshot = candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot
+		}
+		if candidate.SnapshotDigest != head.SnapshotDigest || head.Revision == 0 || candidate.Conversion != nil {
+			previous := head.Revision
+			if err := insertPolicyRevision(ctx, tx, &head, candidate); err != nil {
+				return err
+			}
+			if candidate.Conversion != nil {
+				if err := writePolicyConversion(ctx, tx, previous, head.Revision, *candidate.Conversion); err != nil {
+					return err
+				}
+			}
 			if previous != 0 {
 				var snapshot json.RawMessage
 				if err := tx.QueryRow(ctx, `select snapshot from policy_revisions where revision=$1`, previous).Scan(&snapshot); err != nil {
@@ -166,6 +173,22 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 		return policyrev.Head{}, err
 	}
 	return committed, nil
+}
+
+func lockPolicyHead(ctx context.Context, tx pgx.Tx) error {
+	return tx.QueryRow(ctx, `select 1 from policy_head where singleton for update`).Scan(new(int))
+}
+
+func insertPolicyRevision(ctx context.Context, tx pgx.Tx, head *policyrev.Head, candidate policyrev.Candidate) error {
+	if err := tx.QueryRow(ctx, `insert into policy_revisions
+		(snapshot_digest,profile_generation,profile_file_digest,configuration_digest,descriptor_version,snapshot)
+		values ($1,$2,$3,$4,$5,$6) returning revision`, candidate.SnapshotDigest, candidate.ProfileGeneration,
+		candidate.ProfileFileDigest, candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot).Scan(&head.Revision); err != nil {
+		return err
+	}
+	head.SnapshotDigest, head.ProfileGeneration, head.ProfileFileDigest = candidate.SnapshotDigest, candidate.ProfileGeneration, candidate.ProfileFileDigest
+	head.ConfigurationDigest, head.DescriptorVersion, head.Snapshot = candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot
+	return nil
 }
 
 type policyFieldChange struct {

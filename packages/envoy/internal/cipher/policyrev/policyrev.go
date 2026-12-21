@@ -82,6 +82,7 @@ type Candidate struct {
 	Snapshot            json.RawMessage
 	Full                bool
 	Started             time.Time
+	Conversion          *PolicyChange
 }
 
 type CredentialRow struct {
