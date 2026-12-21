@@ -522,11 +522,13 @@ func (b *bridge) pressStop(p *turnStop, cancels []string) {
 
 // cancelRequest is a cancel_async_message a stop wrote (writeCancel): the stop, and the frame it
 // names. heard is Claude Code's answer to it being read and held, not acted on yet, where the stop
-// pressed with its records pending (heldCancelAnswer), and removed that answer being cancelled true.
+// pressed with its records pending (heldCancelAnswer), removed that answer being cancelled true,
+// and heardAt the place among the lines read of the held line that holds it.
 type cancelRequest struct {
 	p              *turnStop
 	uuid           string
 	heard, removed bool
+	heardAt        uint64
 }
 
 // turnRecords is the record of p's turn, a JournalStopTarget for each frame the bridge handed over
@@ -798,16 +800,29 @@ func (b *bridge) awaitsCancel(p *turnStop) bool {
 	return false
 }
 
-// heldRemoved is whether Claude Code's answer to p's cancel of the frame uuid, read and held, says
-// it removed that frame from its queue unrun (heldCancelAnswer), which only a stop that pressed with
-// its records pending reads.
-func (b *bridge) heldRemoved(p *turnStop, uuid string) bool {
-	h := b.handed[uuid]
-	if h == nil || h.stop != p || h.cancel == "" {
-		return false
+// heldDrop is whether the lines held behind p's records drop every frame p's step is taking unrun,
+// and at, the place of the held line that drops the last of them. The loop drops a frame p
+// cancelled at the first of two held lines it acts on: Claude Code's answer to p's cancel that says
+// it removed the frame (heldCancelAnswer, cancelAnswered), and the frame's row that drops it unrun
+// (droppedUnrun), at its place in cancelledAt (heldRead, frameLifecycle), which also drops a frame
+// whose cancel Claude Code answered false before it dropped the frame at its dispatch. Only a
+// stop that pressed with its records pending reads these.
+func (b *bridge) heldDrop(p *turnStop, cancelledAt map[string]uint64) (at uint64, dropped bool) {
+	for _, d := range b.taking {
+		h := b.handed[d.uuid]
+		if h == nil || h.stop != p {
+			return 0, false
+		}
+		dropAt, found := cancelledAt[d.uuid]
+		if c := b.cancelling[h.cancel]; h.cancel != "" && c.heard && c.removed && (!found || c.heardAt < dropAt) {
+			dropAt, found = c.heardAt, true
+		}
+		if !found {
+			return 0, false
+		}
+		at = max(at, dropAt)
 	}
-	c := b.cancelling[h.cancel]
-	return c.heard && c.removed
+	return at, len(b.taking) > 0
 }
 
 // cancelBound is when the stop that waits for its cancels' answers stops waiting (cancelBy), or nil

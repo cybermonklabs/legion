@@ -2,9 +2,17 @@
 // run the same rows make the same tokens in the same order, so the Messages stand-in sends both
 // the same answer bytes; within a run each token is distinct and of the form TOKEN finds. And the
 // screenshots of the states a person sees: a row that kept none of a state it names is at fault,
-// and a page holding a hidden value long enough to be a secret is named by that value's name.
+// and a page holding a hidden value long enough to be a secret is named by that value's name, as a
+// file the run keeps holds it.
 import { expect, test } from "bun:test";
-import { missingScreenshots, privateIn, seedTokens, TOKEN, token } from "./served-rows-stack";
+import {
+  missingScreenshots,
+  privateIn,
+  seedTokens,
+  TOKEN,
+  token,
+  withoutPrivate,
+} from "./served-rows-stack";
 
 function seededRun(seed: string): string[] {
   seedTokens(seed);
@@ -74,4 +82,43 @@ test("a password too short to be a secret is not looked for, since ordinary word
     { name: "the Envoy listener token", value: "" },
   ];
   expect(privateIn("Prefer the specific tool, and say so explicitly.", hidden)).toEqual([]);
+});
+
+test("a kept file holds each hidden value it found by that value's name, and short passwords as written", () => {
+  const hidden = [
+    { name: "the run's work directory", value: "/work/tmp/sr.8i0soa" },
+    { name: "the session store's password", value: "ci", password: true },
+    { name: "the Envoy listener token", value: "" },
+  ];
+  const kept = withoutPrivate(
+    '{"cwd":"/work/tmp/sr.8i0soa/s5/w","specific":"ci"}\n{"path":"/work/tmp/sr.8i0soa/claude"}\n',
+    hidden
+  );
+  expect(kept).toBe(
+    '{"cwd":"<the run\'s work directory>/s5/w","specific":"ci"}\n{"path":"<the run\'s work directory>/claude"}\n'
+  );
+  expect(privateIn(kept, hidden)).toEqual([]);
+});
+
+test("a kept file holds none of a path that holds another hidden value, whatever their order", () => {
+  const hidden = [
+    { name: "this machine's host name", value: "pod-7f" },
+    { name: "the run's work directory", value: "/work/pod-7f/sr.8i0soa" },
+  ];
+  const kept = withoutPrivate('{"cwd":"/work/pod-7f/sr.8i0soa/s5/w","host":"pod-7f"}', hidden);
+  expect(kept).toBe(
+    '{"cwd":"<the run\'s work directory>/s5/w","host":"<this machine\'s host name>"}'
+  );
+  expect(kept).not.toContain("sr.8i0soa");
+  expect(privateIn(kept, hidden)).toEqual([]);
+});
+
+test("a hidden value is found and put out where a JSON string escapes it", () => {
+  const hidden = [{ name: "the run's work directory", value: 'C:\\work\\"sr"' }];
+  const line = JSON.stringify({ cwd: 'C:\\work\\"sr"\\s5' });
+  expect(line).not.toContain('C:\\work\\"sr"');
+  expect(privateIn(line, hidden)).toEqual(["the run's work directory"]);
+  const kept = withoutPrivate(line, hidden);
+  expect(kept).toBe('{"cwd":"<the run\'s work directory>\\\\s5"}');
+  expect(privateIn(kept, hidden)).toEqual([]);
 });

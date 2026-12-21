@@ -329,7 +329,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A person's Stop leaves none of their Sends queued in Claude Code to run after it: Claude Code keeps a queued input through a plain interrupt, so before its interrupt the Stop sends a `cancel_async_message` for each person's Send it handed over that Claude Code has not started, however many there are.
   The journal holds the Stop's intent to withdraw each of them before the cancels go, unless those records miss the Stop's 1 s wait for them, when it presses with them pending.
-  A Stop that presses with them pending, its store stalled past that wait or its journal unable to record, reads Claude Code's answers to its cancels and the result of the turn its interrupt ended from the output held behind those records.
+  A Stop that presses with them pending, its store stalled past that wait or its journal unable to record, reads Claude Code's answers to its cancels, the `cancelled` state of a Send it drops unrun and the result of the turn its interrupt ended from the output held behind those records.
+  It reads that output by the same step-end rules the bridge applies once it acts on it, so that the line that ends its step settles it whatever other lines Claude Code wrote before it, a command's rows and init among them, up to a line whose spool it cannot read: past that line it decides nothing, as the bridge acts on nothing past it.
+  It acts on none of that output before its records are durable, and on no answer twice.
   It then waits for the bridge to act on that output and for what that output withdraws to be durable, but only until 500 ms before its bound, when it is answered `stopped` with those records still pending: the outage may outlast the bound, and the answer still needs Dispatch's route to reach the person within it.
   It names a Send only once that Send's withdrawal is durable, and a Send withdrawn later hears of it through its line's own answer.
   Another turn's result does not settle it while Claude Code may still hold a Send of its step queued, since that Send could run after the Stop.

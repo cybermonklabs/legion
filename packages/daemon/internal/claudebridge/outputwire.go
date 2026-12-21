@@ -40,35 +40,57 @@ type unsealedFrame struct {
 
 // heldOutput is a line of Claude Code's stdout read and not yet acted on: its place among the
 // lines read, whether its record is decided (planned) and whether it is a result, the output
-// record it waits for (op) until that record is durable, and what a pending stop read of it
-// (head).
+// record it waits for (op) until that record is durable, and what the step rules read of it
+// (heldHead) once a stop has read it.
 type heldOutput struct {
 	line            *nativeLine
 	seq             uint64
 	planned, result bool
 	op              *journalOp
 	durable         bool
-	head            *lineHead
+	head            *nativeHead
+	read            headRead
 }
 
-// lineHead is what a stop reads of a held line (heldEnd, heldInterruptAnswer, heldCancelAnswer): its
-// type and subtype, a result's terminal reason and the inputs it names, a lifecycle row's command
-// and state, and a control response's request id, subtype and answer. The subtypes, the command, the
-// state and the answer are read raw and decoded where they are used (decoded), so a value of an
-// unexpected type costs that field alone, not the type and result fields every held line is read for.
-type lineHead struct {
-	Type             string          `json:"type"`
-	Subtype          json.RawMessage `json:"subtype"`
-	TerminalReason   string          `json:"terminal_reason"`
-	UserMessageUUID  json.RawMessage `json:"user_message_uuid"`
-	UserMessageUUIDs json.RawMessage `json:"user_message_uuids"`
-	CommandUUID      json.RawMessage `json:"command_uuid"`
-	State            json.RawMessage `json:"state"`
-	Response         struct {
-		RequestID string          `json:"request_id"`
-		Subtype   json.RawMessage `json:"subtype"`
-		Body      json.RawMessage `json:"response"`
-	} `json:"response"`
+// headRead is how a held line reads (heldHead).
+type headRead int
+
+const (
+	// headOK is a line whose head the step rules read.
+	headOK headRead = iota
+	// headPast is a line that changes nothing of the step: one the loop ignores as not JSON
+	// (fromClaude), or one spooled for its length of a type no step rule reads (stepLine).
+	headPast
+	// headUnread is a line whose spool cannot be read, which ends the loop's handling of Claude
+	// Code's output when it acts on it (actOn, failOutput): nothing is read past it.
+	headUnread
+)
+
+// heldRead is the loop's step-end rules (stepState) applied, ahead of the loop, to the lines held
+// behind their records, so that a pending stop reads where they end its step (heldEnd) while the
+// loop acts on none of them. step is a copy of the bridge's step state, advanced once by each line
+// as it is held, as the loop advances the bridge's when it acts on that line. gen is the step's
+// generation (stepState.gen) when it was copied: a copy of another generation is made again and
+// advanced by every held line. started and rowSeen are the frames the bridge wrote that a held row
+// shows started and whether any frame the bridge wrote has a held row (frameRow), which decide an
+// echo of the input as the loop will have decided it (echoTakesAfter). cancelledAt is the place of
+// the first held row of each such frame that drops it unrun (droppedUnrun): the loop drops a frame
+// a stop cancelled there when it acts on that row (frameLifecycle, heldDrop). end is the
+// result the held lines end the step with, once one does, and endLine the line it came in; before
+// counts the results and lifecycle rows held before that end. Where the loop acts on the input's
+// final row while lines are held, the generation changes and the copy is made again from the lines
+// still held, so before counts only those. unread is a held line the read cannot read
+// (headUnread), past which it decides nothing.
+type heldRead struct {
+	step        stepState
+	gen         uint64
+	started     map[string]bool
+	rowSeen     bool
+	cancelledAt map[string]uint64
+	end         *resultLine
+	endLine     *heldOutput
+	before      int
+	unread      *heldOutput
 }
 
 // readClaude takes a line read from Claude Code's stdout: acted on at once where no line is held
@@ -94,143 +116,227 @@ func (b *bridge) readClaude(line *nativeLine) {
 	b.backlog = append(b.backlog, l)
 	b.backlogBytes += line.size
 	b.planBacklog()
-	b.heldInterruptAnswer(l)
-	b.heldCancelAnswer(l)
+	if b.pendingStop == nil {
+		b.heldStep = nil
+		if len(b.cancelling) == 0 {
+			return
+		}
+	} else {
+		b.readHeld(l)
+	}
+	if head, read := l.heldHead(); read == headOK {
+		b.heldInterruptAnswer(head)
+		b.heldCancelAnswer(head, l.seq)
+	}
 	if b.heldEnd(l) {
 		b.settleHeld(b.pendingStop)
 	}
 }
 
-// heldInterruptAnswer marks the pending stop's interrupt answered where l, held, is Claude Code's
-// answer to it: Claude Code read the interrupt, though the bridge has not acted on that answer, so
-// at the stop's bound it counts as answered (stoppedAnotherTurn).
-func (b *bridge) heldInterruptAnswer(l *heldOutput) {
-	if b.pendingStop == nil || l.line.file != nil && l.line.size > nativeReadBuffer {
+// readHeld advances the held read by l, just held: the copy it holds by l alone, or, where it holds
+// none of the bridge's step as it is now, a new copy by every held line. That costs one pass over
+// the held lines for each stop that reads them, each step the loop begins, clears or ends the input
+// of while lines are held, and each unread line the loop acts on (nextOutput); each line's head is
+// read once (heldHead).
+func (b *bridge) readHeld(l *heldOutput) {
+	if r := b.heldStep; r != nil && r.gen == b.gen {
+		r.apply(b, l)
 		return
 	}
-	if head := l.readHead(); head.Type == "control_response" && strings.HasPrefix(head.Response.RequestID, interruptPrefix) {
+	r := &heldRead{step: b.stepState, gen: b.gen, started: make(map[string]bool), cancelledAt: make(map[string]uint64)}
+	b.heldStep = r
+	for _, held := range b.backlog {
+		r.apply(b, held)
+	}
+}
+
+// apply advances r by l as the loop's handlers will advance the bridge's step when it acts on l
+// (fromClaude): an echo of the input (echoed), an init (systemInit), a lifecycle row
+// (commandLifecycle) and a result (result), each by the stepState rule its handler applies. A
+// cancel's answer changes nothing of the step here: a held answer that Claude Code removed a frame
+// is read by heldEnd, by the rule of the drop (unrunEnd), as is a held cancelled row of a frame a
+// stop cancelled (cancelledAt), and the loop's own drop of the frame, when it acts on that answer,
+// that row or a prompt check's result, ends the input or clears the step, a new generation.
+func (r *heldRead) apply(b *bridge, l *heldOutput) {
+	if r.end != nil || r.unread != nil {
+		return
+	}
+	head, read := l.heldHead()
+	switch read {
+	case headUnread:
+		r.unread = l
+		return
+	case headPast:
+		return
+	}
+	switch head.Type {
+	case "user":
+		if uuid := b.lineUUID(decoded[string](head.UUID)); head.IsReplay && uuid != "" && uuid == r.step.input.uuid && b.echoTakesAfter(uuid, r.started[uuid], r.rowSeen) {
+			r.step.echo(uuid)
+		}
+	case "system":
+		if head.Subtype == "init" {
+			r.step.init(b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)))
+		}
+	case "command_lifecycle":
+		r.before++
+		command := b.lineUUID(head.CommandUUID)
+		if b.frameRow(command, head.State) {
+			r.rowSeen = true
+			_, cancelled := r.cancelledAt[command]
+			switch {
+			case head.State == "started":
+				r.started[command] = true
+			case !cancelled && droppedUnrun(head.State, b.handed[command].started || r.started[command]):
+				r.cancelledAt[command] = l.seq
+			}
+		}
+		_, offered := b.offered[command]
+		row := r.step.lifecycle(command, head.State, offered)
+		if row != rowInputEnded {
+			return
+		}
+		if res, ends := r.step.inputEnds(); ends {
+			r.end, r.endLine = &res, l
+		}
+	case "result":
+		res := b.resultOf(head)
+		switch {
+		case r.step.commandsResult(res):
+			r.before++
+		case r.step.anotherTurns(res.user, res.inputs.named, b.claudeVersion):
+			r.step.anotherTurnEnded(res)
+			r.before++
+		default:
+			r.end, r.endLine = &res, l
+		}
+	}
+}
+
+// heldInterruptAnswer marks the pending stop's interrupt answered where head, of a held line, is
+// Claude Code's answer to it: Claude Code read the interrupt, though the bridge has not acted on
+// that answer, so at the stop's bound it counts as answered (stoppedAnotherTurn).
+func (b *bridge) heldInterruptAnswer(head nativeHead) {
+	if b.pendingStop != nil && head.Type == "control_response" && strings.HasPrefix(head.Response.RequestID, interruptPrefix) {
 		b.interruptRead(head.Response.RequestID)
 	}
 }
 
-// heldCancelAnswer marks Claude Code's answer to a cancel a stop wrote heard where l, held, is that
-// answer (cancelRequest) and the stop pressed with its records pending (pressedPending): Claude Code
-// read the cancel, though the bridge has not acted on its answer, so the stop waits for it no longer
-// (awaitsTarget), and cancelled true is Claude Code's word that it removed the frame from its queue
-// unrun, which ends the frame's part in the stop's step (heldEnd). Acting on the answer later still
-// withdraws the frame (cancelAnswered), and a stop settled from held lines waits for that until its
-// margin (heldWaits), so that it names a withdrawal that becomes durable by then. A stop whose
-// records were durable at its press reads the answer only when the loop acts on it, so a withdrawal
-// that becomes durable meanwhile is named.
-func (b *bridge) heldCancelAnswer(l *heldOutput) {
-	if len(b.cancelling) == 0 || l.line.file != nil && l.line.size > nativeReadBuffer {
-		return
-	}
-	head := l.readHead()
+// heldCancelAnswer marks Claude Code's answer to a cancel a stop wrote heard, whether it says Claude
+// Code removed the frame (cancelledAnswer, the loop's own reading of it), and at, the place of the
+// held line that holds it, where head, of that line, is that answer (cancelRequest) and the stop
+// pressed with its records pending (pressedPending): Claude Code read the cancel, though the bridge
+// has not acted on its answer, so the stop waits for it no longer (awaitsTarget), and an answer that
+// it removed the frame ends the frame's part in the stop's step (heldEnd). Acting on the answer
+// later still withdraws the frame (cancelAnswered), once, and a stop settled from held lines waits
+// for that until its margin (heldWaits), so that it names a withdrawal that becomes durable by then.
+// A stop whose records were durable at its press reads the answer only when the loop acts on it, so
+// a withdrawal that becomes durable meanwhile is named.
+func (b *bridge) heldCancelAnswer(head nativeHead, at uint64) {
 	id := head.Response.RequestID
 	c, ok := b.cancelling[id]
 	if head.Type != "control_response" || !ok || c.heard || !c.p.pressedPending {
 		return
 	}
-	var answer struct {
-		Cancelled bool `json:"cancelled"`
-	}
-	c.heard = true
-	c.removed = decoded[string](head.Response.Subtype) == "success" && json.Unmarshal(head.Response.Body, &answer) == nil && answer.Cancelled
+	c.heard, c.removed, c.heardAt = true, cancelledAnswer(head.Response.Subtype, head.Response.Body), at
 	b.cancelling[id] = c
 	b.resumeStop(c.p)
 }
 
 // heldEnd is whether the held lines, l just held among them, end the pending stop's step with its
 // interrupt (resultLine.interrupted), so that the stop is settled from them before the loop acts on
-// them (settleHeld); only a held result or a heard answer to a cancel (heldCancelAnswer) can make
-// them do so. The interrupt is sent, the turn is the stop's, and no frame is being recorded. Where
-// the step is taking no frame, the end is a held result that is no other turn's (anotherTurns), as
-// at the step's own result. Where Claude Code's heard answer says its cancel removed each frame the
-// step is taking, its input has ended (inputEnded), and the step ends with the first result after
-// it, held already for the step (nativeStep.deferred) or held among the lines, whatever it names;
-// where no turn ran on the step, none held either, and no result is held, it ends at the drop itself
-// (endUnrunStep), since none will come. Where Claude Code kept a frame the step is taking, with no
-// such answer, only a stop that pressed with its records pending (pressedPending) is settled so, and
-// only at a held result that is no other turn's: that result ends the turn that ran the frame, while
-// another turn's result leaves a frame Claude Code may still hold queued, to run after the stop. No
-// held line before that result may be a command's lifecycle or a line it cannot read, either of
-// which could make it a command's result or another step's; for a stop that pressed with its
-// records pending, neither is a queued or cancelled row of a frame it cancelled, nor, where Claude
-// Code kept a frame the step is taking, the started row of the step's input. For any other stop, no
-// held line before l may be a result or a lifecycle row at all, and l must be the result.
+// them (settleHeld), as the loop's rules read them (heldRead). The interrupt is sent, the turn is
+// the stop's, and no frame is being recorded. A held result that ends the step before the line that
+// drops the last of its frames, Claude Code's answer that removed the frame or its cancelled row,
+// whichever came first (heldDrop), ends it, as the loop acts on that result first. Otherwise, where
+// the held lines drop each frame the step is taking, the step ends as the loop's drop of them ends
+// it (unrunEnd): at once where no turn ran on it, or as at its input's final row, with the result
+// of another turn held for it (inputEnd), interrupted; otherwise with the first held result that
+// ends the step. Where the held lines leave a frame the step is taking, only a stop that pressed
+// with its records pending (pressedPending) is settled so, at the held line that ends the step by
+// the loop's rules: a result that is the step's own, neither another turn's nor a command's, or the
+// input's final row where another turn's result is held for the step.
+//
+// A stop whose records were durable at its press is settled so only where its step takes no frame,
+// at its own result held as l, with no result or lifecycle row held before it. Its lines wait
+// behind another record, which outlasts no outage of its own, so it waits for the loop to act on
+// them and names what they withdraw, and only a stop pressed with its records pending, which an
+// outage may hold past its bound, answers from the held lines without it.
 func (b *bridge) heldEnd(l *heldOutput) bool {
-	p := b.pendingStop
-	if p == nil || p.deferred || p.held || b.turn == "" || b.recording || b.seeding || b.commandResult {
+	p, r := b.pendingStop, b.heldStep
+	if p == nil || p.deferred || p.held || b.turn == "" || b.recording || b.seeding || r == nil || r.unread != nil {
 		return false
 	}
-	if l.line.file != nil && l.line.size > nativeReadBuffer {
+	if !p.pressedPending {
+		return len(b.taking) == 0 && r.endLine == l && r.before == 0 && r.end.interrupted()
+	}
+	droppedAt, dropped := b.heldDrop(p, r.cancelledAt)
+	if dropped && !slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == r.step.input.uuid }) {
 		return false
 	}
-	if head := l.readHead(); head.Type != "result" && (head.Type != "control_response" || !b.cancelling[head.Response.RequestID].heard) {
-		return false
-	}
-	kept := slices.ContainsFunc(b.taking, func(d delivery) bool { return !b.heldRemoved(p, d.uuid) })
-	if kept && !p.pressedPending {
-		return false
-	}
-	dropped := len(b.taking) > 0 && !kept
-	if dropped && !slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == b.input.uuid }) {
-		return false
-	}
-	if dropped && b.input.hasDeferred {
-		return b.input.deferred.interrupted()
-	}
-	ran := b.input.initialized || b.foreignTurn
-	for _, held := range b.backlog {
-		head := held.readHead()
-		switch head.Type {
-		case "":
-			return false
-		case "command_lifecycle":
-			if !p.pressedPending {
-				return false
+	if dropped && (r.end == nil || droppedAt <= r.endLine.seq) {
+		switch r.step.unrunEnd() {
+		case unrunNow:
+			return true
+		case unrunAtResult:
+			if res, ends := r.step.inputEnd(); ends {
+				return res.interrupted()
 			}
-			command, state := b.lineUUID(decoded[string](head.CommandUUID)), decoded[string](head.State)
-			h := b.handed[command]
-			cancelled := h != nil && h.stop == p && (state == "queued" || state == "cancelled")
-			if !cancelled && !(kept && command == b.input.uuid && state == "started") {
-				return false
-			}
-		case "system":
-			ran = ran || decoded[string](head.Subtype) == "init"
-		case "result":
-			if held != l && !p.pressedPending || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
-				return false
-			}
-			return dropped || !b.anotherTurns(b.lineUUID(decoded[string](head.UserMessageUUID)), b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)), b.claudeVersion)
 		}
 	}
-	return dropped && !ran
+	return r.end != nil && r.end.interrupted()
 }
 
-// readHead reads l's lineHead once, its Type empty where l is no JSON object it can read. A line
-// spooled for its length is read by projectNative, which keeps no terminal reason.
-func (l *heldOutput) readHead() lineHead {
-	if l.head != nil {
-		return *l.head
+// heldHead is what the step rules read of l, read once, as the loop reads l when it acts on it
+// (actOn, fromClaude): the whole line decoded as nativeHead, and how it reads. A line spooled for
+// its length is read whole only where its type, and isReplay of a user line, make it one
+// fromClaude reads for a step or a stop (stepLine, projectNative), since the loop reads it whole
+// too; any other changes nothing of the step whether or not the loop can decode it.
+func (l *heldOutput) heldHead() (nativeHead, headRead) {
+	if l.head == nil {
+		l.head = new(nativeHead)
+		l.read = readHead(l.line, l.head)
 	}
-	var data []byte
-	var err error
-	switch {
-	case l.line.file == nil:
-		data = l.line.data
-	case l.line.size <= nativeReadBuffer:
-		data, err = io.ReadAll(l.line.reader())
-	default:
-		data, err = projectNative(l.line.reader())
+	return *l.head, l.read
+}
+
+func readHead(line *nativeLine, head *nativeHead) headRead {
+	data := line.data
+	if line.file != nil {
+		if line.size > nativeReadBuffer {
+			spool := &readFailure{r: line.reader()}
+			projected, err := projectNative(spool)
+			switch {
+			case spool.err != nil:
+				return headUnread
+			case err != nil || json.Unmarshal(projected, head) != nil || !stepLine(head.Type, head.IsReplay):
+				*head = nativeHead{}
+				return headPast
+			}
+		}
+		var err error
+		if data, err = io.ReadAll(line.reader()); err != nil {
+			return headUnread
+		}
 	}
-	var head lineHead
-	if err != nil || json.Unmarshal(data, &head) != nil {
-		head = lineHead{}
+	if json.Unmarshal(data, head) != nil {
+		return headPast
 	}
-	l.head = &head
-	return head
+	return headOK
+}
+
+// readFailure is r, keeping the error of a read of it that failed, its end aside.
+type readFailure struct {
+	r   io.Reader
+	err error
+}
+
+func (f *readFailure) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err != nil && err != io.EOF {
+		f.err = err
+	}
+	return n, err
 }
 
 // planBacklog decides the record of each held line in order, through the first result line: the
@@ -249,7 +355,9 @@ func (b *bridge) planBacklog() {
 
 // nextOutput is the oldest held line, taken off the backlog, where the loop may act on it: none
 // while a handover record is being made durable, and none while that line waits for its record,
-// until Claude Code's drained exit seals every turn.
+// until Claude Code's drained exit seals every turn. The held read is read again from the bridge's
+// step once the loop has acted on the line it could not read, and dropped with the held answers
+// once no line is held.
 func (b *bridge) nextOutput() *heldOutput {
 	if b.recording || len(b.backlog) == 0 {
 		return nil
@@ -268,6 +376,12 @@ func (b *bridge) nextOutput() *heldOutput {
 	b.backlog[0] = nil
 	b.backlog = b.backlog[1:]
 	b.backlogBytes -= l.line.size
+	if r := b.heldStep; r != nil && r.unread == l {
+		b.heldStep = nil
+	}
+	if len(b.backlog) == 0 {
+		b.heldStep = nil
+	}
 	return l
 }
 

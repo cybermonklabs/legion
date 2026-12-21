@@ -101,6 +101,8 @@ async function queueBehindStopHook(
 async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> {
   const { session, view } = await ctx.anchored({
     stopHookSeconds: STOP_HOOK_SECONDS,
+    // What Claude Code writes behind the stalled store is what the Stop settles from.
+    ...(variant === "stall" ? { claudeStdout: true } : {}),
     ...(variant === "rewrite"
       ? {
           seam: {

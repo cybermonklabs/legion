@@ -1184,16 +1184,9 @@ func TestASendAStopNamedNeverRunsAfterARestartWhileTheStoreIsDown(t *testing.T) 
 		t.Fatalf("the journal's file does not hold the Send's handover alone:\n%s", data)
 	}
 	againFiles, againClock := &journalFiles{}, &stopClock{}
-	again := startRigWith(t, readAhead, againClock, func(cfg *Config) {
-		path := claudelaunch.JournalPath(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), sessionID)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	again := r.restartFrom(data, againClock, func(cfg *Config) {
 		cfg.journalFile, cfg.JournalSink = againFiles.open, sink
-	}, "-p", "--resume", sessionID)
+	})
 	t.Cleanup(func() { freeHeldSyncs(againFiles) })
 	offer := again.dialInbox()
 	offer.writeLine(send)
@@ -1282,6 +1275,13 @@ func (r *rig) crashed(files *journalFiles, clock Clock, configure func(*Config),
 	for _, h := range cut {
 		h.free()
 	}
+	return r.restartFrom(data, clock, configure)
+}
+
+// restartFrom ends r and starts the next bridge of the session on clock from data, the journal's
+// local file as the crash left it, with configure, where set, changing that bridge's Config.
+func (r *rig) restartFrom(data []byte, clock Clock, configure func(*Config)) *rig {
+	r.t.Helper()
 	r.end()
 	return startRigWith(r.t, readAhead, clock, func(cfg *Config) {
 		path := claudelaunch.JournalPath(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), sessionID)

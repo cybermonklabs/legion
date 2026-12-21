@@ -156,15 +156,37 @@ export function missingScreenshots(
  *  the CI's test databases. */
 const PASSWORD_LENGTH = 8;
 
-/** The names of the values of `hidden` that `text` holds, leaving out an empty value and a password
- *  shorter than `PASSWORD_LENGTH`. */
+/** Whether `privateIn` looks for `hidden`'s value: not an empty one, nor a password shorter than
+ *  `PASSWORD_LENGTH`. */
+function sought({ value, password }: Hidden): boolean {
+  return value !== "" && (!password || value.length >= PASSWORD_LENGTH);
+}
+
+/** The forms a text holds `value` in: as written, and escaped as inside a JSON string, as a line of
+ *  Claude Code's stdout holds a path with a quote or a backslash. */
+function forms(value: string): string[] {
+  const escaped = JSON.stringify(value).slice(1, -1);
+  return escaped === value ? [value] : [value, escaped];
+}
+
+/** The names of the values of `hidden` that `text` holds in any of their forms, leaving out an
+ *  empty value and a password shorter than `PASSWORD_LENGTH`. */
 export function privateIn(text: string, hidden: readonly Hidden[]): string[] {
   return hidden
-    .filter(
-      ({ value, password }) =>
-        value !== "" && (!password || value.length >= PASSWORD_LENGTH) && text.includes(value)
-    )
+    .filter((h) => sought(h) && forms(h.value).some((form) => text.includes(form)))
     .map(({ name }) => name);
+}
+
+/** `text` with each form of each value of `hidden` that `privateIn` looks for put in place by the
+ *  value's name in angle brackets, so that a file the run keeps holds none of them. The longest
+ *  goes first, so that a value inside another, a host name inside a path, leaves none of the
+ *  outer one behind. */
+export function withoutPrivate(text: string, hidden: readonly Hidden[]): string {
+  return hidden
+    .filter(sought)
+    .flatMap(({ name, value }) => forms(value).map((form) => ({ name, form })))
+    .sort((a, b) => b.form.length - a.form.length)
+    .reduce((kept, { name, form }) => kept.replaceAll(form, `<${name}>`), text);
 }
 
 /**

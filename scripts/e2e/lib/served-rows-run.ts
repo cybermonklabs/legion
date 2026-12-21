@@ -22,12 +22,14 @@ import { Session, type SessionOptions } from "./served-rows-session";
 import {
   type Hidden,
   pgUrl,
+  privateIn,
   type RunRecord,
   type Screenshots,
   type ShownState,
   type Stack,
   token,
   waitFor,
+  withoutPrivate,
 } from "./served-rows-stack";
 import type { StoreProxy } from "./served-rows-store";
 import { type Dispatch, LiveView, type Showing, type ViewOptions } from "./served-rows-view";
@@ -196,7 +198,8 @@ export class RowContext {
   }
 
   /** Ends every view and session of the row and keeps their records: each session's journal (file
-   *  and store row), transcript, plugin data and the facts. */
+   *  and store row), transcript, plugin data, Claude Code's stdout where the session copies it, and
+   *  the facts. */
   async finish(): Promise<void> {
     for (const view of this.views) await view.close().catch(() => {});
     for (const page of this.pages) await page.close().catch(() => {});
@@ -223,6 +226,23 @@ export class RowContext {
       // Claude Code keeps each MCP server's stderr, the claude-envoy plugin's among them, here.
       const mcpLogs = join(session.home, ".cache", "claude-cli-nodejs");
       if (existsSync(mcpLogs)) cpSync(mcpLogs, join(keep, "claude-cli-logs"), { recursive: true });
+      // Claude Code's stdout names the session's directories, which lie in the run's work
+      // directory, so it is kept only as the screenshots are: with what the run hides put out of
+      // it, and checked to hold none of it (privateIn).
+      if (existsSync(session.claudeStdoutPath)) {
+        const hidden = this.hidden();
+        const kept = withoutPrivate(readFileSync(session.claudeStdoutPath, "utf8"), hidden);
+        const shown = privateIn(kept, hidden);
+        if (shown.length === 0) writeFileSync(join(keep, "claude-stdout.jsonl"), kept);
+        else
+          this.record.emit({
+            kind: "evidence-refused",
+            row: this.row,
+            pin: this.pin,
+            file: "claude-stdout.jsonl",
+            holds: shown,
+          });
+      }
     }
     writeFileSync(join(this.dir, "facts.json"), `${JSON.stringify(this.facts, null, 2)}\n`);
   }

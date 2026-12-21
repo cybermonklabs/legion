@@ -22,10 +22,12 @@ const stopSpoolLimit = recordingBacklogLimit
 //
 // While a stop waits for its answer (readPastCap), the bound grows by stopSpoolLimit, and each
 // line read past recordingBacklogLimit is spooled (keep), so memory holds no more of Claude Code's
-// output than it does without the stop. A part's record reads the part from the spool only as the
-// record is appended (load), so a record waiting for a journal that cannot record holds none of
-// its bytes; the spool file stays open for it until it is durable (retain), even once its line is
-// closed.
+// output than it does without the stop, but for one line at a time: a stop's held read reads a
+// spooled line whole, before it is durable, where its type is one the step rules read (readHead),
+// a transient allocation of at most the bound, 16 MiB. A part's record reads the part from the
+// spool only as the record is appended (load), so a record waiting for a journal that cannot
+// record holds none of its bytes; the spool file stays open for it until it is durable (retain),
+// even once its line is closed.
 type nativeLines struct {
 	mu            sync.Mutex
 	pending, peak int

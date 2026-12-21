@@ -8,9 +8,11 @@ import (
 	"io"
 )
 
-// nativeJSON extracts output-record metadata without materializing ignored strings or tool input.
-// It runs only after every raw chunk of the line is durable. Normal handling still uses the
-// original whole line, so this projection never changes tool arguments, errors or echo text.
+// nativeJSON extracts output-record metadata, and a line's type and isReplay, without
+// materializing ignored strings or tool input. An output record's runs only after every raw chunk
+// of the line is durable; a stop's held read runs it on a spooled line before then, to tell
+// whether the step rules read that line (readHead). Normal handling still uses the original whole
+// line, so this projection never changes tool arguments, errors or echo text.
 type nativeJSON struct {
 	r   *bufio.Reader
 	out bytes.Buffer
@@ -128,7 +130,7 @@ func (p *nativeJSON) object(level int) error {
 		if b, err = p.byte(); err != nil || b != ':' {
 			return fmt.Errorf("native output key %q has no colon", key)
 		}
-		selected := level == 0 && (key == "type" || key == "message") ||
+		selected := level == 0 && (key == "type" || key == "isReplay" || key == "message") ||
 			level == 1 && (key == "id" || key == "content") ||
 			level == 2 && (key == "type" || key == "id")
 		if selected {

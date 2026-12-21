@@ -161,12 +161,12 @@ func (b *bridge) handOver(d delivery) {
 // (withdrawCancelled), so the frame neither runs twice nor reads not taken, and a later stop sends
 // it no cancel of its own (pressStop).
 func (b *bridge) frameLifecycle(uuid, state string) {
-	h := b.handed[uuid]
-	if h == nil || state == "" {
+	if !b.frameRow(uuid, state) {
 		return
 	}
+	h := b.handed[uuid]
 	b.lifecycleSeen = true
-	if state == "cancelled" && !h.started {
+	if droppedUnrun(state, h.started) {
 		b.leftQueue(cmp.Or(h.row, uuid), dropCancelledState)
 		if p := h.stop; p != nil {
 			// Claude Code drops a frame it never started with this state at a stop's cancel, or,
@@ -201,6 +201,19 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 	b.startQueued()
 }
 
+// frameRow is whether a lifecycle row of uuid in state reports a state of a frame the bridge wrote
+// and still holds, the rows frameLifecycle reads.
+func (b *bridge) frameRow(uuid, state string) bool {
+	return b.handed[uuid] != nil && state != ""
+}
+
+// droppedUnrun is whether a lifecycle row in state of a frame the bridge wrote, started where a row
+// showed it started, is Claude Code's drop of the frame from its queue unrun, as frameLifecycle and
+// the held read (heldRead) read it.
+func droppedUnrun(state string, started bool) bool {
+	return state == "cancelled" && !started
+}
+
 // echoTakes is whether Claude Code's echo of uuid takes the frame the bridge wrote under it.
 // Claude Code 2.1.310 and 2.1.311 skip a user line whose UUID they already read in the process and
 // answer it with its echo alone, writing no lifecycle row and running no turn of it, while each line
@@ -211,12 +224,19 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 // an input (lifecycleSeen), whatever the version probe found: only a Claude Code that does neither
 // takes a frame by its echo alone.
 func (b *bridge) echoTakes(uuid string) bool {
+	return b.echoTakesAfter(uuid, false, false)
+}
+
+// echoTakesAfter is echoTakes once Claude Code's lines not acted on yet have been: started, a
+// started row of uuid among them, and seen, a row of any frame the bridge wrote among them
+// (heldRead).
+func (b *bridge) echoTakesAfter(uuid string, started, seen bool) bool {
 	h := b.handed[uuid]
-	if h == nil || h.started {
+	if h == nil || h.started || started {
 		return true
 	}
 	writes, _ := writesLifecycle(b.claudeVersion)
-	return !writes && !b.lifecycleSeen
+	return !writes && !b.lifecycleSeen && !seen
 }
 
 // resultEvidence reads what a result says of each frame the bridge holds undecided.

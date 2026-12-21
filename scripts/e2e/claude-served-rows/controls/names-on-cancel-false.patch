@@ -1,6 +1,10 @@
 Control names-on-cancel-false (row stop-started-frame): the Stop also cancels a frame Claude Code
 has started, and reads every successful answer to a cancel as Claude Code's removal of the frame.
-It breaks cancelledAnswer itself, which reads a cancel's answer for the loop (cancelAnswered).
+It breaks cancelledAnswer itself, which reads a cancel's answer for the loop (cancelAnswered) and,
+where the Stop's held read applies the loop's rules, for that read (heldCancelAnswer) too. The
+held read reads an answer only for a Stop that pressed with its records pending, and
+stop-started-frame's Stop presses with them durable, so the loop's reading alone decides the row,
+as it did when this patch broke cancelAnswered alone.
 diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
 --- a/packages/daemon/internal/claudebridge/stop.go
 +++ b/packages/daemon/internal/claudebridge/stop.go

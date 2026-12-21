@@ -474,6 +474,10 @@ type bridge struct {
 	recordingFrame *recordedFrame
 	backlog        []*heldOutput
 	backlogBytes   int64
+	// heldStep is the step-end rules' read of the held lines for a pending stop (heldRead), nil
+	// where no stop is pending or no line is held; it is copied anew from the step where the step's
+	// generation (stepState.gen) changed since.
+	heldStep *heldRead
 	// readSeq counts the lines read from Claude Code's stdout and lineSeq is the place of the line
 	// being acted on; unsealed is each frame whose turn is not sealed and recordedTools the
 	// tool_use ids the output records of those turns name (outputwire.go). outputDrained is
@@ -1726,28 +1730,47 @@ func (b *bridge) fromClaude(line []byte) {
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype, head.Response.Body)
 	case "result":
-		named := decoded[*[]string](head.UserMessageUUIDs)
-		if named != nil {
-			*named = b.lineUUIDs(*named)
-		}
-		inputs := readResultInputs(named, decoded[int](head.NumTurns), head.Errors)
-		inputs.blocked = b.hookBlocked && head.Subtype == "success" && !head.IsError
+		res := b.resultOf(head.nativeHead)
+		res.inputs.blocked = b.hookBlocked && head.Subtype == "success" && !head.IsError
 		b.hookBlocked = false
 		open := ""
-		if b.result(resultLine{
-			subtype:        head.Subtype,
-			isError:        head.IsError,
-			errors:         head.Errors,
-			httpStatus:     decoded[int](head.APIErrorStatus),
-			terminalReason: head.TerminalReason,
-			inputs:         inputs,
-			user:           b.lineUUID(decoded[string](head.UserMessageUUID)),
-		}) {
+		if b.result(res) {
 			open = b.input.uuid
 		}
-		b.seal(inputs, open)
+		b.seal(res.inputs, open)
 		b.observeTakenRows()
 	}
+}
+
+// resultOf is what the bridge reads of a result line of head (resultLine): the loop (fromClaude)
+// and a stop reading held lines (heldRead) read it alike.
+func (b *bridge) resultOf(head nativeHead) resultLine {
+	named := decoded[*[]string](head.UserMessageUUIDs)
+	if named != nil {
+		*named = b.lineUUIDs(*named)
+	}
+	return resultLine{
+		subtype:        head.Subtype,
+		isError:        head.IsError,
+		errors:         head.Errors,
+		httpStatus:     decoded[int](head.APIErrorStatus),
+		terminalReason: head.TerminalReason,
+		inputs:         readResultInputs(named, decoded[int](head.NumTurns), head.Errors),
+		user:           b.lineUUID(decoded[string](head.UserMessageUUID)),
+	}
+}
+
+// stepLine is whether fromClaude reads a line of type typ, and isReplay replay, for a step's end
+// or a stop's answer: an echo, a system line, a lifecycle row, a control response and a result.
+// An assistant line, a user line that is no echo and a control request change neither.
+func stepLine(typ string, replay bool) bool {
+	switch typ {
+	case "user":
+		return replay
+	case "system", "command_lifecycle", "control_response", "result":
+		return true
+	}
+	return false
 }
 
 // lineUUID is the UUID of the line that Claude Code's UUID row stands for: the attempt a row id of

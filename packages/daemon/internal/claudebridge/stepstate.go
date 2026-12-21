@@ -6,8 +6,9 @@ import "slices"
 // command Claude Code runs. Its methods are the step-end rules, which read and change all of it
 // but three fields the bridge keeps on the input for its reads of the transcript and its takes
 // (nativeStep's models, seek and rowTaken): begin sets models, the bridge writes seek and rowTaken
-// itself, and no rule reads them. The loop's handlers apply the rules as they act on Claude Code's
-// lines.
+// itself, and no rule reads them. Every reader of Claude Code's lines decides a step's end by these
+// rules: the loop's handlers as they act on a line, and a stop's held read (heldRead) on the lines
+// held behind their records.
 type stepState struct {
 	// A nonempty input.uuid is a step the bridge wrote and has not finished. A turn Claude Code
 	// starts by itself has no such step, and its result ends that turn and releases queued input.
@@ -35,6 +36,12 @@ type stepState struct {
 	// state but `started` (commandLifecycle), spends both. This is the whole of what a block whose
 	// closing row never came costs the bridge: one init and one result, not every one after them.
 	commandInit, commandResult bool
+	// gen counts each begin and clear of the step and each end of its input. Beside the lines a
+	// held read has applied to its copy (heldRead), only these change the step: a begin or clear
+	// comes of no line, and the loop's drop of a stop's frames, when it acts on a cancel's answer,
+	// a cancelled row or a prompt check's result, ends the input or clears the step. A copy of
+	// another generation is made again.
+	gen uint64
 }
 
 func (s *stepState) stepping() bool { return s.input.uuid != "" }
@@ -43,12 +50,14 @@ func (s *stepState) stepping() bool { return s.input.uuid != "" }
 // input; models is the capture's count of model requests then (nativeStep.models).
 func (s *stepState) begin(input string, models uint64) {
 	s.input = nativeStep{uuid: input, models: models}
+	s.gen++
 }
 
 // clear ends the open step, and with it any turn that ran ahead of the step's input.
 func (s *stepState) clear() {
 	s.input = nativeStep{}
 	s.foreignTurn = false
+	s.gen++
 }
 
 // namesInput is whether a line naming user (user_message_uuid) and users (user_message_uuids)
@@ -119,6 +128,7 @@ func (s *stepState) lifecycle(command, state string, offered bool) stepRow {
 // another turn it ends the step with, and whether it does (inputEnd).
 func (s *stepState) inputEnds() (resultLine, bool) {
 	s.input.ended = true
+	s.gen++
 	return s.inputEnd()
 }
 

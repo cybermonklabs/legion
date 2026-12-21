@@ -66,6 +66,11 @@ export interface SessionOptions {
   // The claude-envoy server's stderr copied to plugin-stderr-<session>.log beside the session's
   // other evidence, which pluginLines reads: the MCP document runs bun under a tee of it.
   pluginStderr?: boolean;
+  // Claude Code's stdout copied, every launch's, as it reaches the bridge: the launch runs Claude
+  // Code under a tee of it, into the session's own directory, which the run keeps only through its
+  // privacy check (RowContext.finish), so that a row that holds lines behind the bridge's records
+  // names what Claude Code wrote.
+  claudeStdout?: boolean;
 }
 
 type SeamName = "journal" | "rewrite" | "transcript" | "answer";
@@ -192,6 +197,29 @@ record('end')
 `;
 }
 
+/** `value` as one bash word that expands nothing. */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/** Writes at `path` a script that execs `binary` with its arguments, so that the process started
+ *  stays the one its parent finds, with `stream` also appended to `copy` through a tee: stderr
+ *  still reaches the script's own stderr. */
+function writeTeeScript(
+  path: string,
+  binary: string,
+  stream: "stdout" | "stderr",
+  copy: string
+): void {
+  const redirect = stream === "stdout" ? ">" : "2>";
+  const passOn = stream === "stdout" ? "" : " >&2";
+  writeFileSync(
+    path,
+    `#!/usr/bin/env bash\nexec ${shellQuote(binary)} "$@" ${redirect} >(exec tee -a ${shellQuote(copy)}${passOn})\n`,
+    { mode: 0o700 }
+  );
+}
+
 export class Session {
   readonly id: string;
   readonly dir: string;
@@ -209,6 +237,8 @@ export class Session {
   private stdin: FileSink | undefined;
   private exited: Promise<number> | undefined;
   private providerUrl = "";
+  // What the launch runs as Claude Code (prepare): its binary, or the script that tees its stdout.
+  private claudeCommand = "";
   // The seams as the row last set them, which every later launch of the seam bridge starts with.
   private seamModes: Partial<Record<SeamName, SeamMode>> = {};
   private built: LaunchSpec | undefined;
@@ -260,6 +290,12 @@ export class Session {
     return readFileSync(this.pluginStderrPath, "utf8")
       .split("\n")
       .filter((line) => pattern.test(line));
+  }
+
+  /** Where Claude Code's stdout is copied (`SessionOptions.claudeStdout`), outside the evidence
+   *  until the run keeps it. */
+  get claudeStdoutPath(): string {
+    return join(this.dir, "claude-stdout.jsonl");
   }
 
   get claudeBinary(): string {
@@ -404,11 +440,12 @@ export class Session {
     let bun = this.stack.bun;
     if (this.options.pluginStderr) {
       bun = join(this.dir, "plugin-bun.sh");
-      writeFileSync(
-        bun,
-        `#!/usr/bin/env bash\nexec ${JSON.stringify(this.stack.bun)} "$@" 2> >(tee -a ${JSON.stringify(this.pluginStderrPath)} >&2)\n`,
-        { mode: 0o700 }
-      );
+      writeTeeScript(bun, this.stack.bun, "stderr", this.pluginStderrPath);
+    }
+    this.claudeCommand = this.claudeBinary;
+    if (this.options.claudeStdout) {
+      this.claudeCommand = join(this.dir, "claude-stdout.sh");
+      writeTeeScript(this.claudeCommand, this.claudeBinary, "stdout", this.claudeStdoutPath);
     }
     const mcp = JSON.stringify(this.launchSpec.mcp)
       .replaceAll("{bun}", bun)
@@ -486,7 +523,7 @@ export class Session {
     const spec = this.launchSpec;
     const argv = (resume ? spec.resumed : spec.fresh).map((word) =>
       word
-        .replaceAll("{claude}", this.claudeBinary)
+        .replaceAll("{claude}", this.claudeCommand)
         .replaceAll("{mcp}", join(this.config, "mcp.json"))
         .replaceAll("{session}", this.id)
         .replaceAll("{prompt}", join(this.dir, "prompt.md"))
