@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,5 +39,38 @@ func TestTheGaveUpGapsQueryIsReadFromReadGaveUp(t *testing.T) {
 func TestAQueryOfANameTheSourceDoesNotHoldIsAnError(t *testing.T) {
 	if _, err := queryIn(cieventsFile("record.go"), "noSuchFunction", "ci_repair_needs"); err == nil {
 		t.Error("a function the source does not hold read as a query")
+	}
+}
+
+// A Query call names its SQL as a string literal or as a constant of the same file, as
+// record.go's readGaveUp does with headGaveUp. The reader follows both. A constant the file does
+// not hold is an error, never an empty query read as one.
+func TestAQueryNamedByAConstantOfTheSameFileIsRead(t *testing.T) {
+	dir := t.TempDir()
+	source := `package p
+
+const held = ` + "`select 1 from ci_repair_needs where gave_up_at <= now()`" + `
+
+func byConstant(q Q) { q.Query(ctx, held, repo) }
+
+func byLiteral(q Q) { q.Query(ctx, ` + "`select 2 from ci_repair_needs`" + `, repo) }
+
+func byMissingConstant(q Q) { q.Query(ctx, absent, repo) }
+`
+	path := filepath.Join(dir, "source.go")
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ fn, want string }{
+		{"byConstant", "select 1 from ci_repair_needs where gave_up_at <= now()"},
+		{"byLiteral", "select 2 from ci_repair_needs"},
+	} {
+		query, err := queryIn(path, c.fn, "ci_repair_needs")
+		if err != nil || query != c.want {
+			t.Errorf("%s's query is %q (%v), want %q", c.fn, query, err, c.want)
+		}
+	}
+	if query, err := queryIn(path, "byMissingConstant", "ci_repair_needs"); err == nil {
+		t.Errorf("a Query call naming a constant the file does not hold read as %q, want an error", query)
 	}
 }
