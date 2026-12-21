@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,7 +95,7 @@ func TestEditedDatabaseSessionCheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open %s: %v", application, err)
 		}
-		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 		if err := conn.Ping(t.Context()); err != nil {
 			t.Fatalf("ping %s: %v", application, err)
 		}
