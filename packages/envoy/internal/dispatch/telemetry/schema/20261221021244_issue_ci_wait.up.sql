@@ -226,8 +226,8 @@ CREATE OR REPLACE VIEW events.issue_ci_summary
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, repo, number, job_count, run_only_count, private_repo_count,
     open_count, still_running_count, end_missing_count, unknown_open_count, open_since, did_not_run_count, invalid_run_count,
-    if(empty(queues), if(job_count > 0 AND closed_job_count = 0, toNullable(toFloat64(0)), NULL), toNullable(queue_ms / 1000)) AS observed_queue_seconds,
-    if(empty(runs), if(job_count > 0 AND closed_job_count = 0, toNullable(toFloat64(0)), NULL), toNullable(run_ms / 1000)) AS observed_run_seconds,
+    if(empty(queues), if(closed_job_count = 0 AND (job_count > 0 OR closed_run_only_count = 0), toNullable(toFloat64(0)), NULL), toNullable(queue_ms / 1000)) AS observed_queue_seconds,
+    if(empty(runs), if(closed_job_count = 0 AND (job_count > 0 OR closed_run_only_count = 0), toNullable(toFloat64(0)), NULL), toNullable(run_ms / 1000)) AS observed_run_seconds,
     if(run_only_count = 0 OR closed_run_only_count = 0, toNullable(toFloat64(0)), if(empty(unsplit), NULL, toNullable(unsplit_ms / 1000))) AS observed_unsplit_seconds,
     if(unsplit_missing_count > 0 OR queue_ms + run_ms + unsplit_ms = 0, NULL,
         toNullable(unsplit_ms / (queue_ms + run_ms + unsplit_ms))) AS unsplit_share,
@@ -259,18 +259,18 @@ FROM (
             uniqExactIf((repo, object_id, attempt), observation = 'run') AS run_only_count,
             uniqExactIf((repo, object_id), observation = 'job' AND NOT is_open AND NOT did_not_run) AS closed_job_count,
             uniqExactIf((repo, object_id, attempt), observation = 'run' AND status = 'completed' AND completed_at IS NOT NULL) AS closed_run_only_count,
-            uniqExactIf((repo, object_id), observation = 'job' AND is_open) AS open_count,
-            uniqExactIf((repo, object_id), observation = 'job' AND is_open AND open_state = 'still_running') AS still_running_count,
-            uniqExactIf((repo, object_id), observation = 'job' AND is_open AND open_state = 'end_missing') AS end_missing_count,
-            uniqExactIf((repo, object_id), observation = 'job' AND is_open AND open_state = 'unknown') AS unknown_open_count,
+            uniqExactIf((repo, observation, object_id, attempt), is_open) AS open_count,
+            uniqExactIf((repo, observation, object_id, attempt), is_open AND open_state = 'still_running') AS still_running_count,
+            uniqExactIf((repo, observation, object_id, attempt), is_open AND open_state = 'end_missing') AS end_missing_count,
+            uniqExactIf((repo, observation, object_id, attempt), is_open AND open_state = 'unknown') AS unknown_open_count,
             uniqExactIf((repo, object_id), observation = 'job' AND did_not_run) AS did_not_run_count,
             uniqExactIf((repo, object_id), observation = 'job' AND invalid_run) AS invalid_run_count,
-            if(countIf(observation = 'job' AND is_open AND open_start IS NOT NULL) = 0, NULL,
-                minIf(open_start, observation = 'job' AND is_open AND open_start IS NOT NULL)) AS open_since,
+            if(countIf(is_open AND open_start IS NOT NULL) = 0, NULL,
+                minIf(open_start, is_open AND open_start IS NOT NULL)) AS open_since,
             uniqExactIf(repo, repo IN (SELECT repository FROM events.private_repositories)) AS private_repo_count,
-            uniqExactIf((repo, observation, object_id, attempt), observation = 'run' OR (observation = 'job' AND NOT is_open AND NOT did_not_run AND NOT queue_valid)) AS queue_missing_count,
-            uniqExactIf((repo, observation, object_id, attempt), observation = 'run' OR (observation = 'job' AND NOT is_open AND NOT did_not_run AND NOT invalid_run AND NOT run_valid)) AS run_missing_count,
-            uniqExactIf((repo, object_id, attempt), observation = 'run' AND NOT unsplit_valid) AS unsplit_missing_count,
+            uniqExactIf((repo, observation, object_id, attempt), (observation = 'run' AND NOT is_open) OR (observation = 'job' AND NOT is_open AND NOT did_not_run AND NOT queue_valid)) AS queue_missing_count,
+            uniqExactIf((repo, observation, object_id, attempt), (observation = 'run' AND NOT is_open) OR (observation = 'job' AND NOT is_open AND NOT did_not_run AND NOT invalid_run AND NOT run_valid)) AS run_missing_count,
+            uniqExactIf((repo, object_id, attempt), observation = 'run' AND NOT is_open AND NOT unsplit_valid) AS unsplit_missing_count,
             groupArrayIf((assumeNotNull(queued_at), assumeNotNull(queue_end)), queue_valid) AS queues,
             groupArrayIf((assumeNotNull(started_at), assumeNotNull(run_end)), run_valid) AS runs,
             groupArrayIf((assumeNotNull(unsplit_start), assumeNotNull(unsplit_end)), unsplit_valid) AS unsplit
@@ -296,7 +296,13 @@ FROM (
                         UNION ALL
                         SELECT project, issue_key, repo, number, 'run', run_id, run_id,
                             ifNull(run_attempt, toUInt32(0)), status, queued_at, started_at, completed_at, superseded,
-                            toUInt8(0), toUInt8(0), toUInt8(0), CAST(NULL AS Nullable(DateTime64(3, 'UTC'))), ''
+                            toUInt8(completed_at IS NULL) AS is_open, toUInt8(0), toUInt8(0),
+                            if(is_open, ifNull(started_at, queued_at), NULL) AS open_start,
+                            multiIf(NOT is_open, '',
+                                status = 'completed' OR (open_start IS NOT NULL AND now64(3, 'UTC') >= open_start + INTERVAL 35 DAY), 'end_missing',
+                                superseded, 'unknown',
+                                status IN ('queued', 'waiting', 'requested', 'pending', 'in_progress'), 'still_running',
+                                'unknown') AS open_state
                         FROM events.issue_ci_runs(project = {project:String}, issue_key = {issue_key:String})
                     )
                 ) WHERE observation = 'job' OR matched_jobs = 0
