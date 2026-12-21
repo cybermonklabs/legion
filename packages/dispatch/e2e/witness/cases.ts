@@ -18,12 +18,20 @@
  *  writer-alone controls instead record that the live schema cannot produce the step, with no
  *  content-loss conclusion. The drag onto a cell makes the table-shape change a person's drag
  *  makes, a new cell and the empty cells table repair adds, which its record names apart from the
- *  judgement (`record.ts`). */
+ *  judgement (`record.ts`).
+ *
+ *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
+ *  and each seed to the words, marks and box states its case names. */
 
 import type { BoxExpectation, Deletion, FixtureExpectation, MarkExpectation } from "./judge";
 
 /** The class a case belongs to; `report.ts` groups records by class and process count. */
-type WitnessClass = "list-items" | "api-delete" | "tables" | "cell-producers" | "list-kind-and-tab";
+export type WitnessClass =
+  | "list-items"
+  | "api-delete"
+  | "tables"
+  | "cell-producers"
+  | "list-kind-and-tab";
 
 /** Who makes a step: page A, page B, or an agent's write through the API. */
 export type Writer = "A" | "B" | "api";
@@ -101,7 +109,7 @@ export type StepEdit =
 /** A producer as the table knows it: whether it uses a page or an agent's API write, whether it
  *  requests a programmatic transaction, and the kinds of edit it targets. A schema-impossible
  *  transaction request assesses the rule instead of attempting an unchecked edit. */
-interface ProducerSpec {
+export interface ProducerSpec {
   readonly by: "page" | "api";
   readonly programmatic: boolean;
   readonly makes: readonly StepEdit["kind"][];

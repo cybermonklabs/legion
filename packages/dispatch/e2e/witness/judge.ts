@@ -209,7 +209,8 @@ function covered(block: TextBlock, from: number, length: number, mark: string): 
 }
 
 /** What `tree` holds as a fixture names it: every word in document order, each mark that covers a
- *  whole word, and each task item's box with the words the item holds. */
+ *  whole word, and each task item's box with the words the item holds. The case table's
+ *  expectations are held to this reading of each seed (`e2e/__tests__/witness-cases.test.ts`). */
 export function expectationOf(tree: DocumentJSON): FixtureExpectation {
   const read = readTree(tree);
   const words: string[] = [];
