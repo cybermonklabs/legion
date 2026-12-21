@@ -1639,11 +1639,15 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			if begin {
 				go c.beginAtArrival(f)
 			}
+			if scratchHoldsBack(c, sh, f) {
+				continue
+			}
 			select {
 			case c.prompts <- f:
 			case <-sh.stopping:
 				return
 			}
+			scratchReached(c, f)
 		}
 	}
 }
