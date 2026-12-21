@@ -74,10 +74,12 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export default function (pi) {
   pi.on("before_agent_start", (event) => {
+    const crash = /\bA27-crash-([12])\b/.exec(event.prompt);
     const witness = /\bA27-cancel-1\b/.test(event.prompt) ? "cancel" :
-      /\bA27-oom-1\b/.test(event.prompt) ? "oom" : "";
+      /\bA27-oom-1\b/.test(event.prompt) ? "oom" : crash ? `crash-${crash[1]}` : "";
     if (witness) {
       const file = `/run/legion-answers/${witness}-child`;
+      if (crash && existsSync(file)) return; // Keep the first invocation's PID across daemon recovery.
       writeFileSync(`${file}.tmp`, `${process.pid}\n`);
       renameSync(`${file}.tmp`, file);
     }

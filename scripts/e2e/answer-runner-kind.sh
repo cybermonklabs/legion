@@ -7,6 +7,7 @@
 #
 #   gh workflow run e2e.yaml --ref <branch> -f script=answer-runner-kind.sh
 #   bash scripts/e2e/answer-runner-kind.sh
+#   ANSWER_RUNNER_KIND_CASE=g1 bash scripts/e2e/answer-runner-kind.sh
 #   ANSWER_RUNNER_KIND_CONTROL=1 bash scripts/e2e/answer-runner-kind.sh
 #   ANSWER_RUNNER_KIND_CONTROL=2 bash scripts/e2e/answer-runner-kind.sh
 #   ANSWER_RUNNER_KIND_CONTROL=3 bash scripts/e2e/answer-runner-kind.sh
@@ -61,12 +62,14 @@ daemon_port=13370
 daemon_service=$pod
 service_client=answer-service-client
 control=${ANSWER_RUNNER_KIND_CONTROL:-0}
+kind_case=${ANSWER_RUNNER_KIND_CASE:-full}
 asker=answer-kind-asker
 config=/etc/answer-kind/legion.yaml
 state_dir=/tmp/answer-daemon
 operator_file=/tmp/answer-operator-token
 socket=/run/legion-answers/runner.sock
 answer_volume=${socket%/*}
+proxy_socket=$answer_volume/crash-proof.sock
 runner_limit=$((4 * 1024 * 1024 * 1024))
 hog_pid=
 endpoint_watch_pid=
@@ -249,7 +252,9 @@ report_service_ready() {
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail 'the proof needs the amd64 kind node and worker image'
 [[ $control == [0123] ]] || fail 'ANSWER_RUNNER_KIND_CONTROL must be 0, 1, 2 or 3'
-for tool in docker go kubectl curl git jq awk diff sha256sum timeout; do
+[[ $kind_case == full || ( $kind_case == g1 && $control == 0 ) ]] ||
+  fail 'ANSWER_RUNNER_KIND_CASE must be full, or g1 without a memory control'
+for tool in docker go kubectl curl git jq awk cmp diff sha256sum timeout; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 docker info --format 'Docker cgroup v{{.CgroupVersion}}, {{.MemTotal}} bytes host memory'
@@ -379,6 +384,7 @@ begin daemon-pod
 limit=8Gi
 target=runner
 socket_config="  runner_socket: $socket"
+if [ "$control" = 0 ]; then socket_config="  runner_socket: $proxy_socket"; fi
 daemon_entry=/proof/answer-kind.test
 answer_seconds=300 # 90s to reach the barrier, up to 135s to grow, and room for the held peers.
 watch_arg=
@@ -524,6 +530,24 @@ cat <<EOF
     volumeMounts:
     - {name: answer-runner, mountPath: /run/legion-answers}
     - {name: answer-files, mountPath: /etc/answer-kind, readOnly: true}
+    - {name: driver, mountPath: /proof, readOnly: true}
+EOF
+fi
+if [ "$control" = 0 ]; then
+cat <<EOF
+  - name: proof-proxy
+    restartPolicy: Always
+    image: $image
+    imagePullPolicy: Never
+    command: [/proof/answer-kind.test, proof-proxy, $proxy_socket, $socket]
+    startupProbe:
+      exec: {command: [/usr/bin/test, -S, $proxy_socket]}
+      periodSeconds: 1
+      failureThreshold: 15
+    resources:
+      limits: {memory: 128Mi}
+    volumeMounts:
+    - {name: answer-runner, mountPath: /run/legion-answers}
     - {name: driver, mountPath: /proof, readOnly: true}
 EOF
 fi
@@ -748,7 +772,7 @@ read_kind_rule() {
     jq -e --arg id "$id" '.id == $id and (.error | type) == "string"' "$file" >/dev/null
 }
 
-if [ "$control" = 0 ]; then
+if [[ $control == 0 && $kind_case == full ]]; then
   begin runner-child-before-resume
   cancel_session=${sessions[0]}
   cancel_token=$(jq -er --arg s "$cancel_session" '.[] | select(.session == $s) | .token' "$evidence/stopped.json")
@@ -817,6 +841,13 @@ fi
 pod_status() { k --request-timeout=2s get pod "$pod" -o json; }
 restart_count() {
   jq -er --arg container "$1" '[.status.containerStatuses[]?, .status.initContainerStatuses[]?] | .[] | select(.name == $container) | .restartCount'
+}
+daemon_restarted() {
+  local status
+  status=$(pod_status) || return 1
+  [[ $(restart_count daemon <<<"$status") == "$((old_daemon_restarts + 1))" &&
+    $(restart_count runner <<<"$status") == "$old_runner_restarts" ]] || return 1
+  jq -e 'any(.status.containerStatuses[]; .name == "daemon" and .ready == true)' <<<"$status" >/dev/null
 }
 oom_reason() {
   jq -r --arg name "$target" '.status.initContainerStatuses[]? | select(.name == $name)
@@ -926,6 +957,7 @@ inspect_controller() {
   done
 }
 
+if [ "$kind_case" = full ]; then
 if [[ $control == [02] ]]; then
   snapshot=$(pod_status)
   pod_uid=$(jq -er '.metadata.uid | strings | select(length > 0)' <<<"$snapshot")
@@ -1256,13 +1288,6 @@ before_daemon_restart=$(pod_status)
 old_daemon_restarts=$(restart_count daemon <<<"$before_daemon_restart")
 old_runner_restarts=$(restart_count runner <<<"$before_daemon_restart")
 exec_in daemon sh -ec 'kill -TERM 1'
-daemon_restarted() {
-  local status
-  status=$(pod_status) || return 1
-  [[ $(restart_count daemon <<<"$status") == "$((old_daemon_restarts + 1))" &&
-    $(restart_count runner <<<"$status") == "$old_runner_restarts" ]] || return 1
-  jq -e 'any(.status.containerStatuses[]; .name == "daemon" and .ready == true)' <<<"$status" >/dev/null
-}
 await 180 'the daemon alone to restart and become ready' daemon_restarted
 daemon_before=$((old_daemon_restarts + 1))
 pod_status >"$evidence/pod-after-daemon-restart.json"
@@ -1363,6 +1388,137 @@ claim_rows | jq -e --arg token "$uncertain_token" --arg session "$uncertain_sess
   'any(.claims[]; .token == $token and .session == $session and .state != "suspended")' >/dev/null ||
   fail 'the bypass control did not resume the exact recorded session'
 pass
+
+else
+  after_sessions=("${sessions[@]:0:2}")
+  after_tokens=()
+  for session in "${after_sessions[@]}"; do
+    after_tokens+=("$(jq -er --arg s "$session" '.[] | select(.session == $s) | .token' "$evidence/stopped.json")")
+  done
+  [[ ${#after_tokens[@]} = 2 && ${after_tokens[0]} != "${after_tokens[1]}" ]] ||
+    fail 'the crash-only case needs two distinct stopped claims'
+  sessions=("${after_sessions[@]}")
+fi
+
+begin daemon-crash-with-live-answer-children
+ask_batch crash 2
+crash_calls_held() {
+  request "$model/calls" | jq -e '
+    .["A27-crash-1"] == {active:1,total:1} and .["A27-crash-2"] == {active:1,total:1}' >/dev/null
+}
+await 90 'both crash-witness model calls to be held' crash_calls_held
+crash_child=()
+crash_ticks=()
+for n in 1 2; do
+  pid=$(exec_in runner cat "$answer_volume/crash-$n-child")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || fail "no real child PID for crash arm $n"
+  stat=$(runner_child_stat "$pid")
+  read -r child_state ticks <<<"$stat"
+  [[ $child_state =~ ^[A-Za-z]$ && $ticks =~ ^[1-9][0-9]*$ ]] || fail "no kernel start identity for crash arm $n"
+  crash_child+=("$pid")
+  crash_ticks+=("$ticks")
+  exec_in runner sh -ec 'kill -STOP "$1"' sh "$pid"
+done
+[[ ${crash_child[0]} != "${crash_child[1]}" ]] || fail 'the two crash arms identified the same child'
+read_held_crash_children() {
+  local n stat
+  for n in 0 1; do
+    stat=$(runner_child_stat "${crash_child[n]}") || return 1
+    [[ $stat == "T ${crash_ticks[n]}" ]] || return 1
+    printf '%s %s %s %s\n' "${after_tokens[n]}" "${after_sessions[n]}" "${crash_child[n]}" "$stat"
+  done
+}
+await 15 'both exact children to stop in the runner' read_held_crash_children >"$evidence/crash-children-before.txt"
+crash_resume_jobs=()
+for n in 0 1; do
+  claims resume --claim "${after_tokens[n]}" >"$evidence/crash-initial-resume-$n.out" \
+    2>"$evidence/crash-initial-resume-$n.err" &
+  crash_resume_jobs+=("$!")
+done
+crash_proxy_proves() {
+  local phase=$1 file="$evidence/crash-proxy-${1// /-}.log"
+  k logs "$pod" -c proof-proxy >"$file" &&
+    grep -Fxq "G1 $phase 1" "$file" && grep -Fxq "G1 $phase 2" "$file"
+}
+await 20 'both live relay stop frames to reach the retention proxy' crash_proxy_proves 'stop withheld'
+read_held_crash_children >"$evidence/crash-children-at-crash.txt" || fail 'a real child was no longer held before crash'
+pg_exec -d legion -qAt -v "protected=${after_tokens[0]}" -v "control=${after_tokens[1]}" <<'SQL' >"$evidence/crash-reservations-before.txt"
+SELECT claim_token FROM answer_runner_writes WHERE claim_token IN (:'protected', :'control') ORDER BY claim_token;
+SQL
+grep -Fxq "${after_tokens[0]}" "$evidence/crash-reservations-before.txt" &&
+  grep -Fxq "${after_tokens[1]}" "$evidence/crash-reservations-before.txt" ||
+  fail 'both in-flight cancellations must have a durable reservation before the control mutation'
+# The in-memory gates still have their writers. Remove only the control's persistent row.
+pg_exec -d legion -qAt -v "control=${after_tokens[1]}" <<'SQL' >"$evidence/crash-control-removed.txt"
+DELETE FROM answer_runner_writes WHERE claim_token = :'control' RETURNING claim_token;
+SQL
+[[ $(<"$evidence/crash-control-removed.txt") == "${after_tokens[1]}" ]] ||
+  fail 'the memory-only crash control did not remove its one reservation'
+
+before_daemon_restart=$(pod_status)
+old_daemon_restarts=$(restart_count daemon <<<"$before_daemon_restart")
+old_runner_restarts=$(restart_count runner <<<"$before_daemon_restart")
+old_proxy_restarts=$(restart_count proof-proxy <<<"$before_daemon_restart")
+crash_daemon_id=$(jq -er '.status.containerStatuses[] | select(.name == "daemon") | .containerID' <<<"$before_daemon_restart")
+[[ $crash_daemon_id =~ ^containerd://[[:xdigit:]]+$ ]] || fail 'the live daemon has no containerd identity'
+k logs "$pod" -c proof-proxy >"$evidence/crash-proxy-before-kill.log"
+if grep -Eq '^G1 (exit seen|relay gone upstream retained) [12]$' "$evidence/crash-proxy-before-kill.log"; then
+  fail 'one of the relay stops had already ended before the daemon crash'
+fi
+docker exec "$kind_node" sh -ec '
+  pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$1")
+  case $pid in ""|*[!0-9]*|0|1) exit 1;; esac
+  kill -KILL "$pid"
+  printf "%s %s\n" "$1" "$pid"
+' sh "${crash_daemon_id#containerd://}" >"$evidence/crash-killed-daemon.txt"
+for job in "${crash_resume_jobs[@]}"; do
+  if wait "$job"; then fail 'a held launch returned success before the daemon crash'; fi
+done
+await 180 'the killed daemon to restart while the runner stays up' daemon_restarted
+pod_status >"$evidence/crash-pod-after.json"
+[[ $(restart_count proof-proxy <"$evidence/crash-pod-after.json") == "$old_proxy_restarts" ]] ||
+  fail 'the retention proxy restarted with the daemon'
+await 15 'the proxy to see both relays disappear without closing either upstream' \
+  crash_proxy_proves 'relay gone upstream retained'
+read_held_crash_children >"$evidence/crash-children-after.txt" || fail 'the exact children did not survive the daemon crash'
+cmp -s "$evidence/crash-children-at-crash.txt" "$evidence/crash-children-after.txt" ||
+  fail 'the runner child identities changed across daemon restart'
+if grep -Eq '^G1 exit seen [12]$' "$evidence/crash-proxy-relay-gone-upstream-retained.log"; then
+  fail 'the real runner emitted an exit for one of the held crash children'
+fi
+
+if claims resume --claim "${after_tokens[0]}" >"$evidence/crash-protected-resume.out" \
+    2>"$evidence/crash-protected-resume.err"; then
+  fail 'the persisted stop let the worker resume across the crash'
+fi
+grep -Fq 'the answer runner did not prove its Oh My Pi child exited' "$evidence/crash-protected-resume.err" ||
+  fail 'the protected launch failed for something other than the persisted stop'
+claims resume --claim "${after_tokens[1]}" >"$evidence/crash-control-resume.out" \
+  2>"$evidence/crash-control-resume.err" || fail 'the memory-only control did not get through the launch gate'
+crash_worker_order() {
+  k logs "$pod" -c daemon >"$evidence/crash-daemon-after.log" &&
+    jq -e -s --arg protected "${after_tokens[0]}" --arg control "${after_tokens[1]}" '
+      all(.[]; .msg != "supervise: launched" or .claim != $protected) and
+      any(.[]; .msg == "supervise: launched" and .claim == $control and .resumed == true)
+    ' "$evidence/crash-daemon-after.log" >/dev/null
+}
+await 60 'only the memory-only control worker to launch' crash_worker_order
+claim_rows | jq -e --arg tok "${after_tokens[0]}" --arg ses "${after_sessions[0]}" \
+  'any(.claims[]; .token == $tok and .session == $ses and .state == "suspended")' >/dev/null ||
+  fail 'the protected worker did not stay stopped on its recorded session'
+read_held_crash_children >"$evidence/crash-children-after-launch-checks.txt" ||
+  fail 'a held child was not still live at the final launch observation'
+crash_proxy_proves 'relay gone upstream retained' || fail 'lost the proxy survival observation'
+if grep -Eq '^G1 exit seen [12]$' "$evidence/crash-proxy-relay-gone-upstream-retained.log"; then
+  fail 'a launch verdict was judged after a genuine runner exit frame'
+fi
+exec_in proof-proxy touch "$answer_volume/release-crash-connections"
+pass
+
+if [ "$kind_case" = g1 ]; then
+  run_end
+  exit 0
+fi
 
 begin disk-peaks
 stop_disk_sampling || fail 'could not measure peak disk use for both runner paths'
