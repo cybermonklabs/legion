@@ -774,7 +774,7 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 					return err
 				}
 			}
-			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
+			if err := e.openTaskCheck(ctx, tx, issue, pr.Task, e.carriedMerge(issue, *path.carrier), wake); err != nil {
 				return err
 			}
 		case e.checkRole() != "":

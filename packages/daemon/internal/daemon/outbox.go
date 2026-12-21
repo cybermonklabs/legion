@@ -7776,7 +7776,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
 	why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID)
 	if why == "" {
-		if record.OnNextChange(issue) {
+		if record.OnNextChange(issue) || record.RunsAgain(issue) && check.OfCurrentTaskMerge(issue) {
 			var working bool
 			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				run, found, err := r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
@@ -7786,7 +7786,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 				return nil, fmt.Errorf("read %s's phase work for the production assessment: %w", token, err)
 			}
 			if working {
-				return nil, fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
+				return nil, fmt.Errorf("production check of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
 			}
 		}
 		return check, nil
