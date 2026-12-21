@@ -7,7 +7,8 @@ body: |-
     A named claim, such as `implementer-2`, whose process runs a plugin from before the plugins
     reported under their own registered claim has each report refused, since that plugin sends it
     under the role's claim token: its relaunch waits until an operator suspends and resumes the
-    claim, and its telling past `worker_background_hours` says that the daemon refused each report.
+    claim, and its telling past `worker_background_hours` names a refusal of each report as one
+    possible cause.
     The live proof's negative controls use the context-aware stale-caller rule.
 time: 2026-12-10T10:05:25Z
 custom:

@@ -1506,10 +1506,10 @@ background job the controller runs, since the controller reports no activity.
   it reports.
   A named claim, such as `implementer-2`, whose process runs a plugin from before the plugins
   reported under their own registered claim sends each report under its role's claim token
-  instead: the daemon refuses each one at authentication (403, and a Warn line
+  instead: the daemon refuses each one at authentication, with a Warn line
   `api: refused a session activity report` naming the role's claim with the named claim's
-  session), so the claim stays `unreported` whatever its process runs, and its telling past
-  `worker_background_hours` says that the daemon refused each report.
+  session, so the claim stays `unreported` whatever its process runs, and its telling past
+  `worker_background_hours` names a refusal of each report as one possible cause.
   Every launch onto the current plugin reports under its own claim, so only such a process is
   affected: suspend the claim and resume it (below).
   Where a `background` or an `unreported` wait does not end, suspend the claim and resume it
