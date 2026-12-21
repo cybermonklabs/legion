@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -53,16 +54,37 @@ type gateRig struct {
 // verification; the App's installation covers acme/widgets and each of more.
 func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	t.Helper()
+	return newGateRigOf(t, false, verification, more...)
+}
+
+// newGateRigOf is newGateRig, whose document service reads each ci_check="go-checks" of a
+// document as ci-ok where ciOK holds (ciOKDocs).
+func newGateRigOf(t *testing.T, ciOK bool, verification string, more ...string) gateRig {
+	t.Helper()
 	github := newCIEachHeadGitHub()
 	repos := map[string]bool{"acme/widgets": true}
 	for _, repo := range more {
 		repos[repo] = true
 	}
 	handler, database, served := resultsGitHubOfHeads(t, repos, github)
+	if ciOK {
+		served.deps.Docs = ciOKDocs{API: served.deps.Docs}
+	}
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	writeHead(t, database, "acme/widgets", 70, headCommit, "open", issue.Key)
 	return gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
+}
+
+// ciOKDocs is the document service with each ci_check="go-checks" of a document's text read as
+// ci_check="ci-ok": a Verification document written before docs' ciCheckRuleCIOK holds such a
+// check, and nothing written now can, since the rule refuses a check naming ci-ok that the tree
+// before the write did not hold, and a document's text is its update log, not a stored version.
+type ciOKDocs struct{ docs.API }
+
+func (d ciOKDocs) Text(ctx context.Context, artifactID string) (string, error) {
+	text, err := d.API.Text(ctx, artifactID)
+	return strings.ReplaceAll(text, `ci_check="go-checks"`, `ci_check="ci-ok"`), err
 }
 
 // pass records a pass of check at commit, and answers its id.
@@ -143,6 +165,8 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		name, verification, head string
 		// number is the pull request the bot asks about, #70 where it is 0.
 		number int
+		// ciOK reads the document's ci_check="go-checks" as ci-ok (ciOKDocs).
+		ciOK bool
 		// arrange records the results of the case.
 		arrange func(t *testing.T, r gateRig)
 		// want is the bot's readiness, and failing the checks the gate's answer fails.
@@ -239,6 +263,21 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				// and the gate reads no run of c1 anywhere (no_head).
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, headCommit, "open", "")
 			}},
+		// A ci-ok run that proves no check keeps no pull request out, and a check naming ci-ok whose
+		// record holds no run of it keeps the pull request out, as any check with no run of its name
+		// that counts does.
+		{name: "a check naming ci-ok that names no branch, whose ci-ok run at the head proves no check", verification: ciEachHeadVerification, head: headCommit,
+			ciOK: true, want: ready, failing: []string{"c1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.github.set("acme/widgets", headCommit, ciOKRunStarted(101, "ci-ok", "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
+				r.github.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+		{name: "a check naming ci-ok that names no branch, whose record at the head holds no run of ci-ok", verification: ciEachHeadVerification, head: headCommit,
+			ciOK: true, want: resultsNotPassed, failing: []string{"c1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.github.set("acme/widgets", headCommit, ciOKRunStarted(102, "go-checks", "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
+				r.github.deliver(t, "acme/widgets", 70, headCommit)
+			}},
 		{name: "a check that names no branch, with no result at the issue's own head, after the part on a branch check's branch merged",
 			verification: gateBranchCheck + "\n:::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n",
 			head:         newHeadCommit, number: 71, want: resultsNotPassed, failing: []string{"w1"},
@@ -251,7 +290,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newGateRig(t, row.verification)
+			r := newGateRigOf(t, row.ciOK, row.verification)
 			row.arrange(t, r)
 			number := cmp.Or(row.number, 70)
 			results, readiness := r.readinessAt(t, row.head, number)
@@ -281,46 +320,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
 		}
 	})
-	// A Verification document takes no new check naming ci-ok (docs' ciCheckRuleCIOK), as
-	// results_ci_ok_test.go says, so these cases derive c1 as a document written before that rule
-	// holds it, through the gate's read at the head (deriveCIResults with a ciGate), give
-	// gateResultsOf that answer with no result standing, and give Ready its results: a ci-ok run that
-	// proves no check keeps no pull request out, and a check naming ci-ok whose record holds no run
-	// of it keeps the pull request out, as any check with no run of its name that counts does.
-	for _, row := range []struct {
-		name string
-		run  map[string]any
-		want mergebot.Readiness
-	}{
-		{name: "a check CI proves that names no branch, whose run at the head is absent",
-			run: ciOKRunStarted(101, "ci-ok", "success", contracts.CIOKEvidenceEnd.Add(time.Hour)), want: ready},
-		{name: "a check naming ci-ok that names no branch, whose record at the head holds no run of ci-ok",
-			run: ciOKRunStarted(102, "lint", "success", contracts.CIOKEvidenceEnd.Add(time.Hour)), want: resultsNotPassed},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			served, github, issue := ciOKServed(t)
-			github.set("acme/widgets", ciOKTestHead, row.run)
-			github.deliver(t, "acme/widgets", 70, ciOKTestHead)
-			checks := []displaymodel.CheckBlock{ciOKCheckOf(issue, "ci-ok")}
-			reader := newComparisonReader(t.Context(), served, ciOKTestHead, map[string]repositoryAnswer{})
-			reader.learn(t.Context(), checks)
-			gate := &ciGate{judged: ciHeadKeyOf("acme/widgets", ciOKTestHead)}
-			if _, _, err := served.deriveCIResults(t.Context(), reader, issue, checks, gate); err != nil {
-				t.Fatalf("the gate's read of %s at %s: %v", issue, ciOKTestHead, err)
-			}
-			check := checks[0]
-			if check.CI == nil || check.CI.Case != ciCaseAbsent {
-				t.Fatalf("the gate's read answers c1's ci %+v; want the case absent", check.CI)
-			}
-			check.PassStands = displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
-			results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, nil,
-				gateHead{commit: ciOKTestHead, repo: "acme/widgets", number: 70, ciOKAbsent: gate.ciOKAbsent})
-			if readiness := botReadiness(issue, ciOKTestHead, 70, results); readiness != row.want || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
-				t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and %+v", results, readiness, row.want)
-			}
-		})
-	}
 	t.Run("a missing issue", func(t *testing.T) {
 		t.Parallel()
 		r := newGateRig(t, gateCheck)
