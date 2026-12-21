@@ -469,7 +469,8 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
 completion, as `rejoinedRow` specifies. -/
 theorem clearRejoinedRound_frame (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
     clearRejoinedRound st t place step =
-      { st with s.rows := st.s.rows.map (fun row =>
+      { st with
+        s.rows := st.s.rows.map (fun row =>
           if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row else row),
         s.linked := if step.role == Reviewer then withoutLinkedDecisions st.s.linked else st.s.linked } := by
   unfold clearRejoinedRound
@@ -959,7 +960,8 @@ def testStep : LineStep :=
   { (default : LineStep) with phase := Testing, role := Tester, claim := "LEG-9/tester", attests := true }
 
 def oldTestRow : Row :=
-  { (default : Row) with task := "m", place := 1, role := Tester, claim := "LEG-9/tester",
+  { (default : Row) with
+    task := "m", place := 1, role := Tester, claim := "LEG-9/tester",
     reviewedHead := "older-head", reviews := [{ claim := "LEG-9/tester", head := "older-head", entry := 1 }] }
 
 def otherRow : Row :=
@@ -977,7 +979,8 @@ def beforeTest : State :=
     openRuns := [] }
 
 def testReport : Report :=
-  { (default : Report) with key := "test-1", claim := "LEG-9/tester", role := Tester, task := "m",
+  { (default : Report) with
+    key := "test-1", claim := "LEG-9/tester", role := Tester, task := "m",
     generation := 2, serving := 2, entry := 1, commit := "m1", verdict := VerdictPass,
     body := "{\"test\":\"passed\"}", record := "test-record", version := 7, session := "test-session" }
 
@@ -1028,7 +1031,8 @@ theorem test_pass_rejection_clears_first_row :
     (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).reviews =
       [{ claim := "LEG-9/tester", head := "older-head", entry := 1 }] ∧
     (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "z" 1 Tester) = otherRow := by
-  decide +kernel
+  repeat' apply And.intro
+  all_goals decide +kernel
 
 /--
 info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.test_pass_rejection_clears_first_row' depends on axioms: [propext,
@@ -1055,7 +1059,8 @@ theorem no_verdict_trace_refutes_uncleared_rejoin :
     (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).commit = "" ∧
     (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).verdict = "" ∧
     (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).completed = 100 := by
-  decide +kernel
+  repeat' apply And.intro
+  all_goals decide +kernel
 
 /--
 info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.no_verdict_trace_refutes_uncleared_rejoin' depends on axioms: [propext,
@@ -1066,9 +1071,11 @@ info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.no_verdict_trace_refutes_
 
 /-- A reviewer-first rejoin also clears the linked round; it keeps the old row's verdict and completion. -/
 theorem reviewer_rejoin_clears_linked_round :
-    let row : Row := { (default : Row) with task := "m", place := 1, role := Reviewer, claim := "LEG-9/reviewer",
-      commit := "m1", record := "review-record", version := 7, verdict := VerdictFail, completed := 100,
-      decision := { (default : ReviewDecision) with state := DecisionChangesRequested } }
+    let row : Row :=
+      { (default : Row) with
+        task := "m", place := 1, role := Reviewer, claim := "LEG-9/reviewer",
+        commit := "m1", record := "review-record", version := 7, verdict := VerdictFail, completed := 100,
+        decision := { (default : ReviewDecision) with state := DecisionChangesRequested } }
     let pr : PullRequest := { linkedPull with decision := { (default : ReviewDecision) with state := DecisionApproved } }
     let st : Stepping := { s := { mergedReviewing with rows := [row], linked := [pr] }, effects := [], «at» := 200 }
     let out := engineRejoinAttester st 1
@@ -1091,8 +1098,9 @@ info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.reviewer_rejoin_clears_li
 /-- Every matching row is cleared, including duplicate keys; a row of another task is left intact. -/
 theorem rejoin_clears_each_matching_row :
     let first : Row := { oldTestRow with commit := "first", version := 7, completed := 100 }
-    let second : Row := { oldTestRow with claim := "other-tester", record := "second", version := 8,
-      verdict := VerdictFail, completed := 101 }
+    let second : Row :=
+      { oldTestRow with
+        claim := "other-tester", record := "second", version := 8, verdict := VerdictFail, completed := 101 }
     let st : Stepping := { s := { beforeTest with rows := [first, second, otherRow] }, effects := [], «at» := 200 }
     let out := engineRejoinAttester st 1
     (out.s.rows.getD 0 default).version = 0 ∧ (out.s.rows.getD 0 default).commit = "" ∧
