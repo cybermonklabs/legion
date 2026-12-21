@@ -1,9 +1,10 @@
-# stub-chat.yaml: the Service the copy's Dispatch reaches its answerer's model at (dispatch.yaml's
-# DISPATCH_CHAT_ENDPOINT, https://stub-chat.<namespace>.svc:8444/models): loadgen stub-chat, which
-# cluster.sh up starts in the runner pod on every run, before any Dispatch pod, with the run's
-# throwaway token and the answer time up recorded (a sample of production's answerer runs, or the
-# fallback), since the going routes are in every mix and production's model deployment is not the
-# copy's to call. cluster.sh fills every placeholder from validated values.
+# stub-chat.yaml: the Service the copy's Dispatch reaches its model groups' Messages service at
+# (dispatch.yaml's DISPATCH_COMMAND_BAR_MODEL_ENDPOINT, https://stub-chat.<namespace>.svc:8444/command-bar,
+# and DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT, https://stub-chat.<namespace>.svc:8444): loadgen
+# stub-chat, which cluster.sh up starts in the runner pod on every run, before any Dispatch pod,
+# with the run's throwaway token and the answer times up recorded (samples of production's runs,
+# or the fallbacks), since the going routes are in every mix and production's model gateway is not
+# the copy's to call. cluster.sh fills every placeholder from validated values.
 apiVersion: v1
 kind: Service
 metadata:

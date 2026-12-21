@@ -147,16 +147,17 @@
 #                     --identity-sample FILE | --identity-no-record WHY
 #       The copy calls a stand-in in place of each of production's answerer, model gateway, secrets
 #       broker, merge-window worker, Google sign-in, file store and Legion daemons, and, from each
-#       replay-mix, embedder. On every run the answerer's model and Rewrite and Define's model
-#       gateway are loadgen stub-chat in the runner pod (Service stub-chat), and the secrets broker
-#       is loadgen stub-broker in the runner pod (Service stub-broker), each of which up starts,
-#       and waits to serve, before any Dispatch pod; the copy's Dispatch answers in the endpoint
-#       form with the run's throwaway token, naming production's chat deployment, paced at its
-#       quota, calls the stand-in's Messages route for Rewrite and Define with that token as its
-#       key, at production's deployment and tokens-per-minute ceiling, and calls the broker's
-#       stand-in with the run's other throwaway token as its account token. People sign in to the
-#       copy's Dispatch as production's do, with Google: production's DISPATCH_SIGNIN_* settings,
-#       the issuer https://accounts.google.com, whose host each Dispatch pod alone resolves to
+#       replay-mix, embedder. On every run the model gateway that the command bar's card and
+#       Rewrite and Define call is loadgen stub-chat in the runner pod (Service stub-chat), and the
+#       secrets broker is loadgen stub-broker in the runner pod (Service stub-broker), each of which
+#       up starts, and waits to serve, before any Dispatch pod; the copy's Dispatch calls the
+#       stand-in's Messages route with the run's throwaway token as its key, for the card under the
+#       base /command-bar, naming the deployment production answers with, paced at its quota, and
+#       for Rewrite and Define at production's deployment and tokens-per-minute ceiling, and calls
+#       the broker's stand-in with the run's other throwaway token as its account token. People
+#       sign in to the copy's Dispatch as production's do, with Google: production's
+#       DISPATCH_SIGNIN_* settings, the issuer https://accounts.google.com, whose host each
+#       Dispatch pod alone resolves to
 #       loadgen stub-identity in the runner pod (Service stub-identity, its cluster IP in the pods'
 #       hostAliases, its certificate in ConfigMap stub-identity-cert), and the run's client, secret
 #       and domain; every loadgen and browsertype of the runner and the drive signs its people in
@@ -165,7 +166,7 @@
 #       of production's record of the named day, or, where that record lacks the day, the words
 #       that say so, never both:
 #       --chat-sample FILE is production's answerer runs (its "going: the short answer's steps"
-#       lines), from which each model call takes its time, its tokens and its reads;
+#       lines), from which each model call takes its time and its tokens;
 #       --gateway-sample FILE its runs of Rewrite and Define (its "dispatch: model aid run" lines of
 #       aid rewrite and define); --broker-sample FILE Dispatch's request lines of the routes that
 #       call the broker; --merge-window-sample FILE, with --github-fake, the merge window's worker's
@@ -1231,12 +1232,13 @@ MERGE_BOT_GROUP_SIZES_PRODUCTION=(cybermonklabs/legion=8)
 MERGE_GROUP_CANCELS_PRODUCTION=(cybermonklabs/legion/ci.yaml)
 STUB_MERGE_WINDOW_PORT=8780
 STUB_MERGE_WINDOW_SAMPLE_PATH=/etc/stub-merge-window/sample.json
-# The copy's answerer and its Rewrite and Define's model gateway: loadgen stub-chat in the runner
-# pod (manifests/stub-chat.yaml), which up starts on every run, its port and the bound on its
-# certificate's appearing there once it starts. Its answers take the times and reads of the run's
-# sample of production's answerer runs (--chat-sample), and its Messages calls the times of the
-# run's sample of production's runs of Rewrite and Define (--gateway-sample), or, where the record
-# lacks the named day (--chat-no-record, --gateway-no-record), loadgen stub-chat's stated fallbacks.
+# The copy's model gateway, which the command bar's card and Rewrite and Define call: loadgen
+# stub-chat in the runner pod (manifests/stub-chat.yaml), which up starts on every run, its port and
+# the bound on its certificate's appearing there once it starts. The card's calls take the times
+# and tokens of the run's sample of production's answerer runs (--chat-sample), and Rewrite and
+# Define's the times of the run's sample of production's runs of them (--gateway-sample), or, where
+# the record lacks the named day (--chat-no-record, --gateway-no-record), loadgen stub-chat's
+# stated fallbacks.
 STUB_CHAT_PORT=8444
 STUB_CHAT_CERT_TRIES=40
 # The copy's Google sign-in: loadgen stub-identity in the runner pod (manifests/stub-identity.yaml),

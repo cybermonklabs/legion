@@ -146,17 +146,20 @@ spec:
             # Dispatch refuses every send the replay's issues make, to a session or a role route.
             - name: ENVOY_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/envoy-listener/token
-            # The run's answerer, as dispatch.yaml gives it: loadgen stub-chat behind the Service
-            # stub-chat in the endpoint form, production's chat deployment as its model and that
+            # The command bar's model group, as dispatch.yaml gives it: loadgen stub-chat's
+            # Messages route under the base /command-bar behind the Service stub-chat, the run's
+            # token as its key, the deployment production's stack answers with and that
             # deployment's quota, the stand-in's certificate in SSL_CERT_DIR.
-            - name: DISPATCH_ANSWERER
-              value: endpoint
-            - name: DISPATCH_CHAT_ENDPOINT
-              value: https://stub-chat.__NAMESPACE__.svc:8444/models
-            - name: DISPATCH_CHAT_MODEL
+            - name: DISPATCH_COMMAND_BAR_MODEL_KIND
+              value: anthropic
+            - name: DISPATCH_COMMAND_BAR_MODEL_ENDPOINT
+              value: https://stub-chat.__NAMESPACE__.svc:8444/command-bar
+            - name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT
               value: grok-4.7
-            - name: DISPATCH_CHAT_TOKEN_FILE
+            - name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE
               value: /var/run/secrets/stub-chat/token
+            - name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE
+              value: "1000000"
             - name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS
               value: grok-4.7=1000000
             - name: SSL_CERT_DIR

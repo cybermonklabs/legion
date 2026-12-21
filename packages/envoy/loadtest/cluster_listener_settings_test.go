@@ -509,6 +509,7 @@ var copyListenerProductionSettings = map[string]otherRendered{
 // rendered with: the copy's value, "" where it sets none, and why.
 var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_STREAM_MAX_BYTES":                {"", "production renders it only for a hub with no tailnet entrance (" + listenerInfra + "658-660), and production's hub has one"},
+	"ENVOY_NOTIFICATIONS_RETENTION":         {"", "production's listener is rendered with none (" + agentInfra + "envoy-cluster/listener.go names no retention), so production's stream keeps limits retention, the default; the copy's listener sets none, so its stream keeps the same retention, beside the retention durable the session listener makes whatever this setting"},
 	"ENVOY_CONSUMER_NAMES":                  {"", whyRenderedNot + " (consumerNames, " + listenerInfra + "665-667)"},
 	"ENVOY_STREAMS_OPERATOR_MADE":           {"", whyRenderedNot + " (streamsOperatorMade, " + listenerInfra + "673-675)"},
 	"ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE":   {"", "the listener's other identity at the broker, beside which production renders the account token file; " + whyNoBrokerToken},

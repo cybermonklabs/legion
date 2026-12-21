@@ -246,10 +246,11 @@
 # that scales a Dispatch Deployment above 0, sets its image or renders dispatch.yaml is a helper's,
 # starts its build only after the probe of the build's image and then its migrate step, or is
 # exempt with its reason, read from cluster.sh's own lines, so a new or changed site no class names
-# fails, naming its line (start-sites); (rr) up starts the answerer's and the model gateway's
-# stand-in, loadgen stub-chat, in the runner on every run before Dispatch, with the run's token by
-# file and its certificate in ConfigMap stub-chat-cert, the copy's Dispatch answering through it in
-# the endpoint form and calling its Messages route for Rewrite and Define; it answers on
+# fails, naming its line (start-sites); (rr) up starts the model gateway's stand-in, loadgen
+# stub-chat, in the runner on every run before Dispatch, with the run's token by file and its
+# certificate in ConfigMap stub-chat-cert, the copy's Dispatch calling its Messages route through
+# the command bar's model group and through Rewrite and Define's, and setting none of the answerer
+# settings the command bar's group replaced; it answers on
 # --chat-sample and --gateway-sample or after loadgen's fallbacks, which state.json keeps and each
 # step's stand-ins.json names; a bad sample is refused before the lock (stand-ins); (fh) the GitHub
 # fake reads the copy's open and merged heads from the copy's database through a DSN its pod
@@ -9603,8 +9604,9 @@ printf '%s\n' '{"day": "2026-12-01", "source": "Cloud Logging, Dispatch'"'"'s co
   '"time=2026-12-01T10:00:01Z level=INFO msg=\"dispatch: model aid run\" aid=define run=d1 outcome=defined build=abc started=2026-12-01T09:59:54Z first_text_ms=6900 whole_ms=6900 refined_ms=0"]}' >"$gateway"
 # With --chat-sample and --gateway-sample, up starts loadgen stub-chat in the runner on the samples,
 # which it puts there, with the run's throwaway token by file, behind the Service stub-chat, its
-# certificate in ConfigMap stub-chat-cert, and every Dispatch render answers through it in the
-# endpoint form and calls its Messages route for Rewrite and Define.
+# certificate in ConfigMap stub-chat-cert, and every Dispatch render calls its Messages route
+# through the command bar's model group, under the base /command-bar, and through Rewrite and
+# Define's, at its root.
 replay_mix_setup "$tmp/root-stand-ins" --chat-sample "$sample" --gateway-sample "$gateway"
 start=$(grep '^stub-chat ' "$fake/runner-starts") || fail "up started no loadgen stub-chat in the runner"
 [[ $start == *"/work/loadgen stub-chat -listen 0.0.0.0:8444 -host stub-chat.$ns.svc -cert-out /work/stub-chat/cert.pem -sample /work/stub-chat/sample.json -gateway-sample /work/stub-chat/gateway-sample.json -token-file /work/secrets/stub-chat."*"/stub-chat-token"* ]] ||
@@ -9630,17 +9632,20 @@ selects "$(doc_of Service stub-chat)" "$(printf '  template:\n    metadata:\n   
 { grep -qF '"name": "stub-chat-cert"' "$fake/applied.yaml" && grep -qF 'Y2hhdA==' "$fake/applied.yaml"; } ||
   fail "the stand-in's certificate did not go into ConfigMap stub-chat-cert"
 dispatch=$(doc_of Deployment dispatch)
-for want in '- name: DISPATCH_ANSWERER|  value: endpoint' "- name: DISPATCH_CHAT_ENDPOINT|  value: https://stub-chat.$ns.svc:8444/models" \
-  '- name: DISPATCH_CHAT_MODEL|  value: grok-4.7' '- name: DISPATCH_CHAT_TOKEN_FILE|  value: /var/run/secrets/stub-chat/token' \
+for want in '- name: DISPATCH_COMMAND_BAR_MODEL_KIND|  value: anthropic' "- name: DISPATCH_COMMAND_BAR_MODEL_ENDPOINT|  value: https://stub-chat.$ns.svc:8444/command-bar" \
+  '- name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT|  value: grok-4.7' '- name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE|  value: /var/run/secrets/stub-chat/token' \
+  '- name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE|  value: "1000000"' \
   '- name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS|  value: grok-4.7=1000000' '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store' \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_KIND|  value: anthropic' "- name: DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT|  value: https://stub-chat.$ns.svc:8444" \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT|  value: claude-opus-5-5' '- name: DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE|  value: /var/run/secrets/stub-chat/token' \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE|  value: "200000"'; do
   grep -A1 -xF -- "            ${want%%|*}" <<<"$dispatch" | grep -qxF -- "            ${want#*|}" ||
-    fail "the copy's Dispatch does not call the stand-in with ${want%%|*} ${want#*|}: $(grep -A1 -E 'DISPATCH_(ANSWERER|CHAT|MODEL|REWRITE_DEFINE)|SSL_CERT' <<<"$dispatch")"
+    fail "the copy's Dispatch does not call the stand-in with ${want%%|*} ${want#*|}: $(grep -A1 -E 'DISPATCH_(COMMAND_BAR|MODEL|REWRITE_DEFINE)|SSL_CERT' <<<"$dispatch")"
 done
 ! grep -qE 'DISPATCH_REWRITE_DEFINE_MODEL_(API_VERSION|SCOPE)' <<<"$dispatch" ||
   fail "the copy's Dispatch sets an api-version or a scope for Rewrite and Define's anthropic group, which production sets none of: $(grep -A1 DISPATCH_REWRITE_DEFINE <<<"$dispatch")"
+! grep -qE -- '- name: DISPATCH_(ANSWERER|CHAT_|AZURE_CHAT_)' <<<"$dispatch" ||
+  fail "the copy's Dispatch sets a setting of the answerer the command bar's model group replaced, which the server reads no longer: $(grep -A1 -E 'DISPATCH_(ANSWERER|CHAT_|AZURE_CHAT_)' <<<"$dispatch")"
 { grep -A2 -- '- name: stub-chat-cert' <<<"$dispatch" | grep -q 'name: stub-chat-cert' &&
   grep -A5 -- '- name: stub-chat-token' <<<"$dispatch" | grep -q 'key: STUB_CHAT_KEY'; } ||
   fail "the copy's Dispatch does not mount the stand-in's certificate and the run's token"
@@ -9745,7 +9750,7 @@ scale_at=$(grep -n -m1 'scale deployment dispatch --replicas 1' "$fake/kubectl.l
   fail "the stand-ins were not seen serving before the copy's Dispatch started (stub-chat's certificate $stub_at, stub-broker's line $serve_at, scale $scale_at)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up with no sample exited $RC: $(cat "$tmp/out")"
-pass "up starts loadgen stub-chat and loadgen stub-broker in the runner on every run before the copy's Dispatch, each with the run's own token by file and serving first (stub-chat's certificate in ConfigMap stub-chat-cert, stub-broker's line that it serves); the copy's Dispatch answers through stub-chat and calls stub-broker as its secrets broker; every replay-mix starts the stub embedder; each stand-in answers on its sample, which up or replay-mix puts into the runner, or after loadgen's fallback for the no-record words, which state.json keeps and each step's stand-ins.json names; a replay-mix given neither embedder flag or both, or a fallback of no time, is refused by name"
+pass "up starts loadgen stub-chat and loadgen stub-broker in the runner on every run before the copy's Dispatch, each with the run's own token by file and serving first (stub-chat's certificate in ConfigMap stub-chat-cert, stub-broker's line that it serves); the copy's Dispatch calls stub-chat through the command bar's model group and Rewrite and Define's, sets none of the answerer settings the command bar's group replaced, and calls stub-broker as its secrets broker; every replay-mix starts the stub embedder; each stand-in answers on its sample, which up or replay-mix puts into the runner, or after loadgen's fallback for the no-record words, which state.json keeps and each step's stand-ins.json names; a replay-mix given neither embedder flag or both, or a fallback of no time, is refused by name"
 }
 
 part_stand_ins_refusals() {

@@ -54,7 +54,7 @@ var loadgenCommands = []struct {
 	{"seed-finish", "Wait for the seed to settle, vacuum and install the commit-time trigger", runSeedFinish},
 	{"stub-embed", "Serve deterministic embeddings over HTTPS", runStubEmbed},
 	{"stub-merge-window", "Serve the merge window's conflict worker's questions, each answered clean after a sampled time", runStubMergeWindow},
-	{"stub-chat", "Serve the answerer's chat completions and Rewrite and Define's messages over HTTPS, each call at a sampled time", runStubChat},
+	{"stub-chat", "Serve the Anthropic Messages calls of the command bar's card and of Rewrite and Define over HTTPS, each call at a sampled time", runStubChat},
 	{"stub-identity", "Serve Google's sign-in for Dispatch's client over HTTPS, each token answer at a sampled time", runStubIdentity},
 	{"stub-broker", "Serve the secrets broker's routes Dispatch calls, holding no record, each answered after a sampled time", runStubBroker},
 	{"stub-legion", "Serve each project's Legion daemon's whole reads and publish its state events, at the day's times, sizes and rates", runStubLegion},
