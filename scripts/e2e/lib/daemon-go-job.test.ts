@@ -2049,7 +2049,9 @@ echo '{"Action":"pass","Package":"example.test/envoy/internal/dispatch/api","Tes
     readFileSync(join(root, "bazel/postgres/BUILD.bazel"), "utf8")
   );
   const preload = /"(shared_preload_libraries=[^"]+)"/.exec(pgStat?.[1] ?? "")?.[1];
-  expect(preload).toBeDefined();
+  if (preload === undefined) {
+    throw new Error("could not read shared_preload_libraries from bazel/postgres:server_pg_stat");
+  }
   expect(job).toContain(preload);
 });
 
