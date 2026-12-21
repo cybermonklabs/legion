@@ -21,20 +21,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The issue references read runs with JIT off whatever its session starts with (inClosureRead):
-// stock Postgres starts every session at jit = on, under which JIT's compilation alone once took
-// the read past its bound. GET /api/v1/issues/{key}/references is served by a handler whose store
-// is a pool of one connection whose sessions start at jit = on, so the session the route reads in
-// and the session read after it are the one connection's, and a tracer on that pool records each
-// statement the connection sends, in order (jitOnRoutes). The route answers 200; the statements of
-// its closure, each starting with refs.ClosureTag, run in one transaction, whose first statement
-// after its begin is the closure's set local jit = off, before any other statement of the closure;
-// and after the read the same session reads jit on, so the setting was the transaction's alone.
-// The negative controls: inClosureRead without its set local jit = off, under which the
+// The issue references read runs with JIT off and under the generic plan, whatever its session
+// starts with (inClosureRead, closureSettings): stock Postgres starts every session at jit = on,
+// under which JIT's compilation alone once took the read past its bound, and at
+// plan_cache_mode = auto, under which the in statement was planned again on every call, 12.7 to
+// 14.5 ms against 2.1 to 2.8 ms to run it on a sparse issue of a database ten times production's
+// size. GET /api/v1/issues/{key}/references is served by a handler whose store is a pool of one
+// connection whose sessions start at jit = on, so the session the route reads in and the session
+// read after it are the one connection's, and a tracer on that pool records each statement the
+// connection sends, in order (jitOnRoutes). The route answers 200; the statements of its closure,
+// each starting with refs.ClosureTag, run in one transaction, whose first statement after its
+// begin is the closure's one setting statement, before any other statement of the closure; and
+// after the read the same session reads jit on and plan_cache_mode auto, so both settings were the
+// transaction's alone.
+//
+// The negative controls: inClosureRead without its setting statement, under which the
 // transaction's first statement after its begin is the budget's set_config of statement_timeout;
-// and the route running refs.Closure on the pool rather than inside inClosureRead, under which the
-// closure's statements run in no transaction.
-func TestTheIssueReferencesReadRunsWithJITOff(t *testing.T) {
+// the setting statement with its plan_cache_mode dropped, which this test names as the first
+// statement and fails on; and the route running refs.Closure on the pool rather than inside
+// inClosureRead, under which the closure's statements run in no transaction.
+func TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "CORE")
@@ -43,7 +49,14 @@ func TestTheIssueReferencesReadRunsWithJITOff(t *testing.T) {
 	if response := issueReferencesRequest(t, routes, issue.Key, ""); response.Code != http.StatusOK {
 		t.Fatalf("references of %s on a session that starts at jit = on: status=%d body=%s, want 200", issue.Key, response.Code, response.Body.String())
 	}
-	requireSessionJITOn(t, jitOn, jitOffTransactionBackend(t, sent.all(), closureJITOff))
+	first := sent.all()
+	backend := jitOffTransactionBackend(t, first, closureJITOff)
+	for _, setting := range []string{"set_config('jit', 'off', true)", "set_config('plan_cache_mode', 'force_generic_plan', true)"} {
+		if !strings.Contains(closureSettings, setting) {
+			t.Errorf("the closure read's setting statement is %q, which holds no %s", closureSettings, setting)
+		}
+	}
+	requireSessionSettings(t, jitOn, backend, map[string]string{"jit": "on", "plan_cache_mode": "auto"})
 }
 
 // The references list read runs with JIT off whatever its session starts with
@@ -113,22 +126,42 @@ func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, 
 	return routes, jitOn, sent
 }
 
-// requireSessionJITOn requires that the session of jitOn's one connection after a read is the
-// read's own, backend readBackend, and that it reads jit on, the value its sessions start with, so
-// that the read's setting was its transaction's alone.
-func requireSessionJITOn(t *testing.T, jitOn *store.Store, readBackend uint32) {
+// requireSessionSettings requires that the session of jitOn's one connection after a read is the
+// read's own, backend readBackend, and that it reads each setting of want at the value its
+// sessions start with, so that the read's settings were its transaction's alone.
+func requireSessionSettings(t *testing.T, jitOn *store.Store, readBackend uint32, want map[string]string) {
 	t.Helper()
-	var jit string
+	settings := make([]string, 0, len(want))
+	for name := range want {
+		settings = append(settings, name)
+	}
+	slices.Sort(settings)
+	read := make([]any, len(settings)+1)
+	values := make([]string, len(settings))
+	columns := make([]string, len(settings))
+	for index, name := range settings {
+		read[index], columns[index] = &values[index], "current_setting('"+name+"')"
+	}
 	var backend int32
-	if err := jitOn.Pool.QueryRow(context.Background(), "select current_setting('jit'), pg_backend_pid()").Scan(&jit, &backend); err != nil {
-		t.Fatalf("read jit on the pool after the read: %v", err)
+	read[len(settings)] = &backend
+	if err := jitOn.Pool.QueryRow(context.Background(), "select "+strings.Join(columns, ", ")+", pg_backend_pid()").Scan(read...); err != nil {
+		t.Fatalf("read %v on the pool after the read: %v", settings, err)
 	}
 	if uint32(backend) != readBackend {
 		t.Fatalf("the session after the read is backend %d, want the read's own, backend %d", backend, readBackend)
 	}
-	if jit != "on" {
-		t.Errorf("jit on the read's own session after the read reads %q, want on, the value its sessions start with", jit)
+	for index, name := range settings {
+		if values[index] != want[name] {
+			t.Errorf("%s on the read's own session after the read reads %q, want %q, the value its sessions start with", name, values[index], want[name])
+		}
 	}
+}
+
+// requireSessionJITOn requires of the session after a read that it is the read's own and reads jit
+// on, the value its sessions start with.
+func requireSessionJITOn(t *testing.T, jitOn *store.Store, readBackend uint32) {
+	t.Helper()
+	requireSessionSettings(t, jitOn, readBackend, map[string]string{"jit": "on"})
 }
 
 // jitOffRead is a read a route runs with JIT off, as jitOffTransactionBackend finds it among the
@@ -142,11 +175,13 @@ type jitOffRead struct {
 }
 
 // closureJITOff is the issue references read (inClosureRead): every statement of refs.Closure, and
-// the setting of its transaction, starts with refs.ClosureTag.
+// the one statement its transaction starts with, starts with refs.ClosureTag. That statement sets
+// jit off and the generic plan together (closureSettings), so the read sends no statement of its
+// own for the plan mode.
 var closureJITOff = jitOffRead{
 	name:      "the closure",
 	none:      "none starting with refs.ClosureTag",
-	jitOff:    refs.ClosureTag + "set local jit = off",
+	jitOff:    closureSettings,
 	outside:   "the route ran refs.Closure outside inClosureRead's transaction",
 	statement: func(sql string) bool { return strings.HasPrefix(sql, refs.ClosureTag) },
 }

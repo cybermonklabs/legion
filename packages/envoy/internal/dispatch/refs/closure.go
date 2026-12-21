@@ -136,11 +136,12 @@ var targetNode = `coalesce(item_block.kind, case when r.to_kind = 'block' then '
 // lens the node's address moved to over the node's rows of far (movedDocument), or null::text for
 // a statement that reads no move.
 //
-// Each statement leaves its own nodes out by an anti-join, `not exists` over the relation that
-// holds them as (kind, id), own in the out statement and targets in the in statement, and not, as
-// the read did before, by a test of each row against an array of that relation's rows,
-// `not (row(f.node_kind, f.node_id) = any(array(...)))` over `select row(o.kind, o.id) from own o`
-// in the out statement and over `select row(t.kind, t.id) from targets t` in the in statement.
+// The out statement leaves its own nodes out by an anti-join, `not exists` over own, the relation
+// that holds them as (kind, id), and the in statement by a hashed NOT IN over targets
+// (linksInQuery says why); neither tests each row against an array of that relation's rows, as
+// the read did before, `not (row(f.node_kind, f.node_id) = any(array(...)))` over
+// `select row(o.kind, o.id) from own o` in the out statement and over
+// `select row(t.kind, t.id) from targets t` in the in statement.
 // Postgres pushed the array's test into each arm of the links, and it does not hash an array an
 // InitPlan reads, so it compared each link with every row of own in turn. On a copy of a
 // dispatch:local database seeded at production's size (block_refs 876,018 rows), for an issue
@@ -150,11 +151,12 @@ var targetNode = `coalesce(item_block.kind, case when r.to_kind = 'block' then '
 // TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks, 2,042 own targets and 10,000
 // links from 500 documents, the read with the array answered 503 at 2.01 s in a shared pod and 200
 // in 931 ms on a 10-CPU build machine, so the time of one read is no proof: api's
-// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the plan, and the first
-// test holds how the rows the read's plans handle grow with the links (referencesGrowthBound).
+// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead holds the in statement's
+// plan, and the first test holds how the rows the read's plans handle grow with the links
+// (referencesGrowthBound).
 //
-// The in statement's anti-join reads only the targets that are no block, and tests a row of a
-// block kind against every target outside it; linksInQuery says why and what it measured.
+// The in statement's targets hold only the own nodes that are no block, and it tests a row of a
+// block kind by a probe of that block's own row (ownBlock); linksInQuery says why.
 func oneRowPerNode(leftOut, moved string) string {
 	return `
 		select f.node_kind, f.node_id, array_agg(distinct f.kind order by f.kind),
@@ -352,11 +354,12 @@ var linksOutQuery = sync.OnceValue(func() string {
 
 // linksInQuery is the in statement of the references read of the issue whose key is $1: every
 // node that links to the issue or to its own content, read from the links into them by their
-// target. It reads the issue's own targets once (targets): the issue node by its key, its
-// documents by ref_key and their current blocks (document_blocks, by its primary key's document),
-// and its asks, comments and messages and their current blocks (itemBlockCurrent), each item
-// kind's items read once by the issue's key (own_<its items table>), as the out statement reads
-// them.
+// target. It reads the issue's own targets that are no block once (targets): the issue node by its
+// key, its documents by ref_key, and its asks, comments and messages, each item kind's items read
+// once by the issue's key (own_<its items table>), as the out statement reads them. It reads no
+// own block whole: a block of the issue's own content is tested, by its own row, only where a link
+// read by a range ends at it (ownBlock), so the statement costs what the links into the issue and
+// its content number, and not what its blocks number.
 //
 // Then it reads each link table twice, each read a lateral that `offset 0` keeps a nested loop
 // keyed by its driver's row, as the out statement keeps its reads. The links into a target that is
@@ -369,14 +372,15 @@ var linksOutQuery = sync.OnceValue(func() string {
 // block_refs_to_block_range, ask_block_refs_to_block_range, comment_block_refs_to_block_range,
 // message_block_refs_to_block_range, migrations 20261215080457 to 20261215080501); the read writes
 // the block kinds as literals beside the range (blockNodeKinds), so the planner proves each index's
-// predicate under a generic plan too, and keeps the links whose target is one of targets, which a
-// range also reads into a block no current version or revision holds. The range is written in "C"
-// because production's database collation, en_US.UTF8, orders text ignoring punctuation, so the
-// ids of a document's blocks are no range of it, and an index serves a range only in its own
-// column's collation, which every index of targets keys to_id in the database's. The statement
-// before read the links into blocks as it reads the others, by the list of every block id, a probe
-// of the index of targets for each block: on a copy of production, for an issue with 200 own
-// documents, about 5,761 own targets, those probes took about 115-125 ms of the statement's 190 ms.
+// predicate under a generic plan too, and keeps the links whose target is a block of the issue's
+// own content (ownBlock), since a range also reads into a block no current version or revision
+// holds. The range is written in "C" because production's database collation, en_US.UTF8, orders
+// text ignoring punctuation, so the ids of a document's blocks are no range of it, and an index
+// serves a range only in its own column's collation, which every index of targets keys to_id in
+// the database's. The statement before read the links into blocks as it reads the others, by the
+// list of every block id, a probe of the index of targets for each block: on a copy of production,
+// for an issue with 200 own documents, about 5,761 own targets, those probes took about 115-125 ms
+// of the statement's 190 ms.
 //
 // The links a block holds are read once into block_links: a document's block's from block_refs,
 // counting while it is a mention or a declared pointer block_ref_listed lists (blockRefLinked),
@@ -397,57 +401,59 @@ var linksOutQuery = sync.OnceValue(func() string {
 // kind first, each group keeping its lowest via, and only then is each group's source reduced to
 // its node: a source document named by its ref_key, read from artifacts by its id in a lateral
 // that stops at its first row, as the out statement names a document, once for each source and
-// kind where the read before named the source of each link. The issue and its own content are left
-// out of the grouped rows (targets), and the rows are one for each node, with the kinds of its
-// links and its lowest via (oneRowPerNode): the least of its groups' lowest vias, element by
-// element as arrays compare, is the least of its links' vias, so the answer is the one a row for
-// each link gives.
+// kind where the read before named the source of each link. The issue and its own content are
+// left out of the grouped rows (targets, ownBlock), and the rows are one for each node, with the
+// kinds of its links and its lowest via (oneRowPerNode): the least of its groups' lowest vias,
+// element by element as arrays compare, is the least of its links' vias, so the answer is the one
+// a row for each link gives.
 //
-// A grouped row is left out by two tests, which together answer as an anti-join over every target
-// answers, for any data. A row whose node is no block is left out by an anti-join over the targets
-// that are no block, `not exists` over targets x with `x.kind not in <the block kinds>`, the
-// planner's Hash or Merge Anti Join over those targets alone; a row of a block kind is tested
-// against every target, `f.node_kind not in <the block kinds> or not exists (...)` over targets b,
-// which the planner makes a subplan, hashed or not, that the OR runs only for a row its first arm
-// does not keep, and a hashed subplan builds its hash at its first run, so it reads nothing for a
-// row that is no block. Each writes the block kinds as literals (blockNodeKinds), so a generic
-// plan proves them as a custom plan does. A row of far is the node a link's source counts as: a
-// document by its ref_key, an item, or the node a refs row's from_kind and from_id name. Every
-// source the writers store is a document, an item or another node, never a block, so no block row
-// of targets matches a row, and an anti-join over every target read those rows for nothing. On a
-// copy at production's size, for an issue with 1,800 own documents, the statement with
-// that anti-join took 369 ms under a custom plan and 140 ms under a generic plan, warm, for the same
-// answer, and the difference was that one node: the custom plan made it a Merge Anti Join that
-// sorted all 51,842 rows of targets, 50,040 of them blocks, by (kind, id) in the database's
-// collation, an external merge of 4,384 kB on disk, in 235 ms, where the generic plan hashed the
-// same rows (a Hash Anti Join, 7 ms). api's
-// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the anti-join's inner
-// side to the targets that are no block, under both plans, and
+// A grouped row is left out by two tests, which together leave out the issue and every node of its
+// own content, for any data. A row whose node is no block is left out by `(f.node_kind,
+// f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is
+// not null)`, which Postgres runs as a hashed subplan: it reads targets once into a hash table and
+// probes it for each row. Postgres turns no NOT IN into a join, and it hashes the subplan when
+// the subquery's estimated rows fit in hash memory (subselect.c), as an issue's own nodes do; the
+// plan test holds that on the fixture. The `not exists` over targets the statement held before was
+// turned into an anti-join, whose method the estimates chose: on a seeded issue of the shape of
+// the issue with the 2nd most 503s (cmd/dispatch-seed at --scale 0.01), the generic plan merged it
+// on the kind alone and filtered 20,050,770 pairs, 4.6 s of the statement's 6.0 s, where the
+// hashed subplan reads each row once. Its `own_node.id is not null` makes NOT IN answer what `not
+// exists` did, since a document's ref_key may be null and the node of a row of far is not
+// (r.node_id is not null); own_node is an alias no other relation of the statement takes, so a
+// plan names that scan by it. A row of a block kind is tested by ownBlock, `f.node_kind not in
+// <the block kinds> or not ownBlock(...)`, which the OR runs only for a row its first arm does not
+// keep. The block kinds are written as literals (blockNodeKinds), so a generic plan proves them as
+// a custom plan does. A row of far is the node a link's source counts as: a document by its
+// ref_key, an item, or the node a refs row's from_kind and from_id name. Every source the writers
+// store is a document, an item or another node, never a block, so ownBlock runs for no row the
+// writers store.
+// TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt holds the exclusion to one read of
+// targets and to no join with it, under both plans, and
 // TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent holds a block of the issue's
 // own content, as the source of a link into it, out of the answer.
 //
 // A target is read only where the acting person, whose credential is bound at $2 (closureSeen),
 // may see it and the node it counts as: the issue itself where they may see it, a document or an
 // item of the issue they may see, each one's predicate read once, as a column of own_documents
-// (visible) or in its own_ relation, and a block of one they may see that they may see too, as
-// refs.Edges' in read holds the node read and the blocks it reads at. A link a block holds counts
-// only from a block they may see; the node at its near end, the source, is answered only where
-// they may see it by resolveNodes, which binds that node kind's predicate. The statement is
-// rendered at its first use, as linksOutQuery is.
+// (visible) or in its own_ relation, and a block of one they may see that they may see too
+// (ownBlock), as refs.Edges' in read holds the node read and the blocks it reads at. A link a
+// block holds counts only from a block they may see; the node at its near end, the source, is
+// answered only where they may see it by resolveNodes, which binds that node kind's predicate. The
+// statement is rendered at its first use, as linksOutQuery is.
 var linksInQuery = sync.OnceValue(func() string {
 	ownItems := make([]string, 0, len(itemKinds))
 	targets := []string{
 		`select 'issue', $1::text where ` + unhiddenKind("issue", `$1::text`, closureSeen),
 		`select 'artifact', o.ref_key from own_documents o where o.visible`,
-		`select 'block', d.node_id from own_documents o join document_blocks d on d.artifact_id = o.id
-			where o.visible and ` + unhiddenKind(BlockNodeKind, `d.node_id`, closureSeen),
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
 	// byKeys reads the links of from, its link table aliased r, that end at a target of a kind
 	// keys lists, as the columns it selects, which names names; each row's via is its own target.
 	// byRange reads the links of from that end at a block of the issue's own content, one range of
-	// node ids for each document or item (ranges), and keeps those whose target is one of targets;
-	// each row's via is the document or the item that range is of.
+	// node ids for each document or item (ranges), each row tagged with the link table it is of;
+	// its via is the document or the item that range is of. The ranged relation keeps the rows of
+	// every range read whose target is a block of the issue's own content (ownBlock), tested once
+	// over all of them, which `offset 0` keeps the planner from repeating in each read.
 	byKeys := func(columns, from, names string) string {
 		return `select r.*, r.to_kind, r.to_id
 			from keys k
@@ -458,8 +464,8 @@ var linksInQuery = sync.OnceValue(func() string {
 				offset 0
 			) r (` + names + `)`
 	}
-	byRange := func(columns, from, names string) string {
-		return `select r.*, g.via_kind, g.via_id
+	byRange := func(table, columns, from, names string) string {
+		return `select '` + table + `', r.*, g.via_kind, g.via_id
 			from ranges g
 			cross join lateral (
 				select ` + columns + `
@@ -467,16 +473,16 @@ var linksInQuery = sync.OnceValue(func() string {
 				where r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
 				  and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high
 				offset 0
-			) r (` + names + `)
-			where exists (select 1 from targets t where t.kind = r.to_kind and t.id = r.to_id)`
+			) r (` + names + `)`
 	}
 	const refsNames, blockNames = `from_kind, from_id, kind, to_kind, to_id`, `from_kind, from_id, kind, to_kind, to_id, counts`
 	refsColumns := `r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id`
 	documentColumns := `'artifact', r.artifact_id::text, r.kind, r.to_kind, r.to_id,
 					` + blockRefLinked("r") + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen)
-	blockLinks := []string{
-		byKeys(documentColumns, `block_refs r`, blockNames),
-		byRange(documentColumns, `block_refs r`, blockNames),
+	blockLinks := []string{byKeys(documentColumns, `block_refs r`, blockNames)}
+	rangeReads := []string{
+		byRange("refs", refsColumns+`, true`, `refs r`, blockNames),
+		byRange("block_refs", documentColumns, `block_refs r`, blockNames),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
@@ -484,30 +490,13 @@ var linksInQuery = sync.OnceValue(func() string {
 		ownItems = append(ownItems, own+` as (
 			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 		)`)
-		// The blocks of each own item are read item by item, a lateral that `offset 0` keeps a
-		// nested loop keyed by the item: the read by key is the cheaper one for any issue whose
-		// items are a small share of the table, as every issue's are. Without it the planner may
-		// join the whole table: on production's database, under a custom plan, it estimated one
-		// issue's comments at 2,810 (they are 2,473) and their current blocks at 119,139, 42 each,
-		// where they hold 7,158, 2.89 each, and read all 3.8 million rows of comment_blocks by a
-		// Seq Scan for a Hash Join: 967 ms of the statement's 1,971 ms. Taking the `offset 0` out
-		// as tidying puts that back; TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem fails
-		// on it.
-		targets = append(targets,
-			`select '`+string(item)+`', o.id::text from `+own+` o`,
-			`select '`+item.BlockKind()+`', b.node_id
-			from `+own+` o
-			cross join lateral (
-				select b.node_id from `+tables.blocks+` b
-				where b.`+tables.item+` = o.id and `+itemBlockCurrent+`
-				offset 0
-			) b
-			where `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
+		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
 					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)
 		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
-		blockLinks = append(blockLinks, byKeys(columns, from, blockNames), byRange(columns, from, blockNames))
+		blockLinks = append(blockLinks, byKeys(columns, from, blockNames))
+		rangeReads = append(rangeReads, byRange(tables.refs, columns, from, blockNames))
 	}
 	return `
 		with own_documents as (
@@ -522,24 +511,35 @@ var linksInQuery = sync.OnceValue(func() string {
 			`) + `
 		),
 		keys (kind, ids) as (
-			select t.kind, array_agg(t.id) from targets t where t.kind not in ` + blockNodeKinds + ` group by t.kind
+			select t.kind, array_agg(t.id) from targets t group by t.kind
 		),
 		ranges (kind, low, high, via_kind, via_id) as (
 			` + strings.Join(ranges, `
 			union all
 			`) + `
 		),
+		ranged (link_table, from_kind, from_id, kind, to_kind, to_id, counts, via_kind, via_id) as (
+			select r.* from (
+				` + strings.Join(rangeReads, `
+				union all
+				`) + `
+				offset 0
+			) r (link_table, from_kind, from_id, kind, to_kind, to_id, counts, via_kind, via_id)
+			where ` + ownBlock(`r.to_kind`, `r.to_id`) + `
+		),
 		block_links (from_kind, from_id, kind, to_kind, to_id, counts, via_kind, via_id) as (
 			` + strings.Join(blockLinks, `
 			union all
 			`) + `
+			union all
+			select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.counts, r.via_kind, r.via_id from ranged r where r.link_table <> 'refs'
 		),
 		links (from_kind, from_id, kind, via_kind, via_id) as (
 			select r.from_kind, r.from_id, r.kind, r.via_kind, r.via_id
 			from (
 				` + byKeys(refsColumns, `refs r`, refsNames) + `
 				union all
-				` + byRange(refsColumns, `refs r`, refsNames) + `
+				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.via_kind, r.via_id from ranged r where r.link_table = 'refs'
 			) r (from_kind, from_id, kind, to_kind, to_id, via_kind, via_id)
 			where not exists (
 				select 1 from block_links h
@@ -563,9 +563,58 @@ var linksInQuery = sync.OnceValue(func() string {
 				) src on true
 			) r (node_kind, node_id, kind, via)
 			where r.node_id is not null
-		)` + oneRowPerNode(`not exists (select 1 from targets x where x.kind not in `+blockNodeKinds+` and x.kind = f.node_kind and x.id = f.node_id)
-		  and (f.node_kind not in `+blockNodeKinds+` or not exists (select 1 from targets b where b.kind = f.node_kind and b.id = f.node_id))`, `null::text`)
+		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is not null)
+		  and (f.node_kind not in `+blockNodeKinds+` or not `+ownBlock(`f.node_kind`, `f.node_id`)+`)`, `null::text`)
 })
+
+// ownBlock is the in statement's test that the node of kind kindExpr whose id idExpr names is a
+// block of the issue's own content: a current block of one of its documents or items, which the
+// acting person may see, as they may see the document or the item that holds it. It reads that
+// block's own row by its node id, through its blocks table's hash index on node_id
+// (document_blocks_node_id, comment_blocks_node_id, message_blocks_node_id, ask_blocks_node_id),
+// and the row of its document or item by its primary key, so it costs a probe for each row it
+// tests. It answers false for a kind that is no block. Each probe ends in `offset 0`: Postgres
+// turns an `exists` keyed on an outer column into a test of membership in a hashed subplan where
+// it expects many rows to test, and that subplan reads every block of the table its join keeps,
+// which in the seeded shapes of TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt was a
+// Seq Scan of each blocks table; it does not turn one whose query holds an OFFSET. The document or
+// the item is read in a lateral that ends in `offset 0` too, by the block's own key of it, since a
+// generic plan, which cannot see how many documents or items $1 holds, otherwise joined the block
+// to every document or item of the issue and kept the one it holds by a join filter: in that
+// test's shape of the issue with the 2nd most 503s it filtered 231,686 pairs of blocks and
+// documents and 67,200 of parts and asks.
+//
+// The statement held every such block as a row of targets before, and kept a link read by a range
+// of node ids (byRange) where targets held its target: every own block was read, tested and
+// hashed for each range read, whatever the links into them, and a generic plan could hash the
+// links into a range instead and scan every row of targets for each range read. On production's
+// database, for the issue with the 3rd most 503s, targets held 36,339 rows, 33,098 of them blocks,
+// and building them and each range read's hash of them cost the statement about 190 ms of its
+// 692 ms under the generic plan; on a seeded issue of 279 documents of 37 blocks and 2,476
+// comments of 3, the generic plan scanned targets' 21,228 rows 270 times, 1,005 ms of the
+// statement's 1,258 ms. The probe keeps the answer: the block it finds is one a row of targets
+// held, read under the same tests.
+func ownBlock(kindExpr, idExpr string) string {
+	arms := []string{`when '` + BlockNodeKind + `' then exists (
+				select 1 from document_blocks d
+				cross join lateral (select a.ref_key, a.issue_key from artifacts a where a.id = d.artifact_id offset 0) a
+				where d.node_id = ` + idExpr + ` and a.issue_key = $1 and ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + `
+				offset 0
+			) and ` + unhiddenKind(BlockNodeKind, idExpr, closureSeen)}
+	for _, item := range itemKinds {
+		tables, _ := item.tables()
+		arms = append(arms, `when '`+item.BlockKind()+`' then exists (
+				select 1 from `+tables.blocks+` b
+				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
+				where b.node_id = `+idExpr+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+				offset 0
+			) and `+unhiddenKind(item.BlockKind(), idExpr, closureSeen))
+	}
+	return `case ` + kindExpr + `
+			` + strings.Join(arms, `
+			`) + `
+			else false end`
+}
 
 // nodeIDRange is the two bounds of the range of node ids, in byte order (collate "C"), of the
 // blocks of the document or the item whose node ids start with prefix and '#': prefix and '#', and

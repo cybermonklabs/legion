@@ -253,15 +253,15 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 // A link whose source is a block of the issue's own content leaves that block out of the issue's
 // LinkedFrom, and the block's document with it, as every own node is left out. No writer stores
 // such a source today: every source the writers store is a document, an item or another node. The
-// in statement's anti-join reads only the own targets that are no block, and its test of a row of
-// a block kind against every own target is what leaves the block out (linksInQuery). Here a block
-// of the issue's spec links into the issue and into the spec, its own document, through refs, and
-// a document outside the issue links into the issue, which LinkedFrom lists, so the read is shown
-// to read the links into the issue at all.
+// in statement's hashed NOT IN reads only the own targets that are no block, and its test of a row
+// of a block kind by that block's own row (ownBlock) is what leaves the block out (linksInQuery).
+// Here a block of the issue's spec links into the issue and into the spec, its own document,
+// through refs, and a document outside the issue links into the issue, which LinkedFrom lists, so
+// the read is shown to read the links into the issue at all.
 //
-// Negative control: with the block-kind clause removed from the in statement's test, the anti-join
-// over the targets that are no block left alone, LinkedFrom lists the spec's block, and the test
-// fails naming it.
+// Negative control: with the block-kind clause, `f.node_kind not in <the block kinds> or not
+// ownBlock(...)`, removed from the in statement's final test, the NOT IN over the targets that are
+// no block left alone, LinkedFrom lists the spec's block, and the test fails naming it.
 func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -548,161 +548,6 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 var documentBlockHeldBefore = explaintest.Part{
 	Name: "documentBlockHeld's lateral without offset 0", Opens: "where r.to_kind = 'block'\n\t\t\t\toffset 0",
 	Closes: "\n\t\t\t) block_target on true", Text: "where r.to_kind = 'block'",
-}
-
-// The in statement of the read (linksInQuery) reads the current blocks of the issue's own
-// comments, messages and asks, which it counts among the issue's own targets, item by item, under
-// each plan-cache mode (explaintest.PlanCacheModes): each read of comment_blocks, message_blocks
-// and ask_blocks in its plan is an index scan or a bitmap heap scan keyed by the item's column
-// (comment_id, message_id, ask_id), and none is a Seq Scan. Over an issue of 2,000 comments of
-// three blocks, 300 messages of two and 300 asks of three parts, among ten times as many items of
-// other issues (seedOwnItemBlocks), the statement Closure sends is read by EXPLAIN (ANALYZE,
-// BUFFERS).
-//
-// For an issue whose items are a small share of each table, as every issue's are, a read item by
-// item is the cheaper one, but the planner does not always see it. On production's database
-// (PostgreSQL 18.7), under a custom plan, for the issue with the most 503s, it estimated the
-// issue's comments at 2,810 (they are 2,473) and their current blocks at 119,139, 42 each (they
-// hold 7,158, 2.89 each). So it read all 3.8 million rows of comment_blocks by a Seq Scan for a
-// Hash Join: 967 ms of the in statement's 1,971 ms, against 15 ms item by item under the generic
-// plan. pgx prepares each statement on its connection, and Postgres plans the first five runs of
-// a prepared statement custom, so every new pooled connection's first reads of a large issue
-// passed the route's 2 s bound (referencesClosureBound).
-//
-// Negative control: the statement with each item kind's lateral put back to the plain join it
-// replaced (ownItemBlocksJoinBefore), under each mode over this fixture, fails the check: it reads
-// comment_blocks, message_blocks and ask_blocks each by a Seq Scan under a Hash Join.
-func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	issue := seedOwnItemBlocks(t, database.Pool)
-	recorder := &statementRecorder{Queryer: database.Pool}
-	if _, err := Closure(ctx, recorder, model.Actor{}, issue, text.Origins{}); err != nil {
-		t.Fatalf("read the references of %s: %v", issue, err)
-	}
-	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
-		t.Fatalf("Closure sent %d statements, and not the in statement second", len(recorder.statements))
-	}
-	in := explaintest.Statement{SQL: recorder.statements[1].sql, Args: recorder.statements[1].args}
-	itemColumns := map[string]string{}
-	var before []explaintest.Part
-	for _, item := range itemKinds {
-		tables, err := item.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
-		itemColumns[tables.blocks] = tables.item
-		before = append(before, ownItemBlocksJoinBefore(item, tables))
-	}
-	// check holds every read of an item block table in the plan to a read keyed by the item.
-	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
-		tb.Helper()
-		read := map[string]int{}
-		var faults []string
-		for _, node := range nodes {
-			column, held := itemColumns[node.Relation]
-			if !held {
-				continue
-			}
-			read[node.Relation]++
-			keyed := column + " = "
-			switch {
-			case node.Type == "Index Scan" || node.Type == "Index Only Scan":
-				if strings.Contains(node.IndexCond, keyed) {
-					continue
-				}
-			case node.Type == "Bitmap Heap Scan":
-				if strings.Contains(node.RecheckCond, keyed) {
-					continue
-				}
-			}
-			faults = append(faults, fmt.Sprintf("  %s, %.0f loops of %.0f rows, Index Cond `%s`, Recheck Cond `%s`",
-				node.String(), node.Loops, node.Rows, node.IndexCond, node.RecheckCond))
-		}
-		t.Logf("under %s, the in statement reads the item block tables %v times", mode, read)
-		for table := range itemColumns {
-			if read[table] == 0 {
-				tb.Errorf("under %s, the in statement reads nothing of %s, so the test reads none of its reads", mode, table)
-			}
-		}
-		if len(faults) > 0 {
-			tb.Errorf("under %s, the in statement reads the blocks of the issue's items otherwise than item by item:\n%s", mode, strings.Join(faults, "\n"))
-		}
-	}
-	control := explaintest.Statement{SQL: explaintest.Spliced(t, in.SQL, before...), Args: in.Args}
-	for _, mode := range explaintest.PlanCacheModes {
-		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, in, mode, "json")))
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
-		explaintest.RequireControlFails(t, "the in statement with each item's blocks joined plainly under "+mode, "the control",
-			"a read item by item from a read of the whole table", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
-	}
-}
-
-// ownItemBlocksJoinBefore is the arm of linksInQuery's targets that reads the current blocks of
-// each own item of kind, as it stood before its lateral, put back into the in statement the read
-// sends now: the item's blocks table joined plainly, which the planner may read whole.
-func ownItemBlocksJoinBefore(kind ItemKind, tables itemTables) explaintest.Part {
-	return explaintest.Part{
-		Name:   "the plain join of each own " + string(kind) + "'s blocks",
-		Opens:  "cross join lateral (\n\t\t\t\tselect b.node_id from " + tables.blocks + " b",
-		Closes: unhiddenKind(kind.BlockKind(), `b.node_id`, closureSeen),
-		Text:   "join " + tables.blocks + " b on b." + tables.item + " = o.id\n\t\t\twhere " + itemBlockCurrent + " and ",
-	}
-}
-
-// seedOwnItemBlocks writes in bulk (loadFixture) the issue CORE-1 with 2,000 comments of three
-// blocks, 300 messages of two blocks and 300 asks of three parts, and ten times as many of each
-// in 100 issues of project OPS, and answers the issue's key: the issue holds one item in eleven of
-// each table, where a large issue holds far fewer of production's.
-func seedOwnItemBlocks(t *testing.T, pool *store.Pool) string {
-	t.Helper()
-	at := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
-	random := rand.New(rand.NewPCG(7284, 503))
-	rows := map[string][][]any{}
-	add := func(table string, values ...any) { rows[table] = append(rows[table], values) }
-	add("projects", "CORE", "CORE project", "alice")
-	add("projects", "OPS", "OPS project", "alice")
-	add("issues", "CORE-1", "CORE", 1, "The issue", edgesFixtureActor, "CORE00000001", nil)
-	for number := 1; number <= 100; number++ {
-		add("issues", "OPS-"+strconv.Itoa(number), "OPS", number, "Other issue "+strconv.Itoa(number), edgesFixtureActor, fmt.Sprintf("OPS%08d", number), nil)
-	}
-	items := []struct {
-		kind         ItemKind
-		count, parts int
-	}{{ItemComment, 2000, 3}, {ItemMessage, 300, 2}, {ItemAsk, 300, 3}}
-	for _, item := range items {
-		itemTables, err := item.kind.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for index := range item.count * 11 {
-			owner := "CORE-1"
-			if index >= item.count {
-				owner = "OPS-" + strconv.Itoa(index%100+1)
-			}
-			id := seededUUID(random).String()
-			add(itemTables.items, id, owner, edgesFixtureActor, "Item "+strconv.Itoa(index))
-			for position := range item.parts {
-				part := "paragraph"
-				if item.kind == ItemAsk {
-					part = AskOptionPart
-					if position == 0 {
-						part = AskQuestionPart
-					}
-				}
-				add(itemTables.blocks, fixtureItemBlockRow(item.kind, id, "b"+strconv.Itoa(position+1), position, part, "words", at)...)
-			}
-		}
-	}
-	var tables []copyTable
-	for _, table := range oneHopTables {
-		if _, written := rows[table.name]; written {
-			tables = append(tables, table)
-		}
-	}
-	loadFixture(t, pool, tables, rows)
-	return "CORE-1"
 }
 
 // The in statement of the read (linksInQuery) reads the links into the blocks of the issue's own

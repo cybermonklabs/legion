@@ -57,15 +57,15 @@ func (s *server) referencesClosureAllowance() time.Duration {
 // not support PostgreSQL's LLVM JIT (benchtime.Open says the same), so this setting makes the read
 // on any other database what it is in production. The setting starts with refs.ClosureTag, as
 // every other statement of the read does, so that pg_stat_activity names it as the read's.
-// TestTheIssueReferencesReadRunsWithJITOff holds the route's read to it on a session that starts
-// at jit = on.
+// TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan holds the route's read to it on a
+// session that starts at jit = on.
 func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	bound := s.referencesClosureAllowance()
 	started := s.clock().Now()
 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
 	var references refs.References
-	err := s.inJITOffRead(ctx, refs.ClosureTag, func(tx pgx.Tx) error {
+	err := s.inSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
 		var err error
 		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
 		return err
@@ -73,18 +73,56 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 	return references, err
 }
 
-// inJITOffRead runs read in a read transaction of its own, tx, whose first statement is tag and
-// then `set local jit = off`: tag is the comment that starts every other statement of the read,
-// so that pg_stat_activity names the setting as the read's too, and "" for a read whose
-// statements carry none. It serves the reads whose statements cost more to compile than to run,
-// each of which says by how much: the issue references read (inClosureRead) and the references
-// list read (inReferencesListRead). The setting is the transaction's alone (set local), so the
-// session the pool hands back reads jit as it did before the read. The rollback runs on a context
-// of its own, as the near-copy gate's does, bounded by the same readRollbackBound: the read's
-// context can have expired exactly when the rollback matters, as inClosureRead's has at its bound,
-// and pgx answers a rollback on an expired context by destroying the connection instead of
-// returning it to the pool.
+// closureSettings is the one statement inClosureRead's transaction starts with: jit off, and the
+// generic plan for every statement of the read after it. It starts with refs.ClosureTag, as every
+// other statement of the read does, so that pg_stat_activity names it as the read's, and it sets
+// both settings in one statement, so the read sends no more statements than before. Both are the
+// transaction's alone (the third argument of set_config), so the session the pool hands back reads
+// each as it did before the read.
+//
+// The generic plan, because the read's statements cost more to plan than their plan saves. The in
+// statement holds a probe of graph_nodes_hidden for each kind it names, and the planner plans each
+// of those sub-plans for every call: on a database seeded at ten times production's size
+// (cmd/dispatch-seed --scale 1), planning it took 12.7 to 14.5 ms, against 2.1 to 2.8 ms to run it
+// on a sparse issue, and Postgres never settled on its generic plan there (0 generic plans of 8
+// executions), so every read paid that planning again. Under the generic plan the same statement
+// plans in 0.10 to 0.13 ms and runs in 2.1 to 2.6 ms, where main's generic plan ran it in 2.5 to
+// 3.3 ms; on the issue with the 2nd most 503s' shape it runs in 428 ms against 423 ms for the plan
+// made for the values, and the out statement and the loaders read what they read under the plan
+// Postgres chose for itself (plan_cache_mode = auto), which for those statements was already the
+// generic plan from its sixth execution.
+//
+// A statement pgx sends under QueryExecModeDescribeExec, as the block loader's read of more than
+// blockNodesKeptPlan ids does (refs' blockNodesAddressed), is an unnamed statement, and
+// PostgreSQL plans it under plan_cache_mode like any other: under this setting it takes the
+// generic plan (an unnamed statement is a cached plan, not a one-shot one, so choose_custom_plan
+// reads the setting). The references read sends no such statement: Closure resolves a block node
+// only for a refs row whose source kind is block, and no writer stores one, so the read's block
+// targets come through the artifact loader.
+//
+// TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan holds the route's read to this
+// statement, and to a session that reads jit and plan_cache_mode as it did before the read.
+const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)"
+
+// inJITOffRead runs read in a read transaction of its own whose first statement is tag and then
+// `set local jit = off` (inSettingsRead): tag is the comment that starts every other statement of
+// the read, so that pg_stat_activity names the setting as the read's too, and "" for a read whose
+// statements carry none. It serves the references list read (inReferencesListRead), whose
+// statements cost more to compile than to run, and which says by how much; the issue references
+// read sets the generic plan beside jit (closureSettings).
 func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.Tx) error) error {
+	return s.inSettingsRead(ctx, tag+"set local jit = off", read)
+}
+
+// inSettingsRead runs read in a read transaction of its own, tx, whose first statement is
+// settings, the one statement that sets what the read runs under. Each setting it makes is the
+// transaction's alone (`set local`, or set_config's third argument), so the session the pool hands
+// back reads each as it did before the read. The rollback runs on a context of its own, as the
+// near-copy gate's does, bounded by the same readRollbackBound: the read's context can have
+// expired exactly when the rollback matters, as inClosureRead's has at its bound, and pgx answers
+// a rollback on an expired context by destroying the connection instead of returning it to the
+// pool.
+func (s *server) inSettingsRead(ctx context.Context, settings string, read func(tx pgx.Tx) error) error {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err
@@ -94,7 +132,7 @@ func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.
 		defer cancelRollback()
 		_ = tx.Rollback(rollback)
 	}()
-	if _, err := tx.Exec(ctx, tag+"set local jit = off"); err != nil {
+	if _, err := tx.Exec(ctx, settings); err != nil {
 		return err
 	}
 	return read(tx)

@@ -21,17 +21,28 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The constants below are main's text, at commit b459fa923705, of statements of the graph read.
+// The constants below are main's text of statements of the graph read, each captured from main's
+// own code by a throwaway test that called the function through a Queryer recording the text it
+// sent and the arguments it bound, and each held here letter for letter, as mainClosureQuery is:
+// a text built from the package's own fragments would move with them, and main and the head would
+// then agree however the head's statement changed. The ids a capture bound are not in any text:
+// every statement binds them.
+//
 // refs.Edges' in reads, as readEdgeRows writes each for the Query each caller named sends (a
 // document with WholeDocuments false and true, a message, a comment, an ask and the ask panel,
-// and the issue read, the first arm of every in read), are the statements this change alters; the
-// four loaders resolveNodes runs for the comments, asks, messages and blocks at the other end of an
-// edge are the ones the graph read's one-hop change alters. Each was captured from that commit's
-// code by a throwaway test that called the function through a Queryer recording the text it sent
-// and the arguments it bound, and each is held here letter for letter as b459fa923705 wrote it, as
-// mainClosureQuery is: a text built from the package's own fragments would move with them, and main
-// and the head would then agree however the head's statement changed. The ids a capture bound are
-// not in any text: every statement binds them.
+// and the issue read, the first arm of every in read), are held at commit b459fa923705, the
+// release before the change that keyed them, which is what those pairs measure against.
+//
+// The four loaders resolveNodes runs for the comments, asks, messages and blocks at the other end
+// of an edge are held at main 18d523222b3c, captured from that build's code. Main 4032c7a72b41,
+// this branch's merge base, sends the same four texts letter for letter, and so does the deployed
+// build 8f73174a (its graph.go differs from 18d523222b3c's only in TargetName's project column,
+// which no loader statement carries). They are current main's rather than b459fa923705's
+// because a loader's pair must measure like against like: b459fa923705's
+// loaders read no row of graph_nodes at all, so a pair against them charged this build the whole
+// cost of the visibility every build has read since, and the block loader's pair failed on it
+// (3.521 ms against a 3.013 ms bound at --scale 1) while reading the same rows through the same
+// index.
 
 // mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
 // "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query
@@ -226,39 +237,61 @@ const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
 
-// mainLoadCommentNodes is loadCommentNodes' statement, which resolveNodes sends for every
-// comment at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the
-// comments' ids, as text.
+// mainLoadCommentNodes is loadCommentNodes' statement as main 18d523222b3c sends it, which
+// resolveNodes sends for every comment at the other end of an edge (refs.Edges, refs.Node,
+// refs.TargetNames). It binds $1 the comments' ids, as text, and $2 the acting credential.
 const mainLoadCommentNodes = `
-		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
-		       c.author, c.created_at, c.edited_at, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
-		       case when c.anchor->>'artifact_id' is not null then case when c.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (c.anchor->>'version')::int end else c.written_version end
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
+		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
+		       case when c.anchor->>'artifact_id' is not null then case when c.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (c.anchor->>'version')::int end else c.written_version end,
+		       stored_row.stored_state, stored_row.stored_visibility
 		from comments c
-		left join issues i on i.key = c.issue_key
-		left join artifacts a on a.id = c.artifact_id
-		left join artifacts doc on doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)
-		where c.id::text = any($1)`
+		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
+		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
+		left join lateral (
+			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
+			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
+		) doc on true
+		left join lateral (select stored_node.state as stored_state, /* the node's stored state and visibility */stored_node.visibility as stored_visibility from graph_nodes stored_node
+		where stored_node.kind = 'comment' and stored_node.id = c.id::text
+		offset 0) stored_row on true
+		where c.id::text = any($1) and /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and true)`
 
-// mainLoadAskNodes is loadAskNodes' statement, which resolveNodes sends for every ask at the
-// other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the asks' ids, as
-// text.
+// mainLoadAskNodes is loadAskNodes' statement as main 18d523222b3c sends it, which resolveNodes
+// sends for every ask at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It
+// binds $1 the asks' ids, as text, and $2 the acting credential.
 const mainLoadAskNodes = `
-		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), k.question,
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
 		       case
 		         when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then case when k.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (k.anchor->>'version')::int end
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
-		       end
+		       end, stored_row.stored_state, stored_row.stored_visibility
 		from asks k
-		left join issues i on i.key = k.issue_key
-		left join artifacts a on a.id = k.artifact_id
-		left join artifacts doc on doc.id = case
-		  when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)
-		  when k.block_artifact_id is not null then k.block_artifact_id
-		  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
-		  else k.artifact_id
-		end
+		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
+		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
+		left join lateral (
+			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
+			from artifacts doc where doc.id = case
+			  when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)
+			  when k.block_artifact_id is not null then k.block_artifact_id
+			  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
+			  else k.artifact_id
+			end
+			limit 1
+		) doc on true
 		left join lateral (
 			select e.payload->'edited_by' as edited_by from events e
 			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
@@ -266,48 +299,146 @@ const mainLoadAskNodes = `
 			order by e.id desc limit 1
 		) edit on k.edited_at is not null
 		left join lateral (
-		select t.version,
-		       t.version = 1 or exists (
-		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
-		       ) as known,
+		select t.version, (t.version = 1 or exists (
+		select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
+	)) as known,
 		       v.authors, v.created_at
 		from document_block_texts t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
 		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
 		order by t.version limit 1
 	) first on true
-		where k.id::text = any($1)`
+		left join lateral (select stored_node.state as stored_state, /* the node's stored state and visibility */stored_node.visibility as stored_visibility from graph_nodes stored_node
+		where stored_node.kind = 'ask' and stored_node.id = k.id::text
+		offset 0) stored_row on true
+		where k.id::text = any($1) and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = k.id::text), true) and true)`
 
-// mainLoadMessageNodes is loadMessageNodes' statement, which resolveNodes sends for every message
-// at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the messages'
-// ids, as text.
+// mainLoadMessageNodes is loadMessageNodes' statement as main 18d523222b3c sends it, which
+// resolveNodes sends for every message at the other end of an edge (refs.Edges, refs.Node,
+// refs.TargetNames). It binds $1 the messages' ids, as text, and $2 the acting credential.
 const mainLoadMessageNodes = `
-		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.in_reply_to::text, m.replies_to_block
+		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
+		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block, stored_row.stored_state, stored_row.stored_visibility
 		from messages m
-		left join issues i on i.key = m.issue_key
-		where m.id::text = any($1)`
+		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
+		left join lateral (select stored_node.state as stored_state, /* the node's stored state and visibility */stored_node.visibility as stored_visibility from graph_nodes stored_node
+		where stored_node.kind = 'message' and stored_node.id = m.id::text
+		offset 0) stored_row on true
+		where m.id::text = any($1) and /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = m.id::text), true) and true)`
 
-// mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
-// document at the other end of an edge, and for the blocks a document's read lists edges at
-// (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the blocks' node ids,
-// '<document ref_key>#<block id>'.
+// mainLoadBlockNodes is loadBlockNodes' statement as main 18d523222b3c sends it for two or more
+// blocks, which resolveNodes sends for every block of a document at the other end of an edge, and
+// for the blocks a document's read lists edges at (refs.Edges, refs.Node, refs.TargetNames). It
+// binds $1 the blocks' node ids, '<document ref_key>#<block id>', $2 the acting credential and $3
+// the ref_key of each document they name, which main holds every such read to
+// (mainBlockNodesAddressed). The text above is the one main sends for more than
+// blockNodesKeptPlan of them, which it binds under QueryExecModeDescribeExec; for two to that
+// many, main sends the same text with each array read once before the read, as its
+// blockNodesKeptPlanPredicate writes it.
 const mainLoadBlockNodes = `
-		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
-		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at
-		from document_blocks d join artifacts a on a.id = d.artifact_id
-		left join artifact_versions changed on changed.artifact_id = d.artifact_id and changed.number = d.changed_version
+		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
+		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at, stored_visible.stored_state, stored_visible.stored_visibility
+		from document_blocks d
+		cross join lateral (
+			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
+			from artifacts a where a.id = d.artifact_id
+				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
+			limit 1
+		) a
 		left join lateral (
-		select t.version,
-		       t.version = 1 or exists (
-		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
-		       ) as known,
+			select changed.authors from artifact_versions changed
+			where changed.artifact_id = d.artifact_id and changed.number = d.changed_version limit 1
+		) changed on true
+		left join lateral (
+		select t.version, (t.version = 1 or exists (
+		select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
+	)) as known,
 		       v.authors, v.created_at
 		from document_block_texts t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
 		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.text is not null
 		order by t.version limit 1
 	) first on true
-		where d.node_id = any($1)`
+		left join lateral (
+			select stored_visible_node.state as stored_state, /* the node's stored state and visibility */stored_visible_node.visibility as stored_visibility, /* visibility predicate: block */((stored_visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(stored_visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(stored_visible_node.made_by->>'owner') else stored_visible_node.made_by->>'owner' end)
+		when stored_visible_node.made_by->>'kind' = 'user' and coalesce(stored_visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(stored_visible_node.made_by->>'id') else stored_visible_node.made_by->>'id' end)
+		when coalesce(stored_visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(stored_visible_node.made_by->>'kind', '') <> 'session' or stored_visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(stored_visible_node.made_by->>'kind', ''), 'id', case when coalesce(stored_visible_node.made_by->>'kind', '') = 'person' then user_threads_login(stored_visible_node.made_by->>'id') else stored_visible_node.made_by->>'id' end)
+		when coalesce(stored_visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(stored_visible_node.made_by->>'service') else stored_visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)) and true) as seen
+			from graph_nodes stored_visible_node
+			where stored_visible_node.kind = 'block' and stored_visible_node.id = d.node_id
+			offset 0
+		) stored_visible on true
+		where d.node_id = any($1) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any($3))) and coalesce(stored_visible.seen, true)`
+
+// mainBlockNodesOne, mainBlockNodesKept and mainBlockNodesDescribed are main 18d523222b3c's three
+// predicates of loadBlockNodes, copied from that build letter for letter (its blockNodesAddressed
+// and blockNodesByIDs): one block by its node id, binding that id and the acting credential; two
+// to blockNodesKeptPlan with each array read once before the read, binding the ids, the credential
+// and the ref_key of each document they name; and more than that many with the arrays as they are,
+// bound under QueryExecModeDescribeExec. main's blockNodesKeptPlan is 100, this build's value.
+const (
+	mainBlockNodesOne       = `d.node_id = $1`
+	mainBlockNodesKept      = `d.node_id = any((select $1::text[])::text[]) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any((select $3::text[])::text[])))`
+	mainBlockNodesDescribed = `d.node_id = any($1) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any($3)))`
+)
+
+// mainLoaderStatement is the statement main 18d523222b3c sends for the nodes ids of kind, and what
+// it binds for them, as somebody who proves no author reads them. Four of the loaders send one
+// text whatever the list holds, which text is; the block loader chooses among three by the number
+// of ids (blockNodesAddressed), so this chooses the same way and rewrites the frozen statement's
+// predicate, which mainLoadBlockNodes holds in its described form. The head holds a read to the
+// ids' documents only where they are blockNodesPerDocument or more blocks of each, so the two
+// builds bind their own arguments and the pair measures what each build does.
+func mainLoaderStatement(t *testing.T, kind, text string, ids []string) (string, []any) {
+	t.Helper()
+	who := model.Actor{}
+	if kind != BlockNodeKind {
+		return text, []any{ids, VisibilityArg(who)}
+	}
+	blockText := func(predicate string) string {
+		rewritten := strings.Replace(mainLoadBlockNodes, mainBlockNodesDescribed, predicate, 1)
+		if rewritten == mainLoadBlockNodes && predicate != mainBlockNodesDescribed {
+			t.Fatalf("mainLoadBlockNodes no longer holds main's described predicate, so main's statement for %d ids cannot be written", len(ids))
+		}
+		return rewritten
+	}
+	switch {
+	case len(ids) == 1:
+		return blockText(mainBlockNodesOne), []any{ids[0], VisibilityArg(who)}
+	case len(ids) <= blockNodesKeptPlan:
+		return blockText(mainBlockNodesKept), []any{ids, VisibilityArg(who), blockDocuments(ids)}
+	}
+	return blockText(mainBlockNodesDescribed), []any{pgx.QueryExecModeDescribeExec, ids, VisibilityArg(who), blockDocuments(ids)}
+}
 
 // TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid is c-graph-edges. refs.Edges' in read of a
 // document (WholeDocuments false, and true with Kinds mentions), a message, a comment and an ask

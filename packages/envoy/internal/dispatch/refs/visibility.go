@@ -479,6 +479,74 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
 }
 
+// visibleStoredRows is visibleStoredKind for a loader that names a list of nodes of kind at once,
+// whose `graph_nodes` ids the SQL array idsExpr holds: the same columns and predicate, read for the
+// whole list in one scan rather than in one probe of the store's primary key for each node it
+// answers. The scan reads only the rows that answer otherwise than a node the store holds no row of
+// (unlikeAbsentRow): a row that is live and project-visible answers live, project-visible and
+// visible to every reader, as an absent node does (StoredStateAndVisibility), so leaving it unread
+// keeps the answer. That test is the predicate of the partial index graph_nodes_unlike_absent
+// (migration 20261221080856), word for word, so the scan reads that index by the list. The index
+// leaves blocks out: on production's database on 2026-12-18 it would otherwise hold 3,539,297
+// gone blocks, 30% of graph_nodes, where without them it holds about 800 gone documents. On a
+// database seeded at ten times production's size, the probes cost 4 buffers a node: 42,324 of the
+// read of 10,581 comments.
+//
+// It answers a common table expression to open the loader's statement with, `with` and then
+// with, as well as the two columns of the stored state and visibility and the predicate. The
+// expression gathers the rows it reads into one jsonb object keyed by the node's id, and each
+// column and the predicate look the node up in it, by a scalar subquery Postgres runs once for the
+// statement (an InitPlan): so the index is read once, and each node costs a lookup in that object,
+// whatever plan Postgres makes. A join to the rows was read again for each node under a generic
+// plan: a subquery's index scan 1,000 times for 1,000 nodes, each time by the whole list, and a
+// materialized expression's rows once for each node, so the read cost the nodes times the rows.
+//
+// A kind whose row alone does not decide its visibility, a standing kind or one the registry does
+// not hold (rowAloneRefuses), and a kind the store keys as a block, whose rows the index leaves
+// out, are read as visibleStoredKind reads them, by a join with no expression: a live,
+// project-visible row of a standing kind can still be stale, which a row the scan leaves unread
+// could not refuse.
+func visibleStoredRows(kind, address, idsExpr, param string) (with, join, columns, predicate string) {
+	if !rowAloneRefuses(kind) || StoredKindOf(kind) == BlockNodeKind {
+		join, columns, predicate = visibleStoredKind(kind, address, param)
+		return "", join, columns, predicate
+	}
+	const alias, row = "stored_visible", "stored_visible_node"
+	with = alias + ` as materialized (
+			select jsonb_object_agg(listed.id, jsonb_build_array(listed.stored_state, listed.stored_visibility, listed.seen)) as rows
+			from (
+				select ` + row + `.id, ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
+				from graph_nodes ` + row + `
+				where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = any(` + idsExpr + `) and ` + unlikeAbsentRow(kind, row) + `
+			) listed
+		)`
+	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
+	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
+	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
+}
+
+// withStored is the opening of a loader's statement that reads the common table expression
+// visibleStoredRows answered, with: `with` and the expression, and nothing where it answered none.
+func withStored(with string) string {
+	if with == "" {
+		return ""
+	}
+	return `with ` + with + `
+		`
+}
+
+// unlikeAbsentRow is the test that the `graph_nodes` row a read holds as alias, of a node of kind,
+// answers otherwise than a node the store holds no row of - its state is not live or its
+// visibility is not project (StoredStateAndVisibility) - and is no block. Its text is the predicate
+// of the partial index graph_nodes_unlike_absent (migration 20261221080856), so that a read that
+// adds it reads that index; the test of `visibility` opens with the registry's marker, as every
+// test of it a read makes does.
+func unlikeAbsentRow(kind, alias string) string {
+	return `(` + alias + `.state <> '` + graphstore.StateLive + `' or ` +
+		VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `') and ` +
+		alias + `.kind <> '` + BlockNodeKind + `'`
+}
+
 // StoredNodeJoin is what a statement adds to answer the stored state and visibility of the node
 // whose kind is the SQL kindExpr and whose id the SQL address names, as `graph_nodes` keys it: the
 // lateral join to add to its from list, after every relation address names, and the two columns
