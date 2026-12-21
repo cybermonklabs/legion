@@ -296,15 +296,17 @@ func (o *Owner) admit(ctx context.Context, term uint64) (string, bool) {
 	return "", true
 }
 
-// readRouterTerm is the term the router's owner key holds, read at envoy_fanout's leader; 0 where
-// the router never had an owner.
+// readRouterTerm is the term the router's owner key holds, read at envoy_fanout's leader by the
+// guard's reader rule (store.ReadLast); 0 where the router never had an owner or the key holds a
+// delete or purge marker. A key the leader lists and cannot read is store.ErrKeyUnavailable.
 func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
-	msg, err := o.client.LastBySubject(ctx, stateStream, stateSubject(store.OwnerKey(store.RouterSlot)))
-	if errors.Is(err, bus.ErrNoMessage) {
-		return 0, nil
-	}
-	if err != nil {
+	key := store.OwnerKey(store.RouterSlot)
+	msg, found, err := store.ReadLast(ctx, o.client, o.log, o.cfg.Unreadable, stateStream, stateSubject(key), key)
+	switch {
+	case err != nil:
 		return 0, err
+	case !found || nats.Header(msg.Header).Get("KV-Operation") != "":
+		return 0, nil
 	}
 	owner, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](msg.Data)
 	if err != nil {

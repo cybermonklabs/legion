@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -55,6 +56,14 @@ func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject,
 		return bus.SubjectMessage{}, false, fmt.Errorf("store: weigh the read of %s that answered no message: %w", name, err)
 	}
 	return read.Message, read.Read.Listed, nil
+}
+
+// ReadLast is readLast for a leader reader that holds no store owner, such as the router arm's
+// partition owner reading the router's owner key: it reads through client, and counts a subject
+// the leader lists and cannot read on unreadable, as Config.Unreadable counts it.
+func ReadLast(ctx context.Context, client *bus.Client, log *slog.Logger, unreadable *metrics.Counter, stream, subject, name string) (bus.SubjectMessage, bool, error) {
+	h := handles{client: client, api: bus.JetStreamAPI{Requests: client.Connection(), Unreadable: unreadable}}
+	return readLast(ctx, h, log, stream, subject, name)
 }
 
 // ErrLiveOwner is the refusal of a contender's step 1 where the partition's liveness key, read

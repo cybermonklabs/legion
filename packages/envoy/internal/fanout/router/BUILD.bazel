@@ -62,6 +62,7 @@ go_test(
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nativeaccounts",
         "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/testnats",

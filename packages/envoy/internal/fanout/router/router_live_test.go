@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -497,6 +500,73 @@ func TestAnOwnerRefusesARouteBelowTheRouterTermItLastRead(t *testing.T) {
 	}
 	time.Sleep(3 * store.CheckpointEvery)
 	w.requireCopies(t, "after the routes at the first router's term", sid, ctxN(1), first, second)
+}
+
+// An owner's read of the router's term is a leader read whose "no message" answer would be a
+// router that never had an owner, so it follows the guard's reader rule: after a "no message", the
+// router's owner key is read in envoy_fanout's index and again (bus.ReadSubjectMessage). A key the
+// stream's leader lists and does not hand over, which the owners' proxy stands in for by answering
+// "no message" to every get of the key's last message, is unavailable (store.ErrKeyUnavailable):
+// the owner alerts, an Error naming KV_envoy_fanout and the key, counts it under writer fanout, and
+// leaves the router's routes unanswered, neither refused nor copied, and the owner and the router
+// go on running. Once the key reads again, the owner takes the router's term and copies the
+// registration marker and the mail.
+func TestARouterTermReadOverAListedUnreadableOwnerKeyAnswersUnavailable(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_unreadable_term", 0)
+	var logs logtest.Recorder
+	registry := metrics.New()
+	cfg := w.config("owner")
+	cfg.Logger = slog.New(&logs)
+	cfg.Unreadable = bus.RegisterUnreadableSubjects(registry)
+	_, owners := w.startOwners(t, 0, cfg)
+	key := store.OwnerKey(store.RouterSlot)
+	unreadable := owners.proxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), fanouttest.LastRead(fanouttest.StateSubject(key)), testnats.UntilReleased)
+	_, routing := w.startRouter(t, 1, w.config("router"))
+	w.register(t, sid, ctxN(1))
+	mail := w.directMail(t, sid)
+
+	// The guard's reads get the key twice after a read's "no message", so a fourth get is the read
+	// of a route sent again after the owner left the first unanswered.
+	testwait.Until(t, "the owner to read the router's owner key for a route sent again", func() (int, bool) {
+		n := unreadable.Requests()
+		return n, n > 3
+	})
+	if !fanouttest.UnavailableKeyAlert(logs.Records(), fanouttest.StateStream, key) {
+		t.Fatalf("the owner got %s %d times while %s lists it and answers no message for it, and alerted on none",
+			key, unreadable.Requests(), fanouttest.StateStream)
+	}
+	if count := unreadableCount(t, registry, fanouttest.StateStream); count < 1 {
+		t.Fatalf("the owner counted %s's unreadable subjects at %d, want the router's owner key counted", fanouttest.StateStream, count)
+	}
+	owners.requireRunning(t)
+	routing.requireRunning(t)
+	if got := w.markers(t, sid, ctxN(1)); len(got) != 0 {
+		t.Fatalf("the mailbox holds the markers %v while the router's owner key reads as no message, want none", got)
+	}
+	w.requireCopies(t, "while the router's owner key reads as no message", sid, ctxN(1))
+
+	unreadable.Release()
+	w.awaitMarker(t, sid, ctxN(1))
+	w.awaitCopies(t, "once the router's owner key reads again", sid, ctxN(1), mail)
+}
+
+// unreadableCount is what registry's envoy_unreadable_subject_total holds for stream under
+// fan-out's writer label.
+func unreadableCount(t *testing.T, registry *metrics.Registry, stream string) int64 {
+	t.Helper()
+	const name = "envoy_unreadable_subject_total"
+	series := fmt.Sprintf("%s{stream=%q,writer=%q} ", name, stream, "fanout")
+	for line := range strings.SplitSeq(string(registry.Text(name)), "\n") {
+		if value, ok := strings.CutPrefix(line, series); ok {
+			count, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("read %q: %v", line, err)
+			}
+			return count
+		}
+	}
+	return 0
 }
 
 // The router reads through one durable of ENVOY_NOTIFICATIONS and no other consumer of it, keeps
