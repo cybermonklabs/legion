@@ -42,7 +42,8 @@ const missedEndOverLine = "a turn that held an unread phase task is over"
 
 // TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive queues testing's task on a tester that is
 // in a turn of its own, drops that turn's agent_end on its way to the daemon, and holds the task to
-// reach the tester within one probe interval of the drop, under the delivery id it was queued with.
+// reach the tester within one sweep of the rig's runtime and the agent's answer to that sweep's ask
+// (localObserveInterval plus WorkerRPCTimeout) of the drop, under the delivery id it was queued with.
 func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	run := startFirstMessagePhase(t, "scripts/e2e/missed-turn-end.sh", "Missed turn end proof")
@@ -131,7 +132,17 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 			r.fails("task-held-behind-the-turn", "the tester is %s, want it working in the turn that began at %s with the task neither delivered nor confirmed",
 				missedEndClaimText(held), clockAt(turnStart))
 		}
-		if data, err := os.ReadFile(held.SessionFile); err == nil && strings.Contains(string(data), missedEndTaskText) {
+		// One snapshot of the transcript: it holds the tester's own message, so it is the tester's
+		// session read after that turn began, and the task's text is not in it yet.
+		var transcript []byte
+		var readErr error
+		if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
+			transcript, readErr = os.ReadFile(held.SessionFile)
+			return readErr == nil && strings.Contains(string(transcript), message)
+		}) {
+			r.fails("transcript-before", "the tester's transcript %s (read error %v) does not hold its own message %q", held.SessionFile, readErr, message)
+		}
+		if strings.Contains(string(transcript), missedEndTaskText) {
 			r.fails("transcript-before", "the tester's transcript %s holds %q before its own turn ends", held.SessionFile, missedEndTaskText)
 		}
 		// The implementer's turn ends before the tester's does, so no hold of the working copy the
@@ -145,7 +156,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 			r.fails("implementer-turn-over", "the implementer is still %s", missedEndClaimText(implementerHeld))
 		}
 		queued = *held.Pending
-		r.note("testing opened; at %s the tester holds testing's task %s, queued %s, neither delivered nor confirmed, while it is %s; its transcript holds no %q; the implementer is %s",
+		r.note("testing opened; at %s the tester holds testing's task %s, queued %s, neither delivered nor confirmed, while it is %s; its transcript holds its own message and no %q; the implementer is %s",
 			clockAt(time.Now()), queued.ID, clockAt(queued.QueuedAt), held.State, missedEndTaskText, implementerHeld.State)
 	})
 	if t.Failed() {
