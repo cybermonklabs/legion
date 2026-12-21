@@ -8,10 +8,16 @@ import type {
   UploadPrecondition,
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
+import type { BunFile } from "bun";
 import { commandName } from "../dispatch-command";
-import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  type DispatchLimitSet,
+  DispatchServiceError,
+} from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
-import { readPictureHead } from "../dispatch-pictures";
+import { PICTURE_UPLOAD_MAX_BYTES, readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
@@ -600,6 +606,37 @@ const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
   image: "a picture",
 };
 
+/**
+ * Dispatch's refusal of the upload of `file`, a `--path` file it stores as its bytes, for its size:
+ * where the file is past the cap the server's limit set names (`file_bytes`), the upload route's
+ * `413 CAP_EXCEEDED` in the words that route refuses it with (`file_too_large`), which can name the
+ * deployment's place for larger files. The limit set is read, through the client `client` builds,
+ * only for a regular file past `PICTURE_UPLOAD_MAX_BYTES`, today's cap, so a smaller file costs no
+ * request and builds no client, and the server's own cap decides, so a deployment with a larger one
+ * still takes the file. Where the read fails, or its answer names no cap (a server older than the
+ * route answers `404 NO_ROUTE`, one older than the cap answers without it), there is no refusal
+ * here, and the upload goes for the server to judge. The call and its dry run both ask this.
+ */
+async function fileCapRefusal(
+  client: () => DispatchClient,
+  file: BunFile
+): Promise<DispatchServiceError | undefined> {
+  const stats = await file.stat().catch(() => undefined);
+  if (stats === undefined || !stats.isFile() || stats.size <= PICTURE_UPLOAD_MAX_BYTES) {
+    return undefined;
+  }
+  let limits: DispatchLimitSet;
+  try {
+    limits = await client().limitSet();
+  } catch {
+    return undefined;
+  }
+  const cap = limits.file_bytes;
+  const words = limits.file_too_large;
+  if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+  return new DispatchServiceError("CAP_EXCEEDED", 413, words);
+}
+
 /** `dispatch artifact`: upload a document, a picture or a file to an issue or a project. */
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, issue, newClient } = context;
@@ -638,11 +675,11 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // asked, past the bytes one document may hold and then for its first U+0000 or byte that is not
   // UTF-8, in the upload's order and words, so the bytes the file round trip is asked about below
   // are the bytes sent. A file documentFileRead passes with no bytes (one Dispatch stores as its
-  // bytes, or a FIFO, a device or a socket) is not read here, is asked nothing, and goes up as the
-  // file. The bytes checked and sent are those the CLI read where it read them (`uploadBytes`: the
-  // Markdown file's it checked once the flags were read, `runDispatchCli`), copied once into a
-  // plain buffer of their own, which a Blob takes; the file is read here only where the caller
-  // holds none of its bytes.
+  // bytes, or a FIFO, a device or a socket) is not read here and is asked nothing of its text; it
+  // goes up as the file within the server's cap (fileCapRefusal). The bytes checked and sent are
+  // those the CLI read where it read them (`uploadBytes`: the Markdown file's it checked once the
+  // flags were read, `runDispatchCli`), copied once into a plain buffer of their own, which a Blob
+  // takes; the file is read here only where the caller holds none of its bytes.
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
@@ -674,7 +711,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // version it replaces. A text the check leaves unchecked - a Dispatch without the route, or a
   // file or blank text whose check got no answer - goes up, and the upload makes its own refusal.
   // A file documentFileRead passes with no bytes (one Dispatch stores as its bytes, or a FIFO, a
-  // device or a socket) is asked nothing.
+  // device or a socket) is asked nothing of its text.
   //
   // Inline text is asked through the call's own client, which asks again after a failed attempt,
   // since a failed check of text that is not blank refuses the upload. A file goes up whatever its
@@ -693,6 +730,12 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const stored = await check?.();
   if (stored?.kind === "refused") throw stored.refusal;
   if (stored?.kind === "failed") throw storedTextCheckFailed(stored);
+  // Before the read of the held name: no name takes a file past the server's cap, and the server
+  // refuses such an upload for its size before it reads anything else of it.
+  if (file !== undefined && documentBytes === undefined) {
+    const refusal = await fileCapRefusal(() => client, file);
+    if (refusal !== undefined) throw refusal;
+  }
   // An upload under a name the owner already holds writes that document's next version, over
   // the text it holds, so the command reads what the owner holds and refuses it. --force is
   // what asks for the version, and the API writes one for every other caller as before.
@@ -808,9 +851,10 @@ function endedSentence(text: string): string {
  * (`storedFileCheck`), which asks the file round trip for its refusal alone: the round trip
  * refuses, in the upload's own words, what the upload of that file is refused for, and the
  * call throws that refusal before it uploads. A file `documentFileRead` passes with no bytes (one
- * Dispatch stores as its bytes, or a FIFO, a device or a socket) is not read here, and the call
- * uploads the file itself; such a file, and a name alone, is asked nothing, by the call as by the
- * dry run. Both checks ask for a new document's refusals only without
+ * Dispatch stores as its bytes, or a FIFO, a device or a socket) is not read here, and is asked
+ * nothing of its text, by the call as by the dry run; such a file past the server's cap is refused
+ * as the call refuses it (`fileCapRefusal`), and the call uploads any other. A name alone is asked
+ * nothing. Both checks ask for a new document's refusals only without
  * `--force`, as the call's do, so every refusal the dry run gets is the call's. With `--force` they
  * ask for none of them, so a dry run passes, with no warning, a text the call's upload can then
  * refuse for one of them: under a name the owner does not hold, because that upload makes a new
@@ -833,17 +877,19 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
   const path = optionalString(args, "path");
   let bytes: Uint8Array | undefined;
   if (content === undefined && path !== undefined) {
+    const file = uploadedFile(cwd, path, optionalString(args, "name"));
     try {
-      bytes = await documentFileBytes(
-        uploadedFile(cwd, path, optionalString(args, "name")),
-        uploadBytes
-      );
+      bytes = await documentFileBytes(file, uploadBytes);
     } catch (error) {
       // The call checks the file the same way before it asks anything, and throws this.
       return {
         kind: "refused",
         refusal: error instanceof Error ? error : new Error(messageFor(error)),
       };
+    }
+    if (bytes === undefined) {
+      const refusal = await fileCapRefusal(client, file);
+      if (refusal !== undefined) return { kind: "refused", refusal };
     }
   }
   const check = artifactTextCheck({

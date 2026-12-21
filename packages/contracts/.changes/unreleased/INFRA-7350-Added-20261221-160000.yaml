@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `/api/v2` OpenAPI document's answer of `GET /api/v2/limit-set` holds `file_bytes` and
+  `file_too_large`, the largest file an upload may hold and the words the server refuses a larger
+  upload with. The `/api/v1` document's `GET /api/v1/limits` is unchanged.
+time: 2026-12-21T16:00:00Z
+custom:
+    Issue: INFRA-7350

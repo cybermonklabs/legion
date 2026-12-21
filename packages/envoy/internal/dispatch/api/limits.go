@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,5 +24,26 @@ func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
 		RequestBytes:   maxJSONRequestBytes,
 		DocumentBytes:  maxDocumentMarkdownBytes,
 		HandoffBytes:   contracts.DispatchHandoffBodyMax,
+	})
+}
+
+// getLimitSet answers what getLimits answers, and the file cap of an upload with the words this
+// server refuses a larger file with (uploadTooLarge, the one writer of them), so a client refuses
+// such a file before it sends it and prints the deployment's place for larger files.
+func (s *server) getLimitSet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	WriteJSON(w, http.StatusOK, model.DispatchLimitSet{
+		BlockUnits:     contracts.DispatchBlockUnits,
+		ItemBlocks:     contracts.DispatchItemBlocks,
+		AskOptions:     maxAskOptions,
+		AskUnits:       contracts.DispatchEventBodyMax,
+		EventBodyUnits: contracts.DispatchEventBodyMax,
+		RequestBytes:   maxJSONRequestBytes,
+		DocumentBytes:  maxDocumentMarkdownBytes,
+		HandoffBytes:   contracts.DispatchHandoffBodyMax,
+		FileBytes:      files.MaxObjectSize,
+		FileTooLarge:   uploadTooLarge(s.deps.LargeFileStorage).message,
 	})
 }
