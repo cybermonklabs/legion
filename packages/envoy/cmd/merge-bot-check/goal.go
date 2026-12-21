@@ -430,6 +430,10 @@ func checkGoal(r *goalRecord, _ options) result {
 				continue
 			}
 			for _, target := range file.Targets {
+				if why := target.UnknownBuildFailure(); why != "" {
+					out.unread("landed commit %s evidence target %s failed to build %s", land.Commit, target.Label, why)
+					continue
+				}
 				if len(target.FailedInputKeys) == 0 {
 					out.unread("landed commit %s evidence target %s has no failed input key", land.Commit, target.Label)
 					continue
