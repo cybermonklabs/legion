@@ -1,7 +1,7 @@
 # A workflow file holds the structure of its jobs, and nothing else
 
 A file of `.github/workflows/` names its jobs, their triggers, their conditions, their runners and what they call.
-No workflow consults path filters for CI selection: the `.github/workflows/ci.yaml#targets` job selects tests from the Bazel graph after bazel-diff over the change's base and head, and each test leg runs its part with `bazel test`.
+No workflow consults path filters for CI selection: the `.github/workflows/ci.yaml#targets` job selects tests from the Bazel graph, after bazel-diff over the change's base and head on a pull request, Bazel's test cache answers each test the change did not touch, and each test leg runs its part with `bazel test`.
 The [targets notes](ci-job-targets.md#graph-selection-and-partitioning) explain selection; the [test-leg notes](ci-job-test-arm64.md) explain execution.
 A `run:` body of more than 10 lines is a script under `.github/scripts/`, run by its path, with each budget comment on the line it sizes, but for two kinds of job.
 A body stays inline where its job makes no checkout, and where its job holds a credential of a release workflow, as `release.yaml`'s publish job does, because `.github/scripts/check-release-credentials.sh` refuses a credentialed job that runs any script under a `scripts/` directory but `.github/scripts/release-push.sh` and `.github/scripts/check-private-names.sh`, each run by its path behind `$GITHUB_WORKSPACE/`.
@@ -27,12 +27,13 @@ The checker reports the shared loader's action-input refusals without discarding
 ## The workflow boundary harnesses
 
 The Bazel test `//.github/scripts:check_workflow_files_test` runs `.github/scripts/check-workflow-files.test.sh` for GitHub's 500,000-byte cap, the local 64,000-byte and 45-call limits at their boundaries, invalid YAML, repeated and aliased keys, reusable-workflow permission grants, workflow-command escaping and the runner's action-metadata expression contexts.
-It also checks the `private-names` check's conditions and permitted posting jobs, so another job cannot substitute a passing check for the private-name guard.
+It also checks the `private-names` check's conditions and permitted posting jobs, so another job cannot substitute a passing check for the private-name guard, and that `private-names.yaml` is readable and its `pull_request_target` trigger, under the key written `on`, carries no `branches` or `branches-ignore` filter, so the trigger leaves out no base branch.
 The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
 It does not test timeout bookkeeping, Postgres test settings or ordinary CI check-name conventions.
+It also runs the checker over a workflow whose `on:` list holds an item that is no event name, between a file that sorts before it and one that sorts after it, each with a fault the run still reports.
 `//.github/scripts:ci_workflow_rules_test` runs `.github/scripts/ci-workflow-rules.test.sh` for rules 12 to 14 and 18.
 
-`//.github/scripts:workflow_paths_test` runs `.github/scripts/workflow_paths.test.sh` only for the YAML loader's duplicate-key and aliased-merge-key refusals and its valid alias/merge controls, not for the CI path model.
+`//.github/scripts:workflow_paths_test` runs `.github/scripts/workflow_paths.test.sh` for the YAML loader's duplicate-key and aliased-merge-key refusals and its valid alias/merge controls, and for `events()`'s reading of each form of a workflow's `on:`, an `on:` list item that is no event name among them; not for the CI path model.
 YAML requires unique mapping keys and treats an alias as another occurrence of its node ([YAML 1.2.2, representation graph](https://yaml.org/spec/1.2.2/#321-representation-graph)); a written key may override a merged key ([YAML merge type](https://yaml.org/type/merge.html)).
 The loader excludes merge-tagged keys from raw-text comparison, so it accepts two written merge keys; that acceptance is not a subject of the harness.
 The published workflow-parser probe results are summarized with rule 4 in `.github/scripts/check-workflow-files.sh`.
