@@ -61,5 +61,14 @@
       "Perennial.Proof.time.Base"
     ]
   },
-  "archives": {}
+  "archives": {
+    "linux/amd64": {
+      "sha256": "304cc7d1ad79b33f5811ca167e96f27495fd09a0e08bb2fb17284ef23819a8e6",
+      "inputs_sha256": "95d95444954f345ab31899a4aa402e347b7de8bd8f80c52e5cf8ba0bb52ddc22"
+    },
+    "linux/arm64": {
+      "sha256": "494b84ee95a7d047f4e03c2f2202726b4c625a91cb5d9f7bbf3610690672fa73",
+      "inputs_sha256": "95d95444954f345ab31899a4aa402e347b7de8bd8f80c52e5cf8ba0bb52ddc22"
+    }
+  }
 }
