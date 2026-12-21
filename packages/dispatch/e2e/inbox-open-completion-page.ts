@@ -195,6 +195,8 @@ interface CompletionState {
   inView: (element: Element) => boolean;
   flush: () => void;
   decide: () => Decision | null;
+  /** `aimedMark`, read from its source text. */
+  aimedMark: typeof aimedMark;
 }
 
 declare global {
@@ -282,13 +284,14 @@ export function askTarget(
 
 /**
  * Before the page's first navigation, puts the record on it. It reads the shared end rule's
- * in-view and demanded tests, its insertion walk and the read-only move watch (`watchMoves`) from
- * their source text, so the page judges with the shared module rather than a copy, and names
- * each shown element's holder kind by the shared list's own candidate selectors.
+ * in-view and demanded tests, its insertion walk, the read-only move watch (`watchMoves`) and the
+ * rule that tells the aimed open's mark (`aimedMark`) from their source text, so the page judges
+ * with the shared module rather than a copy, and names each shown element's holder kind by the
+ * shared list's own candidate selectors.
  */
 export async function instrument(page: Page): Promise<void> {
   await page.addInitScript(
-    ({ demandedSource, holders, inViewSource, latestSource, mark, movesSource }) => {
+    ({ aimedSource, demandedSource, holders, inViewSource, latestSource, mark, movesSource }) => {
       const load = <T>(source: string): T => new Function(`return (${source});`)() as T;
       const inView = load<(element: Element) => boolean>(inViewSource);
       const demanded = load<(element: Element) => boolean>(demandedSource);
@@ -319,6 +322,7 @@ export async function instrument(page: Page): Promise<void> {
       const wordsOf = (element: Element) =>
         (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
       const state: CompletionState = {
+        aimedMark: load<typeof aimedMark>(aimedSource),
         decide: () => null,
         elements,
         entries: [],
@@ -567,6 +571,7 @@ export async function instrument(page: Page): Promise<void> {
       });
     },
     {
+      aimedSource: aimedMark.toString(),
       demandedSource: inboxOpenDemanded.toString(),
       holders: INBOX_OPEN_HOLDER_KINDS.map(({ candidate, part }): [string, string] => [
         part,
@@ -598,14 +603,33 @@ export async function aim(page: Page, target: OpenTarget): Promise<Aim> {
   }, target);
 }
 
-/** Waits for the mark of the open `aim` pointed the record at, and reads the record
+/** The mark of the open a row aimed the record at (`from`) on `row`: the first since the aim whose
+ *  own press, `press_to_mark_ms` back from it, stands at or after the aim. An open whose watch took
+ *  its frame estimate ends there when the next press stops that watch, so the mark of the open
+ *  before can come after the press, under the pressed row. */
+export function aimedMark(
+  marks: readonly SeenMark[],
+  from: Aim,
+  row: string
+): SeenMark | undefined {
+  return marks.slice(from.marks).find((mark) => {
+    const pressToMark = mark.context.press_to_mark_ms;
+    return (
+      mark.item === row && typeof pressToMark === "number" && mark.at - pressToMark >= from.at - 2
+    );
+  });
+}
+
+/** Waits for the mark of the open `aim` pointed the record at (`aimedMark`), and reads the record
  *  `FRAMES_AFTER_MARK` frames later. A press that gives no mark within its bound and the grace
  *  after it answers a record with no mark. */
 export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Promise<OpenEvidence> {
   await page
     .waitForFunction(
-      ({ from, row }) =>
-        window.__completion?.marks.slice(from.marks).some((mark) => mark.item === row) === true,
+      ({ from, row }) => {
+        const state = window.__completion;
+        return state !== undefined && state.aimedMark(state.marks, from, row) !== undefined;
+      },
       { from, row: target.row },
       { polling: 50, timeout: PRESS_LIMIT_MS + MARK_GRACE_MS }
     )
@@ -628,7 +652,7 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
       state.flush();
       const moves = state.moves?.stop() ?? null;
       state.moves = null;
-      const mark = state.marks.slice(from.marks).find((seen) => seen.item === target.row) ?? null;
+      const mark = state.aimedMark(state.marks, from, target.row) ?? null;
       const moment = mark?.decision?.moment ?? Number.POSITIVE_INFINITY;
       let after = 0;
       const moments = new Set<number>();
