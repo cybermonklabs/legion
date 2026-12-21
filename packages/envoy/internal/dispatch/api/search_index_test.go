@@ -433,6 +433,7 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "IDX1", title, spec)
 	processAllPending(t, database, embedder)
+	searchItemsOfProductionShape(t, context.Background(), database)
 
 	root, planJSON := meaningQueryPlan(t, database, embedder)
 
@@ -546,6 +547,30 @@ func planTreeOf(
 	return plan[0].Plan, planJSON
 }
 
+// searchItemsOfProductionShape writes rows of search_items of each kind a hit can be, each written
+// at a time of its own, and analyzes the table. A probe of a hit's row by its kind and id can read
+// search_items_pkey or search_items_kind_written_at, and the planner chooses between the two on the
+// table's statistics: on a fixture's empty, unanalyzed table they cost the same and it takes
+// search_items_kind_written_at, where on rows of production's shape the key is the cheaper read.
+// The count of each kind is about twice the fewest at which every plan of the tests that call this
+// reads the key. The rows go into search_items alone and hold no word those tests search for: an
+// issue written through its table would also write windows into embeddings, whose plans they read.
+func searchItemsOfProductionShape(t testing.TB, ctx context.Context, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, text, search)
+		select k.kind, item.id, 'PLAN', 'PLAN-' || n, '{"kind": "user", "id": "alice"}',
+		       timestamptz '2026-01-01 00:00:00+00' + make_interval(mins => 5 * n + k.at), k.node_kind, item.id,
+		       'A row for the planner''s statistics', to_tsvector('english', 'A row for the planner''s statistics')
+		  from generate_series(1, 4) n
+		 cross join (values ('issue', 0, 'issue'), ('document', 1, 'artifact'), ('comment', 2, 'comment'),
+		                    ('ask', 3, 'ask'), ('message', 4, 'message')) k(kind, at, node_kind)
+		 cross join lateral (select case when k.kind = 'issue' then 'PLAN-' || n else gen_random_uuid()::text end as id) item`); err != nil {
+		t.Fatalf("write the rows of search_items the planner prices a probe by: %v", err)
+	}
+	drainThenAnalyze(t, ctx, database, "analyze search_items")
+}
+
 // TestTheCrossProjectQuestionStatementReadsTheHNSWIndex holds relatedOtherProjectsSQL to
 // embeddings_cosine_ask_part, the HNSW index of the ask windows alone, as the test at the top of
 // this file holds search's own ask arm to it. The statement is the cross-project leg of the
@@ -656,6 +681,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
+	searchItemsOfProductionShape(t, context.Background(), database)
 	const walk = "CTE meaning_message_walk"
 	// readsTheWindowsProject matches a read of embeddings that tests the window row's own
 	// project: a scan naming the table, or an index of it, under a project_key condition.
@@ -787,6 +813,7 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "IARM", title, spec)
 	processAllPending(t, database, embedder)
+	searchItemsOfProductionShape(t, context.Background(), database)
 	// The fill's row reads done, as production's does, so the scoped search picks the statement
 	// scoped on the vector's own column, not the joined one (meaningStatementFor).
 	recordEmbeddingProjectKeyFill(t, database, true)
@@ -1030,6 +1057,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 			issuesSearchIndex, related)
 	}
 
+	searchItemsOfProductionShape(t, ctx, database)
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	present := planWithoutSeqScans(t, database, searchKinds(0).statements().keyword, presentKeywordArguments(t, ctx, database, parameters)...)
 	requirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, "set local enable_seqscan = off")
