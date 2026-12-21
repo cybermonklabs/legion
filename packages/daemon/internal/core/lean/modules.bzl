@@ -582,6 +582,8 @@ MODULES = {
         "Cores.Workflow.Faults.StaleDropsStarts",
         "Cores.Workflow.Faults.StaleEntryReowes",
         "Cores.Workflow.Faults.StaleJoinUnrejoined",
+        "Cores.Workflow.Faults.StaleReadOtherStep",
+        "Cores.Workflow.Faults.StaleReadRunZero",
         "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
@@ -1122,6 +1124,12 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.StaleJoinUnrejoined": [
         "Cores.Workflow.Witnesses.SettleAgain",
+    ],
+    "Cores.Workflow.Faults.StaleReadOtherStep": [
+        "Cores.Workflow.Witnesses.DoneInputs",
+    ],
+    "Cores.Workflow.Faults.StaleReadRunZero": [
+        "Cores.Workflow.Faults.StaleReadOtherStep",
     ],
     "Cores.Workflow.Faults.StartAlwaysWaits": [
         "Cores.Workflow.C5Answers",
