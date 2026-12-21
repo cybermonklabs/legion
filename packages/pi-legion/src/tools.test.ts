@@ -145,7 +145,6 @@ function recordingDaemon(options: {
     "childRerun",
     "reviewAssign",
     "planRegister",
-    "taskStop",
     "issueStatus",
     "freshSession",
     "compact",
@@ -287,7 +286,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
       enum: [
         "register_gate",
         "register_plan",
-        "stop_task",
         "release_children",
         "request_backward_move",
         "retry_or_escalate",
@@ -387,7 +385,7 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   step: ["register_gate", "criteria", "spec"],
   basis: ["register_gate", "basisVersion", "reason"],
   basisVersion: ["register_gate"],
-  task: ["stop_task", "plan_task", "default"],
+  task: ["sign_off", "retry_or_escalate", "request_backward_move", "plan_task", "default"],
   reason: [
     "close_root",
     "request_backward_move",
@@ -921,10 +919,6 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
       'register_plan does not accept field "step"; it takes issue, artifactId, version',
-    ],
-    [
-      { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
-      'stop_task does not accept field "reason"; it takes issue, task',
     ],
   ] as const;
   for (const [parameters, text] of refusals) {
@@ -1800,7 +1794,7 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
 // and the plan with the tasks its version added (the contract entry 20261204223640,
 // several-tasks), all of which the real client keeps for the agent; each refusal of the call itself
 // comes before any lookup, grant or request, and the daemon's refusal reaches the agent with its
-// code. stop_task names the task to stop by its block's id.
+// code.
 test("register_plan takes the document reference the Dispatch tools take and answers the plan Legion took", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   const taken = {
@@ -1945,52 +1939,6 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result.content)).toContain("409 PLAN_REFUSED");
   expect(JSON.stringify(result.content)).toContain("task a names the step prober");
-});
-
-test("stop_task stops the task its block names, and is the architect's alone", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => session,
-    }).execute("", { op: "stop_task", ...parameters }, undefined, undefined, context());
-  const architect = claimSession("architect");
-
-  await expect(run(architect, { issue: "LEGION-209", task: "default" })).resolves.toEqual({
-    content: [{ type: "text", text: "{}" }],
-    details: {},
-  });
-  expect(calls).toEqual([
-    [
-      "grant",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    ["taskStop", { grantId: "grant-208", issue: "LEGION-209", task: "default" }],
-  ]);
-
-  for (const [session, parameters, text] of [
-    [architect, { issue: "LEGION-209" }, "stop_task requires task"],
-    [architect, { issue: "LEGION-209", task: " " }, "stop_task requires task"],
-    [architect, { task: "a" }, "stop_task requires issue"],
-    [
-      claimSession("implementer"),
-      { issue: "LEGION-208", task: "a" },
-      "stop_task is not available to a phase-worker session",
-    ],
-  ] as const) {
-    await expect(run(session, parameters)).resolves.toEqual({
-      content: [{ type: "text", text }],
-      details: {},
-      isError: true,
-    });
-  }
-  expect(calls).toHaveLength(2);
 });
 
 /** The pane a completion runs in: its workspace and issue. */
@@ -3893,7 +3841,6 @@ test("an architect's operation set is the tree's operations and none of the agen
     expect(available).toEqual([
       "register_gate",
       "register_plan",
-      "stop_task",
       "release_children",
       "request_backward_move",
       "retry_or_escalate",

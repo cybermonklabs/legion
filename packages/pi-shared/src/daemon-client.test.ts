@@ -558,7 +558,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
-    readonly taskStop: (body: object) => Promise<unknown>;
   };
   const calls: ReadonlyArray<readonly [keyof WorkflowClient, string, object, string]> = [
     [
@@ -745,7 +744,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { grantId: "grant-208", issue: "LEGION-209" },
       "child-rerun.json",
     ],
-    // The owner's plan (contract 219): register_plan answers the plan it took, stop_task nothing.
+    // The owner's plan (contract 219): register_plan answers the plan it took.
     [
       "planRegister",
       "/legion/v1/plans/register",
@@ -756,12 +755,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         version: 4,
       },
       "plan-register.json",
-    ],
-    [
-      "taskStop",
-      "/legion/v1/tasks/stop",
-      { grantId: "grant-208", issue: "LEGION-209", task: "a" },
-      "task-stop.json",
     ],
   ];
   const { fetch, requests } = daemon((url) => {
