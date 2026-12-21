@@ -98,7 +98,9 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 	reviewed.HandoffCommit, reviewed.HandoffRecord, reviewed.HandoffVersion, reviewed.Verdict, reviewed.Summary = cmp.Or(r.commit, headOne), "c-review", 1, r.verdict, "a breaks"
 	reviewed.CompletedAt, reviewed.Decision = stepClock, r.decision
 	if r.keeps {
-		reviewed.FailedTasks = append([]string{}, r.named...)
+		// The list is kept under the stamp of the report the row holds, as the workflow core writes
+		// it (record.PhaseRow.ReportStamp, corerun/workflowcore's saveRows).
+		reviewed.FailedTasks, reviewed.FailedTasksReport = append([]string{}, r.named...), reviewed.ReportStamp()
 	}
 	seedPhase(t, f.pool, reviewed)
 	for _, id := range r.onMain {

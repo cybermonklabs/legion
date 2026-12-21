@@ -150,13 +150,20 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 			written.HandoffSession == row.Session && TimeOf(written.CompletedAt) == row.Completed
 		switch {
 		case row.Completed == 0:
-			written.FailedTasks = nil
+			written.FailedTasks, written.FailedTasksReport = nil, ""
 		case !sameReport:
 			written.FailedTasks = append([]string{}, row.FailedTasks...)
 		}
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
+		// The list is kept under the report it belongs to: the stamp of the row as that report
+		// stands (record.PhaseRow.ReportStamp), so a reader takes the list only beside the report
+		// that named it (NamedFailedTasks), whatever a daemon of the release before wrote on the row
+		// in between.
+		if written.FailedTasks != nil {
+			written.FailedTasksReport = written.ReportStamp()
+		}
 		if !row.MainFailureRecorded || row.ReportKey != written.HandoffKey || row.MainFailureNoRun != written.MainFailureNoRun ||
 			row.MainFailureEntry != written.MainFailureEntry || row.MainFailureAttempt != written.MainFailureAttempt {
 			written.MainFailureDefectID = 0

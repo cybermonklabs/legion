@@ -1,6 +1,7 @@
 package record
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -168,7 +169,14 @@ type PhaseRow struct {
 	// before 20261221115904 wrote, which its readers read as that release did. The workflow core
 	// writes it with the report it accepts (corerun/workflowcore's saveRows); a new entry clears it
 	// with the report (workflow's clearHandoff), and so does a new generation (ClearGeneration).
-	FailedTasks []string
+	//
+	// FailedTasksReport names the report the list belongs to (ReportStamp of the row as that report
+	// stood), empty where the row keeps no list. A daemon of the release before writes a new report
+	// on the row and leaves the list and its stamp as they stand, so the stamp no longer names the
+	// row's report: a reader of this release must take the list only where the stamp still names it
+	// (NamedFailedTasks), and read the row as one with no record otherwise.
+	FailedTasks       []string
+	FailedTasksReport string
 	// Decision is the review round's decision, on the reviewer's row: the newest review the
 	// reviewer submitted through the daemon (told from any other review-App review by the daemon's
 	// record of it, SubmittedReview) or an account with write access to the repository submitted
@@ -288,6 +296,27 @@ type PhaseRow struct {
 // empty. A later step of the role starts on a row of its own, so this row keeps its step's report.
 func (p PhaseRow) Completed() bool {
 	return p.HandoffCommit != "" || p.HandoffRecord != ""
+}
+
+// ReportStamp names the report p holds, the identity its failed tasks are kept under
+// (FailedTasksReport): its Dispatch record, that record's version and the commit it reported, the
+// three a new report on the row changes. It is empty for a row with no report.
+func (p PhaseRow) ReportStamp() string {
+	if !p.Completed() {
+		return ""
+	}
+	return fmt.Sprintf("%s|%d|%s", p.HandoffRecord, p.HandoffVersion, p.HandoffCommit)
+}
+
+// NamedFailedTasks is the tasks p's report named failed and whether the row keeps a record of
+// them: the list where p holds one under the stamp of the report p holds now (ReportStamp), and
+// none otherwise — a row with no list, and one whose list a release before this one left behind a
+// report of its own (a binary-only rollback), which a reader takes as a row of no record.
+func (p PhaseRow) NamedFailedTasks() ([]string, bool) {
+	if p.FailedTasks == nil || p.FailedTasksReport == "" || p.FailedTasksReport != p.ReportStamp() {
+		return nil, false
+	}
+	return p.FailedTasks, true
 }
 
 // PhaseEntry is what a batched read of many issues' architect rows answers for one of them

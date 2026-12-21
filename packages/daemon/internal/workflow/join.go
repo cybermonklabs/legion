@@ -236,9 +236,11 @@ func (j joinedStep) passed() bool {
 }
 
 // reportNamed is each input the report on row, the report of the step at place of task, named
-// failed: the tasks the report itself named (row.FailedTasks), where the row keeps them, none for
-// a report that named none; and where the row keeps no record of them (nil: a row with no report,
-// or one a release before 20261221115904 wrote), the failure evidence of its run's entry (run) and
+// failed: the tasks the report itself named, where the row keeps them under the stamp of the report
+// it holds now (record.PhaseRow.NamedFailedTasks), none for a report that named none; and where the
+// row keeps no such record (a row with no report, one a release before 20261221115904 wrote, or one
+// whose list a release-before binary left behind a report of its own), the failure evidence of its
+// run's entry (run) and
 // task's join attempt (failedInputs), as that release read it. Fail evidence a report that keeps its
 // list did not name is GitHub's: the workflow core writes it where a request for changes made the
 // report fail (core/workflow/attest.go:757-794), and it names no failure of the report.
@@ -246,8 +248,8 @@ func (e *Engine) reportNamed(ctx context.Context, tx pgx.Tx, s TaskScope, task r
 	if len(s.plan.AttestedInputs(task.Task, place)) == 0 {
 		return nil, nil
 	}
-	if row.FailedTasks != nil {
-		return slices.Clone(row.FailedTasks), nil
+	if named, keeps := row.NamedFailedTasks(); keeps {
+		return slices.Clone(named), nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {

@@ -121,7 +121,7 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	row.HandoffReport, row.HandoffSession = h.report, h.session
 	row.Verdict, row.Summary, row.Decision = h.verdict, h.summary, h.decision
 	row.CompletedAt = h.completedAt
-	row.HandoffKey, row.FailedTasks = "", nil
+	row.HandoffKey, row.FailedTasks, row.FailedTasksReport = "", nil, ""
 	return row
 }
 
