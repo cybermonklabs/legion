@@ -66,8 +66,8 @@
 # 1.64.1 the host does. The one command below is therefore Playwright's own CLI entry point
 # under node, not `bunx playwright`.
 #
-# The image is the pinned CI copy, named once below as a digest, which
-# .github/scripts/check-ci-images.sh reads out of this file (its REACH list names it). Under Bazel
+# Assign the pinned CI digest directly to the variable `docker run` reads, so
+# .github/scripts/check-ci-images.sh can match the pull to its registry row. Under Bazel
 # the test's Docker holds that image under the tag its loader gives it (bazel/images/tags.bzl),
 # which LEGION_TEST_PLAYWRIGHT_IMAGE names: a loaded image records no registry digest, so the digest
 # would make that Docker pull, which it cannot. A tag that does not end in the first eight hex of
@@ -81,14 +81,13 @@ package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
 
-image_digest=ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
-image=$image_digest
+image=ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 if [ -n "${LEGION_TEST_PLAYWRIGHT_IMAGE:-}" ]; then
-  short=$(printf '%.8s' "${image_digest##*:}")
+  short=$(printf '%.8s' "${image##*:}")
   case $LEGION_TEST_PLAYWRIGHT_IMAGE in
     *-"$short") image=$LEGION_TEST_PLAYWRIGHT_IMAGE ;;
     *)
-      echo "e2e/visual-run.sh: LEGION_TEST_PLAYWRIGHT_IMAGE is $LEGION_TEST_PLAYWRIGHT_IMAGE, which does not end in -$short, the start of the digest of $image_digest: it names another image than the one the baselines are compared in." >&2
+      echo "e2e/visual-run.sh: LEGION_TEST_PLAYWRIGHT_IMAGE is $LEGION_TEST_PLAYWRIGHT_IMAGE, which does not end in -$short, the start of the digest of $image: it names another image than the one the baselines are compared in." >&2
       exit 1
       ;;
   esac
