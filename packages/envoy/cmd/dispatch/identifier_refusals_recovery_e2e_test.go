@@ -4608,9 +4608,7 @@ var recoveryStartupSideAllowance = recoveryStartupAllowance{
 // recoveryStartupRetainedAllowance is the allowance of table, one of recoveryRetentionTables, in the
 // forced-retention case: there R's pass deletes the trees, and the cursors, of the versions below
 // its retention bound, main's own cache retention, which the startup may do in that case alone, and
-// only to the rows retainBoundQuery selected before it started (recoveryStartupContext.retained),
-// as ruled in
-// https://dispatch.tail12ec1c.ts.net/issues/LINUX-3242/comments/2b4865d5-4f43-412e-9897-fefe3a03f7b9.
+// only to the rows retainBoundQuery selected before it started (recoveryStartupContext.retained).
 func recoveryStartupRetainedAllowance(table string) recoveryStartupAllowance {
 	return recoveryStartupAllowance{
 		rule: "in the forced-retention case alone, a row deleted that retainBoundQuery selected before the startup",
