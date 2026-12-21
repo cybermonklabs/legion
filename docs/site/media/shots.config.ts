@@ -313,8 +313,32 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
         alt: `The Inbox ${where}: two-line rows grouped by priority, with urgency shown in each row.`,
         id: id("inbox"),
         ready: async (page) => {
-          await expect(page.locator("[data-inbox-phone-row], [data-inbox-compact-row]").first())
-            .toBeVisible();
+          await expect(
+            page.locator("[data-inbox-phone-row], [data-inbox-compact-row]").first()
+          ).toBeVisible();
+          if (at.suffix !== "1024") return;
+          const scroller = page.getByTestId("inbox-pane-scroller");
+          await expect(scroller.locator("[data-document-drawn]")).toBeAttached();
+          await page.evaluate(async () => {
+            await document.fonts.ready;
+          });
+          const heading = scroller.getByRole("heading", { exact: true, name: "Requirements" });
+          await expect(heading).toBeVisible();
+          // The editor's initial render can precede the selected ask's section landing.
+          await expect
+            .poll(
+              async () => {
+                const [section, pane] = await Promise.all([
+                  heading.boundingBox(),
+                  scroller.boundingBox(),
+                ]);
+                if (!section || !pane) return false;
+                const offset = section.y - pane.y;
+                return offset >= 0 && offset <= 8;
+              },
+              { message: "the selected ask's Requirements section has landed at the pane top" }
+            )
+            .toBe(true);
         },
         route: "/",
       }
