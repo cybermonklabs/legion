@@ -149,8 +149,8 @@ func testGitHubReadinessEvents(t *testing.T) {
 				if err := json.Unmarshal(raw, &old); err != nil {
 					t.Fatal(err)
 				}
-				if err := r.storeReadinessSubjects(ctx, repo, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err == nil {
-					t.Fatal("an answer started before invalidation counted as coverage")
+				if err := r.storeReadinessSubjects(ctx, repo, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err != nil {
+					t.Fatalf("a durable invalidation did not cover the subject: %v", err)
 				}
 				if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
 					t.Fatalf("late read restored the old review: %v", got)

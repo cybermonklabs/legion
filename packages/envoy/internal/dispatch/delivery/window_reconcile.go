@@ -72,11 +72,11 @@ import (
 // reads to at most windowFileChooseTimeout and windowFileReadsLeast past that, all inside it.
 const WindowReconcileInterval = 5 * time.Minute
 
-// WindowGraphQLTimePerMinute is the GraphQL processing time the window reconcile allows itself
-// in a minute, of the 60 seconds GitHub allows the whole App: each query is followed by a wait
-// of twice its duration (githubapp.GraphQLWait). The CI reconcile's queries of CI rollups, which
-// a process's first pass sends, allow themselves 10 (cireconcile.RollupGraphQLTimePerMinute),
-// which leaves 30 for delivery's search and other reads.
+// WindowGraphQLTimePerMinute is the ordinary reconcile's 20-second share of GitHub's
+// 60 seconds of GraphQL processing time per minute. CI rollups use 10 seconds, the
+// readiness sweep uses 18, and readiness repair uses 6, leaving 6 for other callers.
+// These are pacing targets, not a cap. GitHub's rate-limit response still stops calls
+// on a spike. See the measured allocation by windowReadinessSweepShare.
 const WindowGraphQLTimePerMinute = 20 * time.Second
 
 // windowRulePages is the most pages of a branch's rules a pass reads: GitHub answers 100 rules a

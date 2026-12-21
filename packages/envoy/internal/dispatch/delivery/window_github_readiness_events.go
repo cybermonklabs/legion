@@ -101,6 +101,18 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return nil
 		}
 		expectedBase = p["after"]
+		var recorded bool
+		if err := tx.QueryRow(ctx, `select exists(select from merge_window_repositories
+			where repo = $1 and default_branch = $2 and base_sha = $3)`, source.repo, branch, expectedBase).Scan(&recorded); err != nil {
+			return err
+		}
+		if recorded {
+			// The projection masks test-merge facts against this recorded base without
+			// rewriting each pull request. The ordinary repository change wakes the window.
+			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
+				source.repo, MergeWindowRefreshChannel)
+			return err
+		}
 	case "checks":
 		sha = p["sha"]
 		if sha == "" || number <= 0 {
@@ -145,7 +157,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		switch kind {
 		case "review":
-			h.f.Review = p["action"] == "dismissed" || strings.EqualFold(p["state"], "changes_requested")
+			h.f.Review = h.f.Review || p["action"] == "dismissed" || strings.EqualFold(p["state"], "changes_requested")
 			h.o.Review = ""
 		case "policy":
 			if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&h.f.PolicyAt); err != nil {
@@ -189,7 +201,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	return err
 }
 
-func fenceGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, o *mergewindow.GitHubReadiness) (bool, error) {
+func fenceGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, started time.Time, o *mergewindow.GitHubReadiness) (bool, error) {
 	var f *windowReadinessFence
 	var invalidated *time.Time
 	err := tx.QueryRow(ctx, `select github_readiness_fence, github_readiness_invalidated_at
@@ -197,10 +209,10 @@ func fenceGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number in
 	if errors.Is(err, pgx.ErrNoRows) || err != nil {
 		return false, err
 	}
-	if invalidated != nil && !o.ReadAt.After(*invalidated) {
+	if invalidated != nil && !started.After(*invalidated) {
 		return false, nil
 	}
-	if f != nil {
+	if o != nil && f != nil {
 		f.apply(o)
 		if !f.PolicyAt.IsZero() && o.Rules != nil {
 			if !o.Rules.ReadAt.After(f.PolicyAt) {

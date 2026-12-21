@@ -15,6 +15,17 @@ import (
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
+// A completed staging can be between merges. Only its open members at their tested heads
+// get repair precedence; unrelated pull requests keep their original event ordering.
+const windowReadinessLandingMembers = `select (member->>'number')::int as number, member->>'head' as head
+	from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
+	where st.repo = $1 and st.ended_at is null and st.verdict in ('passed', 'lands')`
+
+type windowReadinessRepair struct {
+	number  int
+	landing bool
+}
+
 // Split the wake, not the census. Both loops get a coalesced notification, and the bounded
 // event read does not need the census's lease, even while a census page is still on the wire.
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
@@ -58,8 +69,8 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	return ordinary
 }
 
-// refreshGitHubReadiness reads the oldest event-invalidated subjects by name. Like the ordinary
-// targeted repair it advances no repository completeness clock, even when it answers every debt.
+// refreshGitHubReadiness reads subjects by number, giving a staging's tested members the
+// first batch after a base move. A targeted read does not advance repository completeness.
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, error) {
 	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
 	defer cancel()
@@ -73,31 +84,46 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			errs = append(errs, err)
 			continue
 		}
-		rows, err := r.pool.Query(ctx, `select f.number from pull_request_window_facts f
+		rows, err := r.pool.Query(ctx, `with landing as (`+windowReadinessLandingMembers+`)
+			select f.number, l.number is not null as landing from pull_request_window_facts f
 			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
-			where f.repo = $1 and f.github_readiness_invalidated_at >= (f.github_readiness->>'read_at')::timestamptz
-			order by f.github_readiness_invalidated_at, f.number limit $2`, full, windowRepairReads+1)
+			left join merge_window_repositories w on w.repo = f.repo
+			left join landing l on l.number = f.number and l.head = h.head_sha
+			where f.repo = $1 and (
+				f.github_readiness_invalidated_at >= (f.github_readiness->>'read_at')::timestamptz
+				or l.number is not null and h.base_ref = w.default_branch and (
+					f.github_readiness->>'base' is distinct from w.base_sha
+					or f.github_readiness->>'conflict' = 'UNKNOWN'))
+			order by landing desc, f.github_readiness_invalidated_at, f.number limit $2`, full, windowRepairReads+1)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+		due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
+			var p windowReadinessRepair
+			err := row.Scan(&p.number, &p.landing)
+			return p, err
+		})
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if len(numbers) == 0 {
-			continue
-		}
-		n := min(len(numbers), windowRepairReads)
+		n := min(len(due), windowRepairReads)
+		var numbers [windowReadinessCheckBatch]int
 		for start := 0; start < n; start += windowReadinessCheckBatch {
-			batch := numbers[start:min(n, start+windowReadinessCheckBatch)]
-			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), repo, batch, &cost); err != nil {
+			batch := due[start:min(n, start+windowReadinessCheckBatch)]
+			for i, p := range batch {
+				numbers[i] = p.number
+			}
+			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), repo, numbers[:len(batch)], &cost); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
 				break
 			}
+			// A tested member can still have a pending mergeability computation. Check for
+			// it again on the targeted lane instead of waiting for the next census.
+			more = more || batch[0].landing
 		}
-		more = more || len(numbers) > n
+		more = more || len(due) > n
 	}
 	return more, errors.Join(errs...)
 }
