@@ -156,28 +156,45 @@ func TestASlashJoinedTokenAPathAndAURLStillMatchWhole(t *testing.T) {
 // gap or with a gap of one position, would. Phrases the title writes, one of them with a stop
 // word inside, and a phrase of one token's words, are found.
 //
+// A phrase no item of the project writes meets no item, so the search reads its words again as
+// plain words and answers them broadened (readBM25Broadened): there the issue may come back, but
+// only in an answer that says `query.broadened`, never as an item that met the phrase. Once a
+// second issue writes `bravo charlie`, the phrase meets that issue alone: the answer holds the
+// writer, not the first issue, and is not broadened.
+//
 // Negative control: search_vector_with_words as `vector || to_tsvector('english', words)`, with
 // the tokens' words joined by spaces, answers the issue for the two side-by-side phrases, and with
-// one stop word before each token's words for the two with a stop word between.
+// one stop word before each token's words for the two with a stop word between, unbroadened.
 func TestAQuotedPhraseFindsOnlyAnItemThatWritesIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	const project = "RPHRASE"
 	key := createInteractionIssue(t, handler, project, "Notes on alpha/bravo then charlie/delta zulu", "").Key
-	ids := func(q, mode string) []string {
-		return slashWordsResultIDs(searchResponse(t, handler,
-			url.Values{"q": {q}, "kind": {"issue"}, "project": {project}, "keywords_only": {mode}}.Encode()))
+	search := func(q, mode string) displaymodel.SearchResponse {
+		return searchResponse(t, handler,
+			url.Values{"q": {q}, "kind": {"issue"}, "project": {project}, "keywords_only": {mode}}.Encode())
 	}
-	for _, mode := range []string{"true", "false"} {
+	modes := []string{"true", "false"}
+	for _, mode := range modes {
 		for _, q := range []string{`"then charlie/delta"`, `"notes on alpha/bravo"`, `"charlie delta"`} {
-			if got := ids(q, mode); !slices.Contains(got, key) {
-				t.Errorf("keywords_only=%s: q=%s answers %v; want %s, which writes it", mode, q, got, key)
+			if body := search(q, mode); !slices.Contains(slashWordsResultIDs(body), key) || body.Query.Broadened {
+				t.Errorf("keywords_only=%s: q=%s answers %v, broadened %t; want %s, which writes it, met as the phrase", mode, q, slashWordsResultIDs(body), body.Query.Broadened, key)
 			}
 		}
 		for _, q := range []string{`"bravo charlie"`, `"zulu alpha"`, `"bravo and charlie"`, `"zulu of alpha"`} {
-			if got := ids(q, mode); slices.Contains(got, key) {
-				t.Errorf("keywords_only=%s: q=%s answers %v, though %s never writes that phrase", mode, q, got, key)
+			body := search(q, mode)
+			t.Logf("keywords_only=%s: q=%s answers %v, broadened %t", mode, q, slashWordsResultIDs(body), body.Query.Broadened)
+			if slices.Contains(slashWordsResultIDs(body), key) && !body.Query.Broadened {
+				t.Errorf("keywords_only=%s: q=%s answers %v unbroadened, though %s never writes that phrase", mode, q, slashWordsResultIDs(body), key)
 			}
+		}
+	}
+	writer := createInteractionIssue(t, handler, project, "Then bravo charlie came along", "").Key
+	for _, mode := range modes {
+		body := search(`"bravo charlie"`, mode)
+		got := slashWordsResultIDs(body)
+		if body.Query.Broadened || !slices.Contains(got, writer) || slices.Contains(got, key) {
+			t.Errorf("keywords_only=%s: q=\"bravo charlie\" answers %v, broadened %t; want %s alone, which writes it, and not %s, unbroadened", mode, got, body.Query.Broadened, writer, key)
 		}
 	}
 }
