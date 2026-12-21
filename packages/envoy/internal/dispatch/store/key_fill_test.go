@@ -383,6 +383,29 @@ func TestEveryKeyIsItsParents(t *testing.T) {
 	}
 }
 
+func TestTheSearchTermQueueKeepsItsMessagesOwner(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	const id = "61680000-0000-4000-8000-000000000501"
+	keyExec(t, ctx, database.Pool, "write a direct message that queues its search terms",
+		`insert into messages (id, author, body, target)
+			values ('`+id+`', '{"kind":"user","id":"alice"}', 'A search term', 'session:ses_free')`)
+	var owner, project string
+	// Read the row before the key migration too: a missing column should fail the ownership
+	// assertion, not stop the query before it can check the queue.
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(to_jsonb(q)->>'owner', '<null>'), coalesce(to_jsonb(q)->>'project_key', '<null>')
+		from search_term_queue q where kind = 'message' and item_id = $1::uuid`, id).Scan(&owner, &project); err != nil {
+		t.Fatalf("read queued search terms for the new message: %v", err)
+	}
+	if owner != "person:alice" || project != keyNull {
+		t.Errorf("a direct message to an unplaced session queued terms as (%q, %q), want (%q, %q)",
+			owner, project, "person:alice", keyNull)
+	}
+}
+
 // unkeySeededRows writes every seeded table's key columns null as the owner with
 // session_replication_role = replica, so no trigger fires, as the rows a release before the key
 // migrations stored hold no key. Each table's write runs under a savepoint of its own: a table
