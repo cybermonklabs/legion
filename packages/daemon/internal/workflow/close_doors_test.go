@@ -133,6 +133,8 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	})
 }
 
+// The controller's done, which Dispatch authorized, closes a running child whose work has not
+// merged.
 func TestADispatchDoneClosesAnUnmergedChild(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -140,7 +142,7 @@ func TestADispatchDoneClosesAnUnmergedChild(t *testing.T) {
 	rig.seedChild(waitChild, phase.Implementing, "in_progress")
 	seedArchitectClaim(t, rig.pool, waitRoot)
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
+		ActorSession: "ses-controller", Requester: claim.RoleController, StatusRights: true, StatusChanged: true})
 	if got := rig.issue(waitChild).Phase; got != phase.Done {
 		t.Fatalf("the unmerged child stands at %s, want done", got)
 	}
@@ -160,7 +162,7 @@ func TestADispatchDoneClosesAChildWhoseNewRunHasNotMerged(t *testing.T) {
 	})
 	seedArchitectClaim(t, rig.pool, waitRoot)
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
+		PersonActor: "a-person", StatusChanged: true})
 	if got := rig.issue(waitChild).Phase; got != phase.Done {
 		t.Fatalf("the child run again stands at %s, want done: its own generation's work has not merged", got)
 	}

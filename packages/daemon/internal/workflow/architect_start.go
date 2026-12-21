@@ -325,7 +325,7 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	}
 	fmt.Fprintf(task, "%s is yours and stands in %s, %s%s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. "+
-		"Decompose nothing and release no child.",
+		"Decompose nothing and start no child.",
 		start.Root.Key, start.Root.Phase, ArchitectCarriedPhaseLabel, gate)
 	switch {
 	case start.StackedMerge != nil:

@@ -1812,8 +1812,9 @@ func stoppedChildMergeCandidate(issue record.Issue) bool {
 
 // A stopped child can verify a merge that belongs to its current work. A merge the
 // change follows cannot finish that change, and another task without a settled result
-// must keep the child held. Use the merging step's scope so the normal merge path
-// closes the step and starts verification without resuming the stopped worker.
+// must keep the child held until the fact's settle finds that task done (mergeAfterSettle).
+// Use the merging step's scope so the normal merge path closes the step and starts
+// verification without resuming the stopped worker.
 func (e *Engine) stoppedChildMergeScope(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (TaskScope, bool, error) {
 	if !stoppedChildMergeCandidate(s.issue) || !s.walk.Merges || !record.IssueMerged(pr) ||
 		(record.OnNextChange(s.issue) && e.followedMerge(s.issue, pr)) {

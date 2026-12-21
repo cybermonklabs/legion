@@ -96,7 +96,8 @@ const (
 // endChildrenFirst's words, which carry no formatting verb. retro is what the retro-held notice of
 // a parent the hold holds before its retro tells the owner to do about its issues
 // (retroHeldNotice), a format of the parent's key (%[1]s) that the notice's own format carries,
-// and childRules says that notice ends with the rules for ending a child (endChildWords).
+// and childRules says that notice ends with the sentence on a status not taken yet and the child
+// status rules (childStatusWords).
 type holdTexts struct {
 	holding    string
 	refusals   map[architectAct]string

@@ -47,8 +47,7 @@ func requestedTask(issue record.Issue) string {
 // did. Person is what the request's row keeps as its asker (record.Defect.Person): only that
 // person's own done ends the request with no pull request. A request whose door names no person
 // counts as a person's for who asked, and confirms nothing: any person's own done ends it, and a
-// session's never does. The operator's grant is such a door: its bearer names no one, and no done
-// in Dispatch could carry the name its write gives.
+// session's never does.
 //
 // Recorded says the request reaches a todo the record already took. The door that took that todo
 // may have kept its request with who asked (KeepRequest), or queued a merge read that holds it,
@@ -61,19 +60,22 @@ type Request struct {
 	Recorded  bool
 }
 
-// RequestOf is the request fact makes, a move of its issue to todo: who asked is the route's own
-// (intake.DispatchIssue.Requester) for a route's own write, and a person's for every other event,
-// a boot listing's among them. A request of a person names as its Person the Dispatch user whose
-// own event wrote it (intake.DispatchIssue.DispatchUser), and only then: the boot listing names the
-// person whose status change it shows, read from the issue's event log (the daemon's listedWrite).
-// The daemon's own write names none, though the operator's grant gives it a PersonActor: that name
-// is no Dispatch user's, so a person's own done ends the request. A session's event, an event of no
-// user and a listing whose log shows no person's change name none either. Its text names the event
-// that made it, and who wrote it, the operator's grant among them. The daemon never reads the
-// comment a controller writes beside its request: the owner reads it.
+// RequestOf is the request fact makes, a move of its issue to todo: who asked is the controller
+// where Dispatch names the change's session the controller's (intake.DispatchIssue.Requester), an
+// architect where Dispatch authorized the change of another session
+// (intake.DispatchIssue.ArchitectStatus), and a person for every other event, a boot listing's
+// among them. A request of a person names as its Person the Dispatch user whose own event wrote it
+// (intake.DispatchIssue.DispatchUser), and only then: the boot listing names the person whose
+// status change it shows, read from the issue's event log (the daemon's listedWrite). A session's
+// event, an event of no user and a listing whose log shows no person's change name none. Its text
+// names the event that made it, and who wrote it. The daemon never reads the comment a controller
+// writes beside its request: the owner reads it.
 func RequestOf(fact intake.DispatchIssue) Request {
 	requester := fact.Requester
-	if requester == "" {
+	switch {
+	case fact.ArchitectStatus():
+		requester = claim.RoleArchitect
+	case requester == "":
 		requester = record.RequesterPerson
 	}
 	by := string(requester)
@@ -449,17 +451,17 @@ func requestedChangeReasons(open []record.Defect, generation uint64) []record.De
 // pendingRequestEvent is a newer Dispatch event of an issue whose request waits for its merge
 // read (record.Store.PendingMergeRead). Any such event asks one read of the issue's links, since a
 // person ends the wait by linking the merged pull request. A later request by a person, a move to
-// todo the route made for them (the operator's grant among them) or a status move of theirs,
-// reaches the pending request by who asked for it. A pending request of the controller or of an
-// architect becomes the person's: the later request's asker, text and person replace the row's
+// todo that its event shows or a listing proves theirs (statusMoved), reaches the pending request
+// by who asked for it. A pending request of the controller or of an architect becomes the
+// person's: the later request's asker, text and person replace the row's
 // (record.Store.TakeOverMergeRead), and so does a later request of the same Dispatch user over a
 // pending request of that person, which keeps its asker and person and takes the later text. A
 // pending request of any other person keeps its asker, its text and its person, since only its
 // asker's own done ends it: the later request is kept as its own row (KeepRequest), which the
 // change the read starts carries beside it (StartRequestedChange). A later request of a session,
-// the controller's or an architect's, changes nothing, nor does an edit, an echo or the listing.
-// An issue whose record, read in this transaction, shows no such request (Issue.MergeReadWaits)
-// writes nothing.
+// the controller's or an architect's, changes nothing, nor does an edit, an echo or a listing that
+// proves no person's move. An issue whose record, read in this transaction, shows no such request
+// (Issue.MergeReadWaits) writes nothing.
 func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if !issue.MergeReadWaits {
 		return nil
@@ -503,10 +505,8 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 // confirming it (unconfirmedMerge), as merge-unread tells the controller (tellMergeUnread). The
 // backlog records that person's confirmation that the work never merged
 // (record.Store.ConfirmNeverMerged): the next todo takes today's rerun (RouteRequest), which
-// carries the request kept here (CarryOpenRequests). The operator's backlog
-// through its grant (the daemon's own write) confirms nothing: under `controller: operator` the
-// controller's agent holds the operator's token too, so the grant proves no person. Every other
-// move of it, a person's icebox or triage and any move by the operator's grant, a controller, an
+// carries the request kept here (CarryOpenRequests). The daemon's own write confirms nothing.
+// Every other move of it, a person's icebox or triage and any move by a controller, an
 // architect, a session, the boot listing or an event of no actor, keeps the record's own status
 // done with the observation, so the next request is again a closed issue's, and answers true:
 // nothing leaves the workflow again. The move still reaches the agent of the issue's open retro

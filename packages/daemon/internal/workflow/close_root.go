@@ -58,7 +58,7 @@ func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.Cl
 // read of the branches of a root it found held (intake.CloseRoot.Held).
 func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, branches *intake.HeldRead) (*intake.Refusal, error) {
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
-		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.ChildStatusRule).Refusal, nil
+		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.ChildCloseRule).Refusal, nil
 	}
 	merged, err := e.mergedThisGeneration(ctx, tx, root)
 	if err != nil {

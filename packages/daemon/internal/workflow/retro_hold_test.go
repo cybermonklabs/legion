@@ -21,9 +21,9 @@ import (
 const heldParentChild = "LEGION-209"
 
 // heldParentReason is the reason of the retro-held notice LEGION-208 gets while heldParentChild is
-// in the workflow beneath it: it ends with the daemon's sentence on a status not taken yet and its
-// rules for ending a child, as the pr-merged notice does. retroHeldStarts is the sentence every
-// retro-held notice ends its own words with.
+// in the workflow beneath it: it ends with the daemon's sentence on a status not taken yet and the
+// child status rules, as the sign-off's refusal over children does. retroHeldStarts is the
+// sentence every retro-held notice ends its own words with.
 const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
 	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each child to completion. " + retroHeldStarts + " " +
 	record.StatusNotTakenYet + " " + record.ChildStatusRule

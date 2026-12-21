@@ -120,10 +120,10 @@ type moveStart struct {
 //   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
 //     the merge's own move, into verifying, where the close waits, or into done, where it waits
 //     for nothing. A merge into another issue's branch takes nothing, and the issue stays in
-//     merging until a person for a root, or a person or its architect for a child, writes done and
-//     ends the standing step. The issues beneath the issue are a term of what its close waits for
-//     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
-//     its close wait names them (enterVerifying).
+//     merging until a person for a root, or a person or the project's controller for a child,
+//     writes done and ends the standing step. The issues beneath the issue are a term of what its
+//     close waits for (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the
+//     document of its close wait names them (enterVerifying).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
 	issue, w := s.issue, s.walk
 	if record.Accepted(issue) {

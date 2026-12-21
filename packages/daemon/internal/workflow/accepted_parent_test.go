@@ -488,8 +488,10 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 	}
 }
 
-// Notices and refusals over children include the child status rules (record.ChildStatusRule);
-// all but the children-first notice also include record.StatusNotTakenYet.
+// Notices and refusals over children still in the workflow include the child status rules
+// (record.ChildStatusRule); all but the children-first notice also include record.StatusNotTakenYet.
+// The notice of a child's merge into another issue's branch says who closes the child instead
+// (TestAMergeIntoAStackedBaseClosesNothing).
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -519,10 +521,6 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			}
 			return result.Refusal.Message
 		}},
-		{"pr-merged into a stacked base", true, func(*testing.T) string {
-			return otherIssueBaseReason(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"},
-				&record.PullRequest{Number: 41, Base: "legion/LEGION-208"}, stackedCheckPath{waitFor: "legion/LEGION-208"}, true)
-		}},
 		{"children-first", false, func(*testing.T) string {
 			return ChildrenFirstNotice(record.ChildWait{Parent: "LEGION-208", Open: []record.OpenChild{{Key: "LEGION-209", Status: "triage"}}}).Reason
 		}},
@@ -536,7 +534,7 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
 			if !strings.Contains(text, record.ChildStatusRule) {
-				t.Errorf("the %s text does not include the child ending clause: %q", tc.name, text)
+				t.Errorf("the %s text does not include the child status rules: %q", tc.name, text)
 			}
 			if got := strings.Contains(text, record.StatusNotTakenYet); got != tc.lag {
 				t.Errorf("the %s text includes the status lag clause: %t, want %t: %q", tc.name, got, tc.lag, text)

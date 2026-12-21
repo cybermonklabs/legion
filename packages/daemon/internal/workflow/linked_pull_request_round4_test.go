@@ -16,7 +16,7 @@ import (
 
 // The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
 // another issue's open pull request is a stacked merge, as it is without the link: it closes
-// nothing, and the architect is told how to end the child (endChildWords), as
+// nothing, and the architect is told who closes the child (record.ChildCloseRule), as
 // TestAMergeIntoAStackedBaseClosesNothing tells it for the same merge with no link. The rule of a
 // linked pull request (dispatch://INFRA-5910 D4) is for a linked pull request that is not the
 // task's own: the merge of the task's own pull request is the task's merge, linked or not, as
@@ -63,7 +63,7 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 		t.Fatalf("after the merge of %s's own #43 onto %s it stands in %s at %s, want merging at retro: a stacked merge closes nothing", child, base, got.Phase, got.Status)
 	}
 	notice := assertStackedMergeNotice(t, pool, issue)
-	for _, want := range []string{"#43", base, childStatusWords} {
+	for _, want := range []string{"#43", base, record.ChildCloseRule} {
 		if !strings.Contains(notice.Reason, want) {
 			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to contain %q, as for the same merge with no link: nothing else ends the child",
 				child, base, notice.Reason, want)

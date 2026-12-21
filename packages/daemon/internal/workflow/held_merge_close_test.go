@@ -397,6 +397,38 @@ func TestAHeldChildsMergeEntersVerifyingBesideAnAlreadyMergedTask(t *testing.T) 
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 
+// The other order of the test above: task a's merge comes while b, which a needs, waits for its
+// own merge, so the child stays held; b's merge then lets a's merge through, and the child enters
+// verifying at a's merge.
+func TestAHeldChildsMergeEntersVerifyingOnceItsOtherTaskMerges(t *testing.T) {
+	t.Parallel()
+	rig := heldChildAwaitingAttestation(t, true)
+	rig.mergeChild()
+	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "a's merge")
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: 45, MergeSHA: waitLaterMerge, HeadSHA: "head-b", MergedAt: rig.now})
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
+}
+
+// The owner's stop of the one task, whose own pull request merged while it worked, holds the child
+// with that merge recorded and no other task to wait for: the child enters verifying at the stop.
+func TestAChildStoppedAfterItsMergeEntersVerifying(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Admitted, "todo")
+	seedArchitectClaim(t, rig.pool, waitRoot)
+	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, givenTask(t, "Build the widget.", "implementer"))))
+	firstStep(t, rig.pool, rig.engine, waitChild)
+	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitChildNumber, Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo,
+		UpdatedAt: rig.now})
+	mergeInRun(rig)
+	rig.stands(waitChild, phase.Implementing, PhaseStatus(phase.Implementing))
+	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
+	rig.stands(waitChild, phase.Verifying, "testing")
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
+}
+
 func TestAHeldChildsMergeWaitsForAnotherHeldTask(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {

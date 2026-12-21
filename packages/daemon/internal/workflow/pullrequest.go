@@ -1600,7 +1600,7 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return reason + " " + endRootWords
 	}
-	return reason + " " + childStatusWords
+	return reason + " " + record.ChildCloseRule
 }
 
 // stackedBaseMergeClause is the sentence that the change reaches defaultBranch only with the merge
