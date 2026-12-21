@@ -28,15 +28,14 @@ func (installedOnBoth) InstalledOwners(context.Context, appauth.AppRole) ([]stri
 	return []string{"cybermonklabs", "sjawhar"}, nil
 }
 
-// bothInstalledBundle writes the bundle appauth.GitHubCredential builds for an implementer whose
-// issue is recorded on sjawhar/legion and whose claim works sjawhar/ygo too, in a project that
-// serves cybermonklabs/legion with the pair sjawhar/legion -> cybermonklabs/legion configured and
-// the App installed on both owners.
+// bothInstalledBundle writes the implementer's bundle for an issue recorded on sjawhar/legion.
+// The project serves cybermonklabs/legion, the configured pair moves the repository there, and
+// the App is installed on both owners. No claim-repository list limits either owner's lease.
 func bothInstalledBundle(t *testing.T) (root, defaultDir string) {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	served := servesOneOf([]ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")})
-	credential := appauth.GitHubCredential(installedOnBoth{}, served, pair, nil, nil, appauth.RoleApps{}, claimsSjawharYgo, slog.Default())
+	credential := appauth.GitHubCredential(installedOnBoth{}, served, pair, nil, nil, appauth.RoleApps{}, slog.Default())
 	bundle, err := credential(context.Background(), "", legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
@@ -54,15 +53,15 @@ func bothInstalledBundle(t *testing.T) (root, defaultDir string) {
 // https://github.com/sjawhar/legion, which GitHub serves as cybermonklabs/legion, so `legion
 // git-credential` and `legion gh` must hand that request the lease of cybermonklabs, whose
 // installation holds the repository; the sjawhar installation does not hold it, and its token
-// cannot push there. Every other repository of sjawhar the claim works, sjawhar/ygo here, is
-// reached by sjawhar's own lease, since the pair moved one repository and not the account: a role
-// can push to each repository of its claim that its App is installed on.
+// cannot push there. The sjawhar installation's own token reaches its other repositories,
+// including sjawhar/ygo and sjawhar/unmapped, whether or not the claim names them.
 func TestARenamedRepositoryKeepsItsNewOwnersLeaseWhileTheAppIsInstalledOnBothOwners(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	for _, tc := range []struct{ path, token string }{
 		{"/sjawhar/legion.git", "ghs_implement_write_cybermonklabs"},
 		{"/cybermonklabs/legion.git", "ghs_implement_write_cybermonklabs"},
 		{"/sjawhar/ygo.git", "ghs_implement_write_sjawhar"},
+		{"/sjawhar/unmapped.git", "ghs_implement_write_sjawhar"},
 	} {
 		t.Run("git-credential "+tc.path, func(t *testing.T) {
 			root, defaultDir := bothInstalledBundle(t)
@@ -80,6 +79,7 @@ func TestARenamedRepositoryKeepsItsNewOwnersLeaseWhileTheAppIsInstalledOnBothOwn
 	for _, tc := range []struct{ repo, token string }{
 		{"sjawhar/legion", "ghs_implement_write_cybermonklabs"},
 		{"sjawhar/ygo", "ghs_implement_write_sjawhar"},
+		{"sjawhar/unmapped", "ghs_implement_write_sjawhar"},
 	} {
 		t.Run("gh api repos/"+tc.repo, func(t *testing.T) {
 			code, out := run(t, "api", "repos/"+tc.repo)

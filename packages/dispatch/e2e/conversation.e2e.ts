@@ -74,8 +74,7 @@ const planner: FakeSession = {
   title: "planner",
 };
 
-// @pr: The Conversation tab's own row: it owns the route, lists one card per message newest first, and resolves live agent names.
-test("Conversation owns the route, lists one card per message newest first, and resolves live agent names @pr", async ({
+test("Conversation owns the route, lists one card per message newest first, and resolves live agent names", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -668,8 +667,7 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
   }
 });
 
-// @pr: Create through answer to close: the ask is answered where the reader is, with no event row and the cards left mounted.
-test("Conversation answers an ask in place, draws no event row, and keeps its cards mounted across the filter @pr", async ({
+test("Conversation answers an ask in place, draws no event row, and keeps its cards mounted across the filter", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

@@ -52,7 +52,7 @@ gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | selec
 ```
 
 To measure a new spec, read the full lane's report from its pull request's merge group with the commands above.
-A pull request runs only the full lane's fast jobs, so its report does not include the held shard rows.
+A pull request's own run leaves the full lane's group targets out, as their timeout is long, so it uploads no report of their rows.
 
 One run's times move with its runners.
 Compare a spec's row-seconds with the lane's in the same run, not with another run's.

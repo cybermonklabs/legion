@@ -40,7 +40,7 @@ const test = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("an asterisk beside a tilde emphasizes as the engine reads it in a past version of the spec @pr", async ({
+test("an asterisk beside a tilde emphasizes as the engine reads it in a past version of the spec", async ({
   page,
   scene,
 }) => {
