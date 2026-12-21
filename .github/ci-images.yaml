@@ -135,15 +135,15 @@ images:
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
   # NATS 2.15.4, the upstream release of the version packages/envoy/go.mod requires, as the scratch
-  # image: the `services:` NATS of ci.yaml's test-x86_64 legs, and packages/envoy's testnats.Image.
+  # image: packages/envoy's testnats.Image.
   - upstream: docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
     tag: nats-2.15.4-a1289766
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
   # The NATS the clustered hub runs, nats-server 2.15.4: testnats.HubImage, which the natslive
-  # tests run Envoy on, and the NATS server of the event store's container tests (the
-  # telemetry_containers_*_test parts of //packages/envoy/internal/dispatch/telemetry), which
-  # load it.
+  # tests run Envoy on, the `services:` NATS of ci.yaml's test-x86_64 legs, and the NATS server of
+  # the event store's container tests (the telemetry_containers_*_test parts of
+  # //packages/envoy/internal/dispatch/telemetry), which load it.
   - upstream: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     tag: nats-2.15.4-alpine-fa092d22
     digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523

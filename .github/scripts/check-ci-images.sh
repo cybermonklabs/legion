@@ -173,6 +173,14 @@
 #      image's server announces its upstream release, and no other image this repository builds
 #      is a NATS server, so no other row records one. YAML reads an unquoted run of digits as a
 #      number, so the row writes `git_commit` in double quotes.
+#  15. a NATS service of a job in CI's reach whose image is not testnats.HubImage, the string
+#      constant packages/envoy/internal/testnats/nats.go declares, and that file declaring no
+#      HubImage while such a service exists. CI's NATS service runs the server the clustered hub
+#      runs, the image the real-server tests' hub half starts, so a change that moves HubImage
+#      moves the service with it. A NATS service is a job's service named `nats`, or one whose
+#      image's digest is a NATS server's row (one copying library/nats, or the row built from
+#      .github/nats-hub/nats-hub.Dockerfile), so renaming the service does not take it past the
+#      rule. The comparison reads the package's host under either spelling, as rule 4 does.
 #
 # IN PACKAGE MODE:
 #
@@ -405,6 +413,7 @@ from ci_images import (
     UPSTREAM,
     built_image,
     canonical_host,
+    canonical_reference,
     recipe_sha256,
     row_kind,
     row_tag,
@@ -523,6 +532,11 @@ PSEUDO_COMMIT = re.compile(r"\d{14}-([0-9a-f]{12})$")
 ANNOUNCED_KEYS = ("version", "git_commit")
 NATS_VERSION_VALUE = re.compile(r"^\s*(?i:ARG)\s+(?:\S+\s+)*NATS_VERSION=(\S*)")
 SHORT_COMMIT = re.compile(r"[0-9a-f]{7}")
+# Rule 15: the file and the string constant that name the image the clustered hub runs, and the
+# name a job gives its NATS service.
+HUB_IMAGE_SOURCE = Path("packages/envoy/internal/testnats/nats.go")
+HUB_IMAGE_CONST = re.compile(r'^const HubImage = "([^"]*)"\s*$')
+NATS_SERVICE = "nats"
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
@@ -679,6 +693,9 @@ FETCH_VERBS = {"pull", "run", "create"}
 
 problems: list[str] = []
 used_image_from: set[tuple[str, str]] = set()
+# Every job service scan_workflow read: (file, line of its image, its name, its image), which
+# rule 15 reads for the NATS services.
+workflow_services: list[tuple[Path, int, str, object]] = []
 
 
 def one_line(value: object) -> str:
@@ -1613,6 +1630,7 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                     images.append((key_line(service, "image"), conditional[1] if conditional else image, how))
                 else:
                     images.append((key_line(services, name), service, how))
+                workflow_services.append((path, images[-1][0], str(name), images[-1][1]))
         for line, image, how in images:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(
@@ -2352,6 +2370,58 @@ for row in rows:
     if held and hub_version and hub_commit:
         hub_rows_held += 1
 
+# ---------------------------------------------------------------- rule 15: CI's NATS service
+# A NATS service of CI's jobs runs testnats.HubImage, the server the clustered hub runs, as the
+# real-server tests' hub half does. A NATS service is one named NATS_SERVICE, or one whose image
+# is a NATS server's row, whatever its name.
+nats_rows = {
+    row.digest: row
+    for row in readable
+    if (row.kind == UPSTREAM and upstream_parts(row.source)[1] == "library/nats")
+    or (row.kind == BUILT and Path(row.source) == NATS_HUB_DOCKERFILE)
+}
+hub_image, hub_image_line = "", 1
+hub_source = read_text(HUB_IMAGE_SOURCE) if HUB_IMAGE_SOURCE.is_file() else None
+for number, text in enumerate((hub_source or "").splitlines(), 1):
+    found = HUB_IMAGE_CONST.match(text)
+    if found:
+        hub_image, hub_image_line = found.group(1), number
+hub_parts = split_reference(canonical_reference(hub_image)) if hub_image else None
+nats_services_held = 0
+hub_image_missing = False
+for path, line, name, image in workflow_services:
+    if not isinstance(image, str) or "${{" in image:
+        continue  # scan_workflow has refused it
+    parts = split_reference(canonical_reference(image))
+    row = nats_rows.get(parts[3]) if parts else None
+    if name != NATS_SERVICE and row is None:
+        continue
+    if hub_parts is None:
+        if not hub_image_missing:
+            problems.append(
+                f"{HUB_IMAGE_SOURCE}:1: this file declares no const HubImage = \"<image>\" this "
+                f"check can read, the image the clustered hub runs, which {path}:{line}'s {name} "
+                f"service must run. Declare it as one string constant on one line, "
+                f"{REGISTRY}@<digest>."
+            )
+            hub_image_missing = True
+        continue
+    if canonical_reference(image) == canonical_reference(hub_image):
+        nats_services_held += 1
+        continue
+    what = (
+        f", a NATS server's (the row {'copied' if row.kind == UPSTREAM else 'built'} from "
+        f"{one_line(row.source)})"
+        if row
+        else ""
+    )
+    problems.append(
+        f"{path}:{line}: the {name} service's image is {one_line(image)}{what}, and a NATS service "
+        f"of CI's jobs runs testnats.HubImage, {hub_image} ({HUB_IMAGE_SOURCE}:{hub_image_line}), "
+        f"the server the clustered hub runs, which the real-server tests' hub half starts. Name "
+        f"{RUNNER_REGISTRY}@{hub_parts[3] or '<its digest>'}, or move testnats.HubImage with it."
+    )
+
 # ---------------------------------------------------------------- the mirror.gcr.io sweep
 # The files git tracks (the tracked list above).
 
@@ -2412,6 +2482,7 @@ verdict(
     f"swept, the {len(naming_mirror)} that name {MIRROR} are all in the exception list; the "
     f"nats-hub image's ARG NATS_COMMIT is the fork commit the nats-server replace of "
     f"{len(nats_replaces)} go.mod file(s) pins; {hub_rows_held} row(s) record the version and "
-    f"git_commit their image's server announces, at the ARGs its Dockerfile builds with",
+    f"git_commit their image's server announces, at the ARGs its Dockerfile builds with; "
+    f"{nats_services_held} NATS service(s) of CI's jobs run testnats.HubImage",
 )
 PY

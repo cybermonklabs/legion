@@ -285,6 +285,8 @@ package testimage
 const Image = "$REGISTRY@$NATS"
 YAML
   done
+  # testnats.HubImage, the image rule 15 holds every NATS service of CI's jobs to.
+  printf 'const HubImage = "%s"\n' "$REGISTRY@$NATS" >> "$root/packages/envoy/internal/testnats/nats.go"
   cat > "$root/packages/envoy-client/test/nats-server.ts" <<YAML
 const NATS_IMAGE = "$REGISTRY@$NATS";
 export { NATS_IMAGE };
@@ -1666,6 +1668,40 @@ run_check tree "$root"
 check "a nats-hub row whose Dockerfile gives ARG NATS_VERSION no value fails" "$(is "$status" 1)"
 check "naming the Dockerfile" \
   "$(contains "$out" ".github/nats-hub/nats-hub.Dockerfile:1: this file gives ARG NATS_VERSION no value, and the row built from it (.github/ci-images.yaml:16) records the version its build stamps")"
+
+echo "case: rule 15 — CI's NATS service runs testnats.HubImage"
+# A job's NATS service runs the server the clustered hub runs, the image the real-server tests'
+# hub half starts, so it names testnats.HubImage. The runner's spelling of the package,
+# ghcr.io:443, names the same image.
+root=$(fixture nats-service-is-hub)
+run_check tree "$root"
+check "a nats service on testnats.HubImage passes" "$(is "$status" 0)"
+check "and the check says it held it" \
+  "$(contains "$out" "1 NATS service(s) of CI's jobs run testnats.HubImage")"
+
+root=$(fixture nats-service-not-hub)
+sed -i "s|image: $RUNNER_REGISTRY@$NATS|image: $RUNNER_REGISTRY@$GOLANG|" "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a nats service on another image than testnats.HubImage fails" "$(is "$status" 1)"
+check "naming the service's line, its image and testnats.HubImage" \
+  "$(contains "$out" ".github/workflows/ci.yaml:8: the nats service's image is $RUNNER_REGISTRY@$GOLANG, and a NATS service of CI's jobs runs testnats.HubImage, $REGISTRY@$NATS (packages/envoy/internal/testnats/nats.go:4)")"
+
+# A service whose image is a NATS server's, a row copying library/nats or the nats-hub row, is a
+# NATS service under any name, so renaming the service does not take it past the rule.
+root=$(fixture nats-service-renamed)
+sed -i 's|^      nats:$|      messaging:|' "$root/.github/workflows/ci.yaml"
+sed -i "s|^const HubImage = .*|const HubImage = \"$REGISTRY@$UNKNOWN\"|" "$root/packages/envoy/internal/testnats/nats.go"
+run_check tree "$root"
+check "a service of another name on a NATS server's row fails" "$(is "$status" 1)"
+check "naming that service and the row its image is" \
+  "$(contains "$out" ".github/workflows/ci.yaml:8: the messaging service's image is $RUNNER_REGISTRY@$NATS, a NATS server's (the row copied from docker.io/library/nats:2.10), and a NATS service of CI's jobs runs testnats.HubImage")"
+
+root=$(fixture nats-service-no-hub-image)
+sed -i '/^const HubImage = /d' "$root/packages/envoy/internal/testnats/nats.go"
+run_check tree "$root"
+check "a nats service with no testnats.HubImage to hold it to fails" "$(is "$status" 1)"
+check "naming the file that must declare it" \
+  "$(contains "$out" "packages/envoy/internal/testnats/nats.go:1: this file declares no const HubImage")"
 
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)
