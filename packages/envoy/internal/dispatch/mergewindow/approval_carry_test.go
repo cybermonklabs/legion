@@ -118,3 +118,38 @@ func TestUnreadCurrentChecksDoNotSettleOlderApproval(t *testing.T) {
 	}
 	t.Fatal("no verdict for the middle-ranked head")
 }
+
+func TestVerifiedReviewCompletesCarryDespiteAnotherUnreadPair(t *testing.T) {
+	t.Parallel()
+	s := carryStack()
+	s.PullRequests[1].Approvals = append(s.PullRequests[1].Approvals, Approval{Reviewer: "bob", Commit: "reviewed"})
+	known := conflicts.ForwardMergePair{From: "reviewed", To: "top"}
+	requests := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- struct{}{}
+		var req conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid test request", http.StatusBadRequest)
+			return
+		}
+		var answers []map[string]any
+		for _, pair := range req.Pairs {
+			answers = append(answers, map[string]any{
+				"pair": pair, "forward_merge_only": pair == known, "conflict_merges": []string{},
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"answers": answers})
+	}))
+	defer server.Close()
+	e := Evaluator{Worker: conflicts.NewClient(server.URL, server.Client())}
+	for range 2 {
+		answers, complete := e.readApprovalCarry(t.Context(), s.Repo, "test contents token", newWindow(s))
+		if !complete || answers[known] != rankEligible {
+			t.Errorf("verified carry = %v, complete %t; want eligible and complete", answers[known], complete)
+		}
+	}
+	if got := len(requests); got != 1 {
+		t.Errorf("worker requests = %d, want one: the second pass does not need the unread pair", got)
+	}
+}
