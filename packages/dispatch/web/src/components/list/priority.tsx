@@ -23,7 +23,12 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { ChevronDownIcon, dsGhostTrigger, dsGhostTriggerFace } from "../design-controls";
+import {
+  ChevronDownIcon,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+  dsPageGhostTrigger,
+} from "../design-controls";
 import { type ListMarks, MultiSelect } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { type PageWords, usePageWords } from "../tooltips";
@@ -221,7 +226,7 @@ export function PriorityEditor({
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"
-              ? dsGhostTrigger
+              ? (page === null ? dsGhostTrigger : dsPageGhostTrigger)
               : variant === "header"
                 ? badgeSelectHeaderTrigger
                 : page === null

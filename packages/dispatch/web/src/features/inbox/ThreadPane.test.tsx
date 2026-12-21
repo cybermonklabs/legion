@@ -236,9 +236,12 @@ for (const piece of [true, false]) {
     const { view } = renderThread(<ThreadPane thread={subjectThread(piece)} />);
     try {
       const pane = screen.getByTestId("inbox-pane");
-      const paragraph = await within(pane).findByText("Release checklist.");
-      const root = paragraph.closest<HTMLElement>('[data-inbox-thread-turn="comment-1"]');
-      if (root === null) throw new Error("the pane did not draw the root comment");
+      const root = await waitFor(() => {
+        const turn = pane.querySelector<HTMLElement>('[data-inbox-thread-turn="comment-1"]');
+        if (turn === null) throw new Error("the pane did not draw the root comment");
+        return turn;
+      });
+      expect(await within(root).findByText("Release checklist.")).toBeInTheDocument();
       expect(root).toHaveTextContent("ships Friday.");
       expect(
         await within(root).findByRole("link", { name: "CORE-1, In progress, Cut the release" })

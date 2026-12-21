@@ -67,6 +67,7 @@ import { isIndefinite } from "../inbox/snooze";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { issueKeyPattern } from "../refs/page-routes";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -229,6 +230,8 @@ function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode
   );
 }
 
+const BYLINE_ISSUE_KEY = new RegExp(`^${issueKeyPattern}(?:[.,:;!?)]|$)`, "u");
+
 /** The framed card's byline keeps its status cell the same size in every state. */
 function AskByline({
   agentNames,
@@ -262,12 +265,15 @@ function AskByline({
     <AskAsker
       ask={asker}
       label={
-        <span data-ask-asker-name="" title={tooltips ? title : undefined}>
+        <span
+          className={tooltips ? undefined : "min-w-0 [overflow-wrap:break-word]"}
+          data-ask-asker-name=""
+          title={tooltips ? title : undefined}
+        >
           {typeof name === "string" && name.includes("-")
             ? Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
-                word.includes("-") ? (
-                  // The text is unchanged, but a key such as HAC-1196 cannot split at its hyphen.
-                  <span className="whitespace-nowrap" key={index}>
+                BYLINE_ISSUE_KEY.test(word) ? (
+                  <span className="inline-block max-w-full" key={index}>
                     {word}
                   </span>
                 ) : (
@@ -322,7 +328,7 @@ function AskByline({
         <span className="flex min-h-(--byline-box) min-w-0 max-w-full flex-wrap items-baseline gap-x-2 @max-[21rem]/ask-body:basis-full">
           {author.id === "" ? null : (
             <span
-              className="min-w-min max-w-max grow basis-[min-content] font-medium [overflow-wrap:normal]"
+              className={`grow basis-[min-content] font-medium [overflow-wrap:normal] ${tooltips ? "min-w-min max-w-max" : "min-w-0 max-w-full"}`}
               data-byline-name=""
             >
               {named}
@@ -341,7 +347,7 @@ function AskByline({
                   ·
                 </span>
               )}
-              {ASK_LINE_WORDS.asked}
+              {`${author.id === "" ? "" : " "}${ASK_LINE_WORDS.asked} `}
             </span>
             <span
               className={tooltips ? undefined : "min-w-0"}
@@ -648,13 +654,25 @@ export function AskBody({
   // disables itself under the reader's focus, and back to the pressed control after a refusal of
   // the form (`useAnswerFormFocus`). A close of the reader's own keeps its landing
   // (`closedByReader`); the module doc of `components/focus-place.ts` states the rule.
-  const [formRef, trackForm] = useAnswerFormFocus({
+  const [formRef, trackForm, landFocus] = useAnswerFormFocus({
     closedByReader,
     formRefusal,
     onFormAttached,
     pending: answerOut,
     takeFormRefusalFocus,
   });
+  // Detached options leave the DOM before their form. Hand off while the active radio still
+  // belongs to the form, using the same destination as a control inside it.
+  const trackDetachedOptions = useCallback(
+    (options: HTMLFieldSetElement | null) => {
+      if (options === null) return;
+      return () => {
+        const form = formRef.current;
+        if (form !== null && options.contains(document.activeElement)) landFocus(form);
+      };
+    },
+    [formRef, landFocus]
+  );
   // The change form takes the press's focus once, after its controls enter the page.
   useLayoutEffect(() => {
     const node = formRef.current;
@@ -1138,6 +1156,7 @@ export function AskBody({
               }
             : undefined
         }
+        ref={framed && !isApproval ? trackDetachedOptions : undefined}
       >
         <legend className="sr-only" {...marks?.pageChrome}>
           {ASK_FORM_WORDS.options}
