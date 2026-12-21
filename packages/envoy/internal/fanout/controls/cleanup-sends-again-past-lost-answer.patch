@@ -1,0 +1,21 @@
+Control cleanup-sends-again-past-lost-answer of fanout-v-engine: each attempt of an owner's cleanup
+tolerates lost answers as an install does, so it sends its delete of the mailbox-fence version the
+takeover replaced again past a lost answer, with no read of the version between, rather than
+reading the version at its next attempt and finding it gone.
+It must fail the "reads each second, one answer lost" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_one_answer_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -719,8 +719,9 @@ func (o *Owner) cleanUp(ctx context.Context) error {
+ 	if owed == nil {
+ 		return nil
+ 	}
+-	// A budget already spent to its tolerance fails the attempt at its first lost answer.
+-	budget := deleteBudget{n: MaxLostDeleteAnswers}
++	// Control cleanup-sends-again-past-lost-answer: each attempt tolerates lost answers as an
++	// install does, sending its delete again with no read of the version between.
++	var budget deleteBudget
+ 	if err := deleteReplaced(ctx, o.h, mailboxFenceOf(o.cfg.Partition), identity, owed.replaced, owed.stored, &budget); err != nil {
+ 		return err
+ 	}

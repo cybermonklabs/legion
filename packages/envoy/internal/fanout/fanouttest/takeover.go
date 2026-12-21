@@ -12,20 +12,46 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
 
 // The takeover's reads of a key that a test answers as not found once, or as long as it chooses,
 // while the key's stream lists it (store.ErrKeyUnavailable): the liveness bucket's direct gets,
 // which a replica reads before it contends and its acquisition reads again; its STREAM.INFO with
-// a subject filter and its leader-answered message get after a "no message" answer; and the
-// record of the requests a takeover sends together.
+// a subject filter and its leader-answered message get after a "no message" answer; a liveness key
+// a test holds as a live owner would; and the record of the requests a takeover sends together.
 
 // LivenessStream is envoy_fanout_liveness's stream.
 const LivenessStream = "KV_" + topology.FanoutLivenessBucket
 
 // LivenessSubject is key's subject in envoy_fanout_liveness.
 func LivenessSubject(key string) string { return "$KV." + topology.FanoutLivenessBucket + "." + key }
+
+// HoldLiveness writes slot's liveness key as the operator of the liveness bucket's account, naming
+// holder as a live owner's renewal does, and answers a func that deletes the key, as an owner that
+// drains does: a contender's read finds the slot held until then, and free after.
+func HoldLiveness(t testing.TB, ops Operators, slot uint32, holder string) (release func()) {
+	t.Helper()
+	liveness, err := ops.JetStream(LivenessStream).KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.FanoutLivenessBucket, err)
+	}
+	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: holder, Term: 1})
+	if err != nil {
+		t.Fatalf("encode %s's liveness: %v", holder, err)
+	}
+	key := store.LivenessKey(slot)
+	if _, err := liveness.Put(testnats.Context(t), key, value); err != nil {
+		t.Fatalf("write the liveness key %s: %v", key, err)
+	}
+	return func() {
+		t.Helper()
+		if err := liveness.Delete(testnats.Context(t), key); err != nil {
+			t.Fatalf("delete the liveness key %s: %v", key, err)
+		}
+	}
+}
 
 // DirectLastGet is the subject of a direct get of the newest message on subject of stream, which a
 // bucket handle sends for a key's read (jetstream.KeyValue.Get on a bucket that allows direct gets).

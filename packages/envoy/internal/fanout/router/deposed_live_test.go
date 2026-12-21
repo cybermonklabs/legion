@@ -549,6 +549,31 @@ func TestAContenderStartsEveryFreePartitionTogether(t *testing.T) {
 	w.awaitAll(t, b, "B to acquire the router and all four free partitions")
 }
 
+// A slot whose liveness key a contender's round finds held, and its next round finds gone, is taken
+// at that next round while the takeover the first round started still runs: a round waits for no
+// takeover, so each comes one read interval after the last. A live owner's router key, which the
+// operator writes, holds the router back at B's first round, which takes the partition; the test
+// holds that takeover at its opening index read and deletes the router's key, and B starts the
+// router's takeover while the partition's still waits.
+func TestASlotFoundFreeAtTheNextReadIsTakenWhileAnEarlierTakeoverRuns(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	released := fanouttest.HoldLiveness(t, w.ops, store.RouterSlot, "replica-a")
+	conn, proxy := w.rig.ConnectFanout(t, 1)
+	index := func(slot uint32) *testnats.Withheld {
+		return proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream), fanouttest.IndexRead(fanouttest.LivenessSubject(store.LivenessKey(slot))))
+	}
+	partition, routerIndex := index(0), index(store.RouterSlot)
+	b, _ := w.startArmOn(t, conn, proxy, w.config("replica-b"))
+	testwait.Receive(t, "the partition's takeover to send its opening index read", partition.Held())
+	released()
+	if _, ok := testwait.Within(routerIndex.Held(), openingReadsWait); !ok {
+		t.Fatalf("B started no takeover of the router within %v of its key's delete while the partition's takeover waited: a round must wait for no earlier round's takeover", openingReadsWait)
+	}
+	partition.Release()
+	routerIndex.Release()
+	w.awaitAll(t, b, "B to take the router and the partition")
+}
+
 // (dl20) A router that drains deletes the router's liveness key, and the bucket keeps the delete
 // marker for the key's age, so the stream's index lists the key while every read of it through the
 // bucket answers not found. A contender that finds the key gone reads it again through the bucket

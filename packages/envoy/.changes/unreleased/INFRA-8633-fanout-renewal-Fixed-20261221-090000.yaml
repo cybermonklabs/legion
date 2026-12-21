@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A fan-out owner renews its partition's liveness key on a goroutine of its own beside its writes,
+  and reads its stop without the owner's lock (`store.Owner.Err`), so a state batch or control
+  record that waits for its answer no longer holds a renewal back past the key's ten-second age and
+  lets another replica take a live owner's partition. Each renewal is a compare-and-set on the
+  revision the owner's last renewal stored, so a renewal that arrives late, after another replica
+  took the partition over, is refused; an owner whose renewal is refused while the key holds another
+  owner's renewal, or none, stops (`store.ErrLivenessLost`). An authority record, the authority
+  index, a pass record or a validation record whose publish has no answer within its wait stops
+  partition 0's owner (`store.ErrUnanswered`) rather than leave a live owner that copies nothing.
+  `store.Owner.RenewLiveness` is removed: `Owner.Run` renews.
+time: 2026-12-21T09:00:00Z
+custom:
+  Issue: INFRA-8633

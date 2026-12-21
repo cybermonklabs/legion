@@ -5,6 +5,7 @@ package fanouttest
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -212,6 +214,13 @@ func Unavailable(records []slog.Record) error { return Logged(records, store.Err
 
 // Logged is the first error a record of records carries that is target (errors.Is), or nil.
 func Logged(records []slog.Record, target error) error {
+	_, err := LoggedAt(records, target)
+	return err
+}
+
+// LoggedAt is the time of the first record of records that carries an error that is target
+// (errors.Is), and that error; nil for none.
+func LoggedAt(records []slog.Record, target error) (time.Time, error) {
 	var found error
 	for _, record := range records {
 		record.Attrs(func(attr slog.Attr) bool {
@@ -221,10 +230,223 @@ func Logged(records []slog.Record, target error) error {
 			return found == nil
 		})
 		if found != nil {
-			return found
+			return record.Time, found
 		}
 	}
-	return nil
+	return time.Time{}, nil
+}
+
+// Renewal is one write of a slot's liveness key as the liveness stream stored it: its revision,
+// when the stream stored it, and the holder and term it names, none for a delete or purge marker.
+type Renewal struct {
+	Revision uint64
+	At       time.Time
+	Holder   string
+	Term     uint64
+}
+
+// Renewals are the writes of a slot's liveness key from WatchRenewals on, each as the liveness
+// stream stored it, in the stream's order, and the times a read of the key at the stream's leader
+// found it holding no value.
+type Renewals struct {
+	mu     sync.Mutex
+	writes []Renewal
+	gone   []time.Time
+	err    error
+}
+
+// renewalReadEvery is how often WatchRenewals reads the key at its stream's leader, so a key that
+// ages out is seen gone within it.
+const renewalReadEvery = 100 * time.Millisecond
+
+// RenewalSlack is how much later than store.LivenessEvery after the one before a renewal of a live
+// owner may be stored: the renewal's own round trip and its timer's lateness on a loaded machine,
+// well below the wait of any write a test holds back.
+const RenewalSlack = time.Second
+
+// WatchRenewals records slot's liveness key until the test ends: every write the liveness stream
+// stores, through a watch of the key as the operator of the bucket's account, which takes each
+// write in the stream's order however soon the next one replaces it, and through a read at the
+// stream's leader each renewalReadEvery, which also finds the key holding no value.
+func WatchRenewals(t testing.TB, ops Operators, slot uint32) *Renewals {
+	t.Helper()
+	liveness, err := ops.JetStream(LivenessStream).KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.FanoutLivenessBucket, err)
+	}
+	key := store.LivenessKey(slot)
+	watcher, err := liveness.Watch(testnats.Context(t), key, jetstream.UpdatesOnly())
+	if err != nil {
+		t.Fatalf("watch the liveness key %s: %v", key, err)
+	}
+	leader, subject := ops.Leader(LivenessStream), LivenessSubject(key)
+	r := &Renewals{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = watcher.Stop()
+	})
+	go func() {
+		defer close(done)
+		reads := time.NewTicker(renewalReadEvery)
+		defer reads.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case entry, open := <-watcher.Updates():
+				if !open {
+					return
+				}
+				if entry != nil {
+					r.add(entry.Revision(), entry.Created(), entry.Operation() != jetstream.KeyValuePut, entry.Value())
+				}
+			case <-reads.C:
+				msg, err := leader.LastBySubject(ctx, LivenessStream, subject)
+				if err == nil {
+					r.add(msg.Sequence, msg.Time, natsgo.Header(msg.Header).Get("KV-Operation") != "", msg.Data)
+				}
+				r.read(ctx, err)
+			}
+		}
+	}()
+	return r
+}
+
+// add takes the write at revision, stored at at, a delete or purge marker where marker holds, else
+// a renewal whose value is data, unless it holds that revision already.
+func (r *Renewals) add(revision uint64, at time.Time, marker bool, data []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i, found := slices.BinarySearchFunc(r.writes, revision, func(w Renewal, revision uint64) int { return cmp.Compare(w.Revision, revision) })
+	if found {
+		return
+	}
+	write := Renewal{Revision: revision, At: at}
+	if !marker {
+		value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](data)
+		if err != nil {
+			r.err = cmp.Or(r.err, fmt.Errorf("decode the liveness key's write at %d: %w", revision, err))
+			return
+		}
+		write.Holder, write.Term = value.Holder, value.Term
+	}
+	r.writes = slices.Insert(r.writes, i, write)
+}
+
+func (r *Renewals) read(ctx context.Context, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+		r.gone = append(r.gone, time.Now())
+	case err != nil && ctx.Err() == nil:
+		r.err = cmp.Or(r.err, fmt.Errorf("read the liveness key at its stream's leader: %w", err))
+	}
+}
+
+// Writes are the writes recorded so far, in the stream's order; a read or decode that failed fails
+// t.
+func (r *Renewals) Writes(t testing.TB) []Renewal {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		t.Fatalf("the record of the liveness key: %v", r.err)
+	}
+	return slices.Clone(r.writes)
+}
+
+// GoneBetween is the first read of the key at its stream's leader from from to to that found it
+// holding no value, and whether one did.
+func (r *Renewals) GoneBetween(from, to time.Time) (time.Time, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, at := range r.gone {
+		if !at.Before(from) && !at.After(to) {
+			return at, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// RequireRenewedEvery fails t unless renewals hold holder's writes of the key from from to to,
+// each stored at most every after the one before it, the first of them within every of from and
+// the last within every of to, and unless no read of the key at its stream's leader between them
+// found it gone. It logs the longest interval between those writes.
+func RequireRenewedEvery(t testing.TB, renewals *Renewals, holder string, from, to time.Time, every time.Duration) {
+	t.Helper()
+	var at []time.Time
+	for _, write := range renewals.Writes(t) {
+		if write.Holder == holder && !write.At.Before(from.Add(-every)) && !write.At.After(to) {
+			at = append(at, write.At)
+		}
+	}
+	if gone, ok := renewals.GoneBetween(from, to); ok {
+		t.Fatalf("a read of %s's liveness key at its stream's leader found it gone at %s, %v into the span from %s; %s's writes then were stored at %v",
+			holder, gone.Format(time.RFC3339Nano), gone.Sub(from), from.Format(time.RFC3339Nano), holder, at)
+	}
+	if len(at) == 0 || at[0].Sub(from) > every || to.Sub(at[len(at)-1]) > every {
+		t.Fatalf("%s's liveness writes from %s to %s were stored at %v, want one within %v of each end", holder, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), at, every)
+	}
+	longest := time.Duration(0)
+	for i := 1; i < len(at); i++ {
+		gap := at[i].Sub(at[i-1])
+		if gap > every {
+			t.Fatalf("%s's liveness write at %s was stored %v after the one before it, past %v: its writes were stored at %v", holder, at[i].Format(time.RFC3339Nano), gap, every, at)
+		}
+		longest = max(longest, gap)
+	}
+	t.Logf("%s renewed its liveness %d times from %s to %s, at most %v apart", holder, len(at), from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), longest)
+}
+
+// RequireNoRenewalAfter fails t if renewals hold a write of the key naming holder stored after
+// after.
+func RequireNoRenewalAfter(t testing.TB, renewals *Renewals, holder string, after time.Time) {
+	t.Helper()
+	writes := renewals.Writes(t)
+	for _, write := range writes {
+		if write.Holder == holder && write.At.After(after) {
+			t.Fatalf("a write of the liveness key naming %s was stored at revision %d at %s, %v after %s: %+v",
+				holder, write.Revision, write.At.Format(time.RFC3339Nano), write.At.Sub(after), after.Format(time.RFC3339Nano), writes)
+		}
+	}
+}
+
+// RequireNoWriteAfter fails t unless writes, a liveness key's writes in the stream's order, hold no
+// write naming former after the first naming taker.
+func RequireNoWriteAfter(t testing.TB, writes []Renewal, former, taker string) {
+	t.Helper()
+	took := slices.IndexFunc(writes, func(w Renewal) bool { return w.Holder == taker })
+	if took < 0 {
+		t.Fatalf("the liveness key holds no write naming %s: %+v", taker, writes)
+	}
+	for _, write := range writes[took:] {
+		if write.Holder == former {
+			t.Fatalf("a write naming %s at term %d was stored at revision %d, %v after %s's first at revision %d: %+v",
+				former, write.Term, write.Revision, write.At.Sub(writes[took].At), taker, writes[took].Revision, writes)
+		}
+	}
+	t.Logf("the liveness key's writes from %s's first: %+v", taker, writes[took:])
+}
+
+// AwaitPassRecord waits until the newest message on partition 0's pass subject, read at
+// ENVOY_NOTIFICATIONS' leader through ops, is a pass record rather than a validation record: the
+// writer's term has proved the subject, so its next pass stores the pass record alone there.
+func AwaitPassRecord(t testing.TB, ops Operators) {
+	t.Helper()
+	testwait.Until(t, "partition 0's pass record", func() (uint64, bool) {
+		msg, err := ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, native.AuthorityPassSubject)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return 0, false
+		}
+		if err != nil {
+			t.Fatalf("read the pass subject at its leader: %v", err)
+		}
+		return msg.Sequence, len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) == 0
+	})
 }
 
 // LastOn is the last message stream holds on subject, read at the stream's leader through leader.
@@ -370,6 +592,34 @@ func RequireReplacedDeletedAfterTheFirstCopy(t testing.TB, exchanges, window []E
 	}
 	if sent == 0 {
 		t.Fatalf("the survivor sent no delete of the mailbox-fence version at %d its takeover replaced", replaced)
+	}
+}
+
+// AwaitReplacedDeletedOnce waits until trace, a surviving replica's trace of its storage
+// connection, holds an answered read at ENVOY_MAILBOXES' leader of the versions of the mailbox
+// fence on subject from replaced on, written after a delete of the version at replaced: the read
+// with which the owner's cleanup makes its next attempt once that delete's answer is lost
+// (store.Owner.CleanUpFence). It fails t unless one delete of that version came before that read:
+// each attempt sends its delete once, and the delete reached the stream, so the next attempt's read
+// finds the version gone.
+func AwaitReplacedDeletedOnce(t testing.TB, trace *SocketTrace, subject string, replaced uint64) {
+	t.Helper()
+	_, request := deleteOf(native.MailboxStream, replaced)
+	read := NextRead(replaced, subject)
+	deletes := testwait.Until(t, fmt.Sprintf("the cleanup's read of %s's versions from %d after its delete of that version", subject, replaced), func() (int, bool) {
+		deletes := 0
+		for _, e := range trace.Exchanges() {
+			switch {
+			case e.Subject == MailboxDelete && bytes.HasPrefix(e.Data, []byte(request)):
+				deletes++
+			case deletes > 0 && e.Subject == MessageGet(native.MailboxStream) && string(e.Data) == read && len(e.Replies) > 0:
+				return deletes, true
+			}
+		}
+		return deletes, false
+	})
+	if deletes != 1 {
+		t.Fatalf("the survivor sent %d deletes of the mailbox-fence version at %d before its cleanup read the versions from it again, want one: a lost answer is followed by that read, not by the delete again", deletes, replaced)
 	}
 }
 

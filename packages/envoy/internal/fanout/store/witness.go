@@ -88,11 +88,10 @@ func (c *Contender) livenessFree(ctx context.Context) error {
 	case !errors.Is(err, jetstream.ErrKeyNotFound):
 		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
 	}
-	stream := "KV_" + topology.FanoutLivenessBucket
-	read, err := bus.ReadSubjectMessage(ctx, c.h.api, stream, "$KV."+topology.FanoutLivenessBucket+"."+key, guardWriter)
+	read, err := bus.ReadSubjectMessage(ctx, c.h.api, livenessStream, livenessSubject(key), guardWriter)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
-		return keyUnavailable(logger(c.cfg), stream, key, err)
+		return keyUnavailable(logger(c.cfg), livenessStream, key, err)
 	case err != nil:
 		return fmt.Errorf("store: weigh the read of %s that answered not found: %w", key, err)
 	case !read.Read.Listed || read.Read.Marker:
@@ -218,8 +217,8 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 func (o *Owner) WitnessCheckpoint(ctx context.Context) (*listenerwire.FanoutCheckpoint, uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.stopped != nil {
-		return nil, 0, o.stopped
+	if stop := o.stopped.Load(); stop != nil {
+		return nil, 0, stop
 	}
 	read, witness, err := witnessCheckpoint(ctx, o.h, o.log, o.cfg.Partition, o.revision, nil, "")
 	if err != nil {

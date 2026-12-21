@@ -116,16 +116,27 @@
 // owner stops, and each source that owes one stays unsettled, until a later reading is back within
 // the bound. The owners' liveness renewals go on, so the replica keeps its partitions through it.
 //
+// # Liveness
+//
+// An owner renews its partition's liveness key each LivenessEvery on a goroutine beside its writes,
+// which reads the owner's stop without the owner's lock, so no write that waits for its answer holds
+// a renewal back past the key's age. Each renewal is a compare-and-set on the revision the owner's
+// last renewal stored, so one that arrives late, held in the client while its connection was down
+// or slow on its way, is refused once another replica wrote the key, and the owner it was refused
+// for stops.
+//
 // # Stops
 //
 // A state batch the stream does not commit, a fence write the owner cannot make for a cause other
-// than room, a retirement
-// request refused by its copy fence, a refused activation and a restore read after a writer hold
-// each stop the owner: it makes no further write, acknowledges nothing, ends the context its pulls
-// run under, and answers a StopError from then on. A replica that is to own the partition again
-// acquires it at a new term. A state batch or a control record the stream answers as a wrong last
-// sequence stops the owner only once a read of its condition, the owner key or the copy fence, at
-// its stream's leader finds another writer's record there (ErrWriteUnavailable).
+// than room, a retirement request refused by its copy fence, an authority record, index, pass record
+// or validation record with no answer within its wait, a liveness renewal refused while its key
+// holds another owner's renewal or none, a refused activation and a restore read after a writer
+// hold each stop the owner: it makes no further write, acknowledges nothing, renews nothing, ends
+// the context its pulls run under, and answers a StopError from then on. A replica that is to own
+// the partition again acquires it at a new term. A state batch or a control record the stream
+// answers as a wrong last sequence stops the owner only once a read of its condition, the owner key
+// or the copy fence, at its stream's leader finds another writer's record there
+// (ErrWriteUnavailable).
 //
 // # The expect-empty guard
 //
@@ -218,6 +229,16 @@ var (
 	// decided that left the stream's front by age (Owner.ReadSkipped): the partition's next
 	// activation recovers from below the stream's first sequence, behind a retention marker.
 	ErrLeftByAge = errors.New("store: undecided sources left the stream by age")
+	// ErrUnanswered is the stop at an authority record, the authority index, a pass record or a
+	// validation record of partition 0's owner whose publish had no answer within its wait:
+	// partition 0 copies no source past a pass that stored nothing, so an owner whose renewal went
+	// on while those publishes went unanswered would hold a partition it copies nothing for. The
+	// replica that takes the partition over writes them again.
+	ErrUnanswered = errors.New("store: an authority write had no answer within its wait")
+	// ErrLivenessLost is the stop at a liveness renewal its key refused, or that had no answer, where
+	// a read of the key at its stream's leader finds another owner's renewal there, or none, the key
+	// having aged out: another replica may be taking the partition over.
+	ErrLivenessLost = errors.New("store: the liveness key no longer holds the owner's renewal")
 )
 
 // ErrUndecided is wrapped by the error of a read whose answer decides nothing, so the caller reads
@@ -262,7 +283,8 @@ var ErrWriteUnavailable = errors.New("store: a conditional write was refused as 
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
 // ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused, ErrRestored,
-// ErrDamaged or ErrLeftByAge, and Err what failed; errors.Is matches either.
+// ErrDamaged, ErrLeftByAge, ErrUnanswered or ErrLivenessLost, and Err what failed; errors.Is
+// matches either.
 type StopError struct {
 	Partition uint32
 	Term      uint64

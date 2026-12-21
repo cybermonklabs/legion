@@ -81,6 +81,12 @@ const stateStream = "KV_" + topology.FanoutStateBucket
 // stateSubject is key's subject in envoy_fanout.
 func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
 
+// livenessStream is the liveness bucket's stream, of which a renewal's revision is a sequence.
+const livenessStream = "KV_" + topology.FanoutLivenessBucket
+
+// livenessSubject is key's subject in the liveness bucket.
+func livenessSubject(key string) string { return "$KV." + topology.FanoutLivenessBucket + "." + key }
+
 // handles are the JetStream of a storage connection, a client on that same connection for the
 // leader-answered reads and the fenced writes of single subjects (bus.Client.LastBySubject,
 // NextBySubject, PublishIfLastSubjectSequence), the expect-empty guard's reach on that same

@@ -6,19 +6,19 @@ It must fail TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck in bot
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -357,6 +357,9 @@
- 		attempts.Add(1)
- 		go func() {
- 			defer attempts.Done()
-+			if a.cfg.clock().Sleep(ctx, 400*time.Millisecond) != nil {
-+				return
-+			}
- 			a.startPartition(ctx, partition)
+@@ -483,6 +483,9 @@ func (a *Arm) acquire(ctx context.Context, partition uint32) {
+ 			delete(a.acquiring, partition)
+ 			a.mu.Unlock()
  		}()
- 	}
++		if a.cfg.clock().Sleep(ctx, 400*time.Millisecond) != nil {
++			return
++		}
+ 		a.startPartition(ctx, partition)
+ 	}()
+ }
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,7 @@ import (
  	"slices"
  	"sync"
  	"sync/atomic"
@@ -26,13 +26,13 @@ It must fail TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck in bot
  
  	"github.com/nats-io/nats.go"
  	"github.com/nats-io/nats.go/jetstream"
-@@ -126,6 +127,9 @@
- 		attempts.Add(1)
- 		go func() {
- 			defer attempts.Done()
-+			if a.cfg.clock().Sleep(ctx, 400*time.Millisecond) != nil {
-+				return
-+			}
- 			start()
+@@ -164,6 +165,9 @@ func (a *Arm) acquire(ctx context.Context, slot uint32, start func(context.Conte
+ 			delete(a.acquiring, slot)
+ 			a.mu.Unlock()
  		}()
- 	}
++		if a.cfg.clock().Sleep(ctx, 400*time.Millisecond) != nil {
++			return
++		}
+ 		start(ctx)
+ 	}()
+ }
