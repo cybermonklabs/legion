@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 	"sync"
 	"testing"
@@ -323,4 +325,238 @@ func TestTheSkewIsExponentialWithAP99OfTwoMinutes(t *testing.T) {
 		}
 	}
 	within(t, "check runs whose completion lands more than 2 minutes after their job's", late, n, 0.01)
+}
+
+// stepZeroBPairs are the world's pairs of related deliveries Step 0b pairs in production (plan §6
+// Step 0b), each read from the deliveries alone: a job's workflow_job completed (A) and its
+// check_run completed (B); a suite's check_suite completed (A) and the attempt's check_run completed
+// that arrives last (B); an attempt's workflow_run completed (A) and its suite's check_suite
+// completed (B). Each skew is B's arrival less A's. afterSuite and afterRun hold, for each
+// check_run completed, how long after its suite's and after its workflow run's completion it arrives.
+type stepZeroBPairs struct {
+	job, suite, run []time.Duration
+	afterSuite      []time.Duration
+	afterRun        []time.Duration
+}
+
+var (
+	pairsOnce  sync.Once
+	pairsWorld stepZeroBPairs
+)
+
+func pairsOf(t *testing.T) stepZeroBPairs {
+	t.Helper()
+	w := runWorld(t)
+	pairsOnce.Do(func() {
+		type attempt struct {
+			run int64
+			n   int
+		}
+		suites, runs, last := map[attempt]*Delivery{}, map[attempt]*Delivery{}, map[attempt]*Delivery{}
+		checks, jobs := map[*CheckRun]*Delivery{}, map[*CheckRun]*Delivery{}
+		for _, d := range w.Deliveries {
+			if d.Action != "completed" {
+				continue
+			}
+			k := attempt{d.Run.ID, d.Attempt}
+			switch d.Kind {
+			case KindCheckSuite:
+				suites[k] = d
+			case KindWorkflowRun:
+				runs[k] = d
+			case KindCheckRun:
+				checks[d.Job] = d
+				if l := last[k]; l == nil || d.At.After(l.At) {
+					last[k] = d
+				}
+			case KindWorkflowJob:
+				jobs[d.Job] = d
+			}
+		}
+		var p stepZeroBPairs
+		for job, wj := range jobs {
+			p.job = append(p.job, checks[job].At.Sub(wj.At))
+		}
+		for k, cs := range suites {
+			p.suite = append(p.suite, last[k].At.Sub(cs.At))
+			p.run = append(p.run, cs.At.Sub(runs[k].At))
+		}
+		for job, cr := range checks {
+			k := attempt{job.Attempt.Run.ID, job.Attempt.N}
+			p.afterSuite = append(p.afterSuite, cr.At.Sub(suites[k].At))
+			p.afterRun = append(p.afterRun, cr.At.Sub(runs[k].At))
+		}
+		pairsWorld = p
+	})
+	return pairsWorld
+}
+
+// Before Step 0b measures production, plan §6 Step 6 ("Durations and skew") varies related
+// deliveries' skew from zero to two minutes in both arrival orders. For each of Step 0b's three
+// pairs, the seeded world's skews are never more than 2 minutes, either delivery arrives first about
+// half the time, and the skews spread evenly over the range: each 30-second quarter of it holds
+// about a quarter of them.
+func TestEachStepZeroBPairArrivesUpToTwoMinutesApartInEitherOrder(t *testing.T) {
+	p := pairsOf(t)
+	for _, pair := range []struct {
+		name  string
+		skews []time.Duration
+	}{
+		{"a job's workflow_job completed and its check_run completed", p.job},
+		{"a suite's check_suite completed and its last check_run completed", p.suite},
+		{"a workflow run's workflow_run completed and its suite's check_suite completed", p.run},
+	} {
+		bFirst, beyond := 0, 0
+		quarters := [4]int{}
+		for _, s := range pair.skews {
+			if s < 0 {
+				bFirst++
+				s = -s
+			}
+			if s > 2*time.Minute {
+				beyond++
+				continue
+			}
+			quarters[min(int(s/(30*time.Second)), 3)]++
+		}
+		if beyond > 0 {
+			t.Errorf("%s: %d of %d pairs arrive more than 2 minutes apart", pair.name, beyond, len(pair.skews))
+		}
+		within(t, pair.name+": the second named arrives first", bFirst, len(pair.skews), 0.5)
+		for q, k := range quarters {
+			within(t, fmt.Sprintf("%s: skews from %ds to %ds", pair.name, 30*q, 30*(q+1)), k, len(pair.skews), 0.25)
+		}
+	}
+}
+
+// Need 1 reads a run still open G after its suite's or its workflow run's completion was stored,
+// and G covers the skew (plan §6 Step 0b: G is at least 2 minutes and the skew's p99). So no check
+// run's completion arrives more than 2 minutes after either completion: a draw that let one land
+// later would charge the repair with reads the draw made.
+func TestNoCheckRunArrivesMoreThanTwoMinutesAfterACompletionThatProvesIt(t *testing.T) {
+	p := pairsOf(t)
+	for _, proof := range []struct {
+		name string
+		late []time.Duration
+	}{
+		{"its suite's check_suite completed", p.afterSuite},
+		{"its workflow run's workflow_run completed", p.afterRun},
+	} {
+		beyond, worst := 0, time.Duration(0)
+		for _, l := range proof.late {
+			if l > 2*time.Minute {
+				beyond++
+				worst = max(worst, l)
+			}
+		}
+		if len(proof.late) == 0 {
+			t.Errorf("after %s: no check_run completed was read", proof.name)
+		}
+		if beyond > 0 {
+			t.Errorf("%d of %d check_run completions arrive more than 2 minutes after %s, the latest %s after", beyond, len(proof.late), proof.name, worst)
+		}
+	}
+}
+
+// No delivery arrives before the moment its body describes, and a delivery that arrives late still
+// describes that moment: an attempt 1 suite completion that arrives after attempt 2 started says
+// attempt 1's completion, not attempt 2's state.
+func TestADeliveryArrivesNoEarlierThanTheMomentItDescribes(t *testing.T) {
+	w := runWorld(t)
+	early := 0
+	var lateSuite []*Delivery
+	for _, d := range w.Deliveries {
+		if d.At.Before(d.EventAt()) {
+			early++
+		}
+		if d.Kind == KindCheckSuite && d.Action == "completed" && d.Attempt == 1 && len(d.Run.Attempts) > 1 && !d.At.Before(d.Run.Attempts[1].Start) {
+			lateSuite = append(lateSuite, d)
+		}
+	}
+	if early > 0 {
+		t.Errorf("%d deliveries arrive before the moment their bodies describe", early)
+	}
+	if len(lateSuite) == 0 {
+		t.Fatal("no attempt 1 suite completion arrives after its attempt 2 started, so none was checked")
+	}
+	bodies, err := BodiesOf(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range lateSuite {
+		b, err := bodies.Webhook(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			CheckSuite struct {
+				Status    string `json:"status"`
+				UpdatedAt string `json:"updated_at"`
+				Count     int    `json:"latest_check_runs_count"`
+			} `json:"check_suite"`
+		}
+		if err := json.Unmarshal(b, &body); err != nil {
+			t.Fatal(err)
+		}
+		first := d.Run.Attempts[0]
+		if s := body.CheckSuite; s.Status != "completed" || s.UpdatedAt != stamp(first.SuiteDoneAt) || s.Count != len(first.Jobs) {
+			t.Errorf("suite %d's attempt 1 completion, delivered at %s after attempt 2 started at %s, says %+v, want completed at %s with %d runs",
+				d.Run.Suite.ID, d.At, d.Run.Attempts[1].Start, s, stamp(first.SuiteDoneAt), len(first.Jobs))
+		}
+	}
+}
+
+// world.json holds the skew the run drew: the largest it allows, and for each of Step 0b's pairs
+// its count, how many arrived with the second named first, and the skew's p50, p99 and largest, as
+// the deliveries themselves give them.
+func TestWorldJSONHoldsEachPairsDrawnSkew(t *testing.T) {
+	p := pairsOf(t)
+	b, err := json.Marshal(summarize(runWorld(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var world struct {
+		Skew struct {
+			MaxSeconds float64
+			Pairs      []struct {
+				A, B                               string
+				Pairs, BFirst                      int
+				P50Seconds, P99Seconds, MaxSeconds float64
+			}
+		}
+	}
+	if err := json.Unmarshal(b, &world); err != nil {
+		t.Fatal(err)
+	}
+	if world.Skew.MaxSeconds != 120 {
+		t.Errorf("world.json's largest skew is %g s, want 120", world.Skew.MaxSeconds)
+	}
+	want := []struct {
+		a, b  string
+		skews []time.Duration
+	}{
+		{"workflow_job completed", "check_run completed", p.job},
+		{"check_suite completed", "last check_run completed", p.suite},
+		{"workflow_run completed", "check_suite completed", p.run},
+	}
+	if len(world.Skew.Pairs) != len(want) {
+		t.Fatalf("world.json holds %d pairs, want %d: %+v", len(world.Skew.Pairs), len(want), world.Skew.Pairs)
+	}
+	for i, w := range want {
+		got := world.Skew.Pairs[i]
+		bFirst, largest := 0, time.Duration(0)
+		for _, s := range w.skews {
+			if s < 0 {
+				bFirst++
+			}
+			largest = max(largest, max(s, -s))
+		}
+		if got.A != w.a || got.B != w.b || got.Pairs != len(w.skews) || got.BFirst != bFirst || got.MaxSeconds != largest.Seconds() {
+			t.Errorf("world.json's pair %d is %+v, want %s and %s, %d pairs, %d with the second first, largest %g s",
+				i, got, w.a, w.b, len(w.skews), bFirst, largest.Seconds())
+		}
+		if got.P50Seconds <= 0 || got.P50Seconds > got.P99Seconds || got.P99Seconds > got.MaxSeconds {
+			t.Errorf("world.json's pair %d has p50 %g s, p99 %g s, largest %g s: not in order", i, got.P50Seconds, got.P99Seconds, got.MaxSeconds)
+		}
+	}
 }

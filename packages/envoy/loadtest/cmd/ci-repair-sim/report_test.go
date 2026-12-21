@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,5 +50,89 @@ func TestTheViewsReadingIsUnknownWithoutAGaveUpGapTiming(t *testing.T) {
 	writeExplain(t, dir, "explain-after.json", Explain{Runs: []float64{12}, MaxMillis: 12, Pass: true})
 	if read := viewReading(dir); read.Verdict != Unknown {
 		t.Errorf("an explain file with no gave-up gap timing read %s, want %s", read.Verdict, Unknown)
+	}
+}
+
+// worldJSON is a world.json of the brief's phases (1x for an hour, 10x for three, 1x for two) with
+// skew, a "Skew" member or "", appended.
+func worldJSON(skew string) string {
+	return `{"Start":"2026-12-20T08:00:00Z","End":"2026-12-20T14:00:00Z","Phases":[` +
+		`{"Name":"1x","Duration":3600000000000,"Scale":1},{"Name":"10x","Duration":10800000000000,"Scale":10},` +
+		`{"Name":"1x-after","Duration":7200000000000,"Scale":1}]` + skew + `}`
+}
+
+// drawnSkew is a world.json "Skew" member of Step 0b's three pairs, the last with bFirst of its
+// 1,000 pairs arriving with the check_suite completed first and largest as its largest skew.
+func drawnSkew(bFirst int, largest float64) string {
+	return `,"Skew":{"MaxSeconds":120,"Pairs":[` +
+		`{"A":"workflow_job completed","B":"check_run completed","Pairs":4000,"BFirst":2010,"P50Seconds":60,"P99Seconds":118.8,"MaxSeconds":120},` +
+		`{"A":"check_suite completed","B":"last check_run completed","Pairs":1000,"BFirst":497,"P50Seconds":61,"P99Seconds":118.7,"MaxSeconds":119.9},` +
+		fmt.Sprintf(`{"A":"workflow_run completed","B":"check_suite completed","Pairs":1000,"BFirst":%d,"P50Seconds":59,"P99Seconds":118.9,"MaxSeconds":%g}]}`, bFirst, largest)
+}
+
+// reportOf runs sim report over a directory holding only world.json, and reads its report.json.
+func reportOf(t *testing.T, world string) Report {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "world.json"), []byte(world), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reportCmd([]string{"-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	var r Report
+	if err := readJSONFile(filepath.Join(dir, "report.json"), &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// skewReadingOf is r's reading of the drawn skew.
+func skewReadingOf(t *testing.T, r Report) Reading {
+	t.Helper()
+	for _, read := range r.Readings {
+		if read.Name == "skew between related deliveries (drawn, not measured)" {
+			return read
+		}
+	}
+	t.Fatalf("the report holds no reading of the drawn skew: %+v", r.Readings)
+	return Reading{}
+}
+
+// Before Step 0b measures production, the report says why its readings are provisional: the skew
+// between related deliveries is drawn 0 to 2 minutes apart in either arrival order, not measured.
+// Where world.json names no drawn skew, it says the skew is UNKNOWN instead.
+func TestTheReportSaysTheSkewIsDrawnZeroToTwoMinutesInEitherOrder(t *testing.T) {
+	r := reportOf(t, worldJSON(drawnSkew(503, 119.9)))
+	for _, want := range []string{"drawn, not measured", "0 to 2 minutes apart", "in either order, half each", "Step 0b"} {
+		if !strings.Contains(r.Provisional, want) {
+			t.Errorf("the provisional note %q does not say %q", r.Provisional, want)
+		}
+	}
+	if r := reportOf(t, worldJSON("")); !strings.Contains(r.Provisional, "UNKNOWN") || strings.Contains(r.Provisional, "0 to 2 minutes") {
+		t.Errorf("with no drawn skew in world.json the provisional note says %q, want the skew UNKNOWN", r.Provisional)
+	}
+}
+
+// The skew reading posts each of Step 0b's pairs as the world drew it. It passes where no pair is
+// more than 2 minutes apart and both arrival orders occur in each; it fails on a pair further
+// apart or on one order alone; it is UNKNOWN where world.json names no drawn skew.
+func TestTheSkewReadingJudgesEachPairsRangeAndOrders(t *testing.T) {
+	for _, c := range []struct {
+		name, skew, want string
+	}{
+		{"each pair within 2 minutes in both orders", drawnSkew(503, 119.9), Pass},
+		{"a pair 150 s apart", drawnSkew(503, 150), Fail},
+		{"a pair whose check_suite completed never arrives first", drawnSkew(0, 119.9), Fail},
+		{"a pair whose check_suite completed always arrives first", drawnSkew(1000, 119.9), Fail},
+		{"no drawn skew", "", Unknown},
+	} {
+		read := skewReadingOf(t, reportOf(t, worldJSON(c.skew)))
+		if read.Verdict != c.want {
+			t.Errorf("%s: the skew reading is %s (%s), want %s", c.name, read.Verdict, read.Value, c.want)
+		}
+		if c.want != Unknown && !strings.Contains(read.Value, "workflow_run completed and check_suite completed") {
+			t.Errorf("%s: the skew reading's value %q does not name the pair of workflow_run and check_suite completed", c.name, read.Value)
+		}
 	}
 }
