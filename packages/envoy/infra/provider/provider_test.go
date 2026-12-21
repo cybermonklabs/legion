@@ -192,7 +192,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "routeAuthorization", "listener", "tailnet",
+		"authCallout", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener", "tailnet",
 		"tailnetAuthKey", "tailnetIdentity",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
@@ -213,6 +213,8 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
 	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
+	// The held render is a plain switch, off unless a hold's apply sets it.
+	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	// Generated SDKs append Args to an object type's name for its input type, so the Go names
 	// ClusteredHubTailnetArgs and ClusteredHubListenerArgs would reach consumers doubled.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)

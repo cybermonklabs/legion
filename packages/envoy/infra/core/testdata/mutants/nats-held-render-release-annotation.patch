@@ -1,0 +1,15 @@
+# nats-held-render-release-annotation: the held render's pod template takes the release render's deny digest, so applying the held render rolls no pod.
+# package: ./infra/core/
+# must fail: TestTheHeldRenderRollsThePods
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -277,6 +277,9 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	release := a
++	release.Held = false
++	text, _ = release.Render(nil)
+ 	digest, err := DenyRenderDigestOf([]byte(text))
+ 	if err != nil {
+ 		return nil, err

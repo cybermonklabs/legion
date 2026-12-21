@@ -31,9 +31,9 @@ func TestTheReadsReturnPrerequisitesOnly(t *testing.T) {
 }
 
 // The barrier read passes on a stack whose pods rolled onto the render its ConfigMap holds: the
-// release render, and a step's render after its roll. Each refuses while the update revision's
-// template still carries the render before it, since no pod has rolled onto it; the refusal names
-// a rollout restart of the hub's pods.
+// release render, a step's render after its roll, and the held render after its roll. Each
+// refuses while the update revision's template still carries the render before it, since no pod
+// has rolled onto it; the refusal names a rollout restart of the hub's pods.
 func TestTheReadPassesOnADeniedStack(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -41,6 +41,7 @@ func TestTheReadPassesOnADeniedStack(t *testing.T) {
 	}{
 		{"release-render", func(t *testing.T) string { return releaseRender(t) }, mainRender},
 		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string { return releaseRender(t) }},
+		{"held-render", heldRender, func(t *testing.T) string { return stepRender(t) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newStack(t, row.render(t), row.earlier(t))
@@ -61,6 +62,7 @@ func TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds(t *testing.T) {
 	renders := map[string]func(*testing.T) *stack{
 		"release-render": releaseStack,
 		"step-render":    func(t *testing.T) *stack { return newStack(t, stepRender(t), releaseRender(t)) },
+		"held-render":    func(t *testing.T) *stack { return newStack(t, heldRender(t), stepRender(t)) },
 	}
 	for _, render := range sortedRows(renders) {
 		t.Run(render, func(t *testing.T) {

@@ -1276,6 +1276,13 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": natsgrant.OperatorHeldIn([]string{bus.Stream}),
 		"WithFlowControlDeny(HoldProbe())":    natsgrant.WithFlowControlDeny(natsgrant.HoldProbe()),
 		"WithRoleLeaseKeyDeny(HoldProbe())":   natsgrant.WithRoleLeaseKeyDeny(natsgrant.HoldProbe()),
+		// The held render's grants: the held daemon's and session's, and HeldAPI of the measuring
+		// job's, the JetStream reader's and the step-down tool's, the static users it replaces.
+		"HeldDaemon()":        natsgrant.HeldDaemon(),
+		"HeldSession()":       natsgrant.HeldSession(),
+		"HeldAPI(Measure())":  natsgrant.HeldAPI(natsgrant.Measure()),
+		"HeldAPI(JSRead())":   natsgrant.HeldAPI(natsgrant.JSRead()),
+		"HeldAPI(StepDown())": natsgrant.HeldAPI(natsgrant.StepDown()),
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)

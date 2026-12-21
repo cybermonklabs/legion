@@ -113,6 +113,10 @@ type Authorization struct {
 	// EdgeMachines are the edge listeners' machine ids whose inbox prefixes the step's delivery
 	// exports name, refused without Layout.
 	EdgeMachines []string `json:"-"`
+	// Held renders the held render, which gives each static writer with no stop path its held
+	// grant for a hold's length (User.heldGrant) and writes HeldRenderMarker, so its deny digest
+	// differs from the release render's. No aws:Authorization input and no start script sets it.
+	Held bool `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -337,8 +341,16 @@ func isSubjectPattern(s string) bool {
 // (natslayout.TopologyInputs), once the verifier and the render's check pass it; each refusal is an
 // InputError naming accountLayout, or accountLayoutEdgeMachines for the edge machines, which are
 // refused without a step. Validate stays the same for every render, since StartScript shares it.
+//
+// With Held, each user holds its held grant (withHeldGrants), which the verifier then judges, and
+// HeldRenderMarker's line follows the header; a user whose kind the held render does not know is
+// refused. Without it the text is byte for byte what it was before the held render existed.
 func (a Authorization) Render(header []string) (string, error) {
 	if err := a.Validate(); err != nil {
+		return "", err
+	}
+	a, err := a.withHeldGrants()
+	if err != nil {
 		return "", err
 	}
 	if err := checkHeader(header); err != nil {
@@ -358,7 +370,7 @@ func (a Authorization) Render(header []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return headerText(header) + text, nil
+	return a.headerText(header) + text, nil
 }
 
 // checkHeader refuses a header line holding an nkey seed (bus.HoldsSeed), which the rendered text
@@ -381,7 +393,7 @@ func checkHeader(header []string) error {
 // checkHeader accepts.
 func (a Authorization) render(header []string) string {
 	var b strings.Builder
-	b.WriteString(headerText(header))
+	b.WriteString(a.headerText(header))
 	b.WriteString("authorization {\n  users: [\n")
 	a.writeUsers(&b, "    ")
 	block, tail := a.calloutParts()
@@ -391,11 +403,14 @@ func (a Authorization) render(header []string) string {
 	return b.String()
 }
 
-// headerText is header's lines, each as "# <line>".
-func headerText(header []string) string {
+// headerText is header's lines, each as "# <line>", then with Held HeldRenderMarker's line.
+func (a Authorization) headerText(header []string) string {
 	var b strings.Builder
 	for _, line := range header {
 		b.WriteString("# " + line + "\n")
+	}
+	if a.Held {
+		b.WriteString(HeldRenderMarker + "\n")
 	}
 	return b.String()
 }

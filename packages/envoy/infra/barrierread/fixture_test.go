@@ -430,6 +430,26 @@ func stepRender(t *testing.T, users ...core.User) string {
 	return render(t, a)
 }
 
+// heldRender is the first hold's held render of the fixture hub: each user carries the kind a hub
+// gives it, so the session user, the daemon and each explicit permissions user that holds a
+// JetStream request hold their held grants.
+func heldRender(t *testing.T) string {
+	t.Helper()
+	kinds := map[string]core.UserKind{
+		"example-listener": core.KindListener, "example-listener-host": core.KindListenerHost, "example-webhook": core.KindListenerHost,
+		"example-dispatch": core.KindDispatch, "example-host": core.KindHost, "example-daemon": core.KindDaemon,
+		"example-edge": core.KindPermissions, "example-sessions": core.KindSession, "example-auth": core.KindPermissions,
+	}
+	a := hubAuthorization(t)
+	for i, u := range a.Users {
+		kind, ok := kinds[u.Name]
+		require.True(t, ok, "the fixture names no kind for %s", u.Name)
+		a.Users[i].Kind = kind
+	}
+	a.Layout, a.Held = natslayout.StepFirstHold, true
+	return render(t, a)
+}
+
 // noCalloutRender is a hub with no auth service: a listener and a host, and users beside them.
 func noCalloutRender(t *testing.T, users ...core.User) string {
 	t.Helper()

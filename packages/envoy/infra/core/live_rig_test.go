@@ -139,11 +139,14 @@ type rigStatic struct {
 }
 
 // withStatic is text with each user added to its account's users list, made if the account has
-// none, and to auth_users. It fills each user's seed and key.
+// none, and to auth_users. It fills each user's seed and key where it has none, so a user added to
+// two renders of one test keeps one key.
 func withStatic(t *testing.T, text string, users ...*rigStatic) string {
 	t.Helper()
 	for _, u := range users {
-		u.seed, u.key = testnats.User(t)
+		if u.key == "" {
+			u.seed, u.key = testnats.User(t)
+		}
 		rules := func(allow, deny []string) core.Object {
 			o := core.Object{{Key: "allow", Value: allow}}
 			if len(deny) > 0 {

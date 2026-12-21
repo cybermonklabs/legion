@@ -1,0 +1,45 @@
+package core_test
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// The held render's helpers, which both its render tests and its live tests take.
+
+// explicitDaemonDurable is the consumer of the notification stream whose delete a daemon user
+// configured through explicit permissions adds for its project, as the hub's docs permit
+// (nats-hub.md, daemon).
+const explicitDaemonDurable = "legion-go-PROJ-dispatch-server"
+
+// explicitDaemonGrant is that daemon's grant: Daemon()'s rules and its project's consumer delete.
+func explicitDaemonGrant() natsgrant.Permissions {
+	grant := natsgrant.Daemon()
+	grant.Publish = append(grant.Publish, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+explicitDaemonDurable)
+	return grant
+}
+
+// wildcardGrant publishes every subject but the four every static user of a hub is refused, as
+// nats-hub.md's example-operator does.
+func wildcardGrant() natsgrant.Permissions {
+	return natsgrant.Permissions{
+		Publish: []string{">"}, PublishDeny: core.RequiredDenySubjects(),
+		Subscribe: []string{">"}, SubscribeDeny: []string{"$SYS.>"},
+	}
+}
+
+// permissionsUser is an explicit permissions user named name under grant, with a fresh key, and
+// its seed.
+func permissionsUser(t *testing.T, name string, grant natsgrant.Permissions) (core.User, string) {
+	t.Helper()
+	seed, key := testnats.User(t)
+	return core.User{
+		Name: name, NKey: key, HasSeed: true, Kind: core.KindPermissions,
+		Publish:   &core.Rules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: &core.Rules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}, seed
+}

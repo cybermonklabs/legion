@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude layout_default_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
+# gazelle:exclude live_held_render_test.go
 # gazelle:exclude live_rig_test.go
 # gazelle:exclude snapshot_live_test.go
 
@@ -55,6 +56,8 @@ go_test(
         "dotted_machine_id_test.go",
         "export_test.go",
         "grant_fixture_test.go",
+        "held_helpers_test.go",
+        "held_render_test.go",
         "hub_host_live_test.go",
         "lanes_test.go",
         "layout_helpers_test.go",
@@ -160,11 +163,13 @@ go_test(
     name = "layoutlive_test",
     srcs = [
         "export_test.go",
+        "held_helpers_test.go",
         "layout_containment_live_test.go",
         "layout_default_live_test.go",
         "layout_fanout_live_test.go",
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
+        "live_held_render_test.go",
         "live_rig_test.go",
         "main_test.go",
         "snapshot_live_test.go",
@@ -199,7 +204,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_go//micro",
-        "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
