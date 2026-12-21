@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_list_v2.go b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+index 86cb89eb97..5dfc6fb8c8 100644
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -1224,7 +1224,7 @@ var issueKeyedSummaryJoins = `left join lateral (
+ var issueProgressLateralV2 = `
+ 	left join lateral (
+ 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+-		from issues c where c.parent_key = i.key and ` + issueSeenV2("$19")("c") + `
++		from issues c where c.parent_key = i.parent_key and ` + issueSeenV2("$19")("c") + `
+ 	) progress on true`
+ 
+ // issueFilteredSubjectsSeed is the FROM list the page's parent chains start from: the page's keys
