@@ -575,7 +575,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   - The elements version 20 stages.
     Version 20 reads three `check` attributes and creates none of them, each read from 20 and created from 21: `ci_target`, the Bazel test target whose CI reports prove the check; `ci_test`, one test case of it; and `ci_config`, the set of Bazel `--config` names whose result counts ([Checks a Bazel target proves](/legion/dispatch/server/bazel-target-checks/)).
     Every write path of this build refuses a write that first puts one of them into a document, so no document holds one before a build of 21 writes it.
-    [Migration `20261220144919`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220144919_graph_supertags_check_ci_target.up.sql) moves every block type from 19 to 20 and stages no other element, so every other element keeps its numbers.
+    [Migration `20261221021154`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221021154_graph_supertags_check_ci_target.up.sql) moves every block type from 19 to 20 and stages no other element, so every other element keeps its numbers.
     A build of 19 installs the store's schema at its own version, drops the three attributes and answers `409 DOC_NEWER_CONTENT` for a document that holds one, so it serves beside this build on one database, and a rollback to it is the image alone.
     The roll from 19 to 20 makes no page read-only: this build registers 20/18, since no element it creates has a `since` above 18, and a process of 19 registers 19/18.
 

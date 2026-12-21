@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261220144946_pull_request_former_heads_repo_head.up.sql
+-- 20261221021156_pull_request_former_heads_repo_head.up.sql
 --
 -- The index behind the read of the pull requests whose former head is one commit of one
 -- repository: an equality on lower(repo) and head_sha. A CI target or selection report stored at a

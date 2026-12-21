@@ -409,7 +409,7 @@ const storeDeletes = [
 // holding it waits for the reset rather than meeting it in a cycle.
 const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
 
-// The append-only CI report tables (migration 20261220144945): a target report's header and its
+// The append-only CI report tables (migration 20261221021155): a target report's header and its
 // rows, a selection report's header and its rows, and the overflow marks a report refused at a
 // stored bound leaves. A row trigger on each (`ci_report_is_immutable`) refuses the UPDATE or
 // DELETE of any row, so the delete that empties the closure would fail on them; and left, a report

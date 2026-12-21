@@ -40,7 +40,7 @@ import { expect, test } from "./test";
 // that count. The server runs that reconciliation at its start alone, so the row reads the
 // predicate rather than waiting for a count.
 //
-// The row holds the reset to the append-only CI report tables too (migration 20261220144945),
+// The row holds the reset to the append-only CI report tables too (migration 20261221021155),
 // whose row triggers refuse the delete that empties the others: before the reset it writes a row
 // into each of the five, and after the reset each has to hold none.
 //

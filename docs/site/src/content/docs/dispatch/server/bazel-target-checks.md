@@ -19,7 +19,7 @@ Block schema version 20 reads the three attributes and creates none of them, so 
 ## The reports
 
 A target report holds the Bazel records and test summaries of one invocation of one CI job, and a selection report says, for one configuration, which test targets a run reached and which it did not select.
-Dispatch stores both append-only in five tables, `ci_target_reports`, `ci_target_rows`, `ci_selection_reports`, `ci_selection_rows` and `ci_report_overflow`, whose triggers refuse every update and delete ([migration `20261220144945`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220144945_ci_target_reports.up.sql)).
+Dispatch stores both append-only in five tables, `ci_target_reports`, `ci_target_rows`, `ci_selection_reports`, `ci_selection_rows` and `ci_report_overflow`, whose triggers refuse every update and delete ([migration `20261221021155`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221021155_ci_target_reports.up.sql)).
 No retention deletes a report or an overflow mark.
 `cireports.AppendTarget` and `cireports.AppendSelection` are the writers, and no route of this server calls them.
 
@@ -29,7 +29,7 @@ A batch past a bound is refused whole, and its transaction commits a permanent o
 A target batch that observes a target otherwise than its invocation's stored report did is refused, and stores nothing.
 
 Each stored report or overflow mark marks owed, in its own transaction, the check states of every open pull request whose head, or a former head, is that commit (`check_states_owe_pull_request`), so the check states settler derives that head again.
-The index `pull_request_former_heads_repo_head` serves that read of the former heads ([migration `20261220144946`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220144946_pull_request_former_heads_repo_head.up.sql)).
+The index `pull_request_former_heads_repo_head` serves that read of the former heads ([migration `20261221021156`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221021156_pull_request_former_heads_repo_head.up.sql)).
 
 ## The answer at one commit
 

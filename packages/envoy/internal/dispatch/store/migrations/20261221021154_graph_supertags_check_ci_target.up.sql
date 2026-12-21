@@ -1,4 +1,4 @@
--- 20261220144919_graph_supertags_check_ci_target.up.sql
+-- 20261221021154_graph_supertags_check_ci_target.up.sql
 --
 -- The block schema moves from version 19 to 20, and `check` gains three attributes:
 -- `ci_target`, the Bazel test target whose CI reports prove the check; `ci_test`, one test case
