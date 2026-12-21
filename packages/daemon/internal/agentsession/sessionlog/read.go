@@ -119,8 +119,8 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 }
 
 // Range reads session sid's events with from <= seq <= to in one statement outside a transaction.
-// The statement takes its own snapshot, as in READ COMMITTED. On a connection failure, the
-// read-only transaction's BEGIN can discard each closed connection remaining in the pool.
+// The statement takes its own snapshot, as in READ COMMITTED. On a connection failure it reads
+// again in a read-only transaction, whose BEGIN replaces each closed connection in the pool.
 func (l *PG) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
 	const where = `seq >= $2 and seq <= $3 order by seq`
 	rows, err := l.pool.QueryText(ctx, `select `+eventColumns+` from events where session_id = $1 and `+where, sid, from, to)
