@@ -794,7 +794,9 @@ exit status deciding; never run from a checkout's file). `DISPATCH_URL`, `DISPAT
 field; a file's token goes with
 `DISPATCH_URL` or `ENVOY_URL` only when it names the file's own server, and a file's seed with
 `ENVOY_NATS_URL` only when it names the file's NATS servers, so another server needs its own token
-or seed variable. `ENVOY_INBOUND=listener` (or `"inbound": "listener"` in the `envoy` section)
+or seed variable. A `wss://` NATS URL uses TLS WebSocket; see
+`packages/envoy-client/README.md`, "NATS connection", for certificate trust and reconnects.
+`ENVOY_INBOUND=listener` (or `"inbound": "listener"` in the `envoy` section)
 takes inbound messages through the listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`,
 over HTTPS alone, with the session's own broker token, rather than over NATS: for an agent on a
 machine with no NATS connection to the deployment. It is refused beside `ENVOY_NATS_URL` or
