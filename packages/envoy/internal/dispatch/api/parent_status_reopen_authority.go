@@ -111,7 +111,9 @@ func (call issueWriteCall) acceptancePreviousStatus(before, after model.Issue, c
 }
 
 // canUndoAcceptanceClose runs once the writer holds the child and all its ancestors. It checks the
-// child's current close and keeps any later close of an ancestor by a person.
+// child's current close and keeps any later close of an ancestor by a person: a cookie's close
+// records a user actor, and a bearer's close records a session actor and, when its credential holds
+// the person scope, closed_by_person.
 func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue, chain []string) (bool, error) {
 	var undo, superseded bool
 	err := q.QueryRow(ctx, `
@@ -126,11 +128,11 @@ func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer
 				select 1 from issues i
 				join child_close on child_close.matches
 				cross join lateral (
-					select id, actor from events where issue_key = i.key and type = 'issue.closed'
+					select id, actor, payload from events where issue_key = i.key and type = 'issue.closed'
 					order by seq desc limit 1
 				) closer
-				where i.key = any($5) and i.closed_at is not null
-					and closer.id > child_close.id and closer.actor->>'kind' = 'user'
+				where i.key = any($5) and i.closed_at is not null and closer.id > child_close.id
+					and (closer.actor->>'kind' = 'user' or (closer.payload->>'closed_by_person')::boolean is true)
 			)
 	`, before.Key, *call.fields.Status, call.writer.actor.ID, before.ClosedAt, chain).Scan(&undo, &superseded)
 	if err != nil {
@@ -151,6 +153,15 @@ func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issu
 	return rule.holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {
 		return rule.holds(legionProjectOf(key))
 	})
+}
+
+// requireChildReopenAuthority refuses the reopen of issue, whose ancestors are above, by a writer
+// that childReopenNeedsController asks to be the project's controller and that is not.
+func (rule ParentStatusRule) requireChildReopenAuthority(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, above []string) error {
+	if !rule.childReopenNeedsController(writer, issue, above) {
+		return nil
+	}
+	return requireChildReopenController(projectStatusControllerMatches(ctx, q, writer, issue.Project))
 }
 
 // requireChildReopenController preserves the closed-issue refusal for an unbound writer.

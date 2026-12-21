@@ -61,8 +61,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"a null needs leaves blocked_by to decide, and with both null or absent the list stays as it is. "+
 			"With include_children, unlink_children or dry_run true, "+
 			"send status and optionally expected_sequence and actor; an option sent as "+
-			"false asks for nothing and is taken as absent. include_parent was removed: a body that "+
-			"still sends it is taken as the same body without it. The server checks "+
+			"false asks for nothing and is taken as absent. include_parent, a boolean that clients of earlier "+
+			"releases send, is taken and ignored: the body is the same body without it. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
