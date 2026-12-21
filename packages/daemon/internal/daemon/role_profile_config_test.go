@@ -117,7 +117,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 		"admission_cap":               10,
 		"worker_boot_timeout_seconds": 600,
 		// The proof waits on bounded times, so its file turns the wake pacing off, as every
-		// proof's legion.yaml does (scripts/e2e/README.md).
+		// proof's legion.yaml does (scripts/e2e/docs/overview.md).
 		"worker_wakes_per_minute": 0,
 		"projects":                map[string]any{f.Project: map[string]any{}},
 		// A workflow's file names its two Apps (config's github_apps is required), and the loader
