@@ -1,9 +1,10 @@
 package aws
 
 // The scripts Dispatch's containers run, byte for byte as the deployment the component was cut from
-// runs them: a change to any of them changes a task definition and reruns what it starts.
+// runs them, but for the restore's last psql: a change to any of them changes a task definition and
+// reruns what it starts.
 
-// restoreScript is the restore container's command: it fetches the dump RESTORE_S3_URI names, refuses while any other client is connected, and replaces the database with the dump in one transaction.
+// restoreScript is the restore container's command: it fetches the dump RESTORE_S3_URI names, refuses while any other client is connected, replaces the database with the dump in one transaction, and then marks every issue's backlink count for counting again, since the restore loads every table's rows before it makes the triggers that mark a count; a dump from before the count's migrations holds no such function, and a server that migrates it fills its counts.
 const restoreScript = `: "${RESTORE_S3_URI:?RESTORE_S3_URI must be set by the operator}"
 apk add --no-cache aws-cli
 dump_path=/tmp/dispatch.restore
@@ -32,6 +33,7 @@ grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION - vector|COMMENT - EXTENSION vector)
 pg_restore --no-owner --single-transaction --use-list="$list_path" --file=- "$dump_path" \
   | psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 \
       --command='BEGIN' --command='DROP OWNED BY CURRENT_USER' --file=-
+psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 --command="DO 'BEGIN IF to_regprocedure(''public.issue_backlink_mark_every_issue(text)'') IS NOT NULL THEN PERFORM public.issue_backlink_mark_every_issue(''restore''); END IF; END'"
 echo "restored the dump's $(grep -c ' TABLE DATA ' "$list_path") tables"
 `
 

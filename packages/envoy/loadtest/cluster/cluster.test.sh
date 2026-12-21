@@ -821,6 +821,8 @@ case $verb in
       *"select lower(email) from people order by email limit 1"*)
         [ -z "${FAKE_REPLAY_NULL_DEFAULT:-}" ] || [ "$FAKE_REPLAY_NULL_DEFAULT" = EMPTY ] || printf '%s\n' "$FAKE_REPLAY_NULL_DEFAULT"
         ;;
+      # replay-prepare's mark of every issue's backlink count in the restored seed.
+      *"issue_backlink_mark_every_issue"*) printf '%s\n' "$c" >>"$FAKE_DIR/marks" ;;
       psql*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
@@ -2541,6 +2543,14 @@ guarded_by_lock_read 'exec -i postgres-0 -c postgres -- sh -c cat >"$1"' ||
   fail "the seed dump streamed into postgres-0 did not go through postgres_exec: no lock read came right before it ($(grep -nF -- 'sh -c cat >"$1"' "$fake/kubectl.log" | tail -n1))"
 guarded_by_lock_read 'exec postgres-0 -c postgres -- pg_restore' ||
   fail "the pg_restore of the seed dump did not go through postgres_exec: no lock read came right before it ($(grep -nF -- 'pg_restore' "$fake/kubectl.log" | tail -n1))"
+# pg_restore made the triggers after it loaded the rows, so the restore ends by marking every issue
+# for the backlink count, in the restored database, through the guard, after the restore.
+grep -qxF -- "psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -At -c do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" "$fake/marks" ||
+  fail "replay-prepare did not mark every issue's backlink count in the restored seed: $(cat "$fake/marks" 2>/dev/null)"
+guarded_by_lock_read 'exec postgres-0 -c postgres -- psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -At -c do $$ begin if to_regprocedure' ||
+  fail "replay-prepare's mark of every issue did not go through postgres_exec"
+(($(grep -nF -- 'issue_backlink_mark_every_issue' "$fake/kubectl.log" | tail -n1 | cut -d: -f1) > $(grep -nF -- 'exec postgres-0 -c postgres -- pg_restore' "$fake/kubectl.log" | tail -n1 | cut -d: -f1))) ||
+  fail "replay-prepare marked every issue before its pg_restore"
 [ -f "$fake/replay-template" ] || fail "replay-prepare did not rename the database to dispatch_replay"
 jq -e --arg dump "$(jq -r .seed.dump_sha256 "$seeded")" --arg tar "$(jq -r .bundle.tar_zst_sha256 "$seeded")" \
   '.seed_dump_sha256 == $dump and .bundle_tar_zst_sha256 == $tar and .migration_before == 121 and .migration_after == 121
