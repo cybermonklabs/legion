@@ -156,6 +156,7 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -446,7 +447,6 @@ go_test(
         "review_order_plan_test.go",
         "room_appends_test.go",
         "room_behind_head_test.go",
-        "room_catch_up_cause_test.go",
         "room_catch_up_plan_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
@@ -500,7 +500,6 @@ go_test(
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
-        "stored_version_seed_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
@@ -578,8 +577,11 @@ go_test(
     # infra-legion-envoygo-proof-xksg8): docs_test 2,223,272 kB (2,277 MB), docs_group1_test
     # 3,123,920 kB (3,199 MB), docs_group2_test 3,252,432 kB (3,331 MB), docs_block_path_test
     # 1,973,140 kB (2,020 MB). The reservation schedules the target; it does not cap it.
+    # In a CI leg docs_test's processes held more, 2,714 MB at once (run 50592398535's
+    # test-arm64 (5), its leg's `ci-leg: machine` line at 07:01:51Z), so its tag is that with a
+    # tenth more (INFRA-6469); docs_group2_test's comment gives its own.
     tags = [
-        "resources:memory:2600",
+        "resources:memory:3000",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -630,6 +632,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -670,7 +673,6 @@ go_test_part(
 # The first two groups of the package's tests (test_groups.bzl) under the race and cleanup
 # detectors, each with the Postgres server docs_test's services name; docs_test runs the rest but
 # _NORACE_TESTS and _EDIT_REBUILD_TESTS, which docs_norace_test and docs_edit_rebuild_test run.
-# merge-group-placement: as before the port, a pull request runs docs_test's group alone.
 # keep
 go_test_part(
     name = "docs_group1_test",
@@ -682,11 +684,13 @@ go_test_part(
     race = "on",
     race_memory_limit_kb = 8388608,
     tags = [
-        "merge-group-placement",
         "resources:memory:3600",
     ],
 )
 
+# resources:memory: its processes held 3,490 MB at once in a CI leg (run 50592398535's
+# test-arm64 (3), its leg's `ci-leg: machine` line at 06:58:59Z), more than docs_test's comment
+# gives for it, with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "docs_group2_test",
@@ -698,8 +702,7 @@ go_test_part(
     race = "on",
     race_memory_limit_kb = 8388608,
     tags = [
-        "merge-group-placement",
-        "resources:memory:3700",
+        "resources:memory:3900",
     ],
 )
 
@@ -768,7 +771,12 @@ go_test_part(
     # (the upload rebuild alone takes 127 s of a run) keep four CPUs busy. Scheduled as one CPU, it
     # ran past its deadline beside eight race runs of docs_test on 16 CPUs (Job
     # infra-legion-envoygo-proof-d6bg8).
-    tags = ["cpu:4"],
+    # resources:memory: its processes held 2,240 MB at once (run 50601219288's test-arm64 (5), its
+    # leg's `ci-leg: machine` line at 08:34:46Z), with a tenth more (INFRA-6469).
+    tags = [
+        "cpu:4",
+        "resources:memory:2500",
+    ],
 )
 
 # Each benchmark of the package, run once and no test (BENCH_ONCE). BenchmarkTokenCorpusLargest

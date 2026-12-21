@@ -64,6 +64,34 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	}
 }
 
+// GET /api/v1/agents carries the machine label the listener answered for a session, beside its
+// host, which stays where its process runs, and leaves the key out for a session with none, which
+// the Agents page lists under its host.
+func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
+	t.Parallel()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[` +
+			`{"session_id":"pod","title":"planner","machine_id":"example-listener","host":"example-pod-a","machine_label":"example-devpods","last_seen":200},` +
+			`{"session_id":"box","title":"reviewer","machine_id":"example-hub","host":"example-box","last_seen":100}]`))
+	}))
+	defer listener.Close()
+
+	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", response.Code, response.Body.String())
+	}
+	rows := decodeBody[[]map[string]any](t, response)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %v, want the two sessions", rows)
+	}
+	if rows[0]["session_id"] != "pod" || rows[0]["machine_label"] != "example-devpods" || rows[0]["host"] != "example-pod-a" {
+		t.Fatalf("labelled row = %v, want machine_label example-devpods beside host example-pod-a", rows[0])
+	}
+	if label, named := rows[1]["machine_label"]; named {
+		t.Fatalf("unlabelled row carries machine_label %v, want the key left out", label)
+	}
+}
+
 // A listener that predates the field names no place for any session, and its rows must be
 // answered exactly as they are today: no tmux_place key, and every other field untouched.
 func TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing(t *testing.T) {
