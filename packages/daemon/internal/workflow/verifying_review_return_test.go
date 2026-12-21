@@ -211,6 +211,75 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 	}
 }
 
+// Approval ends the restarted review, not the verification of m's merge. Only the check's
+// pass and the next read can close the merged issue.
+func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		merged bool
+	}{
+		{name: "m verifies", merged: true},
+		{name: "control: m's pull request still open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, gen := walkedReviewerBesideA(t, tc.merged)
+			apply := applyFactsRaw(t, rig.pool, rig.engine)
+			if tc.merged {
+				mustTake(t, "the read of m's checks", apply("read-checks", passingRead(waitRoot, gen)))
+				if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() {
+					t.Fatalf("production check before restarting r = %+v, want open", check)
+				}
+			}
+			restartAttester(t, rig, tc.merged)
+			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
+			report := completedBy(t, waitRoot, claim.RoleReviewer, "rev-r", "r", "")
+			report.Generation, report.Commit, report.HandoffRecord = gen, "head-r", "r-reviewed"
+			report.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer).Entry.Entry
+			mustTake(t, "r's review of head-r", apply("r-reviewed", report))
+			mustTake(t, "the approval of r's round", apply("r-approved", intake.PullRequestReview{
+				Repo: waitRepo, Number: 45, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
+				Author: "maintainer", AuthorCanWrite: true,
+			}))
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "r", record.TaskPassed, stepPlace(1))
+			issue := rig.issue(waitRoot)
+			if !tc.merged {
+				if issue.OwnState != record.IssueStateNone || issue.ClosedOnChecksAt != nil {
+					t.Fatalf("the approval without a merge left own state %q and closed on checks at %v; want neither",
+						issue.OwnState, issue.ClosedOnChecksAt)
+				}
+				return
+			}
+			if issue.OwnState != record.IssueVerifying || issue.Phase != phase.Verifying || issue.ClosedOnChecksAt != nil {
+				t.Fatalf("the approval left the issue in %s with own state %q and closed on checks at %v; want verifying with its checks pending",
+					issue.Phase, issue.OwnState, issue.ClosedOnChecksAt)
+			}
+			closeFromVerifying(t, rig, gen)
+		})
+	}
+}
+
+// restartAttester stops r, restarts it by a person's todo, and takes the answer to its new join.
+func restartAttester(t *testing.T, rig *waitRig, merged bool) {
+	t.Helper()
+	apply := applyFactsRaw(t, rig.pool, rig.engine)
+	if !merged {
+		// The open merging task would otherwise keep the root out of held.
+		mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
+	}
+	mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
+	stopped := rig.issue(waitRoot)
+	if stopped.Phase != phase.Held {
+		t.Fatalf("before the todo the issue stands in %s, want held", stopped.Phase)
+	}
+	todo := personsTodo(waitRoot)
+	todo.Seq = stopped.LastDispatchSeq + 1
+	mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
+	joinEnds(t, rig.pool, rig.engine, waitRoot, "r")
+}
+
 // The control of TestARestartedReviewerWhileATaskVerifiesReturnsNoInput: a person's todo on a root
 // whose one task the owner stopped at testing (stoppedAtTesting), where nothing verifies. The
 // restart leaves the own state the move writes, none, as it does today, and the issue stands at
