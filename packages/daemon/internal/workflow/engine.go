@@ -372,6 +372,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.dispatchIssue(ctx, tx, fact)
 	case intake.ForeignIssue:
 		return intake.Result{}, e.askDispatchAncestorsRead(ctx, tx, fact.CloseAncestors)
+	case intake.DispatchChildRemoved:
+		return intake.Result{}, e.askDispatchAncestorsRead(ctx, tx, fact.CloseIssues)
 	case intake.GateRegistered:
 		return e.gateRegistered(ctx, tx, fact)
 	case intake.DispatchArtifact:

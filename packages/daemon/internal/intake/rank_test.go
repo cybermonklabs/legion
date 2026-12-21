@@ -115,6 +115,33 @@ func TestDispatchDescendantCuesReachTheParentsProject(t *testing.T) {
 	}
 }
 
+func TestAChildRemovalDecodesAsAnOldParentCloseRead(t *testing.T) {
+	t.Parallel()
+	const raw = `{"id":303,"issue_key":"CAPTURE-7","seq":32,"notify":true,"type":"child.removed","payload":{"child_key":"OTHER-9"}}`
+	const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-7.child.removed"
+	data := envelopeJSON(t, "dispatch-303", "dispatch", raw)
+	got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, nil)
+	if err != nil || got.Fact == nil {
+		t.Fatalf("decode child.removed = %#v, %v, want a close-read cue", got.Fact, err)
+	}
+	if key, ok := IssueOf(got.Fact); !ok || key != "CAPTURE-7" {
+		t.Fatalf("close-read cue names %q, %t, want the old parent CAPTURE-7", key, ok)
+	}
+	stored, _, err := DecodeDispatchEvent("CAPTURE", "CAPTURE-7", []byte(raw))
+	if err != nil || !reflect.DeepEqual(stored, got.Fact) {
+		t.Fatalf("stored event = %#v, %v, want the delivered cue %#v", stored, err, got.Fact)
+	}
+	foreign, err := decodeMessage(subject, "OTHER", nil, nil, data, func(string, []string) bool { return true })
+	if err != nil || foreign.Fact != nil {
+		t.Fatalf("child.removed in the child's project = %#v, %v, want no cue", foreign.Fact, err)
+	}
+	const missingChild = `{"id":303,"issue_key":"CAPTURE-7","seq":32,"notify":true,"type":"child.removed","payload":{}}`
+	invalid, err := decodeMessage(subject, "CAPTURE", nil, nil, envelopeJSON(t, "dispatch-303", "dispatch", missingChild), nil)
+	if err == nil || invalid.Fact != nil {
+		t.Fatalf("child.removed without child_key = %#v, %v, want an error and no cue", invalid.Fact, err)
+	}
+}
+
 func TestRankRevisionIsReadFromAnIssueEvent(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":[],"rank_revision":4}}`)

@@ -1063,6 +1063,19 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
+// DispatchChildRemoved names the former parent first. Unlike an issue update, the removal
+// event carries no ancestor chain.
+type DispatchChildRemoved struct {
+	CloseIssues []string
+}
+
+func (f DispatchChildRemoved) namedIssue() (string, bool) {
+	if len(f.CloseIssues) == 0 {
+		return "", false
+	}
+	return f.CloseIssues[0], true
+}
+
 // DispatchCheckState is a check.state_changed event of a check's issue, with each field of its
 // payload (Dispatch's model.CheckStateChangedEventPayload): the state of Check, one of the issue's
 // `before_merge` checks at its version CheckVersion, at Head of Repo, an open head or one an open

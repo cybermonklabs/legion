@@ -632,15 +632,16 @@ func IsIssueEvent(typ string) bool {
 
 // dispatchFactTypes is every type of Dispatch event that decodeDispatchEvent can decode to a fact:
 // the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
-// close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
-// what Dispatch computes for an issue's checks: a check's state at a head, a result's record and
-// retraction, a pull request reaching the issue or leaving it, and a deploy. An event of any other
-// type is no fact.
+// close, hand-back and edit, a comment on an ask, an issue's claim and release, a child's removal
+// from the issue, and a change of what Dispatch computes for an issue's checks: a check's state at
+// a head, a result's record and retraction, a pull request reaching the issue or leaving it, and a
+// deploy. An event of any other type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
+	"child.removed",
 	"check.state_changed",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
@@ -732,6 +733,17 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ParentReopened: dispatch.Actor(event.Actor).ParentStatusReopen()}, nil
 	}
 	switch event.Type {
+	case "child.removed":
+		var payload struct {
+			ChildKey string `json:"child_key"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			return nil, fmt.Errorf("decode Dispatch child.removed payload: %w", err)
+		}
+		if !claim.IsIssueKey(payload.ChildKey) {
+			return nil, fmt.Errorf("Dispatch child.removed payload has no valid child_key")
+		}
+		return DispatchChildRemoved{CloseIssues: []string{event.IssueKey}}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		// kind and carries_version are Dispatch's record of the review, each read as the raw value
 		// of its key, so an absent key reads apart from a present null (dispatch.DecodeReviewKind,
