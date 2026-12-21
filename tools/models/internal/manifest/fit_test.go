@@ -1,0 +1,204 @@
+package manifest
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// agentsessionDeep is the agentsession entry with its inductive stage and its deep bounds, whose
+// figures these tests hold; its model files need not exist, so it is read without validation.
+func agentsessionDeep(t *testing.T, edit func(entry map[string]any)) Model {
+	t.Helper()
+	data, err := os.ReadFile("testdata/fit-agentsession-deep.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		var entry map[string]any
+		if err := json.Unmarshal(data, &entry); err != nil {
+			t.Fatal(err)
+		}
+		edit(entry)
+		if data, err = json.Marshal(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := ModelOf(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func deepBounds(entry map[string]any, stage string) map[string]any {
+	return entry["depths"].(map[string]any)["deep"].(map[string]any)[stage].(map[string]any)
+}
+
+func fixtureModel(t *testing.T, f *fixture) Model {
+	t.Helper()
+	data, err := json.Marshal(f.model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ModelOf(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// The serial sum of this entry's deep bounds is 514 minutes, above a 350-minute serial cap; the
+// runner's schedule ends them within 223 minutes on the hosted runner's 4 CPUs.
+func TestFitReplacesSerialCap(t *testing.T) {
+	m := agentsessionDeep(t, nil)
+	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 514 {
+		t.Fatalf("W(1), the serial sum = %v minutes, want 514", serial.WorstMinutes)
+	}
+	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 223, HeapGiB: 10.5, Fits: true}); got != want {
+		t.Fatalf("Fit = %+v, want %+v", got, want)
+	}
+	// Without simulation TLC runs the hold, the witness and the fault: 120 minutes each, 360 in
+	// series, above a 350-minute serial cap; the schedule runs the hold and the witness side by side.
+	f := newFixture(t)
+	delete(f.depth("deep"), "simulate")
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "120m", "witness": "120m", "fault": "120m", "transpile": "1s"}
+	f.valid(1)
+	if got := Fit(fixtureModel(t, f), "deep", "", HostedRunner); !got.Fits || got.Jobs != 4 || got.WorstMinutes >= 360 {
+		t.Fatalf("Fit = %+v, want a fit at --jobs 4 well inside the 360 serial minutes", got)
+	}
+}
+
+// At the re-reviewed bounds, simulate.timeout 30m, W(4) is 284 and 284 + 15 > 288.
+func TestFitRefusesOversizedLeg(t *testing.T) {
+	m := agentsessionDeep(t, func(entry map[string]any) { deepBounds(entry, "simulate")["timeout"] = "30m" })
+	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 284 || at.Fits {
+		t.Fatalf("FitAt(4) = %+v, want W 284 and no fit", at)
+	}
+	got := Fit(m, "deep", "", HostedRunner)
+	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 299 of 288 minutes") {
+		t.Fatalf("Fit = %+v, want no fit, naming the time term and 299 of 288 minutes", got)
+	}
+	for _, jobs := range []int{3, 2, 1} {
+		if at := FitAt(m, "deep", "", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
+			t.Fatalf("FitAt(%d) = %+v, want the time term to break", jobs, at)
+		}
+	}
+	// validate refuses a leg that fits at no --jobs with Fit's reason.
+	f := newFixture(t)
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "280m", "transpile": "1s"}
+	reason := Fit(fixtureModel(t, f), "deep", "", HostedRunner).Reason
+	if !strings.Contains(reason, "the time term") {
+		t.Fatalf("reason = %q, want the time term", reason)
+	}
+	f.refused("depths.deep", reason)
+}
+
+// H(J) comes from the same schedule as W(J): the heaps of the JVMs that run at once.
+func TestFitMemoryFromTheSchedule(t *testing.T) {
+	m := agentsessionDeep(t, nil)
+	for jobs, want := range map[int]float64{4: 10.5, 3: 9.25, 2: 6.25, 1: 6.25} {
+		if got := FitAt(m, "deep", "", HostedRunner, jobs).HeapGiB; got != want {
+			t.Errorf("H(%d) = %v GiB, want %v", jobs, got, want)
+		}
+		// Two TLC runs and the transpile server at J = 4; one TLC run and the server at every J.
+		if got := legSpan(m, "deep", "", jobs, 4).peakHeap; got != want+2 {
+			t.Errorf("H(%d) with the transpile server at 4G = %v GiB, want %v", jobs, got, want+2)
+		}
+	}
+	big := agentsessionDeep(t, func(entry map[string]any) { deepBounds(entry, "exhaustive")["heap"] = "6G" })
+	if at := FitAt(big, "deep", "", HostedRunner, 4); at.HeapGiB != 14.5 || at.Fits {
+		t.Fatalf("FitAt(4) with a 6G TLC heap = %+v, want 14.5 GiB and no fit", at)
+	}
+	got := Fit(big, "deep", "", HostedRunner)
+	if got.Fits || !strings.Contains(got.Reason, "at --jobs 4, the memory term: 15.5 of 14 GiB") || !strings.Contains(got.Reason, "at --jobs 3, the time term") {
+		t.Fatalf("Fit with a 6G TLC heap = %+v, want memory named at --jobs 4 and time at --jobs 3", got)
+	}
+}
+
+// The repository's models at the base fit the hosted runner; each figure is the schedule's.
+func TestFitExistingModels(t *testing.T) {
+	catalog, err := Load(t.Context(), repositoryRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]FitResult{
+		"fixture": {Jobs: 4, WorstMinutes: 152, HeapGiB: 10.5, Fits: true},
+		"airlock": {Jobs: 4, WorstMinutes: 208, HeapGiB: 0, Fits: true},
+	}
+	for _, m := range catalog.Models() {
+		w, ok := want[m.ID]
+		if !ok {
+			continue
+		}
+		if got := Fit(m, "deep", "", HostedRunner); got != w {
+			t.Errorf("%s: Fit = %+v, want %+v", m.ID, got, w)
+		}
+		delete(want, m.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("models not in the manifest: %v", want)
+	}
+}
+
+// A Lean model fuzzes only the targets of the Go tests whose properties deep checks.
+func TestFitCountsFuzzOnlyForTargetsDeepChecks(t *testing.T) {
+	f := newFixture(t)
+	m := f.addLean()
+	a := f.addGo(m, "fuzzed")
+	a["fuzz"] = "FuzzReplay"
+	f.addGo(m, "plain")
+	addComparison(m, "hidden", "fuzzed")
+	m["properties"].([]fields)[1]["depths"] = []string{"ci"}
+	addComparison(m, "visible", "plain")
+	depth(m, "ci")["fuzz"] = "1s"
+	depth(m, "deep")["fuzz"] = "351m"
+	f.valid(2)
+	delete(m["properties"].([]fields)[1], "depths")
+	f.refused("depths.deep", "at --jobs 4, the time term", "models[1] (lean)")
+}
+
+// A check's own timeout replaces its kind's bound in the schedule.
+func TestFitTakesAPerRunTimeoutInPlaceOfItsKindBound(t *testing.T) {
+	f := newFixture(t)
+	deep := f.depth("deep")
+	delete(deep, "simulate") // Without simulation, TLC runs the witness and the fault as well as the hold.
+	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "300m", "fault": "100m", "transpile": "1s"}
+	f.refused("depths.deep", "at --jobs 4, the time term")
+	f.prop(1)["timeout"] = "10m"
+	f.valid(1)
+	f.fault()["timeout"] = "300m"
+	f.refused("depths.deep", "at --jobs 4, the time term")
+}
+
+// The transpile of an entry is one command however many checks read it, and a fault patches a
+// tree of its own, so the schedule runs one transpile for each entry and one for each fault.
+func TestWorstCaseRunsOneTranspilePerEntryAndFault(t *testing.T) {
+	f := newFixture(t)
+	ex := temporalEntries(f)
+	for k, v := range ex {
+		f.depth("deep")["exhaustive"].(fields)[k] = v
+	}
+	f.fault()["violates"] = "live"
+	deep := f.depth("deep")
+	delete(deep, "simulate")
+	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "1m", "temporal": "1m", "fault": "1m", "transpile": "10s"}
+	// Four checks of a minute each; three transpiles: the safety entry, the live entry and the
+	// fault's patched tree.
+	if got := WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1); got != 4*time.Minute+30*time.Second {
+		t.Fatalf("worst case = %s, want 4m30s", got)
+	}
+}
+
+// A Job's deadline reads WorstCase of the stage it runs, with each run at its own bound.
+func TestWorstCaseTakesPerRunTimeouts(t *testing.T) {
+	f := newFixture(t)
+	f.declareTemporal()
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "2m", "temporal": "4m", "fault": "3m", "transpile": "1s"}
+	f.prop(1)["timeout"], f.prop(2)["timeout"], f.fault()["timeout"] = "10s", "30s", "20s"
+	if got := WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1); got != 122*time.Second {
+		t.Fatalf("worst case = %s, want 122s: hold 60s, witness 10s, temporal 30s, fault 20s, two transpiles of 1s", got)
+	}
+}

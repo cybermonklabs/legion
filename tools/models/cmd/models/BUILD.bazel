@@ -35,6 +35,12 @@ go_test(
         "ci_test.go",
         "main_test.go",
     ],
+    # TestDeepSpecChecksMatchManifest and TestFamilyRouteNamesTheJob read these from the root.
+    data = [
+        "//:dispatch_spec",
+        "//:github_workflows",
+        "//tests/models:manifest.json",
+    ],  # keep
     deadline = 900,  # keep
     embed = [":models_lib"],
     deps = [
@@ -42,5 +48,6 @@ go_test(
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
         "//tools/models/internal/selection",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

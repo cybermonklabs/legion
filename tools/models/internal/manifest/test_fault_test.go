@@ -24,9 +24,10 @@ func TestFaultWithTestsNamesRunsOfQuintTests(t *testing.T) {
 		if len(faults) != 1 || !faults[0].InTest() || !slices.Equal(faults[0].Tests, []string{"refusedTest"}) {
 			t.Fatalf("faults = %+v", faults)
 		}
-		without := newFixture(t)
-		if got, want := m.ExhaustiveBudget("fixture", "ci"), without.load().ExhaustiveBudget("fixture", "ci"); got.Cmp(want) >= 0 {
-			t.Fatalf("TLC budget with the fault in the test stage = %s, want less than %s with it as a patch", got, want)
+		without := newFixture(t).load().Models()[0]
+		exhaustive := []string{"exhaustive"}
+		if got, want := WorstCase(m.Models()[0], "ci", exhaustive, 1), WorstCase(without, "ci", exhaustive, 1); got >= want {
+			t.Fatalf("worst case of exhaustive with the fault in the test stage = %s, want less than %s with it as a patch", got, want)
 		}
 	})
 	for _, tc := range []struct {

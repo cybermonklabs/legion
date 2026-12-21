@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"iter"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -364,24 +363,10 @@ func (v validator) model(ctx context.Context, m object) error {
 		return err
 	}
 	facts := modelFacts{dir: dir, kind: kind, config: config, fuzz: fuzz, props: props, faults: faults}
-	tests, _ := m.get("go_tests").([]any)
-	for _, item := range tests {
-		test := item.(object)
-		if !test.has("fuzz") {
-			continue
-		}
-		for i, p := range props {
-			raw := m.get("properties").([]any)[i].(object)
-			if raw.text("go_test") == test.text("name") && p.routing().ChecksAt("deep") {
-				facts.deepFuzz++
-				break
-			}
-		}
-	}
 	if err := v.depths(m.get("depths"), facts); err != nil {
 		return err
 	}
-	if err := v.inputs(m, &facts); err != nil {
+	if err := v.inputs(m, facts); err != nil {
 		return err
 	}
 	if kind == "quint" {
@@ -392,7 +377,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err := v.legs(m, facts); err != nil {
 		return err
 	}
-	return v.budget(m.obj("depths").obj("deep"), &facts)
+	return v.fits(m)
 }
 
 func (v validator) code(m object, dir string) error {
@@ -567,6 +552,10 @@ func (p property) routing() Property {
 	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Depths: p.depths}
 }
 
+func (f fault) routing() Fault {
+	return Fault{Name: f.name, Violates: f.violates, Stage: f.stage, Timeout: f.timeout, Tests: f.tests}
+}
+
 func (v validator) properties(m object, kind string, defs map[string]string, goNames set) ([]property, error) {
 	items, err := v.array(m, "properties", "properties")
 	if err != nil {
@@ -643,8 +632,13 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 		}
 		if p.has("stage") {
 			prop.stage = p.text("stage")
-			if !slices.Contains(searchStages, prop.stage) || kind != "quint" || prop.goTest || prop.temporal && prop.stage == "simulate" {
-				return nil, v.error(field+".stage", "expected simulate or exhaustive on a Quint definition, exhaustive for a temporal one")
+			switch {
+			case prop.stage == "inductive":
+				if kind != "quint" || prop.goTest || prop.kind != "hold" || prop.temporal {
+					return nil, v.error(field+".stage", "inductive decides only a non-temporal hold of a Quint definition")
+				}
+			case !slices.Contains(searchStages, prop.stage) || kind != "quint" || prop.goTest || prop.temporal && prop.stage == "simulate":
+				return nil, v.error(field+".stage", "expected simulate, exhaustive or inductive on a Quint definition, exhaustive for a temporal one")
 			}
 		}
 		if kind == "quint" && !prop.goTest {
@@ -662,6 +656,8 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 				return nil, v.error(field+".timeout", "a Go or Lean property has no TLC run")
 			case prop.stage == "simulate":
 				return nil, v.error(field+".timeout", "a property checked only in simulate has no TLC run")
+			case prop.stage == "inductive":
+				return nil, v.error(field+".timeout", "an inductive hold has no TLC run; depths.<depth>.inductive.timeout bounds its check")
 			case prop.kind == "hold" && !prop.temporal:
 				return nil, v.error(field+".timeout", "the hold properties share one run, whose bound is depths.<depth>.exhaustive.timeouts.hold")
 			}
@@ -729,6 +725,9 @@ func (v validator) faults(ctx context.Context, m object, props []property, dir s
 			bound := p.stage
 			if p.temporal {
 				bound = "exhaustive"
+			}
+			if bound == "inductive" {
+				bound = "" // The search stages search an inductive hold's faults.
 			}
 			if bound != "" && bound != stage {
 				return nil, v.error(field+".stage", name+" is checked only in the "+bound+" stage, and a fault runs only in a stage that checks its property")
@@ -850,7 +849,7 @@ func (v validator) checkPatch(ctx context.Context, path string) error {
 	return err
 }
 
-func (v validator) inputs(m object, facts *modelFacts) error {
+func (v validator) inputs(m object, facts modelFacts) error {
 	inputs, err := v.array(m, "inputs", "inputs")
 	if err != nil {
 		return err
@@ -862,7 +861,6 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 			if err := v.family(in, facts.kind, field, families); err != nil {
 				return err
 			}
-			facts.familyTimeout.Add(&facts.familyTimeout, big.NewInt(int64(duration(in.get("timeout")))))
 			continue
 		}
 		in, err := v.fields(item, field, "path depth use", "")

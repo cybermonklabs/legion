@@ -6,6 +6,7 @@ go_library(
         "depth.go",
         "family.go",
         "fault.go",
+        "fit.go",
         "legs.go",
         "manifest.go",
         "models.go",
@@ -16,19 +17,21 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/models/internal/manifest",
     visibility = ["//tools/models:__subpackages__"],
+    deps = ["//tools/models/internal/checker"],
 )
 
 go_test(
     name = "manifest_test",
     srcs = [
-        "depth_budget_test.go",
         "entries_test.go",
         "family_stages_test.go",
         "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
+        "fit_test.go",
         "go_test.go",
         "imports_test.go",
+        "inductive_test.go",
         "legs_test.go",
         "manifest_test.go",
         "reads_test.go",
@@ -56,6 +59,7 @@ go_test(
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
         "//tests/models:tree",  # keep
+        "testdata/fit-agentsession-deep.json",  # keep
         "//tools:go.mod",  # keep
     ],
     deadline = 900,  # keep
@@ -65,4 +69,15 @@ go_test(
     # round-robin over the shards (TEST_SHARD_INDEX, TEST_TOTAL_SHARDS).
     shard_count = 4,
     deps = ["//tools/internal/testcheckout"],
+)
+
+# The agentsession entry with its inductive stage that the fit rule's tests read, which the
+# selection and runner tests read too.
+# keep
+exports_files(
+    ["testdata/fit-agentsession-deep.json"],
+    visibility = [
+        "//tools/models/internal/runner:__pkg__",
+        "//tools/models/internal/selection:__pkg__",
+    ],
 )

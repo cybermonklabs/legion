@@ -122,6 +122,16 @@ exports_files(
     visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
 )
 
+# keep
+exports_files(
+    ["manifest.json"],
+    visibility = [
+        "//packages/envoy/cmd/spec-check:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
+
 # The script each formal-model leg's target runs (matrix-leg.sh run).
 exports_files(
     ["matrix-leg.sh"],

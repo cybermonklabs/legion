@@ -18,8 +18,13 @@ func (p Property) ChecksAt(depth string) bool {
 // every depth, a deep input at deep alone. Validation and the runner share it.
 func InputAt(inputDepth, depth string) bool { return inputDepth == "ci" || depth == "deep" }
 
-// ChecksStage is the search-stage contract shared by validation, budgets and runs.
+// ChecksStage is the stage contract shared by validation, the fit rule and runs. A hold staged
+// inductive is checked in that stage alone; the search stages search its planted faults
+// (SearchesFault).
 func (p Property) ChecksStage(stage string) bool {
+	if stage == "inductive" {
+		return p.Stage == stage
+	}
 	return p.GoTest == "" && p.Theorem == "" && (p.Stage == "" || p.Stage == stage) &&
 		(stage == "exhaustive" || stage == "simulate" && !p.Temporal)
 }
@@ -43,7 +48,9 @@ func (p Property) DecidingStages() []string {
 // QuintEntry identifies a check's effective source and the field that chose its module.
 type QuintEntry struct{ Main, Module, ModuleField string }
 
-// Entry resolves the hold, searched-trace or temporal entry point of a property.
+// Entry resolves the hold, searched-trace or temporal entry point of a property. Simulation
+// searches an inductive hold where it searches witnesses: its faults, and the witness run's second
+// check of the hold.
 func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
 	e := QuintEntry{Main: config.Main, Module: config.Module, ModuleField: "module"}
 	if s.Main != "" {
@@ -52,7 +59,7 @@ func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
 	if s.Module != "" {
 		e.Module = s.Module
 	}
-	if stage == "simulate" && p.Kind != "hold" && !p.Temporal && s.TraceModule != "" {
+	if stage == "simulate" && (p.Kind != "hold" || p.Stage == "inductive") && !p.Temporal && s.TraceModule != "" {
 		e.Module, e.ModuleField = s.TraceModule, "trace_module"
 	}
 	if stage == "exhaustive" && p.Temporal && s.TemporalModule != "" {
@@ -85,11 +92,27 @@ func SimulationBacked(config Quint, depth Depth, stages []string, p Property) bo
 	return SameQuintEntry(sim.Main, sim.Module, tlc.Main, tlc.Module)
 }
 
-// SimulatesFault reports whether the simulate stage runs planted fault f of property p: the fault
-// that a depth's fault module decides in place of its patch. A fault with tests runs in the test
-// stage instead.
-func SimulatesFault(p Property, f Fault) bool {
-	return p.ChecksStage("simulate") && f.Stage != "exhaustive" && !f.InTest() && p.Kind != "witness"
+// SearchesFault reports whether the search stage stage searches planted fault f of property p. A
+// fault with tests runs in the test stage instead, and only TLC searches a witness's fault. The
+// search stages search an inductive hold's faults as they search an unstaged hold's.
+func SearchesFault(p Property, f Fault, stage string) bool {
+	if f.InTest() || f.Stage != "" && f.Stage != stage {
+		return false
+	}
+	if p.Stage == "inductive" {
+		p.Stage = ""
+	}
+	return p.ChecksStage(stage) && (stage == "exhaustive" || p.Kind != "witness")
+}
+
+// SimulatesFault reports whether the simulate stage runs planted fault f of property p.
+func SimulatesFault(p Property, f Fault) bool { return SearchesFault(p, f, "simulate") }
+
+// FaultModuleDecides reports whether a depth's fault module decides planted fault f of property p
+// in place of its patch. The module's one call does not wait for the inductive row that an
+// inductive hold's fault searches read as their base, so such a fault keeps its patch.
+func FaultModuleDecides(p Property, f Fault) bool {
+	return SimulatesFault(p, f) && p.Stage != "inductive"
 }
 
 // FaultWitness names the witness a fault module declares for a planted fault:

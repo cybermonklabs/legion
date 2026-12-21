@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -126,6 +128,41 @@ func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("transpiled module left after its tree: %s %v", dir, err)
+	}
+}
+
+// A view names what TLC counts as one state: each invariant run's config names it, and a temporal
+// run's does not, as TLC checks no temporal property under a view.
+func TestTLCConfigHasView(t *testing.T) {
+	const head = "INIT q_init\nNEXT q_step\n"
+	for _, tc := range []struct{ view, invariant string }{
+		{"SymView", head + "INVARIANT q_inv\nVIEW SymView\n"},
+		{"", head + "INVARIANT q_inv\n"},
+	} {
+		t.Run(cmp.Or(tc.view, "no view"), func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "live", Kind: "hold", Temporal: true}}
+			m.Depths["ci"].Exhaustive.View = tc.view
+			configs := map[string]string{}
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				switch {
+				case c.Args[0] == "git":
+					return checker.Capture(ctx, c)
+				case isTranspile(c):
+					return transpiledFrom(t, c)
+				case isTLC(c):
+					configs[tlcCheckOf(t, c)] = tlcConfigOf(t, c)
+					return checker.Output{Text: tlcOK}
+				}
+				t.Fatalf("unexpected checker: %v", c.Args)
+				return checker.Output{}
+			}
+			s.runSearchForTest(t, *m, []string{"exhaustive"})
+			want := map[string]string{"q_inv == mutex": tc.invariant, "q_temporalProps == live": head + "PROPERTY q_temporalProps\n"}
+			if !maps.Equal(configs, want) {
+				t.Fatalf("configs %q, want %q", configs, want)
+			}
+		})
 	}
 }
 

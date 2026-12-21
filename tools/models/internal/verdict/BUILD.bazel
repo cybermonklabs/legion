@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "explored.go",
         "go.go",
+        "inductive.go",
         "lean.go",
         "search.go",
         "verdict.go",
@@ -21,9 +22,11 @@ go_test(
     name = "verdict_test",
     srcs = [
         "explored_test.go",
+        "inductive_test.go",
         "search_test.go",
         "verdict_test.go",
     ],
+    data = glob(["testdata/**"]),  # keep
     deadline = 900,  # keep
     embed = [":verdict"],
     deps = [

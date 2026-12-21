@@ -50,10 +50,12 @@ func (s *session) transpiles() *tlaCache {
 }
 
 type tlaModule struct {
-	mu   sync.Mutex
-	done bool
-	dir  string
-	err  error
+	// ready closes once the entry is transpiled. The checks that reach the entry meanwhile wait on
+	// it, not on a lock the transpile holds: a goroutine waiting for a lock is not durably blocked,
+	// so a synctest fake clock would not advance past the transpile.
+	ready chan struct{}
+	dir   string
+	err   error
 
 	runsMu sync.Mutex
 	runs   int
@@ -104,16 +106,15 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 	cache.mu.Lock()
 	m, ok := cache.modules[key]
 	if !ok {
-		m = &tlaModule{}
+		m = &tlaModule{ready: make(chan struct{})}
 		if cache.modules == nil {
 			cache.modules = make(map[tlaKey]*tlaModule)
 		}
 		cache.modules[key] = m
 	}
 	cache.mu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.done {
+	if ok {
+		<-m.ready
 		return m, checker.Output{}, m.err
 	}
 	target, ran, err := q.transpile(ctx, dir, file, module, limit)
@@ -121,7 +122,8 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 		// The entry's bound, not this check's: name the field that raises it.
 		err = fmt.Errorf("%s; raise depths.%s.exhaustive.timeouts.transpile", err, s.options.Depth)
 	}
-	m.done, m.dir, m.err = true, target, err
+	m.dir, m.err = target, err
+	close(m.ready)
 	return m, ran, err
 }
 
@@ -153,12 +155,12 @@ func (s *session) removeTree(tree string) {
 // at the server's own sockets and connections, the command, which ends at the deadline, and after
 // a failed command the wait for the lock and the looks that tell whether the server still serves.
 // So a transpile takes at most one `transpile` bound, also the first of a run and the first after a
-// restart, as the deep budget and the Job deadline count it; a deadline passed gives that bound and
+// restart, as the fit rule and the Job deadline count it; a deadline passed gives that bound and
 // its field. The wait for the slot is outside the bound: it is time other checks spend inside their
 // own bounds, so counting it would make a verdict depend on the machine's load without making the
-// budget any tighter. While a checker waits for slots another holds them, and every holder is
-// bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which begins with its
-// `---- MODULE` line; `--out` would write quint's JSON.
+// fit rule's figure any tighter. While a checker waits for slots another holds them, and every
+// holder is bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which
+// begins with its `---- MODULE` line; `--out` would write quint's JSON.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
@@ -231,6 +233,8 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	cfg := tlaProperties + "INVARIANT " + c.op + "\n"
 	if c.temporal {
 		cfg = tlaProperties + "PROPERTY " + c.op + "\n"
+	} else if q.bounds.View != "" {
+		cfg += "VIEW " + q.bounds.View + "\n"
 	}
 	main, config := filepath.Join(m.dir, name+".tla"), filepath.Join(m.dir, name+".cfg")
 	defer func() { // TLC's states can be large; the output holds what the verdict reads.

@@ -29,9 +29,10 @@ on:
       job:
         description: >-
           The way to measure one lane: run that job alone, over its machine class's whole
-          population (test-arm64, test-x86_64 or test-browser), and no other test job. Leave it
-          empty only on a dispatch of main, which runs every job; a dispatch of any other ref must
-          name a job or two-builds-previous.
+          population (test-arm64, test-x86_64 or test-browser), and no other test job; or
+          formal-models-deep, every formal model's deep stage and no other job, on any ref. Leave
+          it empty only on a dispatch of main, which runs every job; a dispatch of any other ref
+          must name a job or two-builds-previous.
         type: string
         required: false
       fresh:
@@ -57,16 +58,23 @@ on:
           release before each one it tags. Not on main, and not beside job.
         type: string
         required: false
+      formal-models-models:
+        description: >-
+          With job formal-models-deep, the ids of the models to run, separated by spaces; leave it
+          empty to run every model.
+        type: string
+        required: false
+        default: ""
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   schedule:
     - cron: "37 16 * * *"
 
 # A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
-# ref, job and release cancels the one before; groups, the bot's staging push, schedule and main
-# never cancel.
+# ref, job and release cancels the one before, but each deep dispatch has a group of its own;
+# groups, the bot's staging push, schedule and main never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}${{ inputs.job == 'formal-models-deep' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -110,9 +118,10 @@ jobs:
           if-no-files-found: error
           retention-days: 90
   # The route, the base, the selection and its partition, and the checks that ask Bazel about the
-  # whole tree. Every work job needs it, so a refused route (its first step fails) starts none.
+  # whole tree. Every work job needs it, so a refused route (its first step fails) starts none. A
+  # deep dispatch skips it, so it starts no test job.
   targets:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft && !(github.event.label.name && github.event.label.name != 'merge-window:held')
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft && !(github.event.label.name && github.event.label.name != 'merge-window:held')) && inputs.job != 'formal-models-deep'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -974,6 +983,17 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
+  # Every formal model's deep stage, daily on main and on a dispatch that names it; no merge, gate
+  # or verdict waits for it, so ci-ok does not need it. A train dispatch never starts it.
+  # why: .github/ci-notes/ci-job-models.md#the-deep-run
+  formal-models-deep:
+    if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.job == 'formal-models-deep' && !startsWith(github.ref, 'refs/heads/force-march/')) }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-job-models.yaml
+    with:
+      job: formal-models-deep
+      models: ${{ inputs.formal-models-models }}
   # ci-ok does not run on a cancelled run (`!cancelled()`), except a merge group's (`always()`):
   # main's queue waits up to 180 minutes for this check, so a merge group cancelled by hand must
   # still post ci-ok's failure.

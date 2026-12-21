@@ -1,0 +1,227 @@
+{
+  "id": "agentsession",
+  "kind": "quint",
+  "protocol": "This model covers one agent harness session: the gateway's input commits and acknowledgements, the drivers' fenced lease, the executor's fenced tool start, records and reconcile, cancellation and checkpoints, with a crash allowed at every step.",
+  "owner": "INFRA-9156",
+  "dir": "tests/models/agentsession",
+  "code": [
+    "packages/daemon/internal/agentsession/driver",
+    "packages/daemon/internal/agentsession/executor",
+    "packages/daemon/internal/agentsession/gateway",
+    "packages/daemon/internal/agentsession/sessionlog",
+    "packages/daemon/internal/agentsession/toolwrap",
+    "packages/daemon/internal/core/agentsession"
+  ],
+  "quint": {
+    "main": "agentsession.qnt",
+    "module": "agentsession",
+    "tests": [
+      "agentsession.qnt"
+    ]
+  },
+  "properties": [
+    {
+      "name": "NoLostInput",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "NoSecondStart",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "OneResultPerCall",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "FencedWrites",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "CheckpointKeepsPairs",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "MayHaveRunOnlyWithoutRecord",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "NotStartedOnlyWithoutStart",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "NoStartAfterNewerReconcile",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "NoStartAfterCancel",
+      "kind": "hold",
+      "stage": "inductive"
+    },
+    {
+      "name": "Agrees",
+      "kind": "hold",
+      "stage": "simulate",
+      "depths": [
+        "deep"
+      ]
+    },
+    {
+      "name": "duplicateAcknowledged",
+      "kind": "witness"
+    },
+    {
+      "name": "staleDriverActive",
+      "kind": "witness"
+    },
+    {
+      "name": "attachedAfterReconcile",
+      "kind": "witness"
+    },
+    {
+      "name": "mayHaveRunMarked",
+      "kind": "witness"
+    },
+    {
+      "name": "checkpointCoversCall",
+      "kind": "witness"
+    },
+    {
+      "name": "cancelKilledRunning",
+      "kind": "witness"
+    },
+    {
+      "name": "attachedWhileStarting",
+      "kind": "witness"
+    },
+    {
+      "name": "notStartedReported",
+      "kind": "witness"
+    }
+  ],
+  "faults": [
+    {
+      "name": "start-without-fenced-write",
+      "patch": "tests/models/agentsession/faults/start-without-fenced-write.patch",
+      "violates": "NoStartAfterNewerReconcile"
+    },
+    {
+      "name": "start-despite-refused-write",
+      "patch": "tests/models/agentsession/faults/start-despite-refused-write.patch",
+      "violates": "NoSecondStart",
+      "tests": [
+        "staleRunStartsNothingTest"
+      ]
+    },
+    {
+      "name": "start-without-log-refusals",
+      "patch": "tests/models/agentsession/faults/start-without-log-refusals.patch",
+      "violates": "NoSecondStart",
+      "tests": [
+        "runAfterResultRefusedTest"
+      ]
+    },
+    {
+      "name": "reconcile-during-run",
+      "patch": "tests/models/agentsession/faults/reconcile-during-run.patch",
+      "violates": "NoStartAfterNewerReconcile"
+    },
+    {
+      "name": "ack-before-commit",
+      "patch": "tests/models/agentsession/faults/ack-before-commit.patch",
+      "violates": "NoLostInput"
+    },
+    {
+      "name": "reply-unfenced",
+      "patch": "tests/models/agentsession/faults/reply-unfenced.patch",
+      "violates": "FencedWrites"
+    },
+    {
+      "name": "start-after-cancel",
+      "patch": "tests/models/agentsession/faults/start-after-cancel.patch",
+      "violates": "NoStartAfterCancel"
+    },
+    {
+      "name": "checkpoint-splits-pair",
+      "patch": "tests/models/agentsession/faults/checkpoint-splits-pair.patch",
+      "violates": "CheckpointKeepsPairs"
+    },
+    {
+      "name": "mark-may-have-run-with-record",
+      "patch": "tests/models/agentsession/faults/mark-may-have-run-with-record.patch",
+      "violates": "MayHaveRunOnlyWithoutRecord"
+    },
+    {
+      "name": "reconcile-starting-as-missing",
+      "patch": "tests/models/agentsession/faults/reconcile-starting-as-missing.patch",
+      "violates": "MayHaveRunOnlyWithoutRecord"
+    },
+    {
+      "name": "kill-running-as-not-started",
+      "patch": "tests/models/agentsession/faults/kill-running-as-not-started.patch",
+      "violates": "NotStartedOnlyWithoutStart"
+    },
+    {
+      "name": "mark-may-have-run-after-result",
+      "patch": "tests/models/agentsession/faults/mark-may-have-run-after-result.patch",
+      "violates": "OneResultPerCall"
+    },
+    {
+      "name": "summary-drifts",
+      "patch": "tests/models/agentsession/faults/summary-drifts.patch",
+      "violates": "Agrees"
+    }
+  ],
+  "depths": {
+    "ci": {
+      "limit": "5m",
+      "simulate": {
+        "seed": "0x51a7",
+        "samples": 10000,
+        "steps": 40,
+        "trace_module": "agentsessionSim"
+      },
+      "inductive": {
+        "invariant": "IndInv",
+        "module": "agentsessionInd",
+        "timeout": "4m",
+        "heap": "3G",
+        "faults": false
+      }
+    },
+    "deep": {
+      "simulate": {
+        "samples": 10000,
+        "steps": 60,
+        "trace_module": "agentsessionSim",
+        "timeout": "20m"
+      },
+      "exhaustive": {
+        "module": "agentsessionTlc",
+        "view": "ViewSym",
+        "workers": 2,
+        "heap": "4G",
+        "timeouts": {
+          "witness": "5m",
+          "fault": "10m",
+          "transpile": "2m"
+        }
+      },
+      "inductive": {
+        "invariant": "IndInv",
+        "module": "agentsessionInd",
+        "timeout": "4m",
+        "heap": "3G",
+        "faults": true
+      }
+    }
+  },
+  "inputs": []
+}

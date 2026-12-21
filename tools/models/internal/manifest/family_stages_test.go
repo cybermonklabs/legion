@@ -2,7 +2,7 @@ package manifest
 
 import "testing"
 
-func TestDeepBudgetOmitsFamiliesWithoutExhaustiveHolds(t *testing.T) {
+func TestFitOmitsFamiliesWithoutExhaustiveHolds(t *testing.T) {
 	f := newFixture(t)
 	in := familyInput()
 	in["timeout"] = "351m"
@@ -10,5 +10,5 @@ func TestDeepBudgetOmitsFamiliesWithoutExhaustiveHolds(t *testing.T) {
 	f.prop(0)["stage"] = "simulate"
 	f.valid(1)
 	f.prop(0)["stage"] = "exhaustive"
-	f.refused("depths.deep", "exceeding the 350-minute job limit")
+	f.refused("depths.deep", "at --jobs 4, the time term")
 }

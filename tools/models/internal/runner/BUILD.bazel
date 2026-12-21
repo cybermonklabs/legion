@@ -11,6 +11,7 @@ go_library(
         "fault.go",
         "fault_module.go",
         "go.go",
+        "inductive.go",
         "lanes.go",
         "limit.go",
         "owned_endpoint.go",
@@ -56,8 +57,10 @@ go_test(
         "fault_test.go",
         "faults_early_test.go",
         "faults_ready_test.go",
+        "fit_clock_test.go",
         "fuzz_serial_test.go",
         "go_limit_test.go",
+        "inductive_test.go",
         "inputs_test.go",
         "interrupt_report_test.go",
         "lanes_test.go",
@@ -87,7 +90,11 @@ go_test(
         "-test.skip",
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    # TestFitMatchesRunnerOnAFakeClock reads the fit rule's agentsession entry and the fixture's.
+    data = glob(["testdata/**"]) + [
+        "//tests/models:manifest.json",
+        "//tools/models/internal/manifest:testdata/fit-agentsession-deep.json",
+    ],  # keep
     deadline = 900,  # keep
     embed = [":runner"],
     deps = [

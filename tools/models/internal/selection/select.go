@@ -52,7 +52,7 @@ func CheckDepth(command, depth string) error {
 
 func stagesOf(kind string) []string {
 	if kind == "quint" {
-		return []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
+		return slices.Clone(manifest.QuintStages)
 	}
 	return []string{"build", "axioms", "go-tests", "fuzz"}
 }
