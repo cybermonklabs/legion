@@ -20,7 +20,6 @@ const (
 	EventStarted     EventKind = "started"
 	EventFinished    EventKind = "finished"
 	EventUnavailable EventKind = "unavailable"
-	EventPublished   EventKind = "published"
 )
 
 // Event is one event of a run. Every event carries the fields up to OccurredAt; each kind adds
@@ -56,12 +55,6 @@ type Event struct {
 	Detail             string
 	FailuresSeen       int
 	FailuresSeenDigest string
-
-	// published: the GitHub artifact's name, the archive's digest, and the workflow run that
-	// downloaded it.
-	ArtifactName   string
-	ArtifactDigest string
-	WorkflowRunID  string
 }
 
 // SourceEventID is the event's identity, "<run id>:<kind>": its source_event_id and its
@@ -107,10 +100,6 @@ type payload struct {
 	Detail             *string `json:"detail,omitempty"`
 	FailuresSeen       *int    `json:"failures_seen,omitempty"`
 	FailuresSeenDigest *string `json:"failures_seen_digest,omitempty"`
-
-	ArtifactName   *string `json:"artifact_name,omitempty"`
-	ArtifactDigest *string `json:"artifact_digest,omitempty"`
-	WorkflowRunID  *string `json:"workflow_run_id,omitempty"`
 }
 
 // MarshalPayload is the event's payload: its identity, the fields every event carries, with
@@ -127,8 +116,6 @@ func (e Event) MarshalPayload() ([]byte, error) {
 		p.Verdict, p.Cause, p.FailedTargets, p.FailedTargetsDigest = &e.Verdict, &e.Cause, &e.FailedTargets, &e.FailedTargetsDigest
 	case EventUnavailable:
 		p.Reason, p.Detail, p.FailuresSeen, p.FailuresSeenDigest = &e.Reason, &e.Detail, &e.FailuresSeen, &e.FailuresSeenDigest
-	case EventPublished:
-		p.ArtifactName, p.ArtifactDigest, p.WorkflowRunID = &e.ArtifactName, &e.ArtifactDigest, &e.WorkflowRunID
 	}
 	return json.Marshal(p)
 }
@@ -155,9 +142,6 @@ func UnmarshalPayload(kind EventKind, data []byte) (Event, error) {
 	fill(&e.Detail, p.Detail)
 	fill(&e.FailuresSeen, p.FailuresSeen)
 	fill(&e.FailuresSeenDigest, p.FailuresSeenDigest)
-	fill(&e.ArtifactName, p.ArtifactName)
-	fill(&e.ArtifactDigest, p.ArtifactDigest)
-	fill(&e.WorkflowRunID, p.WorkflowRunID)
 	if p.SourceEventID != e.SourceEventID() {
 		return Event{}, fmt.Errorf("payload source_event_id %q is not the event's identity %q", p.SourceEventID, e.SourceEventID())
 	}
