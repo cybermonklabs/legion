@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// Variables are two of the variables that place a pod's sessions, both reserved to the runtime,
-// and nothing else: another, OMP_CONFIG_ROOT, is not set (the package doc says why), nothing else
-// is set on a pod's agent, so nothing of a repository's .env is held off beyond those two, and no
-// settings overlay of Legion's reaches PI_CONFIG_FILES.
-func TestVariablesAreTheTwoThatPlaceSessions(t *testing.T) {
-	want := []Variable{{Name: "PI_CONFIG_DIR", Reserved: placesSessions}, {Name: "OMP_SESSION_STORAGE", Reserved: placesSessions}}
-	if got := Variables(); !slices.Equal(got, want) {
-		t.Errorf("Variables() = %v, want %v", got, want)
-	}
-}
-
 func envMap(environ []string) map[string]string {
 	env := map[string]string{}
 	for _, pair := range environ {

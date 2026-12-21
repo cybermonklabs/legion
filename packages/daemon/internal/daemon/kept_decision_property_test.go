@@ -3808,7 +3808,7 @@ func keptRefs(decisions []record.ParkedDecision) string {
 // One telling is one delivery, not one frame: a prompt frame carries the daemon's delivery id, and
 // a shim that sees the same id twice answers it without a second turn (supervise.Delivery), so the
 // re-send a reconnect or a retried row makes is the same telling; a published notice carries the
-// outbox key of the row it is a copy of (record.Notice.Published), which the listener's role lane
+// outbox key of the row it is a copy of (record.Notice.PublishKey), which the listener's role lane
 // and the hosts dedupe on, so a copy published under a key already delivered is too. A prompt
 // under an id of a task the machine took back from its confirmation is a telling of its own, and the
 // task of the row that queued it (keptRun.resent): the shim holds no record of that id any more, so
@@ -3988,16 +3988,12 @@ func keptRowOfDelivery(id string) int64 {
 	return row
 }
 
-// keptRowOfKey is the outbox row a published notice's dedupe key names (record.OutboxKey), and 0
-// for a key no row minted. A re-held copy goes out under the key of the row it copies, which is the
+// keptRowOfKey is the outbox row a published notice's dedupe key names (record.ParseOutboxKey), and
+// 0 for a key no row minted. A re-held copy goes out under the key of the row it copies, which is the
 // row whose text it carries.
 func keptRowOfKey(key string) int64 {
-	_, rest, found := strings.Cut(key, ":")
-	if !found {
-		return 0
-	}
-	row, err := strconv.ParseInt(rest, 10, 64)
-	if err != nil {
+	row, _, ok := record.ParseOutboxKey(key)
+	if !ok {
 		return 0
 	}
 	return row

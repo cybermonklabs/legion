@@ -23,19 +23,16 @@ import type { BrowserType } from "@playwright/test";
  *  each of the four workers a CI target runs on one host. */
 const FIREFOX_PROFILE_NEED = 4 * 64 * 2 ** 20;
 
-/** Makes each `firefox.launch` make its profile, and give the browser its `TMPDIR`, under
- *  `root()`, and puts `TMPDIR` back as it was once the launch settles. When `root()` answers
+/** Makes each `firefox.launch` make its profile, and give the browser its `TMPDIR`, under the
+ *  memory root, and puts `TMPDIR` back as it was once the launch settles. When that root is
  *  anything but `/dev/shm`, the profile is not in memory, and the first such launch warns.
  *  Returns what undoes it. */
-export function launchFirefoxInMemory(
-  firefox: BrowserType,
-  root: () => string = () => memoryRoot({ need: FIREFOX_PROFILE_NEED })
-): () => void {
+export function launchFirefoxInMemory(firefox: BrowserType): () => void {
   const launch = firefox.launch;
   let warned = false;
   firefox.launch = async (options) => {
     const before = process.env.TMPDIR;
-    const memory = root();
+    const memory = memoryRoot({ need: FIREFOX_PROFILE_NEED });
     if (memory !== "/dev/shm" && !warned) {
       warned = true;
       console.warn(

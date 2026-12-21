@@ -2027,7 +2027,8 @@ type Push struct {
 	// runs under it (workflow's push). Empty where it is Repo.
 	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
-	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
+	// leaves no head: its After is GitHub's zero commit (commitid.Zero), which decodePush makes no
+	// fact.
 	Before string
 	After  string
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).

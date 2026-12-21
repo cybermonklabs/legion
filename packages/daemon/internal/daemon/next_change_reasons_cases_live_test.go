@@ -301,7 +301,11 @@ func reasonJoins(s reasonState) int {
 	}
 	for _, p := range s.Published {
 		if matches(p.Payload + "\n" + p.Message) {
-			ids[p.DedupeKey] = true
+			if id, _, ok := record.ParseOutboxKey(p.DedupeKey); ok {
+				ids[record.OutboxKey(id)] = true
+			} else {
+				ids[p.DedupeKey] = true
+			}
 		}
 	}
 	return len(ids)

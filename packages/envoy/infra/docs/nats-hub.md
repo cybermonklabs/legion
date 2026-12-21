@@ -351,15 +351,17 @@ answers its projected token as `topology/<account>` with `natsgrant.Topology()`,
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
 
-**What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
+**What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
 publish to every `_INBOX.` subject and subscribe to every session's relay subject
 (`core.SessionPermissions`). nats-server gives a client that presents no user name, password,
 token or nkey the `no_auth_user`'s key, and skips the callout for a key in `auth_users`
 (nats-server v2.15.1 `server/auth.go:919-922` and `:756`); the same test measures it. So turning
-the callout on gives a client that presents a token its own grant, and narrows no client that
+the callout on gives a client that presents a token its own grant, and narrows no TCP client that
 presents none. That needs the `sessionUser` removed, which refuses every client that presents no
-credential: do it only once every client presents one.
+credential: do it only once every client presents one. On a clustered hub with `websocket`, the
+server refuses the anonymous fallback and every static NKey user on that listener; authenticated
+WebSocket clients go through the same callout as other clients.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
 requirement for private projects allows only while every client connects through the auth service. So it is

@@ -64,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -336,24 +337,26 @@ func awaitRereadRate(t *testing.T, process *brokerProcess, replicas int) rereadR
 
 // backstopReloads is how many whole-namespace policy loads process has taken so far: the
 // read="list" sample of broker_policy_store_reads_total on its own metrics port (storeReads).
-// After its boot's own, each is the five-minute backstop behind the fan-out (policyRefresh),
-// which reads every secret's tags again for its own reasons; a reread, the fan-out's included,
-// is a read="describe" and moves nothing here.
+// After its boot's own, each is the five-minute backstop behind the fan-out (policyRefresh), or
+// the one catch-up load a fenced request or a reread takes once it finds the committed policy
+// head ahead of the set the process serves (policy.Current.CatchUp and RefreshOne). Each reads
+// every secret's tags again for its own reasons; a reread that needs no catch-up, the fan-out's
+// included, is a read="describe" and moves nothing here.
 func backstopReloads(t *testing.T, process *brokerProcess) int {
 	t.Helper()
 	return int(scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="list"`])
 }
 
 // requireNoBackstopReload fails t once process has taken more whole-namespace loads than before
-// (backstopReloads). A row that waits for what the fan-out did to a peer asks it on every turn
-// of the wait: the backstop does what the fan-out does and more, so once it has run, what the
-// peer serves no longer says that the fan-out reached it. It is what tells the fan-out's work
-// from the backstop's, which no span of the test's could: a span says only that the backstop
-// was probably not due yet.
+// (backstopReloads). A row that waits for what the fan-out did to a peer reads them on every turn
+// of the wait: a whole-namespace load does what the fan-out does and more, so once one has run,
+// what the peer serves no longer says that the fan-out reached it. It is what tells the fan-out's
+// work from a load's, which no span of the test's could: a span says only that the backstop was
+// probably not due yet, and says nothing of a catch-up load.
 func requireNoBackstopReload(t *testing.T, process *brokerProcess, before int, waitingFor string) {
 	t.Helper()
 	if reloads := backstopReloads(t, process); reloads > before {
-		t.Fatalf("the process at %s took %d whole-namespace policy loads, %d before, while this row waited for %s: its backstop reload ran, which narrows the secret as the fan-out does, so the row can no longer say the fan-out reached it:\n%s",
+		t.Fatalf("the process at %s took %d whole-namespace policy loads, %d before, while this row waited for %s: a load (its backstop reload, or a fenced request's or a reread's catch-up) narrows the secret as the fan-out does, so the row can no longer say the fan-out reached it:\n%s",
 			process.Addr, reloads, before, waitingFor, process.Log())
 	}
 }
@@ -850,10 +853,16 @@ func TestTwoBrokers(t *testing.T) {
 	// not the write, which both processes could see at any moment and neither reads until
 	// something makes it.
 	//
-	// The wait for B has no span of its own. The five-minute reload that is the fan-out's
-	// documented backstop would narrow the secret on B too, so every turn of the wait also reads
-	// B's whole-namespace loads (requireNoBackstopReload), and one taken while it waits fails the
-	// row: a pass here is the notification and nothing else.
+	// The wait for B has no span of its own: it waits for B to log that it has reread the secret
+	// on a peer's fan-out (reread.ReadMessage), the line B writes once that reread has published,
+	// and only then asks B. It asks nothing of B before that line, because an ask can narrow the
+	// secret on B by a path other than the notification: A's reread commits a policy revision
+	// before A notifies, and an ask whose fenced Create (requests.Machine) finds the committed head
+	// ahead of the set B serves takes its own catch-up load (policy.Current.CatchUp), a
+	// whole-namespace load that reads the retag without the notification. The five-minute reload
+	// that is the fan-out's documented backstop would do the same. So every turn of the wait, and
+	// the ask after it, reads B's whole-namespace loads (requireNoBackstopReload), and one taken
+	// fails the row: a pass here is the notification and nothing else.
 	//
 	// Every ask comes from a session enrolled for the first time. requests.Machine.Create hands
 	// a still-live grant back for an exact name-set match against the SAME enrollment before it
@@ -892,6 +901,8 @@ func TestTwoBrokers(t *testing.T) {
 		// A's reread is a session's, so its answer says what A now serves: one enrolled on A,
 		// under the machine login B approved, since the two share one database.
 		backstops := backstopReloads(t, pair.Processes[1])
+		fanOut := map[string]any{"secret": multiprocessSecret, "cause": reread.CauseFanOut}
+		fannedOut := len(recordsWith(pair.Processes[1].Log(), reread.ReadMessage, fanOut))
 		rereaderID, rereaderKey := a.EnrollSession(t, machineKey, credentialID, host+"-rereader")
 		path := "/v1/secrets/" + multiprocessSecret + "/reread"
 		signed, err := proof.Sign(rereaderKey, rereaderID, http.MethodPost, a.PublicURL+path, time.Now())
@@ -899,30 +910,32 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatal(err)
 		}
 		status, body := a.Req(t, http.MethodPost, path, map[string]string{"Proof": signed}, nil)
-		var reread struct {
+		var answered struct {
 			Served bool `json:"served"`
 		}
-		if status != http.StatusOK || json.Unmarshal(body, &reread) != nil || !reread.Served {
+		if status != http.StatusOK || json.Unmarshal(body, &answered) != nil || !answered.Served {
 			t.Fatalf("a session's POST /v1/secrets/%s/reread at A (%s) = %d %s; want 200 with the retagged secret still served, a reread that merged what it read and so fans out",
 				multiprocessSecret, a.Addr, status, body)
 		}
 		rereadAt := time.Now()
 
-		// Polled by asking again, which is the only observable there is: either B grants a
-		// fresh session the secret at once or it does not. Every turn is two real requests to
-		// B and a read of its whole-namespace loads.
-		answer := testwait.Until(t, fmt.Sprintf("B (%s) to stop granting %s to a freshly enrolled session once A (%s) reread it", b.Addr, multiprocessSecret, a.Addr),
-			func() (ciphertest.AgentSecretAnswer, bool) {
-				answer := ask()
-				requireNoBackstopReload(t, pair.Processes[1], backstops, "B to stop granting "+multiprocessSecret)
-				return answer, answer.State != "granted"
+		// Each turn reads B's log before its whole-namespace loads, so a load B took before it
+		// wrote the line is one the turn that finds the line counts too.
+		testwait.Until(t, fmt.Sprintf("B (%s) to log its reread of %s on the fan-out of A's (%s)", b.Addr, multiprocessSecret, a.Addr),
+			func() (string, bool) {
+				log := pair.Processes[1].Log()
+				requireNoBackstopReload(t, pair.Processes[1], backstops, "B to reread "+multiprocessSecret+" on A's fan-out")
+				return log, len(recordsWith(log, reread.ReadMessage, fanOut)) > fannedOut
 			})
-		t.Logf("B (%s) stopped granting %s %s after A was told to reread it, on ask %d: %d %s",
-			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), asks, answer.Status, answer.Body)
+		t.Logf("B (%s) logged its reread of %s on A's fan-out %s after A (%s) answered its own",
+			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), a.Addr)
 
-		// What B answers instead is pinned, not merely "something other than granted": the
-		// secret is now another person's agent-tier secret, so the policy turns the ask into an
-		// approval request to that person and releases nothing (internal/cipher/policy).
+		// What B answers a fresh session now is pinned, not merely "something other than
+		// granted": the secret is now another person's agent-tier secret, so the policy turns
+		// the ask into an approval request to that person and releases nothing
+		// (internal/cipher/policy).
+		answer := ask()
+		requireNoBackstopReload(t, pair.Processes[1], backstops, "B to answer a fresh session's ask for "+multiprocessSecret)
 		if answer.Status != http.StatusOK || answer.State != "pending" || answer.GrantID != nil ||
 			answer.Approver == nil || *answer.Approver != multiprocessNewOwner {
 			t.Fatalf("once the retag had reached B (%s) it answered %d %s; want 200 with state pending, no grant, and %s to approve",

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A Dispatch process that stops and lapses a hold no longer keeps it for one more TTL. The hold's
+  stop gives up the renewal in flight, but that renewal could still reach the database after the
+  lapse, and it renewed the lapsed row for a full TTL under the stopped process. A delivery
+  intake's standby then took the durable over up to 15 s late. A renewal now renews only a row that
+  is still live when the renewal reads it, so the name stays free from the lapse on, and the
+  holder's loss line says when its row has lapsed.
+time: 2026-12-19T00:53:59Z
+custom:
+    Issue: pr10659

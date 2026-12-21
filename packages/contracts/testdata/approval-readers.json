@@ -860,9 +860,5 @@
     "pi-legion/extensions",
     "pi-legion/src",
     "claude-envoy/src"
-  ],
-  "other_approvals": {
-    "daemon/internal/intake/decode.go": "an ask's approval request (askPayload), beside D3's decoder",
-    "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's"
-  }
+  ]
 }

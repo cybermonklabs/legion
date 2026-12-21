@@ -26,6 +26,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/clock",
@@ -77,6 +78,7 @@ go_test(
         "repository_token_cancel_test.go",
         "request_counter_test.go",
         "request_endpoint_test.go",
+        "sha256_commits_test.go",
         "shared_fetch_deadline_test.go",
         "shown_body_test.go",
         "shown_err_test.go",

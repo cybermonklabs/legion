@@ -32,7 +32,7 @@ import (
 // it gives each run row it finds the completion rules of the release before (false) while a row
 // written after it takes the task attestations (true), so seeded under it, the runs the release
 // before left would take rules none of them ran under.
-var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql",
+var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_retro_end_causes.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql",
 	"_join_reports.up.sql", "_task_attestations.up.sql"}
 
 // retroLineTitles is the title of each issue of the run: the three the release before left, then

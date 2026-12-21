@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestTheCheckRowsAgreeWithResultCommitSHA(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	for _, check := range []string{"check_results_commit_sha_check", "spec_check_results_commit_sha_check", "deploys_commit_sha_check"} {
-		holdStringCheckRows(t, db, check, "commit_sha", resultCommitSHA.MatchString,
-			strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
-			"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n")
-	}
-}
-
 func TestTheCheckRowsAgreeWithDeployProgram(t *testing.T) {
 	t.Parallel()
 	holdStringCheckRows(t, storetest.Open(t), "deploys_program_check", "program", deployProgram.MatchString,
