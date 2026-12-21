@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
@@ -21,7 +22,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester))
 	publisher.setAbsent(topic)
@@ -79,10 +80,10 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim"})
+		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: mustClaimToken(t, key, claim.RoleTester)})
 	}); err != nil {
 		t.Fatalf("record the tester's phase: %v", err)
 	}
@@ -94,8 +95,8 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
-	applyFact(t, pool, "api", "tester-passed", intake.HandoffComplete{Issue: key, Generation: 1, Role: claim.RoleTester,
-		Claim: "tester-claim", Commit: read.HeadSHA, Verdict: "pass", Summary: "tested", HandoffRecord: "test-1", HandoffVersion: 1}, engine)
+	applyCompletion(t, pool, "tester-passed", intake.HandoffComplete{Issue: key, Generation: 1, Role: claim.RoleTester,
+		Claim: mustClaimToken(t, key, claim.RoleTester), Commit: read.HeadSHA, Verdict: "pass", Summary: "tested", HandoffRecord: "test-1", HandoffVersion: 1}, engine)
 	if recorded, err := issueRecord(ctx, pool, runner.records, key, ""); err != nil || recorded.issue == nil || recorded.issue.Phase != phase.Reviewing {
 		t.Fatalf("issue after the tester's pass: %+v, %v; want reviewing", recorded.issue, err)
 	}
@@ -126,7 +127,7 @@ func TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder(t *testing.T) {
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	token := launchedClaim(t, sup, key, key, claim.RoleTester)
 	machine, ok := sup.Machine(token)
 	if !ok {
@@ -160,7 +161,7 @@ func TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain(t *testing.T) {
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
 	runner, _, pool, _ := mergeForwardRunner(t, publisher, nil)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	first := time.Now().Add(-5 * time.Minute)
 	for i, step := range []struct {
 		id        string

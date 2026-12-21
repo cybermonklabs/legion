@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // passReads counts the reads of the project's live records admission makes through the store it
@@ -40,7 +41,7 @@ func passCounted(t *testing.T, cap int) (*Admission, *passReads) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }}, log)
+		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	reads := &passReads{Store: record.NewStore()}
 	admission := New(reads, engine, cap, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
@@ -173,7 +174,7 @@ func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 	tick(t, pool, quiet(t, 0), "rank")
 
 	applyUnsettled(t, pool, "api", "tester-handoff", intake.HandoffComplete{Issue: "LEGION-208",
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"},
+		Role: claim.RoleTester, Claim: roleToken(t, "LEGION-208", claim.RoleTester), Generation: 1, HandoffRecord: "handoff-test"},
 		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {

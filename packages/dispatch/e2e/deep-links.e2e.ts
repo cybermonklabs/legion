@@ -623,14 +623,14 @@ for (const state of crossDocumentLandingStates) {
  *  the editor of the issue `issueKey` hidden, opened at `link`, and returns the way back to it. */
 const hiddenEditorJourneys = [
   {
-    name: "a hidden spec editor withdraws its report before View in document returns to it",
+    name: "a hidden spec editor withdraws its report before Open in document returns to it",
     namedVersion: false,
     async hide(page: Page): Promise<() => Promise<void>> {
       await page.getByRole("tab", { name: "Conversation" }).click();
       const conversation = page.getByRole("tabpanel", { name: "Conversation" });
       await expect(conversation).toBeVisible();
       return async () => {
-        await conversation.getByRole("link", { name: "View in document" }).click();
+        await conversation.getByRole("link", { name: "Open in document" }).click();
         await expect(page.getByRole("tabpanel", { name: "Spec" })).toBeVisible();
       };
     },
@@ -663,7 +663,7 @@ for (const journey of hiddenEditorJourneys) {
     }
     // Alice has read the issue, so its Conversation shows no New mark and writes no read mark.
     // That write lands a second after the Conversation opens, and its answer drops the New mark
-    // and moves the cards up: a press on View in document caught between its down and its up
+    // and moves the cards up: a press on Open in document caught between its down and its up
     // releases off the link, and the click navigates nowhere.
     await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
     const context = await asUser(browser, "alice");

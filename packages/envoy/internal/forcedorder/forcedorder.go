@@ -53,13 +53,20 @@ type Servers struct {
 	Hooks *testnats.Hooks
 }
 
-// Start starts topo's servers, with the hooks armed.
+// Start starts topo's servers, with the hooks armed. On a server whose new cluster's first meta
+// leader needs every member's vote (electsOnEveryVote), a cluster's members keep their stores in
+// memory (testnats.StartClusterOnMemoryFilesystem), so a node's slow disk cannot split that
+// election past the rows' deadline. A lone server, and a cluster of any other version, keeps its
+// stores on disk.
 func Start(t *testing.T, topo Topology) *Servers {
 	t.Helper()
 	s := &Servers{Topology: topo}
 	if topo.Members == 1 {
 		srv, uri := testnats.Start(t)
 		s.Servers, s.URL = []*testnats.Server{srv}, uri
+	} else if electsOnEveryVote[natsserver.VERSION] {
+		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members)
+		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	} else {
 		s.Cluster = testnats.StartCluster(t, topo.Members)
 		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
@@ -67,6 +74,12 @@ func Start(t *testing.T, topo Topology) *Servers {
 	s.Hooks = testnats.Hook(t)
 	return s
 }
+
+// electsOnEveryVote are the hooked nats-server versions whose new cluster's JetStream meta group
+// elects its first leader only on every member's vote in one term: v2.15.4, which starts that group
+// as a recovering one (testnats.StartClusterOnMemoryFilesystem says why that waits on the disk).
+// v2.10.29 elects on a quorum's votes (server/raft.go:3038-3045).
+var electsOnEveryVote = map[string]bool{"2.15.4": true}
 
 // clampsStartToReplicaLast are the hooked nats-server versions whose replicas clamp a consumer's
 // start sequence past their own last stream sequence to that sequence plus one: v2.10.29's
@@ -234,9 +247,9 @@ func (s *Servers) HoldTheMetaLeaderBeforeTheRemoval(t *testing.T, conn *natsgo.C
 // Hosts are the servers that store consumer on stream: the lone server, or the members its cluster
 // information names, its leader and its replicas, read on conn. A consumer created a moment ago can
 // answer its info before its replica group has formed, with no cluster information or no leader,
-// so Hosts reads it again until the group names a leader and every replica the topology stores,
-// for up to 30 s. Each read is sent again while no member answers it (testnats.ReadAgain): a new
-// group's info can draw no answer at all, and one send waited out the whole 30 s.
+// so Hosts reads it again until the group names a leader and every replica the topology stores, to
+// the shared wait's give-up (testwait.Until). Each read is sent again while no member answers it
+// (testnats.ReadAgain): a new group's info can draw no answer at all.
 func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string) []*testnats.Server {
 	t.Helper()
 	if s.Cluster == nil {
@@ -246,19 +259,15 @@ func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	reads := testnats.NewReadLimit()
-	for {
-		hosts, why := s.hostsOf(ctx, js, reads, stream, consumer)
-		if why == "" {
-			return hosts
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("%s's replica group did not form within 30 s: %s", consumer, why)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	var hosts []*testnats.Server
+	testwait.Until(t, consumer+"'s replica group to name a leader and every replica the topology stores", func() (string, bool) {
+		var why string
+		hosts, why = s.hostsOf(ctx, js, reads, stream, consumer)
+		return why, why == ""
+	})
+	return hosts
 }
 
 // hostsOf is one read of Hosts: the members consumer's cluster information names, or why it names
@@ -309,21 +318,15 @@ func StoredState(t *testing.T, srv *testnats.Server, stream, consumer string) *n
 	return state
 }
 
-// AwaitStoredFloor waits for consumer's o.dat to hold ack floor floor on every host.
+// AwaitStoredFloor waits, to the shared wait's give-up (testwait.Until), for consumer's o.dat to
+// hold ack floor floor on every host.
 func (s *Servers) AwaitStoredFloor(t *testing.T, conn *natsgo.Conn, stream, consumer string, floor uint64) {
 	t.Helper()
 	for _, srv := range s.Hosts(t, conn, stream, consumer) {
-		deadline := time.Now().Add(30 * time.Second)
-		for {
+		testwait.Until(t, fmt.Sprintf("%s's o.dat on %q to hold ack floor %d", consumer, srv.Name(), floor), func() (*natsserver.ConsumerState, bool) {
 			state := StoredState(t, srv, stream, consumer)
-			if state != nil && state.AckFloor.Stream == floor {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s's o.dat on %q did not reach ack floor %d: %+v", consumer, srv.Name(), floor, state)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			return state, state != nil && state.AckFloor.Stream == floor
+		})
 	}
 }
 
@@ -333,15 +336,18 @@ type Store struct {
 	Gen    uint64
 }
 
-// Stores are consumer's stores, one per host.
+// Stores are consumer's stores, one per host: each host's latest store of consumer once it has
+// loaded one. A follower that has not applied the consumer's assignment yet loads its store later
+// than the hosts that answered the create, so Stores reads each host's store.loaded events until
+// there is one, to the shared wait's give-up (testwait.Until).
 func (s *Servers) Stores(t *testing.T, conn *natsgo.Conn, stream, consumer string) []Store {
 	t.Helper()
 	var stores []Store
 	for _, srv := range s.Hosts(t, conn, stream, consumer) {
-		events := s.Hooks.Events(testnats.Point("store.loaded"), testnats.OnServer(srv), testnats.Consumer(consumer))
-		if len(events) == 0 {
-			t.Fatalf("the hooked server %q reported no store of %s", srv.Name(), consumer)
-		}
+		events := testwait.Until(t, fmt.Sprintf("the hooked server %q to report a store of %s", srv.Name(), consumer), func() ([]testnats.Event, bool) {
+			events := s.Hooks.Events(testnats.Point("store.loaded"), testnats.OnServer(srv), testnats.Consumer(consumer))
+			return events, len(events) > 0
+		})
 		stores = append(stores, Store{Server: srv, Gen: events[len(events)-1].Gen})
 	}
 	return stores

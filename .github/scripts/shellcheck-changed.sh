@@ -17,9 +17,8 @@
 # the CPUs beside them; the Bazel target reserves a leg runner's four CPUs for it (cpu:4). No
 # selected file runs no container. Each process may map 4 GiB (ulimit -v), a limit on each process
 # and not on the container: ShellCheck's runtime fits its heap in that and exits 251, "out of
-# memory", for a file that needs more. The largest peak over the whole tree was 1.4 GiB resident,
-# for .github/scripts/go_cpu_record.test.sh, since deleted (/usr/bin/time over each file,
-# 2026-12-15).
+# memory", for a file that needs more. The largest peak over the whole tree was 1.4 GiB resident
+# (/usr/bin/time over each file, 2026-12-15).
 #
 # Fails with xargs's status 123 when ShellCheck reports an error in a file or exits otherwise, which
 # also prints an ::error line naming the file; with docker's status when the container cannot run;

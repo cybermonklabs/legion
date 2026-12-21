@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/swaggest/jsonschema-go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1291,6 +1293,67 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		}
 		if !reflect.DeepEqual(components.Schemas[name], want) {
 			t.Fatalf("reflecting another root lost %s's optional write_recipients member", name)
+		}
+	})
+}
+
+// The roots TestALaterRootRefersToWhatAnEarlierRootDeclared reflects: each reaches
+// openAPISharedLeaf, the first through a field and the second through a list and a pointer.
+type (
+	openAPISharedLeaf struct {
+		Name string `json:"name"`
+	}
+	openAPIFirstRoot struct {
+		Leaf openAPISharedLeaf `json:"leaf"`
+	}
+	openAPISecondRoot struct {
+		Leaves []openAPISharedLeaf `json:"leaves"`
+		Spare  *openAPISharedLeaf  `json:"spare,omitempty"`
+	}
+)
+
+// TestALaterRootRefersToWhatAnEarlierRootDeclared: a root the emitter reflects after another
+// that declared a type it reaches refers to that declaration rather than walking the type again
+// (referDeclared), and the emitter then declares what the two roots declare each alone.
+func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		fresh := func() *openAPIEmitter {
+			emitter, _ := newOpenAPIEmitter(version, nil)
+			return emitter
+		}
+		declares := func(emitter *openAPIEmitter, roots ...any) map[string]map[string]any {
+			t.Helper()
+			for _, root := range roots {
+				if _, err := emitter.schema(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(emitter.failures) > 0 {
+				t.Fatalf("the emit failed: %v", emitter.failures)
+			}
+			return emitter.reflector.SpecEns().ComponentsEns().Schemas
+		}
+		// walks counts each completed walk of a type: the reflector calls a schema interceptor
+		// with Processed once it has reflected the type's fields, and not for a type it answers a
+		// reference for.
+		emitter, walks := fresh(), map[reflect.Type]int{}
+		emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
+			jsonschema.InterceptSchema(func(params jsonschema.InterceptSchemaParams) (bool, error) {
+				if params.Processed && params.Value.IsValid() {
+					walks[openAPIIndirect(params.Value.Type())]++
+				}
+				return false, nil
+			}))
+		both := declares(emitter, openAPIFirstRoot{}, openAPISecondRoot{})
+		leaf := reflect.TypeFor[openAPISharedLeaf]()
+		if walks[leaf] != 1 {
+			t.Errorf("the reflector walked %s %d times for the two roots, want once: the second root refers to the first's declaration", leaf, walks[leaf])
+		}
+		apart := declares(fresh(), openAPIFirstRoot{})
+		maps.Copy(apart, declares(fresh(), openAPISecondRoot{}))
+		if !reflect.DeepEqual(both, apart) {
+			t.Errorf("the two roots reflected by one emitter declare %v, want what each declares alone: %v", both, apart)
 		}
 	})
 }

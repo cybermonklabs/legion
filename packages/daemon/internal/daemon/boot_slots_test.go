@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // bootProject is the Dispatch project every issue of these tests is filed under. The starts a
@@ -49,7 +50,7 @@ func bootIssue(key, tree, status string, stands phase.Phase) record.Issue {
 // admission, whose pass releases and grants the slots.
 func bootHandlers(t *testing.T, records record.Store, cap int) []intake.Handler {
 	t.Helper()
-	engine := workflow.New(records, workflow.Config{Project: bootProject, Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: bootProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	return []intake.Handler{engine, admit.New(records, engine, cap, bootProject, quietLogger())}
 }
 

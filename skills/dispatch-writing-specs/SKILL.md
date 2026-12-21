@@ -10,7 +10,7 @@ description: "Use when writing or changing a spec or its implementation plan in 
 Reach shared understanding at the least cost of the person's time.
 Use this skill for the Dispatch document.
 It complements brainstorming, which develops the design.
-A role's own guidance supplies its approval gate and planning responsibilities.
+A role's own guidance supplies its approval and planning responsibilities.
 
 1. Read the issue, the code and what the person wrote.
 
@@ -101,6 +101,8 @@ A spec outside the outline needs no version for its form alone.
 When a change touches it, rewrite in the outline the parts the change touches, their ask blocks moved with `doc-edit`'s `move`.
 
 ## Approval
+
+- For a spec under a root of The Spec, before the request, have a fresh reviewer run `skill://spec-statement-review` on it, then fix or record in the spec each finding.
 
 - Request approval of the spec and `verification.md` (`--include-verification`): each ask block answered or waived, each claim checked, this version unapproved.
   An unrun check never delays it.
