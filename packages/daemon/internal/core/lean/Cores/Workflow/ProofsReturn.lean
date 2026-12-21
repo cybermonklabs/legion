@@ -919,13 +919,13 @@ theorem readForward_rows (st : Stepping) (t : Task) (head : String) :
   readForward_of (P := fun x => x.s.rows = st.s.rows) rfl (fun _ _ => rfl) t head
 
 /-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place; else rejoined by `rejoinAttester` where the pass rejoins it; else, where its pass waits for the
-read of whether only merges of main lead from its head to the head its pull
-request holds (`forwardWaits`), that read asked (`readForward`). -/
+implementing place; else rejoined by `rejoinAttester` where it can be rejoined; else, where its pass waits for the read
+of whether only merges of main lead from its head to its pull request's head (`forwardWaits`), that read asked
+(`readForward`). An empty line cannot be rejoined, so it may ask the read. -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
-  else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if (rejoinsUnread s0 t && !(lackingTask p t).line.isEmpty) = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else if (forwardWaits s0 t).2 = true then readForward p t (forwardWaits s0 t).1
   else p
 

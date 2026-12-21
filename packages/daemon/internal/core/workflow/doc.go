@@ -830,13 +830,14 @@
 //     start carries its JoinedHead and, as Moved, the head the pull request moved to. Task and Place
 //     are its own, Input its id. Each task of that state that implements nothing, passed or waiting
 //     for attestation at the merge's gate, and cannot be read or whose pass went stale, its work not
-//     on main, is rejoined as the attestation settle rejoins a task (rejoinAttester: back at its
-//     first attesting place, its owed tasks withdrawn as entry superseded, its Pass and JoinAttempt
-//     raised, its round cleared but for Completed and Verdict, its join asked). Of each other such
-//     task whose own pull request is open at another head than the one its pass waits on (its
-//     JoinedHead where it passed or waits at the merge's gate, its review's approved head where it
-//     waits for attestation at a review) and no Forward names that pair, the read of whether only
-//     merges of main lead there is asked (read_forward), once in a step. A task whose work is on main
+//     on main, is rejoined as the attestation settle rejoins a task where its line has a step
+//     (rejoinAttester: back at its first attesting place, its owed tasks withdrawn as entry
+//     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
+//     its join asked). Of each other such task, including one with no line to rejoin, whose own pull
+//     request is open at another head than the one its pass waits on (its JoinedHead where it passed
+//     or waits at the merge's gate, its review's approved head where it waits for attestation at a
+//     review) and no Forward names that pair, the read of whether only merges of main lead there is
+//     asked (read_forward), once in a step. A task whose work is on main
 //     stays: passed, it stands as on main (below), and the checks at verifying raise the defect; at
 //     the merge's gate, it stands as merged and the gate lets it through.
 //

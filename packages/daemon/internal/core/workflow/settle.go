@@ -118,11 +118,12 @@ func forwardWaits(s State, t Task) (string, bool) {
 // Pass raised, and its start, the ordinary start of that step, is owed or held carrying its own head as
 // the one that failed, so its implementer brings the input in, or makes the head the current
 // generation can read; a task that merges reaches the merge's gate again only through a read of its
-// new head. Each task it rejoins (rejoinsUnread) goes back to its first attesting place through
+// new head. Each task it can rejoin (rejoinsUnread) goes back to its first attesting place through
 // rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
 // merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
-// gate. Each other task whose pass waits for the read of whether only merges of main lead from its
-// head to the head its pull request holds (forwardWaits) has that read asked (readForward).
+// gate. Each other task, including one with no line to rejoin, whose pass waits for the read of
+// whether only merges of main lead from its head to its pull request's head (forwardWaits) has that
+// read asked (readForward).
 //
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
@@ -141,7 +142,7 @@ func (st *stepping) returnLacking() {
 		u := st.s.Tasks[ii]
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
 			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
-		} else if rejoinsUnread(s0, t) {
+		} else if rejoinsUnread(s0, t) && len(u.Line) > 0 {
 			st.rejoinAttester(ii)
 		} else if head, due := forwardWaits(s0, t); due {
 			st.readForward(t, head)

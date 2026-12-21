@@ -2,13 +2,14 @@ import Cores.Workflow.RejoinMono
 import Cores.Workflow.LackingRules
 import Cores.Workflow.DoneOnlyWalk
 import Cores.Workflow.SettleKeeps
+import Cores.Workflow.ProgressCloseSettle
 
 /-!
 # The settle's last pass leaves no return and no rejoin for the next
 
 `returnLacking`, the settle's last pass, decides every task from the state the pass begins with. One pass is enough:
-a return or a rejoin it makes never creates another return or rejoin case, so one more pass with nothing between changes
-nothing (`returnLacking_again`).
+its returns and rejoins create no new return or rejoin case, and every forward read still due is already among its
+effects. One more pass with nothing between changes nothing (`returnLacking_again`).
 
 - `RunsAt`: every run of the input stands in the output at its task and place. Each function the pass calls keeps it
   (one lemma per function, chosen by the head of the term, as `SettleKeeps.Kept`): the only writes of `Runs` are a put
@@ -18,7 +19,8 @@ nothing (`returnLacking_again`).
   and reads the same to every reader of other tasks, so each reader of a task that holds on `b` holds on `a`
   (`readLacksInput_low`, `unreadable_low`).
 - `returnLacking_no_new_case`: every task the output returns or rejoins is a task of the input, unchanged, that the
-  input returns or rejoins. `returnLacking_again`: one more pass changes nothing.
+  input returns or rejoins. `returnLacking_forward_asked` tracks the reads asked by the first loop, including an empty
+  line's rejoin fallback; task and row frames carry those reads to the output.
 -/
 
 namespace Workflow.LackingOnce
@@ -56,8 +58,9 @@ theorem RunsAt.refl (a : Stepping) : RunsAt a a := fun r hr => ⟨r, hr, rfl, rf
 theorem runs_emit {st : Stepping} {f : Effect} (h : RunsAt a st) : RunsAt a (emit st f).2 := h
 
 theorem RunsAt.readForward {st : Stepping} {t : Task} {head : String} (h : RunsAt a st) :
-    RunsAt a (readForward st t head) := by
-  unfold readForward
+    RunsAt a (Workflow.readForward st t head) := by
+  unfold Workflow.readForward
+  dsimp only
   split
   · exact h
   · exact runs_emit h
@@ -920,13 +923,184 @@ theorem returnLacking_no_new_case (st : Stepping) (hc : Contract st.s) (j : Nat)
     · rw [(hno _).1] at h; exact absurd h (by decide)
     · rw [(hno _).2] at h; exact absurd h (by decide)
 
+/-- Asking a forward read leaves that exact read among the effects. -/
+theorem readForward_asked (x : Stepping) (t : Task) (head : String) :
+    (readForward x t head).effects.any (fun e => e.kind == EffectReadForward &&
+      e.forward == { task := t.id, «from» := head, to := t.pullHead }) = true := by
+  unfold readForward
+  dsimp only
+  split
+  · assumption
+  · simp [emit, List.any_append]
+
+
+/-- A return may mark a newly emitted start failed, but it keeps the effects that preceded the return. -/
+theorem returnMoved_grows (x : Stepping) (id : String) (why : FailedInput)
+    (hf : id ∈ x.s.tasks.map (·.id)) : Workflow.Grows x (returnMoved x id why) := by
+  obtain ⟨ow, L, m, hL, -⟩ := leftFrom_eq x (x.s.tasks.getD (taskIndex x.s.tasks id).1 default)
+    (lastImplementation (x.s.tasks.getD (taskIndex x.s.tasks id).1 default))
+  have h : ReturnStep x (returnMoved x id why) (taskIndex x.s.tasks id).1 id := by
+    unfold returnMoved
+    simp only [hL]
+    apply ReturnStep.of_left
+    exact returnStep_shape
+      (q := { x with s := { x.s with owed := ow, lastEffect := L }, effects := x.effects ++ m })
+      hf (returnedInput x.s id) default why rfl rfl rfl
+  exact h.2.2.1
+
+/-- Each iteration keeps the effects already emitted and the input tasks' shapes. -/
+theorem lackingStep_grows (st p : Stepping) (t : Task) (ht : t ∈ st.s.tasks) (hp : KeepsDone st p) :
+    Workflow.Grows p (lackingStep st.s t p) := by
+  have hf : t.id ∈ p.s.tasks.map (·.id) := by
+    rw [hp.ids]
+    exact List.mem_map_of_mem ht
+  unfold lackingStep
+  split
+  · exact returnMoved_grows p t.id _ hf
+  · split
+    · exact SettleAttest.grows_rejoin p _
+    · split
+      · rcases readForward_eq p t (forwardWaits st.s t).1 with h | ⟨f, h, -⟩
+        · rw [h]; exact Workflow.Grows.refl _
+        · rw [h]; exact Workflow.grows_emit _ _
+      · exact Workflow.Grows.refl _
+
+theorem lackingStep_keepsDone (st p : Stepping) (t : Task) (hp : KeepsDone st p) :
+    KeepsDone st (lackingStep st.s t p) := by
+  unfold lackingStep
+  split
+  · exact KeepsDone.returnMoved hp
+  · split
+    · exact KeepsDone.rejoinAttester hp
+    · split
+      · exact KeepsDone.readForward hp
+      · exact hp
+
+/-- If the input's actual branch asks a forward read, the first pass has asked it by its end. -/
+theorem returnLacking_asked_input (st : Stepping) (hc : Contract st.s) (t : Task) (ht : t ∈ st.s.tasks)
+    (hr : returnsLacking st.s t = false) (hq : (rejoinsUnread st.s t && !t.line.isEmpty) = false)
+    (hf : (forwardWaits st.s t).2 = true) :
+    (returnLacking st).effects.any (fun e => e.kind == EffectReadForward &&
+      e.forward == { task := t.id, «from» := (forwardWaits st.s t).1, to := t.pullHead }) = true := by
+  rw [returnLacking_eq]
+  split
+  · rename_i hg
+    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
+    rcases hg with hg | hg <;> simp [forwardWaits, hg] at hf
+  · have hinv := forIn_yield_mem st.s.tasks st
+      (fun u p => pure (ForInStep.yield (lackingStep st.s u p)))
+      (fun done p => KeepsDone st p ∧ (t ∈ done →
+        p.effects.any (fun e => e.kind == EffectReadForward &&
+          e.forward == { task := t.id, «from» := (forwardWaits st.s t).1, to := t.pullHead }) = true))
+      ⟨KeepsDone.refl st hc.1, by simp⟩ (by
+        intro done u p hu hp
+        obtain ⟨hk, ha⟩ := hp
+        have hg := lackingStep_grows st p u hu hk
+        refine ⟨lackingStep st.s u p, rfl, lackingStep_keepsDone st p u hk, ?_⟩
+        intro hm
+        rcases List.mem_append.mp hm with hm | hm
+        · obtain ⟨m, he⟩ := hg
+          simp [he, List.any_append, ha hm]
+        · have heq : u = t := (List.mem_singleton.mp hm).symm
+          subst u
+          obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
+          have hget : st.s.tasks.getD j default = t := by
+            simp [List.getD_eq_getElem?_getD, hj, hjt]
+          have hidx : taskIndex p.s.tasks t.id = (j, true) := by
+            rw [hk.index t.id, ← hget]
+            exact SettleFrame.taskIndex_nodup hc.1 hj
+          have hshape := (hk.task j).1
+          rw [hget] at hshape
+          have hline : (lackingTask p t).line = t.line := by
+            unfold lackingTask
+            rw [hidx]
+            exact (DoneOnly.shape_eq hshape).2.2
+          have hstep : lackingStep st.s t p = readForward p t (forwardWaits st.s t).1 := by
+            unfold lackingStep
+            simp only [hr, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hline, hq, hf]
+          rw [hstep]
+          exact readForward_asked p t _)
+    exact hinv.2 ht
+
+/-- A task that is neither passed nor waiting for an attestation cannot need a forward read. -/
+theorem forwardWaits_no_state (s : State) (t : Task) (hs : t.state ≠ TaskPassed)
+    (hw : t.state = TaskRunning → t.wait ≠ WaitAttestation) : (forwardWaits s t).2 = false := by
+  by_cases hrun : t.state = TaskRunning
+  · have hwait := hw hrun
+    simp [forwardWaits, hrun, hs, hwait, waitsAtMergeGate]
+  · simp [forwardWaits, hrun, hs]
+
+/-- Forward reads depend on the plan, the tree, and this task's own row, not other tasks' rows. -/
+theorem forwardWaits_rows (a b : Stepping) (t : Task) (ha : b.s.attests = a.s.attests)
+    (hl : b.s.lingers = a.s.lingers) (hr : RowsOf t.id a b) :
+    forwardWaits b.s t = forwardWaits a.s t := by
+  unfold forwardWaits
+  rw [ha, hl]
+  unfold rowAt
+  rw [hr t.«at» (stepAt t t.«at»).1.role]
+
+/-- Every forward read still due after the first pass was already asked by that pass. -/
+theorem returnLacking_forward_asked (st : Stepping) (hc : Contract st.s) (t : Task)
+    (ht : t ∈ (returnLacking st).s.tasks) (hf : (forwardWaits (returnLacking st).s t).2 = true) :
+    (returnLacking st).effects.any (fun e => e.kind == EffectReadForward &&
+      e.forward == { task := t.id, «from» := (forwardWaits (returnLacking st).s t).1, to := t.pullHead }) = true := by
+  obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
+  have hget : (returnLacking st).s.tasks.getD j default = t := by
+    simp [List.getD_eq_getElem?_getD, hj, hjt]
+  obtain ⟨hlen, hall, -⟩ := returnLacking_spec st hc
+  have hj' : j < st.s.tasks.length := by rw [← hlen]; exact hj
+  obtain ⟨hR, hJ, hU⟩ := hall j hj'
+  let X := st.s.tasks.getD j default
+  have hret : returnsLacking st.s X = false := by
+    cases hr : returnsLacking st.s X
+    · rfl
+    · obtain ⟨-, -, -, hs, hw⟩ := hR hr
+      rw [hget] at hs hw
+      have hs' : t.state ≠ TaskPassed := by
+        rcases hs with hs | hs <;> rw [hs] <;> decide
+      have hw' : t.state = TaskRunning → t.wait ≠ WaitAttestation := by
+        intro _
+        rcases hw with hw | hw <;> rw [hw] <;> decide
+      have hn := forwardWaits_no_state (returnLacking st).s t hs' hw'
+      rw [hf] at hn
+      contradiction
+  have hstay : t = X ∧ (rejoinsUnread st.s X && !X.line.isEmpty) = false ∧
+      (rejoinsUnread st.s X = true → (stepAt X (firstAttesting X)).2 = false) := by
+    cases hq : rejoinsUnread st.s X
+    · exact ⟨hget.symm.trans (hU hret hq), by simp [hq], fun h => by rw [hq] at h; contradiction⟩
+    · cases hok : (stepAt X (firstAttesting X)).2
+      · have he : t = X := hget.symm.trans ((hJ hq).2 hok)
+        have hempty : X.line = [] := by
+          by_contra hn
+          have hlen : 0 < X.line.length := List.length_pos_iff.mpr hn
+          have hv := Progress.Close.firstAttesting_ok X hlen (hc.2.2 X (getD_mem hj'))
+          rw [hok] at hv
+          contradiction
+        exact ⟨he, by simp [hempty], fun _ => hok⟩
+      · have he : t = Rejoined X := hget.symm.trans ((hJ hq).1 hok)
+        have hs : t.state ≠ TaskPassed := by rw [he]; decide
+        have hw : t.state = TaskRunning → t.wait ≠ WaitAttestation := by
+          intro _
+          rw [he]
+          decide
+        have hn := forwardWaits_no_state (returnLacking st).s t hs hw
+        rw [hf] at hn
+        contradiction
+  obtain ⟨he, hguard, hstep⟩ := hstay
+  have hrows := ((Progress.Close.returnLacking_tasks st hc).2 j hj').2.2.2 hret hstep
+  have hlow := lacking_low st hc
+  have hforward : forwardWaits (returnLacking st).s X = forwardWaits st.s X :=
+    forwardWaits_rows st (returnLacking st) X hlow.attests hlow.lingers hrows
+  rw [he, hforward] at hf ⊢
+  exact returnLacking_asked_input st hc X (getD_mem hj') hret hguard hf
+
 /-- A last pass is a no-op where it returns no task, rejoins none into a step, and each forward read
 the pass would ask is already among the stepping's effects. -/
 theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
     (h : ∀ t ∈ x.s.tasks, returnsLacking x.s t = false ∧
       (rejoinsUnread x.s t = true → (stepAt t (firstAttesting t)).2 = false))
-    (hF : ∀ t ∈ x.s.tasks, rejoinsUnread x.s t = false → (forwardWaits x.s t).2 = true →
-      x.effects.any (fun e => e.kind == EffectReadForward &&
+    (hF : ∀ t ∈ x.s.tasks, (rejoinsUnread x.s t && !t.line.isEmpty) = false →
+      (forwardWaits x.s t).2 = true → x.effects.any (fun e => e.kind == EffectReadForward &&
         e.forward == { task := t.id, «from» := (forwardWaits x.s t).1, to := t.pullHead }) = true) :
     returnLacking x = x := by
   rw [returnLacking_eq]
@@ -941,12 +1115,17 @@ theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
     have hget : p.s.tasks.getD i default = t := by simp [List.getD_eq_getElem?_getD, hi, hit]
     have hti : taskIndex p.s.tasks t.id = (i, true) := by
       rw [← hget]; exact SettleFrame.taskIndex_nodup hN hi
+    have hu : lackingTask p t = t := by
+      show p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default = t
+      rw [hti]
+      exact hget
     unfold lackingStep
-    rw [hr, Bool.false_and, if_neg (by decide)]
+    rw [hr, Bool.false_and, if_neg (by decide), hu]
     split
     · rename_i hq'
+      simp only [Bool.and_eq_true] at hq'
       rw [hti]
-      exact rejoin_noop p i (by rw [hget]; exact hq hq')
+      exact rejoin_noop p i (by rw [hget]; exact hq hq'.1)
     · rename_i hnot
       split
       · rename_i hforward
@@ -959,7 +1138,9 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
     returnLacking (returnLacking st) = returnLacking st := by
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)
   have hN : ((returnLacking st).s.tasks.map (·.id)).Nodup := by rw [hKD.ids]; exact hc.1
-  apply returnLacking_noop _ hN
+  apply returnLacking_noop _ hN (hF := by
+    intro t ht _ hf
+    exact returnLacking_forward_asked st hc t ht hf)
   intro t ht
   obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
   have hget : (returnLacking st).s.tasks.getD j default = t := by simp [List.getD_eq_getElem?_getD, hj, hjt]

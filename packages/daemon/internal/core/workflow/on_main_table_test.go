@@ -218,3 +218,49 @@ func TestAnUnansweredForwardReadIsAskedOncePerSettle(t *testing.T) {
 		t.Fatalf("a separate settle asked %d ancestry reads of b, want one while unanswered", inputReads)
 	}
 }
+
+func TestEmptyLineStillAsksForForwardRead(t *testing.T) {
+	t.Parallel()
+	start := State{
+		Attests: true,
+		Tasks: []Task{{ID: "empty", State: TaskPassed, JoinedHead: "h1",
+			PullState: PullRequestOpen, PullHead: "h2"}},
+	}
+	_, effects := Step(start, NewSettle(5))
+	want := ReadForward{Task: "empty", From: "h1", To: "h2"}
+	var reads []ReadForward
+	for _, effect := range effects {
+		if effect.Kind == EffectReadForward {
+			reads = append(reads, effect.Forward)
+		}
+	}
+	if !slices.Equal(reads, []ReadForward{want}) {
+		t.Fatalf("empty-line task asked %+v, want one forward read %+v", reads, want)
+	}
+}
+
+func TestLastPassDoesNotAskANewForwardReadOnItsSecondRun(t *testing.T) {
+	t.Parallel()
+	start := State{
+		Attests: true,
+		Tasks: []Task{
+			{ID: "x", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed,
+				PassedHead: "hx1", JoinedHead: "hx1", JoinedInputs: []Input{{Key: "head:x", Head: "hx1"}},
+				ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "hx2",
+				Forward: Forward{From: "hx1", To: "hx2"}},
+			{ID: "a", State: TaskDone, Needs: []string{"x"}, PassedHead: "ha", JoinedHead: "ha"},
+			{ID: "empty", State: TaskPassed, Needs: []string{"a"}, JoinedHead: "h1",
+				PullState: PullRequestOpen, PullHead: "h2"},
+		},
+	}
+	st := &stepping{s: start, at: 5}
+	st.returnLacking()
+	if st.s.Tasks[0].State != TaskRunning {
+		t.Fatalf("the first pass left x %s, want it returned to running", st.s.Tasks[0].State)
+	}
+	before, effects := st.s, slices.Clone(st.effects)
+	st.returnLacking()
+	if !reflect.DeepEqual(st.s, before) || !reflect.DeepEqual(st.effects, effects) {
+		t.Fatalf("the second last pass changed state or effects: before %+v, after %+v", effects, st.effects)
+	}
+}

@@ -52,8 +52,9 @@ variable {a : Stepping}
 theorem kept_emit {st : Stepping} {f : Effect} (h : Kept a st) : Kept a (emit st f).2 := h
 
 theorem Kept.readForward {st : Stepping} {t : Task} {head : String} (h : Kept a st) :
-    Kept a (readForward st t head) := by
-  unfold readForward
+    Kept a (Workflow.readForward st t head) := by
+  unfold Workflow.readForward
+  dsimp only
   split
   · exact h
   · exact kept_emit h

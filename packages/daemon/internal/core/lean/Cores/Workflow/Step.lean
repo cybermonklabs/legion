@@ -1116,11 +1116,12 @@ def forwardWaits (s : State) (t : Task) : String × Bool :=
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
 it runs again, its count of returns raised, and its start, the ordinary start of that step, is owed or held carrying
 its own head as the one that failed, so its implementer brings the input in, or makes the head the current generation
-can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it rejoins
-(`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
-step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
-stands as merged at the merge's gate. Each other task whose pass waits for the read of whether only merges of main lead
-from its head to the head its pull request holds (`forwardWaits`) has that read asked (`readForward`). -/
+can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it can
+rejoin (`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its
+own step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
+stands as merged at the merge's gate. Each other task, including one with no line to rejoin, whose pass waits for the
+read of whether only merges of main lead from its head to its pull request's head (`forwardWaits`) has that read asked
+(`readForward`). -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -1130,7 +1131,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
-    else if rejoinsUnread s0 t then
+    else if rejoinsUnread s0 t && !u.line.isEmpty then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
     else if (forwardWaits s0 t).2 then
       st := readForward st t (forwardWaits s0 t).1

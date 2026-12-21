@@ -1120,9 +1120,12 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
     · split
       · rename_i _ hc
         have hm : onMain t = false := by
-          unfold rejoinsUnread at hc
-          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
-          exact hc.1.1.1.2
+          have hu : rejoinsUnread x.s t = true := by
+            simp only [Bool.and_eq_true] at hc
+            exact hc.1
+          unfold rejoinsUnread at hu
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hu
+          exact hu.1.1.1.2
         have hm' := MergedNeverBack.onMain_at hq ht hm
         exact ⟨KeepsMerged.rejoinAttester hp hm', KeepsMerged.rejoinAttester hq hm'⟩
       · split

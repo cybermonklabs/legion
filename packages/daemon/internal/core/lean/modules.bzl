@@ -1151,6 +1151,7 @@ MODULES = {
     "Cores.Workflow.LackingOnce": [
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.LackingRules",
+        "Cores.Workflow.ProgressCloseSettle",
         "Cores.Workflow.RejoinMono",
         "Cores.Workflow.SettleKeeps",
     ],

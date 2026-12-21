@@ -400,13 +400,19 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = false := by
         rw [hr', Bool.false_and]
-      by_cases hu : rejoinsUnread st.s (X n) = true
-      · -- the pass rejoins the task at `n` (LEGION's decision of 2026-12-17 08:05Z)
+      by_cases hq : (rejoinsUnread st.s (X n) && !(X n).line.isEmpty) = true
+      · -- the pass rejoins the task at `n` when its current line is nonempty
+        have hu : rejoinsUnread st.s (X n) = true := by
+          simp only [Bool.and_eq_true] at hq
+          exact hq.1
         have hi : implements (X n) = false := not_implements_of_rejoinsUnread hu
-        have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = true := hu
+        have hq' : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
+            !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = true := by
+          rw [hlt]
+          exact hq
         have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = rejoinAttester x n := by
           unfold lackingStep
-          simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
+          simp only [hguard, hq', Bool.false_eq_true, ↓reduceIte]
           rw [hkk]
         rw [hstepEq]
         obtain ⟨hlen', hothers, hrej, hge⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi)
@@ -442,13 +448,15 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
             exact absurd ⟨Nat.lt_succ_self _, Or.inr hu⟩ hnot
           · rw [hothers j hjn']
             exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
-      · -- the pass leaves the task at `n`, asking at most the read of whether only merges of main lead from its head
-        -- to its pull request's head (`readForward`), which writes no task and removes no start
-        have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = false := Bool.eq_false_iff.mpr hu
+      · -- With no rejoinable line, the pass may ask a forward read; it writes no task and removes no start.
+        have hq' : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
+            !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = false := by
+          rw [hlt]
+          exact Bool.eq_false_iff.mpr hq
         have hstepEq : ∃ y, lackingStep st.s (st.s.tasks.getD n default) x = y ∧ y.s.tasks = x.s.tasks ∧
             (∀ i, Rows.starts i x ≤ Rows.starts i y) := by
           unfold lackingStep
-          simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
+          simp only [hguard, hq', Bool.false_eq_true, ↓reduceIte]
           split
           · refine ⟨_, rfl, readForward_tasks _ _ _, fun i => ?_⟩
             rcases readForward_eq x (st.s.tasks.getD n default) (forwardWaits st.s (st.s.tasks.getD n default)).1 with
@@ -470,7 +478,17 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
             exact ⟨h1, Nat.lt_of_lt_of_le h2 (hys _), h3⟩
         · rw [hgy]
           by_cases hjn' : j = n
-          · subst hjn'; exact absurd huj hu
+          · subst hjn'
+            have hl : (X j).line = [] := by
+              cases hline : (X j).line with
+              | nil => simp [hline]
+              | cons a as =>
+                exfalso
+                apply hq
+                simp [huj, hline]
+            have hok : (stepAt (X j) (firstAttesting (X j))).2 = false := stepAt_nil hl
+            rw [hxn]
+            exact ⟨fun h => by rw [hok] at h; contradiction, fun _ => rfl⟩
           · exact (hall j hj).2.1 (by omega) huj
         · rw [hgy]
           by_cases hjn' : j = n
