@@ -114,7 +114,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		// replay of an issue admission holds a newer row of waits for the release (HoldsIssue).
 		replayRecords := workflow.consumers.Records()
 		replayRecords.Held = workflow.admission.HoldsIssue
-		replays, err := intake.NewGiveUps(replayRecords, workflow.handlers...)
+		replays, err := intake.NewGiveUps(replayRecords, workflow.intakeHandlers()...)
 		if err != nil {
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
 		}

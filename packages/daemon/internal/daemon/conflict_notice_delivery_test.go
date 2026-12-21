@@ -148,11 +148,25 @@ func TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder(t *testing.T) {
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
 	drainAt(t, runner, 4*time.Minute, "the first publish named no holder")
-	drainAt(t, runner, 8*time.Minute, "the current launch received the replay")
+	drainAt(t, runner, 8*time.Minute, "storage alone has not ended the notice or queued another")
 	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || delivered[0].holder != "" || outboxRowsOfKind(t, pool, key, record.OutboxKindRoleMessage) != 1 {
+		t.Fatalf("storage without a named holder: publishes %+v; want one and one original row still owed", delivered)
+	}
+	takePublishedNotice(t, runner, delivered[0], runner.now())
+	drainAt(t, runner, 12*time.Minute, "the uncredited take leaves the ask owed to the current launch")
+	drainAt(t, runner, 16*time.Minute, "the current launch received the new row")
+	_, delivered = publisher.snapshot()
 	if len(delivered) != 2 || delivered[0].holder != "" || delivered[1].holder != machine.Claim().Session ||
 		delivered[0].topic != notify.RoleTopicPrefix+string(token) || delivered[1].topic != delivered[0].topic {
 		t.Fatalf("publishes = %+v, want an unnamed holder followed by one delivery to the current tester", delivered)
+	}
+	if delivered[0].key == delivered[1].key {
+		t.Fatal("both sends use the same outbox key; want the new row owed after an uncredited take")
+	}
+	sessionsTakeDelivered(t, runner, delivered[1:], runner.now())
+	if rows := outboxRowsOfKind(t, pool, key, record.OutboxKindRoleMessage); rows != 0 {
+		t.Fatalf("after the named launch took the notice, %d rows remain, want none", rows)
 	}
 }
 

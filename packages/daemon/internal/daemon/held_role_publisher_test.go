@@ -19,15 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A claim the boot could not suspend keeps its process, and that process keeps the Envoy role its
-// session claimed, so the outbox publishes nothing to the role of a claim that records a session
-// it does not hold (outbox.publish, reviews rounds 13 to 15 of #4220), whatever the claim's state:
-// a role message to a ready claim and to a retired one finishes undelivered with the publisher
-// never called. A message to a claim holding its own session, and to a topic of no claim this
-// daemon supervises, is published as before (R9).
-//
-// The controls (the pull request records the runs): publish handing every topic to the publisher
-// as it came publishes to both claims that do not hold their sessions.
+// A role message cannot use the session another claim holds. The running claim that
+// cannot hold its session waits; the retired claim's issue gets its fallback. A
+// correctly held claim takes its own message, and the publisher's gate does not
+// block a plain publish to a topic of no supervised claim.
 func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -38,33 +33,65 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	}, "ses_942", "ses_944")
 	held, unheld, retired := mustClaimToken(t, "LEGION-941", claim.RoleImplementer), mustClaimToken(t, "LEGION-942", claim.RoleImplementer), mustClaimToken(t, "LEGION-944", claim.RoleTester)
 
-	const noClaim = "a-topic-of-no-claim"
-	for i, role := range []string{string(unheld), string(held), string(retired), noClaim} {
-		row := mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: role, Body: "CI settled at head"}, time.Now())
-		row.ID = int64(90 + i)
-		if err := runner.execute(ctx, row); err != nil {
-			t.Fatalf("execute the role message to %s: %v", role, err)
+	outputs := captureNoticeOutputs(t, runner)
+	for _, tc := range []struct {
+		issue string
+		token claim.Token
+		waits bool
+	}{
+		{issue: "LEGION-942", token: unheld, waits: true},
+		{issue: "LEGION-941", token: held, waits: true},
+		{issue: "LEGION-944", token: retired},
+	} {
+		putOutboxIssue(t, runner.pool, runner.records, rolePublisherIssue(tc.issue))
+		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, tc.issue,
+			record.RoleMessage{Role: string(tc.token), Body: "CI settled at head"}, time.Now()))
+		err := runner.execute(ctx, row)
+		if tc.waits && !errors.Is(err, wait.ErrWaiting) || !tc.waits && err != nil {
+			t.Fatalf("execute role message for %s with wait=%t: %v", tc.token, tc.waits, err)
+		}
+		switch tc.token {
+		case held:
+			published := publisher.delivered()
+			if len(published) != 1 {
+				t.Fatalf("the held session got %+v; want one stored role message", published)
+			}
+			takePublishedNotice(t, runner, published[0], runner.now())
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("settle the held role's take: %v", err)
+			}
+		case unheld:
+			continue
+		}
+		if err := runner.finish(ctx, row); err != nil {
+			t.Fatalf("finish the row of %s: %v", tc.token, err)
 		}
 	}
-	want := []string{notify.RoleTopicPrefix + string(held), notify.RoleTopicPrefix + noClaim}
+	want := []string{notify.RoleTopicPrefix + string(held)}
+	if got := publisher.topics(); !slices.Equal(got, want) {
+		t.Fatalf("the notice engine published to %v, want only %v", got, want)
+	}
+	outputs.requireCount(t, "LEGION-944", 1)
+	if posts := outputs.board.postsOn("LEGION-942"); len(posts) != 0 {
+		t.Fatalf("the open retry fell back to its issue: %q", posts)
+	}
+	const noClaim = "a-topic-of-no-claim"
+	if err := runner.publish(ctx, notify.RoleTopicPrefix+noClaim, "Unsupervised test topic", nil, "unowned-topic"); err != nil {
+		t.Fatalf("publish to an unsupervised topic: %v", err)
+	}
+	want = append(want, notify.RoleTopicPrefix+noClaim)
 	if got := publisher.topics(); !slices.Equal(got, want) {
 		t.Fatalf("published to %v, want %v: %s and the retired %s record sessions another claim holds, so nothing goes to their roles", got, want, unheld, retired)
 	}
 }
 
-// A hook's prompt publishes with keep (publishKeptToRole), and a kept copy waits on the role's kept
-// lane for the role's next live holder, which is the unheld session's process while it lives. So
-// the gate holds a kept publish as it holds every other (outbox.publishKept, the merge of
-// cybermonklabs/legion#4088 into #4220): to a claim that records a session it does not hold, a hook
-// prompt publishes nothing, kept or not, and its row waits for a session to hold the role as it
-// waits on the listener's own no-holder answer (publishKeptToRole). To a claim holding its own
-// session, it is published with keep as before (R9). One hook prompt to each claim stands in for
-// every kept row, since every kind reaches the gate (publishKept) the same way, through
-// publishKeptToRole.
-//
-// The control (the pull request records the run): publishKeptToRole calling the publisher's
-// PublishKept directly, as #4088 wrote it, publishes the row to the claim whose session another
-// claim holds as well.
+func rolePublisherIssue(issue string) record.Issue {
+	return record.Issue{Key: issue, Tree: issue, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Title: "Held role publication", Rank: "U", Generation: 1, Phase: phase.Testing, Status: "testing"}
+}
+
+// A hook prompt uses the same session gate for a kept publish. It must not be
+// stored for the claim that does not hold its session, even for a future turn.
 func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,18 +103,14 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 
 	hook := record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleTester, From: phase.Testing, To: phase.Implementing,
 		Count: 1, Counts: map[string]int{"testing-implementing": 1}, Prompt: "Read the tester's thread before you write anything."}
-	for i, issue := range []string{"LEGION-942", "LEGION-941"} {
-		row := mustOutboxRow(t, issue, hook, time.Now())
-		row.ID, row.CreatedAt = int64(80+i), time.Now()
-		err := runner.execute(ctx, row)
-		if issue == "LEGION-942" {
-			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
-				t.Fatalf("execute %s's hook prompt row = %v, want a wait on the gate's no-holder answer", issue, err)
-			}
-			continue
+	for _, issue := range []string{"LEGION-942", "LEGION-941"} {
+		putOutboxIssue(t, runner.pool, runner.records, rolePublisherIssue(issue))
+		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, issue, hook, time.Now()))
+		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("execute %s's hook prompt row = %v, want a wait until the role can take it", issue, err)
 		}
-		if err != nil {
-			t.Fatalf("execute %s's hook prompt row: %v", issue, err)
+		if _, found := outboxRowOf(t, runner.pool, row.ID); !found {
+			t.Fatalf("hook prompt row %d for %s was removed before a take", row.ID, issue)
 		}
 	}
 	publisher.mu.Lock()

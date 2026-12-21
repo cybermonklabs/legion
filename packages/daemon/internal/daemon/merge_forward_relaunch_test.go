@@ -73,9 +73,8 @@ var owedAsk = record.MergeForwardMessage{Role: claim.RoleImplementer, Step: reco
 
 // wokenByTheAsk is mergeForwardRunner's LEGION-208 in testing with the implementer's ask of
 // owedAskHead owed and its row queued, the implementer's claim as an idle release left it, and the
-// workflow behind the supervisor, so each launch's ready is applied as the daemon applies it
-// (workflowRuntime.terminal). The ask's first attempt has run: it woke the implementer, whose new
-// launch is coming up, and published nothing, since no session holds the role yet.
+// workflow behind the supervisor, so each ready is applied as it is by the daemon. The ask's
+// first attempt woke the implementer and Envoy kept the notice because no session held the role.
 func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *supervise.Machine) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -175,17 +174,43 @@ func recordedSentLaunch(t *testing.T, pool *store.Pool) uint64 {
 	return sent
 }
 
-// The ask's own row wakes the released implementer, and the woken launch comes ready while the row
-// is still queued: the row reaches that launch by its own delivery, so its ready writes no second
-// ask, and the implementer is told the ask once.
+// The ask's own row wakes the released implementer. Its new launch takes the retained copy.
 func TestAnAskWhoseRowWakesItsRoleIsToldOnce(t *testing.T) {
 	t.Parallel()
 	runner, pool, publisher, machine := wokenByTheAsk(t)
 	comesUp(t, machine, true)
 	publisher.setAbsent()
-	drainAt(t, runner, 10*time.Minute, "the attempt once the woken session holds the role")
+	drainAt(t, runner, 10*time.Minute, "the woken session now holds the role but has not taken the notice")
+	takeWokenAsk(t, runner, pool, publisher, machine.Claim())
 	drainAt(t, runner, 20*time.Minute, "a later attempt")
-	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
+	if _, sent := publisher.snapshot(); len(sent) != 0 || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
+		t.Fatalf("after its take: publishes %+v, want only the original kept copy and no ask row", sent)
+	}
+}
+
+// takeWokenAsk simulates the registered session taking the actual retained copy from Envoy.
+func takeWokenAsk(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, held supervise.Claim) outboxPublish {
+	t.Helper()
+	kept := publisher.keptCopies()
+	if len(kept) != 1 || kept[0].topic != notify.RoleTopicPrefix+string(held.Token) ||
+		kept[0].message != owedAsk.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) {
+		t.Fatalf("Envoy kept %+v, want the original ask to %s", kept, held.Token)
+	}
+	if _, sent := publisher.snapshot(); len(sent) != 0 {
+		t.Fatalf("before the receipt: sent %+v, want no second publish", sent)
+	}
+	if before := recordedSentLaunch(t, pool); before != 0 {
+		t.Fatalf("the 202 already credited launch %d; want no credit without a take", before)
+	}
+	fact := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(held.Token), Session: held.Session, Key: kept[0].key, At: runner.now()}
+	if _, err := intake.ApplyFact(t.Context(), pool, "envoy", "woken-take/"+kept[0].key, fact, noticeReports{r: runner}); err != nil {
+		t.Fatalf("apply the woken session's take: %v", err)
+	}
+	runNoticeRuntime(t, runner)
+	if launch := recordedSentLaunch(t, pool); launch != held.Generation {
+		t.Fatalf("the receipt credited launch %d, want woken launch %d", launch, held.Generation)
+	}
+	return kept[0]
 }
 
 // The ask's row reaches the woken launch before that launch's ready: the delivery records the
@@ -284,6 +309,7 @@ func TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds(t *testing.T) {
 	comesUp(t, machine, true)
 	publisher.setAbsent()
 	drainAt(t, runner, 10*time.Minute, "the attempt that delivers the first ask")
+	firstPublish := takeWokenAsk(t, runner, pool, publisher, machine.Claim())
 	recorded := func() record.PullRequest {
 		t.Helper()
 		var pr *record.PullRequest
@@ -298,9 +324,11 @@ func TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds(t *testing.T) {
 	first, rows := recorded(), outboxRows(t, pool)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", owedAsk, time.Now()))
 	drainAt(t, runner, 20*time.Minute, "the attempt that delivers the second ask")
-	if _, delivered := publisher.snapshot(); len(delivered) != 2 || delivered[0].message != delivered[1].message {
-		t.Errorf("the implementer was told %d messages (%+v), want the same ask twice", len(delivered), delivered)
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || firstPublish.message != delivered[0].message || firstPublish.key == delivered[0].key {
+		t.Fatalf("the retained and fresh asks are %+v and %+v, want the same ask across two distinct keys", firstPublish, delivered)
 	}
+	sessionsTakeDelivered(t, runner, delivered, runner.now())
 	if second := recorded(); !reflect.DeepEqual(second.MergeForward, first.MergeForward) {
 		t.Errorf("after the second ask the record's ask is %+v, want it as the first ask left it, %+v", second.MergeForward, first.MergeForward)
 	}
@@ -396,8 +424,9 @@ func TestAnAskRowSentPastTheLaunchLastToldTellsOnlyALaterLaunch(t *testing.T) {
 // that end (beforeUndeliveredEnd), after between where it is set; then it runs what is still due.
 // It fails the test unless that came in between once, and the ready left the row queued and wrote
 // no second one: the ready left the ask to the row.
-func relaunchBeforeTheEnd(t *testing.T, runner *outbox, pool *store.Pool, machine *supervise.Machine, between func() error) {
+func relaunchBeforeTheEnd(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, machine *supervise.Machine, between func() error) {
 	t.Helper()
+	outputs := captureNoticeOutputs(t, runner)
 	came := 0
 	runner.beforeUndeliveredEnd = func(record.OutboxRow) {
 		if came++; came > 1 {
@@ -422,7 +451,16 @@ func relaunchBeforeTheEnd(t *testing.T, runner *outbox, pool *store.Pool, machin
 	if came != 1 {
 		t.Fatalf("the executor read the row's end %d times, want once: the relaunch came between nothing", came)
 	}
+	if between == nil {
+		outputs.requireCount(t, "LEGION-208", 1)
+	} else {
+		outputs.requireCount(t, "LEGION-208", 0)
+	}
 	drainAt(t, runner, 10*time.Minute, "a later attempt")
+	// Storage does not finish the ask or credit the launch. Use the actual publish's take.
+	// The ready hook still had to leave the pending row alone.
+	_, sent := publisher.snapshot()
+	sessionsTakeDelivered(t, runner, sent, runner.now())
 }
 
 // The implementer, asked to merge the base forward while the issue stays in testing, has failed
@@ -434,7 +472,7 @@ func relaunchBeforeTheEnd(t *testing.T, runner *outbox, pool *store.Pool, machin
 func TestAnAskWhoseFailedClaimIsRetriedBeforeItsRowEndsReachesTheNewLaunch(t *testing.T) {
 	t.Parallel()
 	runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, implementersAsk(), owedAsk)
-	relaunchBeforeTheEnd(t, runner, pool, machine, nil)
+	relaunchBeforeTheEnd(t, runner, pool, publisher, machine, nil)
 	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
 }
 
@@ -474,7 +512,11 @@ func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, 
 	}
 	machine.Wait()
 	drainAt(t, runner, 10*time.Minute, "an attempt while the old session still holds the role")
+	if _, sent := publisher.snapshot(); len(sent) != 0 {
+		t.Fatalf("Envoy still names the previous session: got %+v, want no stored copy", sent)
+	}
 	publisher.holdBy(func() string { return fresh })
+	publisher.holds(string(token), fresh)
 	drainAt(t, runner, 20*time.Minute, "an attempt once the fresh session holds the role")
 	drainAt(t, runner, 30*time.Minute, "a later attempt")
 	_, delivered := publisher.snapshot()
@@ -482,7 +524,11 @@ func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, 
 	for _, published := range delivered {
 		if published.message == want && published.holder == fresh {
 			told++
+			takePublishedNotice(t, runner, published, runner.now())
 		}
+	}
+	if told != 0 {
+		drainAt(t, runner, 30*time.Minute, "the fresh session's take")
 	}
 	return told
 }
@@ -500,6 +546,7 @@ func TestAnAskReachesTheFreshSessionOfTheLaunchWhileTheOldSessionHoldsTheRole(t 
 	t.Parallel()
 	runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, implementersAsk(), owedAsk)
 	publisher.holdBy(func() string { return "ses-implementer" })
+	publisher.holds(string(machine.Claim().Token), "ses-implementer")
 	retriedIntoAFreshSession(t, runner, machine)
 	drainAt(t, runner, 0, "the ask's attempt while launch 2 comes up")
 	want := owedAsk.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false)
@@ -536,6 +583,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	removal := record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
 	publisher.holdBy(func() string { return "ses-merger" })
+	publisher.holds(string(token), "ses-merger")
 	retriedIntoAFreshSession(t, runner, machine)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", removal, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the removal's attempt while launch 2 comes up")
@@ -563,7 +611,7 @@ func TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch(t *testing.T) {
 		Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}
 	runner, pool, publisher, machine := failedWithTheAsk(t, phase.Accepting, record.MergeForward{Head: owedAskHead, Base: "main",
 		Role: claim.RoleMerger, Phase: phase.Merging, Why: record.ConflictMergeNext, AskedAt: time.Now()}, ask)
-	relaunchBeforeTheEnd(t, runner, pool, machine, func() error {
+	relaunchBeforeTheEnd(t, runner, pool, publisher, machine, func() error {
 		return store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			issue, err := runner.records.Issue(ctx, tx, "LEGION-208")
 			if err != nil || issue == nil {

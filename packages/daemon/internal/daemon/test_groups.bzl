@@ -1721,7 +1721,7 @@ GROUPS = [
         "TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed",
         "TestAJoinWhoseHeadLacksAnInputNamesIt",
         "TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace",
-        "TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt",
+        "TestAKeptChangesRequestIsSupersededByALaterVersionMarkedBeforeIt",
         "TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded",
         "TestAKeptDecisionToldInALateTurnIsToldOnce",
         "TestAKeptFactAndARecorderSerializeOnThePullRequest",

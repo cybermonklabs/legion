@@ -74,9 +74,8 @@ func (s changesSuperseded) Error() string {
 // it keeps (workflow.Engine.ClearGeneration). A snapshot taken before the clear finds the row and
 // the approval both; one taken after it finds a row the approval followed gone, and asks a row
 // still there of the gates as they stand then. Read apart, the row could be read before the clear
-// and the gates after it, and a request the approval followed would read as the person's word. It
-// is the one read the delivery of a notice (readNoticeTree) and the publish of a relay to the
-// controller (controllerNotice) make before they publish.
+// and the gates after it, and a request the approval followed would read as the person's word.
+// This also judges legacy parked decisions in controller-notice rows, now sent to the architect.
 func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow, payload record.OutboxPayload) error {
 	leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
 	if err != nil {
@@ -210,7 +209,11 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	var tree treeSnapshot
 	var recomposed *recomposedCatchUp
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
+		var queued record.OutboxPayload = payload
+		if row.Kind == record.OutboxKindControllerNotice {
+			queued = record.ControllerNotice(payload)
+		}
+		if err := r.stillOwed(ctx, tx, row, queued); err != nil {
 			return err
 		}
 		var err error

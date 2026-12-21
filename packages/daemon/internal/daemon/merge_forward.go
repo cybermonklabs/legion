@@ -105,10 +105,19 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		return nil
 	}
 	if issue == nil || pr == nil {
-		// The core raised the message, and the record no longer holds what composes it: it is held,
-		// never published, until the core writes it on its issue with one alert at its bound.
+		// Do not publish again. The row still names the original head and carries the words
+		// that the core owes its issue if no take arrives.
+		var issueRepo string
+		if issue != nil {
+			issueRepo = issue.GitHubRepo
+		}
+		basis := record.PullRequest{Repo: payload.RepoOf(issueRepo)}
+		if pr != nil {
+			basis = *pr
+		}
 		return r.deliverHeld(ctx, row, heldMessage{token: token, role: payload.Role, phase: payload.Phase,
-			what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), attributes: attributes, end: end, stale: left})
+			what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.MessageOf(row.Issue, basis, false),
+			attributes: attributes, end: end, stale: left})
 	}
 	// A review role — the reviewer, or a role of type review the deployment or the issue's plan
 	// defines — is told that its process starts again at the new head, as the machine relaunches it

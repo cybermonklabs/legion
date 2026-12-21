@@ -161,8 +161,12 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 			return err
 		}
 	}
+	repo := payload.RepoOf(issue.GitHubRepo)
+	if pr != nil {
+		repo = pr.Repo
+	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
-		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
+		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, repo), attributes: attributes,
 		delivered: "outbox merge-queue removal delivered to the merger", stale: left})
 }
 
@@ -267,6 +271,20 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 	if held.Generation < m.sentLaunch {
 		return wait.Errorf("%s was sent at launch %d of its %s, and launch %d holds the role: it is not published to an earlier launch, and is written on its issue at the core's bound",
 			m.what, m.sentLaunch, m.role, held.Generation)
+	}
+	// A relaunched role can still be registered in Envoy under its previous session. A
+	// kept publish while that registration stands would store the message for the old
+	// session, not for the process that owns the workspace now. An unclaimed role can
+	// still take a kept copy for its next holder.
+	if held.Generation > 1 && held.Session != "" {
+		holder, _, err := r.notices.RoleHolder(ctx, string(m.token))
+		if err != nil {
+			return fmt.Errorf("read the holder of %s before publishing %s: %w", m.token, m.what, err)
+		}
+		if holder != "" && !held.HoldsSession(holder) {
+			return wait.Errorf("%s waits for the session of launch %d to hold %s; Envoy still names %s",
+				m.what, held.Generation, m.token, holder)
+		}
 	}
 	if m.reviews {
 		return r.reviewerAtRecordedHead(ctx, m)

@@ -1046,14 +1046,29 @@ func TestAnIssuesNoticePublishesWhileItsLifecycleRowBlocksOnTheRuntime(t *testin
 	tree.holdArchitectStart(t)
 
 	tree.commit(t, "own-notice", mustOutboxRow(t, tree.root.Key, record.Notice{Kind: "design-approved", Version: 2}, tree.clock.Now()))
+	var stored outboxPublish
 	testwait.Eventually(t, "the notice was published beside the blocked start", func() bool {
 		_, delivered := tree.publisher.snapshot()
-		return len(delivered) == 1 && outboxRowsOf(t, tree.pool, tree.root.Key) == 1
+		if len(delivered) != 1 {
+			return false
+		}
+		stored = delivered[0]
+		id, ok := record.NoticeRowOfKey(stored.key)
+		if !ok {
+			t.Fatalf("the stored notice has no outbox key: %q", stored.key)
+		}
+		row := rowStateOf(t, tree.pool, id)
+		return row.leaseToken == "" && row.nextAt.After(tree.clock.Now()) && outboxRowsOf(t, tree.pool, tree.root.Key) == 2
 	})
-	if _, delivered := tree.publisher.snapshot(); delivered[0].topic != architectTopic(t, tree.root.Key) {
-		t.Fatalf("the notice went to %s, want the issue's architect's role topic", delivered[0].topic)
+	if stored.topic != architectTopic(t, tree.root.Key) {
+		t.Fatalf("the notice went to %s, want the issue's architect's role topic", stored.topic)
 	}
-	tree.blocked(t, "after the notice was published")
+	takePublishedNotice(t, tree.runner, stored, tree.clock.Now())
+	tree.runner.wake(tree.root.Key, record.OutboxKindNotice)
+	testwait.Eventually(t, "the notice finished on its own lane after the take", func() bool {
+		return outboxRowsOf(t, tree.pool, tree.root.Key) == 1
+	})
+	tree.blocked(t, "after the notice was taken")
 
 	tree.spawn.gate.open()
 	testwait.Eventually(t, "the start ran", func() bool { return outboxRows(t, tree.pool) == 0 })

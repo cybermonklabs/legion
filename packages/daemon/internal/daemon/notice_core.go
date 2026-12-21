@@ -392,7 +392,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 				continue
 			}
 			o := noticeOutcome(answer.delivery, answer.published)
-			if (o.Kind == notice.Stored || o.Kind == notice.Held) && job.taken != nil {
+			if answer.published == nil && job.taken != nil {
 				if err := job.taken(ctx, f.Role, answer.delivery); err != nil {
 					return err
 				}
@@ -941,6 +941,19 @@ func (r *outbox) startQueued(ctx context.Context, tx pgx.Tx, token claim.Token, 
 	if !ok {
 		return false, nil, nil
 	}
+	// A start whose payload names the exact claim may carry a different role than the
+	// claim's slot (for example, role implementer and slot implementer-2). Do not infer
+	// another claim's start by stripping the slot suffix. Like RoleRun, read rows before
+	// the durable claim: the start commits that claim before removing its row.
+	var namedStart bool
+	if err := tx.QueryRow(ctx, `select exists (
+		select 1 from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+			and payload->>'claim' = $2 and coalesce(payload->>'news', '') <> 'true'
+			and payload->>'generation' = case when payload->>'role' = 'architect' then $4 else $3 end
+	)`, issue.Key, string(token), strconv.FormatUint(issue.Generation, 10),
+		strconv.FormatUint(issue.GenerationOf("start", claim.RoleArchitect), 10)).Scan(&namedStart); err != nil {
+		return false, nil, fmt.Errorf("read the starts that name %s: %w", token, err)
+	}
 	run, err := r.records.RoleRun(ctx, tx, token, issue, claim.Role(agent))
 	if err != nil {
 		return false, nil, fmt.Errorf("read the starts of %s: %w", token, err)
@@ -948,7 +961,7 @@ func (r *outbox) startQueued(ctx context.Context, tx pgx.Tx, token claim.Token, 
 	recorded := run.Claim
 	run.Claim = nil
 	_, coming := workflow.ArchitectStartPending(issue, 0, run)
-	return coming, recorded, nil
+	return coming || namedStart, recorded, nil
 }
 
 // controllerHolder is what the core is told of the project's controller: no holder while no
@@ -1032,26 +1045,46 @@ func (r *outbox) noticeOnIssue(ctx context.Context, row record.OutboxRow, job no
 	return r.message(ctx, row, record.MessagePost{Body: noticeOnIssueText(row.Issue, job.target, job.escalation)})
 }
 
-// noticeOnIssueMost is the most characters of a notice's words its issue message carries: half of
-// Dispatch's bound on one block of a message (32000 characters, past which it refuses the block for
-// good), so the words stay under the bound however Dispatch counts a character, a code point or a
-// UTF-16 unit, of which a code point is at most two, with the message's first line and its outbox
-// marker in blocks of their own.
-const noticeOnIssueMost = 16_000
+// The issue writer caps every Dispatch block at 32,000 UTF-16 code units. Count the kind
+// and the truncation note along with the body so a large notice can still be recorded.
+const noticeBlockUnits = 32_000
 
-// noticeOnIssueText is the Dispatch message a notice its recipient cannot take is written on its
-// issue as: whom it was for - the controller, for a notice addressed to it, else the role the
-// notice names - and what it is about, and its words (alertText), cut at noticeOnIssueMost
-// characters with the notice's whole length named, the whole notice being the outbox row's.
+func noticeTextUnits(text string) (units int) {
+	for _, r := range text {
+		units++
+		if r > 0xffff {
+			units++
+		}
+	}
+	return units
+}
+
+// noticeOnIssueText names the recipient and preserves the notice's words up to the issue's
+// message limit. The heading and outbox marker are separate blocks.
 func noticeOnIssueText(issue string, to notice.Target, n record.Notice) string {
 	recipient := cmp.Or(string(n.Role), "agent")
 	if to.Controller() {
 		recipient = "controller"
 	}
 	words := alertText(n)
-	if runes := []rune(words); len(runes) > noticeOnIssueMost {
-		words = fmt.Sprintf("%s… (cut: the notice is %d characters, over what one block of a Dispatch message holds)",
-			string(runes[:noticeOnIssueMost]), len(runes))
+	prefix := string(n.Kind) + ": "
+	if len(prefix)+len(words) > noticeBlockUnits {
+		units := noticeTextUnits(words)
+		room := noticeBlockUnits - noticeTextUnits(prefix)
+		if units > room {
+			suffix := fmt.Sprintf("… (cut: the notice is %d UTF-16 units, over what one block of a Dispatch message holds)", units)
+			room -= noticeTextUnits(suffix)
+			for offset, r := range words {
+				room--
+				if r > 0xffff {
+					room--
+				}
+				if room < 0 {
+					words = words[:offset] + suffix
+					break
+				}
+			}
+		}
 	}
 	return fmt.Sprintf("Legion could not give this notice to the %s of %s, so it is written here.\n\n%s: %s",
 		recipient, issue, n.Kind, words)

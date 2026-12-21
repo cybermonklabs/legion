@@ -64,7 +64,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	if issue == nil {
 		return r.deliverHeld(ctx, row, heldMessage{token: token, role: role, what: "the conflict notice for " + row.Issue,
-			attributes: attributes, end: end, stale: "the workflow no longer owes it"})
+			message: payload.Body, attributes: attributes, end: end, stale: "the workflow no longer owes it"})
 	}
 	// Whether the role is a review role on the issue is read once for the attempt, by the daemon's
 	// reader (supervise.Deps.RoleCommits) of the claim's role, and the delivery takes that answer
