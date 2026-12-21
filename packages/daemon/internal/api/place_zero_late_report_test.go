@@ -206,3 +206,127 @@ func TestANumberedAgentsLateReportOfARemovedStep(t *testing.T) {
 		})
 	}
 }
+
+// TestANumberedAgentsLateReportBesideAJoinedStep: t stands at its tester step (testing) and lost its
+// reviewer step (agent reviewer-2) to a plan version after that step's run ended at entry 1. m stands
+// at its tester step with its reviewer joined to it (tester+reviewer, which stand at testing), the
+// reviewer's own claim running m's review open at entry 2. reviewer-2, still in its turn of t's review
+// (served entry 1), sends t's late review through the route: a completion of reviewing while t
+// stands at testing. The reviewer runs a step at testing (m's join), so it did not leave the phase
+// for the route's late-run fence, while the core, whose workingRoles read each task's lead step,
+// would take it on t's own place-0 row, spending its key. #11248 alone refuses it 409
+// HANDOFF_NOT_THE_STEPS_WORKER, reading m's run, and records nothing; the route keeps that refusal.
+// The control: m runs no reviewer, and the report is taken on t's own row, as the core fix decides.
+func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mReviews  bool
+		wantCode  int
+		wantTaken bool
+	}{
+		{name: "m runs the reviewer joined to its tester", mReviews: true, wantCode: http.StatusConflict},
+		{name: "control: m runs no reviewer", mReviews: false, wantCode: http.StatusOK, wantTaken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+			const key = "LEGION-232"
+			project, err := claim.ProjectToken(testProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := claim.AgentToken(project, key, "reviewer-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testerM, err := claim.AgentToken(project, key, "tester-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			own, err := claim.NewToken(testProject, key, claim.RoleReviewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+				GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+			lrSeed(t, h, key, func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{
+					{Issue: key, Generation: 1, Task: "t", PlanVersion: 1, BlockText: "Task t.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+					{Issue: key, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Task m.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+				}, []record.PlanStep{
+					{Issue: key, Generation: 1, Task: "t", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+					{Issue: key, Generation: 1, Task: "t", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+					{Issue: key, Generation: 1, Task: "t", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
+					{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+					{Issue: key, Generation: 1, Task: "m", Position: 2, Role: "tester", Type: "testing", Agent: "tester-2"},
+					{Issue: key, Generation: 1, Task: "m", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer", Together: true},
+				})
+			})
+			seedIssueAt(t, h, key, phase.Testing)
+			at := time.Now().UTC().Truncate(time.Microsecond).Add(-2 * time.Hour)
+			lrSeed(t, h, key, func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				openRuns, err := records.OpenRuns(ctx, tx, []string{key})
+				if err != nil {
+					return err
+				}
+				for _, run := range openRuns {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+						return err
+					}
+				}
+				if err := lrStart(ctx, t, tx, key, "t", record.TaskPlace{Kind: record.PlaceStep, Position: 3}, second, 1, at, false); err != nil {
+					return err
+				}
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: "t", StepPlace: 3, Claim: second}); err != nil {
+					return err
+				}
+				if err := lrStart(ctx, t, tx, key, "m", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, testerM, 1, at.Add(time.Hour), true); err != nil {
+					return err
+				}
+				if tc.mReviews {
+					if err := lrStart(ctx, t, tx, key, "m", record.TaskPlace{Kind: record.PlaceStep, Position: 3}, own, 2, at.Add(time.Hour), true); err != nil {
+						return err
+					}
+					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: "m", StepPlace: 3, Claim: own}); err != nil {
+						return err
+					}
+				}
+				// The plan version: t's reviewer step leaves its line; t still stands at its tester step.
+				_, err = tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 3`, key)
+				return err
+			})
+			c := lrClaim(t, h, key, claim.RoleReviewer, second, phase.Reviewing, 1)
+
+			resp := h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "reviewed t", Commit: "head-t", Report: c.report("review", 1)})
+
+			t0, heldT0 := lrRow(t, h, key, claim.RoleReviewer, "t", 0)
+			keys := completionKeys(t, h, key)
+			if resp.Code != tc.wantCode {
+				t.Fatalf("the late review answered %d, want %d; body %s; t's own (t, 0, reviewer) row %+v (held %t); completion keys %q",
+					resp.Code, tc.wantCode, resp.Body.String(), t0, heldT0, keys)
+			}
+			if tc.wantTaken {
+				if !heldT0 || !t0.Completed() {
+					t.Errorf("t's own (t, 0, reviewer) row = %+v (held %t); want it completed", t0, heldT0)
+				}
+				return
+			}
+			body := resp.Body.String()
+			for _, want := range []string{`"code":"HANDOFF_NOT_THE_STEPS_WORKER"`,
+				string(second) + " is a claim of the reviewer of " + key + ", and " + string(own) +
+					" works its step: only that claim's completion reports the step; this completion changed nothing"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("the refusal = %s, want it to say %q (#11248's worker refusal)", body, want)
+				}
+			}
+			if heldT0 && t0.Completed() {
+				t.Errorf("t's own row = %+v, want nothing recorded: the refusal records nothing", t0)
+			}
+			if len(keys) != 0 {
+				t.Errorf("completion keys = %q, want none: the refusal leaves the key unspent", keys)
+			}
+		})
+	}
+}
