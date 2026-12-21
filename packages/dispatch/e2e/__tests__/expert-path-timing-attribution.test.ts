@@ -151,7 +151,7 @@ test("missing or invalid request evidence cannot use the unmapped-margin excepti
   const variants: readonly (readonly RequestRow[])[] = [
     [],
     [margin, { ...margin, pod: pods[0] }],
-    [{ ...margin, route: ROUTES.issueMessages }],
+    [{ ...margin, route: ROUTES.issue }],
     [{ ...margin, method: "POST" }],
     [{ ...margin, caller: other }],
     [{ ...margin, build: otherBuild }],

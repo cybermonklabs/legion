@@ -16,7 +16,6 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   getComment,
   listSessionAnswers,
@@ -107,10 +106,9 @@ export interface BoxWorld {
   /** The reader's own comment thread, which the session has answered: the Inbox's Reply row,
    *  and the card the Conversation draws a reply box under. */
   readonly comment: string;
-  /** The reader's own message thread on the host, answered the same way. */
+  /** The reader's second thread on the host, answered the same way, which the Threads view's
+   *  reply boxes answer. */
   readonly message: string;
-  /** The message addressed to the session, which its Agents row shows and answers. */
-  readonly targeted: string;
   /** The comment anchored to the spec's anchor paragraph, which is the margin's own thread.
    *  The reader wrote it, so the margin offers them its Edit. */
   readonly anchored: string;
@@ -127,8 +125,8 @@ export type BoxWorldOptions = {
 
 /**
  * The world: the host every box writes on, the three nodes the one query finds (an issue, its
- * document and the live session), the person the host's people hold, and the comment and
- * message the reply boxes answer.
+ * document and the live session), the person the host's people hold, and the two threads the
+ * reply boxes answer.
  *
  * `askedBy` is the session whose open ask the world holds, `SESSION` unless a caller names
  * another: a box whose answer goes by the bus (`BUS_BOXES`) is driven over an ask some other
@@ -167,18 +165,8 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
   // lists as a Reply row, and the card the Conversation draws a reply box under.
   const comment = await createComment(host.key, { body: "A thread to answer." });
   await createComment(host.key, { body: "The session answers.", reply_to: comment.id }, AGENT);
-  const message = await createMessage(host.key, { body: "A message to answer." });
-  await createMessage(
-    host.key,
-    { body: "The session answers it.", in_reply_to: message.id },
-    AGENT
-  );
-  // The message addressed to the session, which its Agents row shows and offers a Reply under.
-  const targeted = await createMessage(host.key, {
-    body: "Can this ship?",
-    delivery: "btw",
-    target: `session:${SESSION.session_id}`,
-  });
+  const message = await createComment(host.key, { body: "A message to answer." });
+  await createComment(host.key, { body: "The session answers it.", reply_to: message.id }, AGENT);
   // The margin's own thread, anchored to the spec's one paragraph and written by the reader,
   // so the card offers them both Reply and Edit.
   const anchored = await createComment(host.key, {
@@ -202,7 +190,6 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
     message: message.id,
     spec: host.primary_artifact_id,
     target: target.key,
-    targeted: targeted.id,
   };
 }
 

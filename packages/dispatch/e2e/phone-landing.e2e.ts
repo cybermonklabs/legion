@@ -37,7 +37,7 @@ function asksThreadRead(issueKey: string): (url: URL) => boolean {
 
 /** The newest message's turn in the Conversation's list. */
 function newestTurn(page: Page, messageId: string): Locator {
-  return page.locator(`ol[aria-label="Conversation turns"] [data-turn="message:${messageId}"]`);
+  return page.locator(`ol[aria-label="Conversation turns"] [data-turn="comment:${messageId}"]`);
 }
 
 /** A new page in `context` at the `iphone` viewport. */
@@ -115,25 +115,22 @@ async function expectNewestInView(page: Page, card: Locator, label: string): Pro
   expect(apart, `${label}: the newest card shares a point with the composer: ${where}`).toBe(true);
 }
 
-/** The three reads the Conversation's list is built from. */
-const READS = ["asks", "comments", "messages"] as const;
+/** The two reads the Conversation's list is built from. */
+const READS = ["asks", "comments"] as const;
 
 /** Matches the Conversation's read `read` for `issueKey`. Its comments read is the paged one
  *  (`order=activity`), which the margin's flat list of the issue's comments, on the same path,
  *  is not: holding that one too would hold a read the Conversation does not wait on. */
 function conversationRead(issueKey: string, read: (typeof READS)[number]): (url: URL) => boolean {
   if (read === "asks") return asksThreadRead(issueKey);
-  if (read === "comments") {
-    return (url) =>
-      url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-      url.searchParams.get("order") === "activity";
-  }
-  return (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
+  return (url) =>
+    url.pathname === `/api/v1/issues/${issueKey}/comments` &&
+    url.searchParams.get("order") === "activity";
 }
 
-/** Opens the Conversation on a fresh page with `last` held until the other two reads have
- *  answered and the page has had time to place itself on what they brought, then lets `last`
- *  answer: the open the reader gets when that read is the one that answers last. */
+/** Opens the Conversation on a fresh page with `last` held until the other read has answered and
+ *  the page has had time to place itself on what it brought, then lets `last` answer: the open
+ *  the reader gets when that read is the one that answers last. */
 async function openWithReadLast(
   context: BrowserContext,
   issueKey: string,
@@ -185,14 +182,14 @@ async function openWithReadLast(
   return page;
 }
 
-// INFRA-303: the Conversation's list is built from three reads, asks, comments and messages, and
-// shows nothing until all three answer. The first placement on the newest turn must not be spent
-// while one of them is still pending: a newest message known from the messages read before the
-// asks read answers otherwise lands the reader at the top of the page, the newest message under
-// the docked composer, and the asks answering later changes nothing that brings them back. Each
-// read is held last in turn, which is the title's claim and strictly more than a loop of opens
-// hoping to meet each order.
-// SLOW(>=2s): three opens, each a fresh page because only a page with no history entry is a
+// INFRA-303: the Conversation's list is built from two reads, asks and comments, and shows
+// nothing until both answer. The first placement on the newest turn must not be spent while one
+// of them is still pending: a newest post known from the comments read before the asks read
+// answers otherwise lands the reader at the top of the page, the newest post under the docked
+// composer, and the asks answering later changes nothing that brings them back. Each read is held
+// last in turn, which is the title's claim and strictly more than a loop of opens hoping to meet
+// each order.
+// SLOW(>=2s): two opens, each a fresh page because only a page with no history entry is a
 // first open (`history.length` 1 above), each holding the 300 ms margin the partial-data state
 // has no in-page signal for, plus the top-of-page control the fixture needs to stay honest.
 test("on a phone, the Conversation opens with its newest message in view whichever read answers last @phone", async ({

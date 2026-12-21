@@ -126,7 +126,7 @@ test("the issue page and the document margin mark an edited message and a delete
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
 
-    const messageTurn = page.locator(`[data-turn="message:${message.id}"]`);
+    const messageTurn = page.locator(`[data-turn="comment:${message.id}"]`);
     await expect(messageTurn).toContainText("Corrected: the export runs at 02:00 UTC.");
     await expect(messageTurn.getByText("edited")).toBeVisible();
     await expect(page.getByText("The export runs at 02:00 local.")).toHaveCount(0);
@@ -142,7 +142,7 @@ test("the issue page and the document margin mark an edited message and a delete
     // A link to a corrected post prints it as the post's own turn does, after its citation: the
     // deleted comment's link says it is deleted, where its emptied body's headline drew a link
     // with no text and no size, and the edited message's carries ` · edited` after its citation.
-    const citingTurn = page.locator(`[data-turn="message:${citing.id}"]`);
+    const citingTurn = page.locator(`[data-turn="comment:${citing.id}"]`);
     const deletedLink = citingTurn.locator(
       `a[data-dispatch-ref="dispatch://${issue.key}/comment/${comment.id}"]`
     );

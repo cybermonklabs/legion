@@ -84,10 +84,11 @@ export const WRITE_REFUSED: Refusal = {
 /** What a composer says once Dispatch refuses its write with `WRITE_REFUSED`. */
 export const WRITE_REFUSED_TEXT = `Couldn't send — ${WRITE_REFUSED.error}`;
 
-/** Dispatch's verdict on a message to one session, with the code that route answers. */
-export const MESSAGE_REFUSED: Refusal = {
-  code: "MESSAGE_INPUT",
-  error: "Dispatch refused the message",
+/** Dispatch's verdict on a post to one session's direct conversation (`POST
+ *  /api/v1/agents/{session_id}/comments`), with the code that route answers a body it refuses. */
+export const DIRECT_POST_REFUSED: Refusal = {
+  code: "INVALID_COMMENT",
+  error: "Dispatch refused the post",
   status: 400,
 };
 

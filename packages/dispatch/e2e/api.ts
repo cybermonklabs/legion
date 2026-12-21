@@ -730,6 +730,56 @@ export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
   );
 }
 
+/** A session's conversations as the Agents page reads them (`GET
+ *  /api/v1/agents/{session_id}/comments`): every root post to the session, the one that moved
+ *  last first, each with its attempts and its replies (the route's first page). */
+export async function listAgentComments(sessionID: string, options: ApiOptions = {}) {
+  const page = await get(
+    "/api/v1/agents/{session_id}/comments",
+    { params: { session_id: sessionID } },
+    options
+  );
+  return page.items ?? [];
+}
+
+/** A person's post to one session's direct conversation (`POST
+ *  /api/v1/agents/{session_id}/comments`); `options.idempotencyKey` keys it. */
+export function createDirectPost(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/comments", "post">,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v1/agents/{session_id}/comments",
+    { body: input, params: { session_id: sessionID } },
+    options
+  );
+}
+
+/** The session a direct post's attempt reached answers it, as its plugin does (`POST
+ *  /api/v1/comments/{id}/direct-replies`). */
+export function replyToDirectPost(
+  commentID: string,
+  input: Body<"/api/v1/comments/{id}/direct-replies", "post">,
+  actor: Actor
+) {
+  return post(
+    "/api/v1/comments/{id}/direct-replies",
+    { body: input, params: { id: commentID } },
+    { actor, as: "agent" }
+  );
+}
+
+/** The session an attempt of a direct post reached takes the post as a turn of its own live
+ *  conversation (`PUT /api/v1/comments/{id}/deliveries/{attempt}/state`). */
+export function takeDirectPost(commentID: string, attempt: number, actor: Actor) {
+  return put(
+    "/api/v1/comments/{id}/deliveries/{attempt}/state",
+    { body: { state: "accepted" }, params: { attempt: String(attempt), id: commentID } },
+    { actor, as: "agent" }
+  );
+}
+
 /** What people wrote that Dispatch delivered to one session (`GET
  *  /api/v1/agents/{session_id}/answers`): read from the events whose published_destinations hold
  *  the session's own topic, so an item is there once the outbox has recorded the batch that

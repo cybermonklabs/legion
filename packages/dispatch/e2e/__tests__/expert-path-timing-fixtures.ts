@@ -503,7 +503,7 @@ export function fixtureAccessFilters(from: string, to: string) {
   );
   const supplement = [
     match(
-      [ROUTES.ask, ROUTES.issueComments, ROUTES.issueMessages, ROUTES.artifactComments].map(route),
+      [ROUTES.ask, ROUTES.issueComments, ROUTES.artifactComments].map(route),
       "GET",
       "user",
       200
@@ -511,7 +511,7 @@ export function fixtureAccessFilters(from: string, to: string) {
     match([route(ROUTES.askAnswer)], "POST", "user", 200),
     match([ROUTES.issueComments, ROUTES.live, ROUTES.sendV2].map(route), "POST", "user", 201),
     match([route(ROUTES.accept)], "POST", "session", 200),
-    match([route(ROUTES.acceptV2)], "PUT", "session", 200),
+    match([ROUTES.acceptV2, ROUTES.take, ROUTES.takeV2].map(route), "PUT", "session", 200),
   ];
   const revalidation = match(
     inboxPressRoutes.map(route),

@@ -185,7 +185,6 @@ import {
 } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
-import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -313,13 +312,13 @@ const asReviewerAgent = {
 };
 
 /** The words of the person's reply in the daemon's thread of row (1), by which the row knows the
- *  page's read of the issue's messages that brings it. */
+ *  page's read of the issue's comments that brings it. */
 const PERSON_IN_DAEMON_THREAD = "A person answers the daemon in its thread.";
 
-/** The whole issue of `seedConversationState`, with what the history holds whole and what it
- *  holds not: a thread the issue's Legion daemon began, with an agent's reply in it; an agent's
- *  note to the issue's people, a message with no target; and a thread between two agents, whose
- *  root the planner sends to the reviewer's role and which the reviewer answers. */
+/** The whole issue of `seedConversationState`, with the threads only agents wrote in, which the
+ *  history holds whole: a thread the issue's Legion daemon began, with an agent's reply in it; an
+ *  agent's note to the issue's people, a message with no target; and a thread between two agents,
+ *  whose root the planner sends to the reviewer's role and which the reviewer answers. */
 async function seedHistoryThreads() {
   const seeded = await seedConversationState();
   const root = await createMessage(
@@ -361,18 +360,18 @@ async function seedHistoryThreads() {
 
 // c-conversation-state. The conversation is the outline and nothing else: each seeded comment
 // and message a person took part in is one node, nothing offers a choice between words,
-// questions, pinned and everything, and Details draws none of them. An agent's note to the
-// issue's people and a thread between two agents are no node of the outline, neither root nor
-// reply, and no entry of the history: Threads draws them (root R37). So is the seed's message by
-// the session `legion-daemon`, which is no project's daemon (`legion-daemon:<PROJECT>`): it has
-// no target, so it is an agent's note. The history in the panel draws what no node does - the
-// status change, the claim, both handoffs, the three uploads, the thread the daemon began, an
-// agent's status note and the two comments agents wrote to each other, each once - and no event
-// of a node, no version of a document, no result against a check and no child's move. A person's
-// reply leaves the daemon's thread whole in the history, the reply among its turns, and moves the
-// agents' comment thread into the outline. The replies are sent by the API: each is a person's
-// turn the row writes as data, and the act under test is where the history and the outline draw
-// its thread once a read brings it, not the send from the box at the foot.
+// questions, pinned and everything, and Details draws none of them. A thread only agents wrote
+// in is no node of the outline, neither root nor reply, and is an entry of the history: an
+// agent's note to the issue's people, a thread between two agents, and the seed's message by the
+// session `legion-daemon`, which is no project's daemon (`legion-daemon:<PROJECT>`). The history
+// in the panel draws what no node does - the status change, the claim, both handoffs, the three
+// uploads, the thread the daemon began, those threads only agents wrote in, an agent's status
+// note and the two comments agents wrote to each other, each once - and no event of a node, no
+// version of a document, no result against a check and no child's move. A person's reply leaves
+// the daemon's thread whole in the history, the reply among its turns, and moves the agents'
+// comment thread into the outline. The replies are sent by the API: each is a person's turn the
+// row writes as data, and the act under test is where the history and the outline draw its
+// thread once a read brings it, not the send from the box at the foot.
 test("the conversation is the outline and the history is in the panel", async ({ browser }) => {
   // The whole issue's seed and two loads of its page, the history read to its end between.
   test.setTimeout(240_000);
@@ -397,21 +396,21 @@ test("the conversation is the outline and the history is in the panel", async ({
       seeded.betweenAgents.reply,
     ];
     // An agent's untargeted notes, the session `legion-daemon`'s message among them, and the
-    // thread between two agents, root and reply, which Threads draws and the outline does not;
-    // every other turn is of a thread a person took part in.
-    const threadsOnly = [
+    // thread between two agents, root and reply, which the history draws and the outline does
+    // not; every other turn is of a thread a person took part in.
+    const agentsOnly = [
       seeded.daemonMessage,
       seeded.note,
       seeded.betweenAgents.root,
       seeded.betweenAgents.reply,
     ];
-    for (const id of turns.filter((turn) => !threadsOnly.includes(turn))) {
+    for (const id of turns.filter((turn) => !agentsOnly.includes(turn))) {
       await expect(nodeRow(page, id), `${id} is not one node of the outline`).toHaveCount(1);
     }
-    for (const id of threadsOnly) {
+    for (const id of agentsOnly) {
       await expect(
         nodeRow(page, id),
-        `${id} is a node of the outline, though Threads draws it`
+        `${id} is a node of the outline, though only agents wrote in its thread`
       ).toHaveCount(0);
     }
     const daemonTurns = [seeded.daemonThread.root, seeded.daemonThread.reply];
@@ -426,10 +425,11 @@ test("the conversation is the outline and the history is in the panel", async ({
       await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);
     }
     await openDetails(page);
-    // The newest entry, the daemon's thread, says the history has drawn the log it reads.
+    // The newest entry, the thread between agents, whose reply is the seed's last write, says the
+    // history has drawn the log it reads.
     await expect(await newestHistoryEntry(page)).toHaveAttribute(
       "data-history-entry",
-      `thread:${seeded.daemonThread.root}`
+      `thread:${seeded.betweenAgents.root}`
     );
     await expect(
       marginShell(page).getByText("Thread 1 opens here.", { exact: false }),
@@ -459,9 +459,12 @@ test("the conversation is the outline and the history is in the panel", async ({
     const events = await allEvents(seeded.key);
     await readHistoryDown(page, seeded.key, events.length, (control) => control.click(), "gone");
     // With the whole log read and drawn, no turn of a thread a person took part in is drawn here,
-    // and neither is an agent's note or a turn between agents, which Threads draws.
-    for (const id of turns) {
+    // and each turn of a thread only agents wrote in is, once.
+    for (const id of turns.filter((turn) => !agentsOnly.includes(turn))) {
       await expect(historyItem(page, id), `${id} is drawn in the history too`).toHaveCount(0);
+    }
+    for (const id of agentsOnly) {
+      await expect(historyItem(page, id), `${id} is not drawn in the history once`).toHaveCount(1);
     }
 
     const seqs = (
@@ -471,7 +474,7 @@ test("the conversation is the outline and the history is in the panel", async ({
     ).filter((seq) => seq > 0);
     expect(seqs, "the history is not newest first").toEqual([...seqs].sort((a, b) => b - a));
     const drawn = new Set(seqs);
-    const outlined = new Set(turns);
+    const outlined = new Set(turns.filter((turn) => !agentsOnly.includes(turn)));
     const ofNodes = events.filter(
       (event) =>
         ((event.type === "ask.opened" ||
@@ -534,10 +537,10 @@ test("the conversation is the outline and the history is in the panel", async ({
     }
 
     // A person replies in the daemon's thread: the thread stays in the history, whole, with the
-    // person's reply among its turns, once the page's read of the issue's messages brings it.
-    const messagesRead = page.waitForResponse(
+    // person's reply among its turns, once the page's read of the issue's comments brings it.
+    const commentsRead = page.waitForResponse(
       async (response) =>
-        new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/messages` &&
+        new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/comments` &&
         (await response.text()).includes(PERSON_IN_DAEMON_THREAD)
     );
     const person = await createMessage(
@@ -545,7 +548,7 @@ test("the conversation is the outline and the history is in the panel", async ({
       { body: PERSON_IN_DAEMON_THREAD, in_reply_to: seeded.daemonThread.root },
       { login: "alice" }
     );
-    await messagesRead;
+    await commentsRead;
     await nextFrames(page);
     await expect(
       historyItem(page, seeded.daemonThread.root),
@@ -2018,7 +2021,7 @@ async function seedEarlierDayUnderLastPage(): Promise<{ earlierAt: string; key: 
   const events = (await getIssueEvents(issue.key, { limit: 200 })).filter(
     (event) =>
       event.type === "issue.created" ||
-      (event.type === "message.created" && earlier.has(event.payload.id))
+      (event.type === "comment.created" && earlier.has(event.payload.id))
   );
   if (events.length !== EARLIER_DAY_ENTRIES) {
     throw new Error(
@@ -2026,7 +2029,7 @@ async function seedEarlierDayUnderLastPage(): Promise<{ earlierAt: string; key: 
     );
   }
   await Promise.all([
-    ...[...earlier].map((id) => setCreatedAt("messages", id, earlierAt)),
+    ...[...earlier].map((id) => setCreatedAt("comments", id, earlierAt)),
     ...events.map((event) => setEventCreatedAt(event.id, earlierAt)),
   ]);
   return { earlierAt, key: issue.key };
@@ -3954,12 +3957,12 @@ async function seedAgentsThread(): Promise<{
     newest = await createMessage(issue.key, { body: `An agent's later note ${index}.` }, asDaemon);
   }
   const created = (await getIssueEvents(issue.key, { limit: 200 })).find(
-    (event) => event.type === "message.created" && event.payload.id === message.id
+    (event) => event.type === "comment.created" && event.payload.id === message.id
   );
   if (created === undefined) throw new Error(`${issue.key} recorded no event of ${message.id}`);
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString();
   await Promise.all([
-    setCreatedAt("messages", message.id, yesterday),
+    setCreatedAt("comments", message.id, yesterday),
     setEventCreatedAt(created.id, yesterday),
   ]);
   return { key: issue.key, message: message.id, messageAt: yesterday, newest };
@@ -4143,9 +4146,9 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       "Details opened again at the person's reply after the reader closed it"
     ).toBeHidden();
 
-    // An agent's note to the issue's people, and a message between agents, are no turn of a
-    // thread the history holds: the address of each opens Threads with the message's record open
-    // and the message focused, and Details stays shut. Each is a root, so its record is its own.
+    // An agent's note to the issue's people, and a post between agents, are threads only agents
+    // wrote in, which the history holds: the address of each opens Details with its turn marked
+    // and on screen. Each is a root, so its turn is its own.
     const note = await createMessage(
       seeded.key,
       { body: "A note to the issue's people from an agent." },
@@ -4158,21 +4161,18 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     );
     for (const [id, what] of [
       [note.id, "an agent's note to the issue's people"],
-      [betweenAgents.id, "a message between agents"],
+      [betweenAgents.id, "a post between agents"],
     ] as const) {
       await gotoIssue(page, `/issues/${seeded.key}/messages/${id}`);
-      await expect(threadsView(page), `the address of ${what} did not open Threads`).toBeVisible();
-      await expect(
-        openedRecord(page),
-        `the address of ${what} opened another record`
-      ).toHaveAttribute("data-thread-record", id);
-      await expect
-        .poll(() => focusInside(recordEntry(page, id)), {
-          message: `the address of ${what} does not focus its message`,
-        })
-        .toBe(true);
+      await expect(marginShell(page), `the address of ${what} did not open Details`).toBeVisible();
+      const item = historyItem(page, id);
+      await expect(item, `the address of ${what} did not mark it`).toHaveAttribute(
+        "aria-current",
+        "true"
+      );
+      await expect(item, `the address of ${what} left it off screen`).toBeInViewport();
+      await closeDetails(page);
       await nextFrames(page);
-      await expect(marginShell(page), `the address of ${what} opened Details`).toBeHidden();
     }
 
     // A turn that arrives while the history's log is held in the app is reached at once: the
@@ -4260,7 +4260,7 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
     try {
       const today = await tabs.newPage();
       await today.goto(`/issues/${seeded.key}/conversation`);
-      const card = today.locator(`[data-turn="message:${seeded.message}"]`);
+      const card = today.locator(`[data-turn="comment:${seeded.message}"]`);
       const stored = today.waitForResponse(
         (response) =>
           response.request().method() === "PUT" &&
@@ -4276,11 +4276,11 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
       await tabs.close();
     }
 
-    const address = `/issues/${seeded.key}/messages/${seeded.message}`;
+    const address = `/issues/${seeded.key}/comments/${seeded.message}`;
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
     await openDetails(page);
-    const link = pinsList(page).locator(`[data-pin="message:${seeded.message}"]`).getByRole("link");
+    const link = pinsList(page).locator(`[data-pin="comment:${seeded.message}"]`).getByRole("link");
     await expect(link, "Pinned does not link the agents' turn's address").toHaveAttribute(
       "href",
       address
@@ -5506,7 +5506,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
       });
       await historyItem(page, seeded.message).locator("[data-history-time]").click();
       await page.mouse.move(0, 0);
-      await expect(page).toHaveURL(new RegExp(`/messages/${seeded.message}$`));
+      await expect(page).toHaveURL(new RegExp(`/comments/${seeded.message}$`));
       await expect(marginShell(page), "a turn's time closed Details").toBeVisible();
       await nextFrames(page);
       const pressed = await page.evaluate(() => {
@@ -7752,7 +7752,7 @@ async function seedTimeline(): Promise<TimelineSeed> {
       { body: `An older note of the daemon's, ${index}.` },
       asDaemon
     );
-    await setCreatedAt("messages", note.id, new Date(threeDaysAgo + index * 60_000).toISOString());
+    await setCreatedAt("comments", note.id, new Date(threeDaysAgo + index * 60_000).toISOString());
   }
   const write = async (phase: string, body: object) =>
     (await createHandoff(issue.key, phase, { phase, issue: issue.key, ...body }, implementer)).id;

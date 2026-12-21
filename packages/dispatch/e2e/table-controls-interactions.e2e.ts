@@ -2685,7 +2685,7 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
   }
 }
 
-/** The twenty-four single-pick lists, read in descriptor order within each group;
+/** The twenty-three single-pick lists, read in descriptor order within each group;
  *  `step` is the width's place, which picks the issue it addresses, and the person and the
  *  repository the issue header's lists and the Settings page's people lists pick. */
 function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
@@ -2784,8 +2784,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   };
   // Each Snooze pick defers one more question, two at each width, so Snoozed counts one more.
   const laterAfter = (picks: number) => new RegExp(`^Snoozed \\(${2 * step + picks}\\)$`);
-  const mode = listTrigger(page.getByRole("region", { name: "Broadcast" }), "Delivery mode");
-  const [modeWord, modeOption] = step === 0 ? ["asi", "Aside"] : ["sen", "Send"];
   const rowsPerPage = listTrigger(control(main, CONTROL.pager), "Rows per page");
   const [sizeWord, sizeOption] = step === 0 ? ["250", "250 per page"] : ["100", "100 per page"];
   // The priority of the width's own issue, which the List's row, the Board's card and the
@@ -2981,23 +2979,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       focusAfterEscape: agent,
     },
     {
-      group: "Agents",
-      // The broadcast composer opens with a session ticked for it.
-      name: "the Agents page's Delivery mode",
-      reach: async () => {
-        await navigateInApp(page, "/agents");
-        await main
-          .getByRole("checkbox", { name: /^Select .* for broadcast$/ })
-          .first()
-          .check();
-      },
-      trigger: mode,
-      value: shown(mode),
-      word: modeWord,
-      left: [modeOption],
-      picked: new RegExp(`^${modeOption}$`),
-    },
-    {
       group: "Documents",
       name: "the Spec tab's Version",
       reach: async () => {
@@ -3160,14 +3141,14 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 }
 
 // R3: "Every list of options a reader picks from holds a text box that narrows the options."
-// Together, the rows cover the twenty-four single picks of the shared list
+// Together, the rows cover the twenty-three single picks of the shared list
 // (`components/MultiSelect.tsx`), the lists whose options grow with the project among them:
 // the search bar's Project and Status,
 // the List's Move to epic and Rows per page (`Pager`), an epic's Merge into another epic, the
 // priority of a List row, a Board card and an Inbox question (`PriorityControl`), a row's Snooze
 // (`SnoozeControl`) and the selection bar's
-// Snooze selected asks (`Inbox`), the Agents composer's Issue, the Agents page's Delivery mode
-// (`BroadcastComposer`), the Spec tab's Version (`SpecToolbar`), a document page's Version
+// Snooze selected asks (`Inbox`), the Agents composer's Issue, the Spec tab's Version
+// (`SpecToolbar`), a document page's Version
 // (`ArtifactHeader`) and its compare From and To (`ArtifactDetails`), the issue header's Assignee
 // (`AssigneeControl`) and Repository (`RepoControl`),
 // the Create issue dialog's Project (`CreateIssueDialog`), the Settings page's Default assignee

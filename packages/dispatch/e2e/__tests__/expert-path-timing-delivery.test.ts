@@ -245,7 +245,7 @@ test("a keyed replay cannot time delivery when the original Send is outside the 
     jsonPayload: {
       ...original.jsonPayload,
       route: ROUTES.live,
-      path: "/api/v1/agents/session-1/messages",
+      path: "/api/v1/agents/session-1/comments",
       message_id: undefined,
       envoy_envelope_id: undefined,
     },

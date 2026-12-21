@@ -5,14 +5,7 @@
 import type { Locator } from "@playwright/test";
 
 import { issueProject } from "../web/src/lib/issue-key";
-import {
-  answerAsk,
-  createAsk,
-  createComment,
-  createHandoff,
-  createIssueArtifact,
-  createMessage,
-} from "./api";
+import { answerAsk, createAsk, createComment, createHandoff, createIssueArtifact } from "./api";
 import { indexedBlockAsk } from "./editor";
 import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
@@ -21,8 +14,6 @@ import {
   expectReadsReferences,
   formReadings,
   READING_LEAD,
-  READING_SESSION_ID,
-  READING_SESSION_TITLE,
   type ReadingWorld,
   readingQuestionBlock,
   readingText,
@@ -34,8 +25,8 @@ import { expect, test } from "./test";
 
 /**
  * The reading list's walk (`e2e/reading-rows.ts`) across an issue's own pages:
- * the Activity tab's event body and an event's line, the three turns of the Conversation tab, the
- * quote above a reply and a handoff card's body there, a decision on the Decisions tab, and a
+ * the Activity tab's event body and an event's line, the quote above a reply and a handoff card's
+ * body on the Conversation tab, a decision on the Decisions tab, and a
  * comment's row on the new issue page. Each row writes the one reading text into the record its
  * surface shows, through the API as an agent or a person writes it, reaches the surface the way
  * its row of `DISPATCH_READING_SURFACES` says, and reads there every form a text names a node by,
@@ -111,76 +102,20 @@ test("event-line: an Activity event's line draws every form of the record's text
   await expectReadsReferences(line.locator(".dispatch-markdown"), world, "link");
 });
 
-// SLOW(>=2s): seeds the reading world - a project, the fake registry's session, four issues, a
-// comment and a settled question - and a two-message thread before one cold load of the
-// Conversation.
-test("conversation-reply: a reply turn draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  const root = await createMessage(world.host.key, { body: "Where does the reading start?" });
-  const reply = await createMessage(
-    world.host.key,
-    { body: readingText(world), in_reply_to: root.id },
-    readingAgent
-  );
-
-  await page.goto(`/issues/${world.host.key}/conversation`);
-  // The reply's turn holds the quote of its parent as well, which is a preview and no body.
-  const turn = conversationTurn(page, "message", reply.id);
-  await expect(turn).toHaveAttribute("data-reply", "");
-
-  await expectReadsReferences(turn.locator(RENDERED_BODY), world, "link");
-});
-
-test("conversation-message: a message turn draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  const message = await createMessage(world.host.key, { body: readingText(world) }, readingAgent);
-
-  await page.goto(`/issues/${world.host.key}/conversation`);
-
-  await expectReadsReferences(
-    conversationTurn(page, "message", message.id).locator(RENDERED_BODY),
-    world,
-    "link"
-  );
-});
-
-test("conversation-targeted-message: a message sent to a session draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  // A person's message sent to the live session the world lists, which the Conversation draws as
-  // a targeted card, with a line naming whom it was sent to, rather than as a plain message turn.
-  const message = await createMessage(world.host.key, {
-    body: readingText(world),
-    delivery: "steer",
-    target: `session:${READING_SESSION_ID}`,
-  });
-
-  await page.goto(`/issues/${world.host.key}/conversation`);
-  const card = conversationTurn(page, "message", message.id);
-  await expect(card).toContainText(`Sent to ${READING_SESSION_TITLE} (Send)`);
-
-  await expectReadsReferences(card.locator(RENDERED_BODY), world, "link");
-});
-
 test("reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  const parent = await createMessage(world.host.key, { body: readingText(world) }, readingAgent);
-  const reply = await createMessage(world.host.key, {
+  const parent = await createComment(world.host.key, { body: readingText(world) }, readingAgent);
+  const reply = await createComment(world.host.key, {
     body: "Reading it now.",
-    in_reply_to: parent.id,
+    reply_to: parent.id,
   });
 
   await page.goto(`/issues/${world.host.key}/conversation`);
   // The quote is the one link to the parent's turn (`ReplyQuote`'s `ReferenceHostIs` control),
   // so the parent's references inside it are names that link nothing.
-  const quote = conversationTurn(page, "message", reply.id).locator(
+  const quote = conversationTurn(page, "comment", reply.id).locator(
     "a[href] [data-markdown-preview]"
   );
 
@@ -324,15 +259,15 @@ async function expectRowReadsForms(scope: Locator, world: ReadingWorld): Promise
   await expect(scope).not.toContainText("dispatch://");
 }
 
-// SLOW(>=2s): seeds the reading world and a Legion daemon's message, then loads the new issue
-// page at `/activity`, which opens Details' History and resolves each reference the turn holds.
+// SLOW(>=2s): seeds the reading world and a Legion daemon's post, then loads the new issue page at
+// `/activity`, which opens Details' History and resolves each reference the turn holds.
 test("issue-page-history-turn: an agents' thread turn in the new page's history draws a stored key, an address and a party through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  // A message the project's Legion daemon writes with no target opens a thread the new page's
+  // A post the project's Legion daemon writes with no mention opens a thread the new page's
   // history holds whole (`agents-only.ts`).
-  const turn = await createMessage(
+  const turn = await createComment(
     world.host.key,
     { body: readingText(world) },
     daemonOf(issueProject(world.host.key))

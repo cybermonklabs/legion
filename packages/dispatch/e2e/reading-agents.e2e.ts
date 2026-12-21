@@ -39,7 +39,7 @@ import {
   readingText,
   seedReadingWorld,
 } from "./reading-rows";
-import { MESSAGE_REFUSED, refusePosts } from "./sends";
+import { DIRECT_POST_REFUSED, refusePosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 
 /** Opens the Agents page and the reading session's row. A row opens collapsed, and its
@@ -113,7 +113,7 @@ test("agents-row-reply: a row's reply turn draws every form of a stored referenc
   const row = await openReadingRow(page);
   // The reply's body alone: the turn also names its author through `AgentName` and quotes the
   // question in a preview, and neither is the stored reply.
-  const body = row.locator(`li[data-reply][data-turn="message:${reply.id}"] div.dispatch-markdown`);
+  const body = row.locator(`li[data-reply][data-turn="comment:${reply.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
 });
 
@@ -129,7 +129,7 @@ test("agents-row-message: a row's targeted message card draws every form of a st
   // The message's body alone: the card also names its author and the session it went to, each
   // through `AgentName`, and neither is the stored message. No reply is seeded, so the card
   // holds no reply's body either.
-  const body = row.locator(`li[data-turn="message:${sent.id}"] div.dispatch-markdown`);
+  const body = row.locator(`li[data-turn="comment:${sent.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
 });
 
@@ -155,7 +155,7 @@ test("agents-row-reply/direct-message: a row's reply to a message sent on no iss
     { id: READING_SESSION_ID, kind: "session" }
   )) as Message;
   const row = await openReadingRow(page);
-  const body = row.locator(`li[data-reply][data-turn="message:${reply.id}"] div.dispatch-markdown`);
+  const body = row.locator(`li[data-reply][data-turn="comment:${reply.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
 });
 
@@ -168,7 +168,7 @@ test("agents-row-message/direct-message: a row's message sent on no issue draws 
   const world = await seedReadingWorld();
   const sent = await messageTheSessionAlone(readingText(world));
   const row = await openReadingRow(page);
-  const body = row.locator(`li[data-turn="message:${sent.id}"] div.dispatch-markdown`);
+  const body = row.locator(`li[data-turn="comment:${sent.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
 });
 
@@ -342,8 +342,8 @@ test("agent-held-send: the live view's held message draws every form but a quest
   // the live view holds the draft as the viewer's own message, unsent.
   const refuse = await refusePosts(
     page,
-    `**/api/v1/agents/${READING_SESSION_ID}/messages`,
-    MESSAGE_REFUSED
+    `**/api/v1/agents/${READING_SESSION_ID}/comments`,
+    DIRECT_POST_REFUSED
   );
   await page.goto(`/agents/${READING_SESSION_ID}/live`);
   const view = frontLiveView(page);

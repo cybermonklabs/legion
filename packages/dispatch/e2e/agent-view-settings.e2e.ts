@@ -10,10 +10,10 @@ import {
 import {
   baseUrl,
   e2eAgentToken,
-  listAgentMessages,
+  listAgentComments,
   mintAgentToken,
   publishAgentStreamFrame,
-  replyToMessageDelivery,
+  replyToDirectPost,
   setAgentStreamResponder,
 } from "./api";
 import { settledState } from "./settled";
@@ -224,10 +224,10 @@ async function expectPicked(page: Page, model: string, level: string): Promise<v
 }
 
 /** The switch whose body is `body` once Dispatch has stored it and sent it: its stored id, its
- *  author, and the delivery attempt the fake Envoy's frame carries. Dispatch stores the message,
+ *  author, and the delivery attempt the fake Envoy's frame carries. Dispatch stores the post,
  *  then records the attempt, and sends the frame only once that attempt is committed, so a reply
  *  naming the frame's attempt finds it, as a real session's reply to the frame it received does;
- *  a reply sent as soon as the message is listed can arrive before its attempt exists. */
+ *  a reply sent as soon as the post is listed can arrive before its attempt exists. */
 async function storedSwitch(
   sessionID: string,
   body: string
@@ -236,10 +236,10 @@ async function storedSwitch(
   await expect
     .poll(async () => {
       const frame = (await getSentMessages()).find((sent) => sent.message === body);
-      const read = (await listAgentMessages(sessionID)).find((row) => row.message.body === body);
+      const read = (await listAgentComments(sessionID)).find((row) => row.body === body);
       if (frame === undefined || read === undefined) return false;
       const { delivery } = JSON.parse(String(frame.payload)) as { delivery: { attempt: number } };
-      found = { attempt: delivery.attempt, author: read.message.author, id: read.message.id };
+      found = { attempt: delivery.attempt, author: read.author, id: read.id };
       return true;
     }, PROBE)
     .toBe(true);
@@ -277,7 +277,7 @@ function answer(
   delivery: { id: string; attempt: number },
   body: string
 ): Promise<unknown> {
-  return replyToMessageDelivery(
+  return replyToDirectPost(
     delivery.id,
     { attempt: delivery.attempt, body },
     { id: sessionID, kind: "session" }
@@ -632,7 +632,7 @@ test("a switch from the header is stored under the person who made it and names 
 // token - is refused the route, 403 OAUTH_SCOPE_REQUIRED under the challenge RFC 6750 gives that
 // refusal, and nothing is sent. A person's own token sends for them, and what it sends is
 // recorded as the person with the agent beside them, which is how every reader names it. And the
-// mechanism that still keeps an agent from switching a session's model is the accept: a message
+// mechanism that still keeps an agent from switching a session's model is the take: a post
 // carrying an act is never taken as the session's own user turn (409 ACCEPT_WRITTEN_BY_AGENT),
 // so the text an agent wrote reaches the session as a card it reads rather than as typed input
 // it runs. No test exercised that refusal in a browser before this one.
@@ -648,11 +648,11 @@ test("a person's own token sends a switch recorded as them with the agent beside
   const agentSession = "e2e-switch-agent";
   expect(await getSentMessages()).toEqual([]);
 
-  const messagesPath = `/api/v1/agents/${encodeURIComponent(id)}/messages`;
+  const postsPath = `/api/v1/agents/${encodeURIComponent(id)}/comments`;
   const switchBody = { body: "/model anthropic/model-b", delivery: "steer" };
   // The shared token holds no scope, so the gate refuses it before the body is read: the actor
   // it names changes nothing.
-  const shared = await fetch(new URL(messagesPath, baseUrl), {
+  const shared = await fetch(new URL(postsPath, baseUrl), {
     body: JSON.stringify({ ...switchBody, actor: { id, kind: "session" } }),
     headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
     method: "POST",
@@ -663,18 +663,18 @@ test("a person's own token sends a switch recorded as them with the agent beside
     'Bearer error="insufficient_scope", scope="person"'
   );
   expect(await getSentMessages()).toEqual([]);
-  expect(await listAgentMessages(id)).toEqual([]);
+  expect(await listAgentComments(id)).toEqual([]);
 
-  const sent = await fetch(new URL(`${messagesPath}?session=${agentSession}`, baseUrl), {
+  const sent = await fetch(new URL(`${postsPath}?session=${agentSession}`, baseUrl), {
     body: JSON.stringify(switchBody),
     headers: { Authorization: `Bearer ${personal}`, "Content-Type": "application/json" },
     method: "POST",
   });
   expect(sent.status, await sent.text()).toBe(201);
   const stored = await storedSwitch(id, "/model anthropic/model-b");
-  const read = await listAgentMessages(id);
+  const read = await listAgentComments(id);
   expect(read).toHaveLength(1);
-  expect(read[0]?.message.author).toMatchObject({
+  expect(read[0]?.author).toMatchObject({
     act: { session: agentSession },
     id: "alice",
     kind: "user",
@@ -686,11 +686,11 @@ test("a person's own token sends a switch recorded as them with the agent beside
   // The session may not take it as its own turn: the act is what refuses it, and the person
   // typed nothing.
   const accept = await fetch(
-    new URL(`/api/v1/messages/${stored.id}/deliveries/${stored.attempt}/accept`, baseUrl),
+    new URL(`/api/v1/comments/${stored.id}/deliveries/${stored.attempt}/state`, baseUrl),
     {
-      body: JSON.stringify({ actor: { id, kind: "session" } }),
+      body: JSON.stringify({ actor: { id, kind: "session" }, state: "accepted" }),
       headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-      method: "POST",
+      method: "PUT",
     }
   );
   expect(accept.status).toBe(409);

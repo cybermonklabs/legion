@@ -23,7 +23,6 @@ import {
   createProject,
   getArtifactBlocks,
   getIssueEvents,
-  getMessage,
   getMyState,
   listComments,
   patchIssue,
@@ -763,19 +762,16 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
   });
 });
 
-/** The id of the reply whose words are `words` that Dispatch holds to message `turn` of issue
- *  `key`, once it holds one: a reply to a message is a message (`send-request.ts`), which the
- *  root's read lists among its replies with `in_reply_to` naming the turn it answers. */
-async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
+/** The id of the reply whose words are `words` that Dispatch holds to post `turn` of issue `key`,
+ *  once it holds one: a reply is a comment whose `reply_to` names the turn it answers. */
+async function replyToPost(key: string, turn: string, words: string): Promise<string> {
   const read = async () =>
-    ((await getMessage(key, turn)).replies ?? []).find(
-      (one) => one.body === words && one.in_reply_to === turn
-    )?.id;
+    (await listComments(key)).find((one) => one.body === words && one.reply_to === turn)?.id;
   await expect
-    .poll(read, { message: `Dispatch holds no reply "${words}" to message ${turn}` })
+    .poll(read, { message: `Dispatch holds no reply "${words}" to post ${turn}` })
     .toBeDefined();
   const id = await read();
-  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to message ${turn}`);
+  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to post ${turn}`);
   return id;
 }
 
@@ -798,7 +794,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
     await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
     const words = "A reply to the daemon's turn, from the history.";
     await sendFromComposer(page, words);
-    const sent = await replyToMessage(seeded.key, seeded.daemon.id, words);
+    const sent = await replyToPost(seeded.key, seeded.daemon.id, words);
     const reply = historyItem(page, sent);
     await expect(reply, "the reply is not drawn in the panel's history").toBeVisible();
     await expect(
@@ -959,7 +955,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await expect(field, "the line at the foot took no caret").toBeFocused();
       const { held } = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${seeded.key}/messages(?:\\?|$)`),
+        new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
         { method: "POST" }
       );
       await field.press("Enter");
@@ -983,7 +979,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await nextFrames(page);
       expect(await moves(), "the focus left the page's body before the reply landed").toEqual([]);
       await send.continue();
-      const sent = await replyToMessage(seeded.key, seeded.daemon, words);
+      const sent = await replyToPost(seeded.key, seeded.daemon, words);
       await expect(
         historyItem(page, sent),
         "the reply landed and the panel's history draws no turn of it"

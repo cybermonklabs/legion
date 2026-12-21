@@ -57,11 +57,13 @@ const brokenTypedBlocks = {
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Unknown directive" });
-  const container = {
-    ask: (await createAsk(issue.key, { question: unknownContainer }, agent)).id,
-    comment: (await createComment(issue.key, { body: unknownContainer }, agent)).id,
-    message: (await createMessage(issue.key, { body: unknownContainer }, agent)).id,
-  };
+  // The turn id of each card holding the unknown container: a message is drawn as the comment
+  // with its id.
+  const container = [
+    `ask:${(await createAsk(issue.key, { question: unknownContainer }, agent)).id}`,
+    `comment:${(await createComment(issue.key, { body: unknownContainer }, agent)).id}`,
+    `comment:${(await createMessage(issue.key, { body: unknownContainer }, agent)).id}`,
+  ];
   // Each broken body with the lines its card must still draw, so the loop below looks nothing up
   // a second time. The ask is created before the message, which is the order their turns stand
   // in the Conversation.
@@ -92,7 +94,7 @@ const test = stubbed(async () => {
   return {
     broken: [
       { lines: brokenTypedBlocks.ask.lines, turn: `ask:${brokenAsk.id}` },
-      { lines: brokenTypedBlocks.message.lines, turn: `message:${brokenMessage}` },
+      { lines: brokenTypedBlocks.message.lines, turn: `comment:${brokenMessage}` },
     ],
     container,
     issue: issue.key,
@@ -111,8 +113,8 @@ test("Conversation draws an unknown or broken block as formatted markdown with i
 
   // Each card is found by its turn id, not by its formatted content: a body that fell back to
   // raw text renders `**bold**` and no `strong`, and these assertions then fail.
-  for (const [kind, id] of Object.entries(scene.container)) {
-    const card = page.locator(`[data-turn="${kind}:${id}"]`);
+  for (const turn of scene.container) {
+    const card = page.locator(`[data-turn="${turn}"]`);
     await expect(card).toHaveCount(1);
     await expect(card.locator("strong").filter({ hasText: /^bold$/ })).toBeVisible();
     await expect(card.locator("strong").filter({ hasText: /^inner$/ })).toBeVisible();
@@ -135,7 +137,7 @@ test("Conversation draws an unknown or broken block as formatted markdown with i
   }
 
   for (const message of scene.stored) {
-    const card = page.locator(`[data-turn="message:${message}"]`);
+    const card = page.locator(`[data-turn="comment:${message}"]`);
     await expect(card).toHaveCount(1);
     await expect(card.locator("strong").filter({ hasText: /^bold$/ })).toBeVisible();
     for (const line of [":::a", "body words", ":::", "After"]) {

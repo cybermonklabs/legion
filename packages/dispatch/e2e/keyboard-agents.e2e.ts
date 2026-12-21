@@ -16,7 +16,7 @@ import {
   setSessionRecord,
   shownAgentRows,
 } from "./agents";
-import { createMessage } from "./api";
+import { createComment } from "./api";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
 import { frontLiveView } from "./live-views";
@@ -60,7 +60,7 @@ async function lateLiveViewSend(page: Page): Promise<LateLiveViewSend> {
   let refused = 0;
   let held = 0;
   const { promise: released, resolve: release } = Promise.withResolvers<void>();
-  await page.route(`**/api/v1/agents/${plannerSession.session_id}/messages`, async (route) => {
+  await page.route(`**/api/v1/agents/${plannerSession.session_id}/comments`, async (route) => {
     const request = route.request();
     if (request.method() !== "POST") return route.fallback();
     if (request.postDataJSON()?.body !== LIVE_VIEW_SEND) {
@@ -937,7 +937,9 @@ test.describe("agents page", () => {
       await pick("");
       await expect(field).toHaveValue(`who owns this ${reviewerMention}`);
       const sentMessage = page.waitForRequest(
-        (request) => request.method() === "POST" && request.url().includes("/messages")
+        (request) =>
+          request.method() === "POST" &&
+          /^\/api\/v1\/agents\/[^/]+\/comments$/.test(new URL(request.url()).pathname)
       );
       await field.click();
       await page.keyboard.press("Control+Enter");
@@ -1018,7 +1020,7 @@ test.describe("agents page", () => {
       const reviewer = rows.nth(1);
 
       // Hold the send open so the reader has a window to click in, as a slow server would.
-      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -1065,7 +1067,7 @@ test.describe("agents page", () => {
       const reviewer = agentRow(page, reviewerSession.session_id);
 
       // Hold the send open, as a slow server would, across the session's end.
-      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
 
       await page.keyboard.press("j");
       await expect(planner).toBeFocused();
@@ -1123,7 +1125,7 @@ test.describe("agents page", () => {
       const reviewer = agentRow(page, reviewerSession.session_id);
 
       // Hold the send open, as a slow server would, across the session's end.
-      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
 
       await page.keyboard.press("j");
       await expect(planner).toBeFocused();
@@ -1198,7 +1200,7 @@ test.describe("agents page", () => {
 
       // Hold the send open, as a slow server would, so the focus the press left is read while the
       // send is out.
-      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
 
       await page.keyboard.press("j");
       await expect(planner).toBeFocused();
@@ -1250,7 +1252,7 @@ test.describe("agents page", () => {
       const planner = agentRow(page, plannerSession.session_id);
 
       // Hold the send open, as a slow server would, so Send is pressed while the send is out.
-      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
 
       await page.keyboard.press("j");
       await expect(planner).toBeFocused();
@@ -1353,15 +1355,15 @@ test.describe("agents page", () => {
     }
   });
 
-  // `i` clicks a button that only renders while the row is not replying to a message, so it is
+  // `i` clicks a button that only renders while the row is not replying to a post, so it is
   // advertised only when that button is reachable - the rule this slice already applied to the
   // Inbox's own snooze.
   test("i is listed as unavailable while the row is answering a message", async ({ browser }) => {
     const issueKey = await seedAgents();
-    const root = await createMessage(issueKey, {
+    const root = await createComment(issueKey, {
       body: "Can this ship?",
       delivery: "btw",
-      target: `session:${plannerSession.session_id}`,
+      mentions: [{ target: `session:${plannerSession.session_id}` }],
     });
     expect(root.id).toBeTruthy();
     const context = await asUser(browser, "alice");

@@ -62,9 +62,10 @@ export async function seedDecisionBody({
 
 /**
  * One message on `issueKey` by `author` whose `body` holds a decision block, written as one
- * `insert into messages`, and the new message's id, which the Conversation draws its turn by
- * (`data-turn="message:<id>"`). It is a root message of the issue, as a message written through
- * the API with no target and no `in_reply_to` is.
+ * `insert into messages`, and the new message's id. The mirror carries it to the comment with
+ * that id, which the Conversation draws its turn by (`data-turn="comment:<id>"`). It is a root
+ * message of the issue, as a message written through the API with no target and no
+ * `in_reply_to` is.
  */
 export async function seedDecisionMessage({
   author,

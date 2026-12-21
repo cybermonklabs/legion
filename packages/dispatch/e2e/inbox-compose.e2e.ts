@@ -3,7 +3,7 @@
  *  recorder's queued envelope, which only a live server makes */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src/api/types";
+import type { BroadcastCreated, Comment } from "../web/src/api/types";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
@@ -22,7 +22,7 @@ import {
   getComment,
   listComments,
   queuedEnvelopesOf,
-  replyToMessageDelivery,
+  replyToDirectPost,
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
@@ -154,7 +154,7 @@ function isCommentInput(body: unknown): body is { body: string } {
   );
 }
 
-/** Every write the page sends to an agent from here on: each message to one session and each
+/** Every write the page sends to an agent from here on: each direct post to one session and each
  *  broadcast, and optionally comments on issues, by method and path. */
 function watchAgentWrites(page: Page, includeComments = false): Request[] {
   const writes: Request[] = [];
@@ -163,7 +163,7 @@ function watchAgentWrites(page: Page, includeComments = false): Request[] {
     if (
       request.method() === "POST" &&
       (path === "/api/v1/broadcasts" ||
-        /^\/api\/v1\/agents\/[^/]+\/messages$/.test(path) ||
+        /^\/api\/v1\/agents\/[^/]+\/comments$/.test(path) ||
         (includeComments && /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)))
     ) {
       writes.push(request);
@@ -189,15 +189,20 @@ function described(writes: readonly Request[]): string {
     .join("\n");
 }
 
-/** The page's next read of one message, `GET /api/v1/messages/{id}`, once it lands. It is set
- *  before Send: the dialog reads the message as soon as the answer lands, so a wait set after the
- *  answer could miss that one read. */
-function nextMessageRead(page: Page) {
+/** The page's next read of one post, `GET /api/v1/comments/{id}`, once it lands. It is set before
+ *  Send: the dialog reads the post as soon as the answer lands, so a wait set after the answer
+ *  could miss that one read. */
+function nextPostRead(page: Page) {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      /^\/api\/v1\/messages\/[^/]+$/.test(new URL(response.url()).pathname)
+      /^\/api\/v1\/comments\/[^/]+$/.test(new URL(response.url()).pathname)
   );
+}
+
+/** A read of one post, as `GET /api/v1/comments/{id}` answers it. */
+interface PostRead {
+  readonly comment: Comment;
 }
 
 /** A broadcast's copies, once each has an attempt that took. */
@@ -262,7 +267,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     const agentsSingle = page.waitForRequest(
       (request) =>
         request.method() === "POST" &&
-        new URL(request.url()).pathname === `/api/v1/agents/${builder.session_id}/messages`
+        new URL(request.url()).pathname === `/api/v1/agents/${builder.session_id}/comments`
     );
     await rowBox.press("Control+Enter");
     const agentsSingleInput = keyedWrite(await agentsSingle).input;
@@ -310,14 +315,14 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await closeRecipients(page);
     await dialog.getByRole("textbox", { name: "Comment" }).fill(single);
     const writes = watchAgentWrites(page, true);
-    const singleAnswer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
+    const singleAnswer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/comments`);
     await dialog.getByRole("button", { name: "Send" }).click();
     await singleAnswer;
     await expect(dialog.getByRole("region", { name: "Where your message went" })).toBeVisible();
     expect(writes.length, `the writes the dialog sent:\n${described(writes)}`).toBe(1);
     // `watchAgentWrites` keeps only POST requests: the one write is the send to that session.
     expect(new URL(writes[0]?.url() ?? "").pathname).toBe(
-      `/api/v1/agents/${builder.session_id}/messages`
+      `/api/v1/agents/${builder.session_id}/comments`
     );
     expect(writes.map((request) => keyedWrite(request).input)).toEqual([agentsSingleInput]);
 
@@ -368,7 +373,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     for (const copy of copies ?? []) {
       const reply = `${copy.session_id} has it in hand.`;
       replies.set(copy.message.id, reply);
-      await replyToMessageDelivery(
+      await replyToDirectPost(
         copy.message.id,
         { attempt: 1, body: reply },
         { id: copy.session_id, kind: "session" }
@@ -397,7 +402,8 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     ).toBe(documentMarker);
     expect(documentLoads, "documents loaded during the three replies").toEqual([]);
 
-    // One comment for all three on a picked issue. Aside is an explicit pick, not the default.
+    // One comment for all three on a picked issue, which names them beside its words. A leading
+    // /aside picks Aside for every one of them, and leaves the words.
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Prepare the release" });
     await newMessage(page).click();
@@ -407,16 +413,10 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
       sessions.map((agent) => agent.title)
     );
     await pickIssue(page, issue);
-    const mode = listTrigger(dialog, "Delivery mode");
-    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    await mode.click();
-    await page
-      .getByRole("listbox", { name: "Delivery mode options" })
-      .getByRole("option", { exact: true, name: "Aside" })
-      .click();
-    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
+    // The composer draws no control of its own for the mode: the message's command picks it.
+    await expect(listTrigger(dialog, "Delivery mode")).toHaveCount(0);
     const commentBody = "Write the release notes here.";
-    await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(commentBody);
+    await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(`/aside ${commentBody}`);
     const commentPath = `/api/v1/issues/${issue.key}/comments`;
     writes.length = 0;
     const postedComment = answerTo(page, "POST", commentPath);
@@ -431,10 +431,10 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     const comment = (await commentResponse.json()) as Comment;
     const recorded = await listComments(issue.key);
     expect(recorded.map((each) => each.id)).toEqual([comment.id]);
-    for (const agent of sessions) {
-      expect(comment.body).toContain(`[@${agent.title}](dispatch://agent/${agent.session_id})`);
-    }
-    expect(comment.body).toContain(commentBody);
+    expect(comment.body).toBe(commentBody);
+    expect((comment.mentions ?? []).map(({ target }) => target)).toEqual(
+      sessions.map((agent) => `session:${agent.session_id}`)
+    );
     const modes = (comment.mentions ?? []).map(({ target, delivery }) => [target, delivery]);
     console.log("Issue comment mention modes:", JSON.stringify(modes));
     expect(modes).toEqual(sessions.map((agent) => [`session:${agent.session_id}`, "aside"]));
@@ -604,8 +604,9 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     const stalledLine = (await stateOf(page, stalled.session_id).textContent()) ?? "";
     expect(stalledLine, "the unresponsive recipient's line").not.toContain("stopped");
     expect(stalledLine, "the unresponsive recipient's line").not.toContain("Not running");
-    // Three recipients: the broadcast composer's fields and the same optional Issue picker.
-    await expect(listTrigger(dialog, "Delivery mode")).toBeVisible();
+    // Three recipients: the broadcast composer's fields and the same optional Issue picker, and no
+    // control of its own for the mode, which the message's command picks.
+    await expect(listTrigger(dialog, "Delivery mode")).toHaveCount(0);
     const broadcastBox = dialog.getByRole("textbox", { name: "Broadcast message" });
     await expect(broadcastBox).toBeVisible();
     const picker = dialog.getByRole("button", { name: /^Choose issue/ });
@@ -683,14 +684,14 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     // To the unknown session alone: the server records the publish on its subject (the test
     // hooks' recorder, as a bus would take it), so the attempt is queued and never left out.
     await pickUnknownAlone();
-    const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
-    const queuedReadAnswer = nextMessageRead(page);
+    const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/comments`);
+    const queuedReadAnswer = nextPostRead(page);
     await dialog.getByRole("button", { name: "Send" }).click();
-    const queuedMessage = (await (await queuedAnswer).json()) as Message;
+    const queuedMessage = (await (await queuedAnswer).json()) as Comment;
     const queuedReadResponse = await queuedReadAnswer;
-    expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/messages/${queuedMessage.id}`);
-    const queuedRead = (await queuedReadResponse.json()) as MessageRead;
-    expect(queuedRead.message.deliveries?.at(-1)?.state).toBe("queued");
+    expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/comments/${queuedMessage.id}`);
+    const queuedRead = (await queuedReadResponse.json()) as PostRead;
+    expect(queuedRead.comment.deliveries?.at(-1)?.state).toBe("queued");
     const envelopes = await queuedEnvelopesOf(queuedMessage.id);
     expect(envelopes.map((envelope) => envelope.subject)).toEqual([
       `notifications.agent.${unknown.session_id}`,
@@ -705,21 +706,21 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
 
-    // Again, with the page's read of the message answering what Dispatch records where it has no
-    // bus or the publish fails: the attempt failed with the listener's words.
+    // Again, with the page's read of the post answering what Dispatch records where it has no bus
+    // or the publish fails: the attempt failed with the listener's words.
     await pickUnknownAlone();
     const failure = `no live session ${unknown.session_id}`;
-    await page.route(/\/api\/v1\/messages\/[^/]+$/, async (route) => {
+    await page.route(/\/api\/v1\/comments\/[^/]+$/, async (route) => {
       if (route.request().method() !== "GET") return route.continue();
       const response = await route.fetch();
-      const read = (await response.json()) as MessageRead;
-      const deliveries = (read.message.deliveries ?? []).map((delivery) => ({
+      const read = (await response.json()) as PostRead;
+      const deliveries = (read.comment.deliveries ?? []).map((delivery) => ({
         ...delivery,
         error: failure,
         state: "failed",
       }));
       await route.fulfill({
-        json: { ...read, message: { ...read.message, deliveries } },
+        json: { ...read, comment: { ...read.comment, deliveries } },
         response,
       });
     });
@@ -730,7 +731,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     expect(failedLabel, "the failed send's outcome").toContain(unknown.session_id);
     expect(failedLabel, "the failed send's outcome").not.toContain("Stored");
     expect(failedLabel, "the failed send's outcome").not.toContain("Left out");
-    await page.unroute(/\/api\/v1\/messages\/[^/]+$/);
+    await page.unroute(/\/api\/v1\/comments\/[^/]+$/);
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
@@ -857,7 +858,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await expect(dialog).toBeVisible();
 
     // The send's answer held two seconds: Send is held, and keeps the focus.
-    await page.route(`**/api/v1/agents/${builder.session_id}/messages`, async (route) => {
+    await page.route(`**/api/v1/agents/${builder.session_id}/comments`, async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
       // The answer is held two seconds. The reads of the held Send and its focus below take a
@@ -865,7 +866,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       await sleep(2_000);
       await route.fulfill({ response });
     });
-    const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
+    const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/comments`);
     await writeAndSend();
     await expect(send).toHaveAttribute("aria-disabled", "true");
     // A frame and a task on, while the answer is still held: the browser moves the focus off a
@@ -890,7 +891,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       `once the answer landed the focus is on ${await describeFocus(page)}`
     ).toBe(true);
     // The send's POST is no longer held from here on.
-    await page.unroute(`**/api/v1/agents/${builder.session_id}/messages`);
+    await page.unroute(`**/api/v1/agents/${builder.session_id}/comments`);
 
     // Done: closed, the focus on the row in hand, and the page not scrolled.
     await page.keyboard.press("Enter");
@@ -910,35 +911,21 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await dialog
       .getByRole("textbox", { name: "Broadcast message" })
       .fill("Freeze at five, please.");
-    const mode = listTrigger(dialog, "Delivery mode");
-    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
     await page.route("**/api/v1/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
-      // The answer is held two seconds. The click, the key and the reads of the held list below
-      // take a frame and a task, far less than that.
+      // The answer is held two seconds. The reads of the held composer below take a frame and a
+      // task, far less than that.
       await sleep(2_000);
       await route.fulfill({ response });
     });
     const broadcastAnswer = answerTo(page, "POST", "/api/v1/broadcasts");
     await dialog.getByRole("button", { name: "Send to 2" }).click();
-    // While it is held, the Delivery mode list is held with Send: a click and ArrowDown open
-    // nothing, and the mode stays the one that went out.
-    await expect(mode).toHaveAttribute("aria-disabled", "true");
-    // Forced: Playwright waits for an aria-disabled control to turn enabled before it clicks,
-    // and a person's click lands at once.
-    await mode.click({ force: true });
-    await page.keyboard.press("ArrowDown");
-    // A frame and a task on, by when a list the click or the key opened is drawn. The answer is
-    // still held there.
+    // While it is held, the message box is held with Send, so what is shown is what went out.
     await frameAndTask(page);
-    await expect(mode).toHaveAttribute("aria-disabled", "true");
-    // Read once: a read that waits passes at once on a list that has not opened yet.
-    expect(
-      await mode.getAttribute("aria-expanded"),
-      "the held Delivery mode list after a click and ArrowDown"
-    ).toBe("false");
-    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
+    await expect(dialog.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(
+      "Freeze at five, please."
+    );
     await (await broadcastAnswer).finished();
     await page.unroute("**/api/v1/broadcasts");
 
@@ -1036,7 +1023,7 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
     await expect(dialog).toBeVisible();
     await pickRecipients(page, [builder.title]);
     await dialog.getByRole("textbox", { name: "Comment" }).fill("Status of the mirror?");
-    const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
+    const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/comments`);
     await dialog.getByRole("button", { name: "Send" }).click();
     await answer;
     await dialog.getByRole("button", { name: "Done" }).click();

@@ -4,7 +4,7 @@ import { createComment, createIssue, createProject } from "./api";
 import { openFromSidebar } from "./editor";
 import {
   answeredPost,
-  MESSAGE_REFUSED,
+  DIRECT_POST_REFUSED,
   navigateInApp,
   refusePosts,
   WRITE_REFUSED,
@@ -72,8 +72,8 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     const row = agentRow(page, plannerSession.session_id);
     const field = row.getByRole("textbox", { name: "Comment" });
     // A server that is down is tried again under the send's key; Dispatch's own verdict is what
-    // hands a message to one session back refused.
-    const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+    // hands a post to one session back refused.
+    const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
     await page.keyboard.press("j");
     await page.keyboard.press("Enter");
     await expect(field).toBeFocused();
@@ -88,7 +88,7 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
       (response) =>
         response.request().method() === "POST" &&
         response.url().includes("/api/v1/agents/") &&
-        response.status() === MESSAGE_REFUSED.status
+        response.status() === DIRECT_POST_REFUSED.status
     );
     refuse();
     await refused;
@@ -97,18 +97,17 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     // The page draws the row open or shut, so it reads which once the row has drawn, and opens
     // it only where it came back shut.
     if ((await expandedState("the Planner row", planner)) === "shut") await planner.click();
-    await expect(row.getByText(`Couldn't send — ${MESSAGE_REFUSED.error}`)).toBeVisible();
+    await expect(row.getByText(`Couldn't send — ${DIRECT_POST_REFUSED.error}`)).toBeVisible();
     await expect(field).toHaveValue("Status please");
   } finally {
     await alice.close();
   }
 });
 
-// At a desktop width a comment's Reply answers the same docked composer and send name a
-// message's Reply answers at every width: a refusal it holds for one comment or message must
-// redirect a later Reply onto it, not be silently overwritten, the same way the phone thread
-// composer already redirects a Reply on another comment (`redirectedReplyTarget` in
-// `held-sends.ts`, read by both `beginReply`s).
+// At a desktop width every comment's Reply answers the same docked composer and send name: a
+// refusal it holds for one comment must redirect a later Reply onto it, not be silently
+// overwritten, the same way the phone thread composer already redirects a Reply on another
+// comment (`redirectedReplyTarget` in `held-sends.ts`, read by both `beginReply`s).
 test("a docked Reply on a different comment redirects onto the one whose refusal it holds", async ({
   browser,
 }) => {

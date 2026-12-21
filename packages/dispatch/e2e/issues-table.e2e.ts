@@ -13,12 +13,12 @@ import {
 } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
-  createMessage,
   createPriority,
   createProject,
   getIssue,
-  listIssueMessages,
+  listComments,
   listIssues,
   patchIssue,
   seedAgentStreamConversations,
@@ -311,7 +311,7 @@ test("merging an epic moves open descendants through closed intermediates and pr
     parent: closed.key,
     title: "Open below completed work",
   });
-  await createMessage(closed.key, { body: "Completed this work." });
+  await createComment(closed.key, { body: "Completed this work." });
   const closedBefore = await patchIssue(closed.key, { status: "done" });
   const context = await asUser(browser, "alice");
   try {
@@ -335,7 +335,7 @@ test("merging an epic moves open descendants through closed intermediates and pr
     const closedAfter = await getIssue(closed.key);
     expect(closedAfter.parent).toBe(source.key);
     expect(closedAfter.closed_at).toBe(closedBefore.closed_at);
-    expect((await listIssueMessages(source.key)).map((read) => read.message.body)).toContain(
+    expect((await listComments(source.key)).map((read) => read.body)).toContain(
       `Merged into ${target.key} (“${target.title}”) from the issues table.`
     );
   } finally {
@@ -750,7 +750,7 @@ async function walkTheBarCombinations(
 // above it. A refused change is pending, and the Agents page loads with the banner shown and three
 // agents selected for broadcast. Scrolled to its end in a short window, the page leaves the
 // composer resting above the section of ended sessions, where Pending changes once lay over its
-// message box, its mode and Send. At four short sizes and at 1280x720, 1600x1000 and 1920x1080 the
+// message box and Send. At four short sizes and at 1280x720, 1600x1000 and 1920x1080 the
 // row reads the composer with Pending changes and the banner, then with Pending changes
 // discarded, then alone, each through the shared probe as the row above reads it. There, at the
 // real end of the document's scroll, no leaf of the page's own content meets either float: the
@@ -775,13 +775,15 @@ test("no two of the broadcast composer, Pending changes and the update banner me
   // the other, and each keeps its own order.
   const [, refused] = await Promise.all([
     (async () => {
+      // Each takes Send, so a broadcast with no command in front reaches all three.
       await setLiveSessions([
-        ...titles.map((title, index) =>
-          listedSession(
+        ...titles.map((title, index) => ({
+          ...listedSession(
             `01a04731-0c07-7000-8000-0000000001${String(index).padStart(2, "0")}`,
             title
-          )
-        ),
+          ),
+          capabilities: ["aside", "btw", "steer"],
+        })),
         listedSession(endedSession, "Ended"),
       ]);
       await seedUnreadReply(endedSession);
@@ -825,10 +827,6 @@ test("no two of the broadcast composer, Pending changes and the update banner me
         {
           name: "the message box",
           control: broadcast.getByRole("textbox", { name: "Broadcast message" }),
-        },
-        {
-          name: "Delivery mode",
-          control: listTrigger(broadcast, "Delivery mode"),
         },
         ...namedButtons(broadcast, ["Send to 3"]),
         {
@@ -1213,7 +1211,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     parent: epic.key,
     title: "Closed intermediate",
   });
-  await createMessage(parent.key, { body: "Closed intermediate work." });
+  await createComment(parent.key, { body: "Closed intermediate work." });
   await patchIssue(parent.key, { status: "done" });
   for (let index = 0; index < 80; index++)
     await createIssue({ project: "CORE", title: `B work ${String(index).padStart(3, "0")}` });
@@ -1763,7 +1761,7 @@ test("phone status labels are readable and closed issues load from the Status fi
   const testing = await createIssue({ project: "CORE", title: "Testing member" });
   await patchIssue(testing.key, { status: "testing" });
   const closed = await createIssue({ project: "CORE", title: "Completed member" });
-  await createMessage(closed.key, { body: "Finished this member." });
+  await createComment(closed.key, { body: "Finished this member." });
   await patchIssue(closed.key, { status: "done" });
   // With touch on, as on a phone: below 1280 px the 44 px floor holds only for a coarse pointer.
   const context = await asUser(browser, "alice", { hasTouch: true });
@@ -1876,7 +1874,7 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
   await createProject({ key: "CORE", name: "Core" });
   const parent = await createIssue({ project: "CORE", title: "Unavailable ancestor" });
   await createIssue({ project: "CORE", parent: parent.key, title: "Open child" });
-  await createMessage(parent.key, { body: "Closed ancestor." });
+  await createComment(parent.key, { body: "Closed ancestor." });
   await patchIssue(parent.key, { status: "done" });
   const context = await asUser(browser, "alice");
   try {
@@ -1930,7 +1928,7 @@ test("a refused merge move leaves the source open without a close reason", async
     await expect(page.getByRole("alert")).toContainText(bad.key);
     await expect.poll(() => getIssue(good.key).then((issue) => issue.parent)).toBe(target.key);
     expect((await getIssue(source.key)).status).not.toBe("done");
-    expect(await listIssueMessages(source.key)).toHaveLength(0);
+    expect(await listComments(source.key)).toHaveLength(0);
   } finally {
     await context.close();
   }
@@ -1978,7 +1976,7 @@ test("a stopped committed epic retries one key and reload finishes only its rema
     if (!epic) throw new Error("The committed epic is missing");
     await expect(interrupted).toContainText(epic.key);
     expect((await getIssue(first.key)).parent).toBeNull();
-    await createMessage(closed.key, { body: "Completed while the action was interrupted." });
+    await createComment(closed.key, { body: "Completed while the action was interrupted." });
     await expect(
       page.getByRole("region", { name: "Project issues" }).getByRole("alert")
     ).toHaveCount(0);
@@ -2085,7 +2083,7 @@ test("reload mid merge moves current open descendants then records one reason an
     parent: source.key,
     title: "Independent completed move",
   });
-  await createMessage(bridge.key, { body: "Intermediate completed." });
+  await createComment(bridge.key, { body: "Intermediate completed." });
   await patchIssue(bridge.key, { status: "done" });
   const context = await asUser(browser, "alice");
   try {
@@ -2118,7 +2116,7 @@ test("reload mid merge moves current open descendants then records one reason an
     const interrupted = page.getByRole("region", { name: "Interrupted table action" });
     await expect(interrupted).toContainText(`Merge ${source.key} into ${target.key}`);
     expect((await getIssue(source.key)).status).not.toBe("done");
-    expect(await listIssueMessages(source.key)).toHaveLength(0);
+    expect(await listComments(source.key)).toHaveLength(0);
     const added = await createIssue({
       project: "CORE",
       parent: bridge.key,
@@ -2130,14 +2128,14 @@ test("reload mid merge moves current open descendants then records one reason an
     for (const child of [pendingChild, completedChild, added])
       expect((await getIssue(child.key)).parent).toBe(target.key);
     expect((await getIssue(bridge.key)).parent).toBe(source.key);
-    expect((await listIssueMessages(source.key)).map(({ message }) => message.body)).toEqual([
+    expect((await listComments(source.key)).map(({ body }) => body)).toEqual([
       expect.stringContaining(`Merged into ${target.key}`),
     ]);
     expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     await expect(interrupted).toHaveCount(0);
     await page.reload();
     await expect(interrupted).toHaveCount(0);
-    expect(await listIssueMessages(source.key)).toHaveLength(1);
+    expect(await listComments(source.key)).toHaveLength(1);
   } finally {
     await context.close();
   }

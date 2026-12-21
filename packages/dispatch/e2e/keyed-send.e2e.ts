@@ -24,33 +24,35 @@ import { pickReference } from "./ref-picker";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// A message to one session goes under an `Idempotency-Key`, and the page tries it again under
-// that key until Dispatch answers it (`writeUnderKey`, the one loop every write the page makes
-// runs); a broadcast is keyed and kept the same way. These rows run both against the real server:
-// an attempt whose answer the page never gets, and one a server that is down answers 503, each
-// end in one message per recipient and the composer cleared. Dispatch answers a repeat under a key
-// it has answered with the first answer's status, marked `Idempotency-Replayed: ?1`.
+// A post to one session goes under an `Idempotency-Key`, and the page tries it again under that
+// key until Dispatch answers it (`writeUnderKey`, the one loop every write the page makes runs); a
+// broadcast is keyed and kept the same way. These rows run both against the real server: an
+// attempt whose answer the page never gets, and one a server that is down answers 503, each end in
+// one post per recipient and the composer cleared. Dispatch answers a repeat under a key it has
+// answered with the first answer's status, marked `Idempotency-Replayed: ?1`.
 
-const messages = `/api/v1/agents/${plannerSession.session_id}/messages`;
+const messages = `/api/v1/agents/${plannerSession.session_id}/comments`;
 const broadcasts = "/api/v1/broadcasts";
 
-/** Opens the Planner's composer from the keyboard, types `body` and sends it. */
+/** Opens the Planner's composer from the keyboard, types `body` and sends it as an Aside: the
+ *  Planner takes Aside and BTW, not Send, so the message names the mode it goes in. */
 async function send(page: Page, body: string): Promise<void> {
   const field = agentRow(page, plannerSession.session_id).getByRole("textbox", { name: "Comment" });
   await page.keyboard.press("j");
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
-  await page.keyboard.type(body);
+  await field.fill(`/aside ${body}`);
   await page.keyboard.press("Control+Enter");
 }
 
-/** Ticks every session the page lists, types `body` into the broadcast composer and sends it. */
+/** Ticks every session the page lists, types `body` into the broadcast composer as a BTW, which
+ *  both sessions take, and sends it. */
 async function broadcast(page: Page, body: string): Promise<void> {
   for (const title of ["Planner", "Reviewer"]) {
     await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
   }
   const composer = page.getByRole("region", { name: "Broadcast" });
-  await composer.getByRole("textbox", { name: "Broadcast message" }).fill(body);
+  await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`/btw ${body}`);
   await composer.getByRole("button", { name: "Send to 2" }).click();
 }
 
@@ -95,7 +97,7 @@ test("a send whose answer is lost is tried again under its key, and delivered on
       input: { body: "Exactly once, please", delivery: "aside" },
       key: expect.any(String),
     });
-    // The same message under the same key: Dispatch answers it with the message it made.
+    // The same post under the same key: Dispatch answers it with the post it made.
     expect(second).toEqual(first);
     expect((await answer.json()).body).toBe("Exactly once, please");
     expect(await getSentMessages()).toMatchObject([

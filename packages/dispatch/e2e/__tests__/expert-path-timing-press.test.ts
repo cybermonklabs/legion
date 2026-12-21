@@ -477,7 +477,7 @@ test("press projection keeps only approved IDs, route roles and timing fields", 
       jsonPayload: {
         ...jsonPayload,
         route: ROUTES.live,
-        path: "/api/v1/agents/host%3Asession/messages",
+        path: "/api/v1/agents/host%3Asession/comments",
       },
     })
   ).toMatchObject({ route: ROUTES.live, requestId: jsonPayload.request_id, session: undefined });

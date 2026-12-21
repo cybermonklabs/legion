@@ -1104,7 +1104,7 @@ test("a message on the Conversation tab and on the Agents page sets the composer
 
   // The Conversation tab: its docked composer replies to the message and takes the quote.
   await page.goto(`/issues/${issue.key}/conversation`);
-  const turn = page.locator(`[data-turn="message:${message.id}"]`);
+  const turn = page.locator(`[data-turn="comment:${message.id}"]`);
   const body = turn.locator(".dispatch-markdown").first();
   await expect(body).toContainText("The ledger follows on Thursday.");
   await selectAcross(body, "The ledger", body, ".");

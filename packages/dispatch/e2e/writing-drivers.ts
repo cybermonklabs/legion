@@ -23,9 +23,9 @@ import {
   selectEditorText,
 } from "./editor";
 import { listTrigger } from "./filters";
-import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
+import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import {
@@ -151,7 +151,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     drive: async (page, world) => {
       const sent: string[] = [];
       page.on("request", (request) => {
-        if (new URL(request.url()).pathname.endsWith("/messages") && request.method() === "POST") {
+        if (new URL(request.url()).pathname.endsWith("/comments") && request.method() === "POST") {
           sent.push(request.url());
         }
       });
@@ -159,9 +159,9 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = page.getByTestId("agent-composer").locator("textarea");
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(field, "agent-live-composer", "agent-message");
+      await expectRow(field, "agent-live-composer", "direct-post");
       // Enter took the row; nothing was sent by it.
-      expect(sent, "Enter on a picker row sent a message").toEqual([]);
+      expect(sent, "Enter on a picker row sent a post").toEqual([]);
       // The `/` door is still the session's own commands, beside the three reference doors.
       await field.fill("/");
       await expect(page.getByRole("listbox", { name: "Slash commands" })).toBeVisible();
@@ -196,9 +196,9 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = row.getByRole("textbox", { name: "Comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      // With no issue picked the write is a message to the session, which names no issue and so
-      // lists everyone who has signed in.
-      await expectRow(field, "agents-row-composer", "agent-message");
+      // With no issue picked the write is a direct post to the session, which names no issue and
+      // so lists everyone who has signed in.
+      await expectRow(field, "agents-row-composer", "direct-post");
       await row.getByRole("button", { name: "Choose issue" }).click();
       // The issue pick is the shared list (`components/MultiSelect.tsx`): its options read as the
       // issue's key and title, and a click on one picks it (`issueOption`).
@@ -206,13 +206,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "agents-row-composer", "comment", () =>
         composerSend(page, "Comment", row).click()
       );
-      // The send has landed once the box holds the issue's own mention of the session again: the
-      // composer clears its draft to that seed as it calls `onSent`, which ends any reply. Reply
-      // is pressed only then, so the landing cannot take back the reply it starts.
-      await expect(field).toHaveValue(`${SESSION_MENTION} `);
-      // The reply under the message the row shows goes to that thread's target.
-      await row.getByRole("button", { exact: true, name: "Reply" }).first().click();
-      await expectRow(field, "agents-row-composer", "message-reply");
     },
   },
   "approval-reason": {
@@ -365,15 +358,13 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await issueOption(dialog, world.host).click();
       const comment = dialog.getByRole("textbox", { name: "Broadcast message" });
       await walkBox(comment, world);
-      // Both sessions take BTW, so `compositionDelivery` defaults to it and `sendIssueComment`
-      // chooses it for every mention.
-      await expect(listTrigger(dialog, "Delivery mode")).toHaveAccessibleName("Delivery mode BTW");
+      // The body carries no command, so the comment's mention of each recipient goes as Send.
       await expectRow(
         comment,
         "broadcast",
         "comment",
         () => dialog.getByRole("button", { exact: true, name: "Send to 2" }).click(),
-        { mode: "btw", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
+        { mode: "steer", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
       );
     },
     extraSessions: [BROADCAST_RECIPIENT],
@@ -386,17 +377,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "conversation-composer", "comment", () =>
         composerSend(page, "Comment").click()
       );
-      // The docked box stays after a send, and clears its draft as it calls `onSent`, which ends
-      // any reply. The Reply below is pressed once the box is empty, so the landing cannot take
-      // back the reply it starts.
-      await expect(field).toHaveValue("");
-      // A Reply under a message makes the same box answer that thread's target.
-      await page
-        .locator(`[data-turn="message:${world.message}"]`)
-        .getByRole("button", { name: "Reply" })
-        .first()
-        .click();
-      await expectRow(field, "conversation-composer", "message-reply");
     },
   },
   "create-issue-spec": {
@@ -541,18 +521,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
-      // The box clears its draft once the reply lands, and the reply keeps the thread in the
-      // Inbox, with its row selected. The message's row is selected only then, so no send of this
-      // box is still out when the row it belongs to is left.
-      await expect(field).toHaveValue("");
-      await expect(inboxRow(page, replyRowId(world.comment))).toHaveAttribute(
-        "data-inbox-selected",
-        "true"
-      );
-      await selectRow(page, replyRowId(world.message));
-      const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
-      await expect(onMessage).toBeVisible();
-      await expectRow(onMessage, "inbox-thread-reply", "message-reply");
     },
   },
   // The new issue page's one box, at the foot of its outline, which a
@@ -581,12 +549,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await question.click();
       await expect(question).toHaveAttribute("aria-pressed", "true");
       await expectRow(field, "issue-page-composer", "ask");
-      // `r` on the reader's own message aims the line at a reply in that thread, which goes to
-      // the thread's target. A target takes no kind, so Question left pressed makes no ask of it.
-      await focusRow(page, world.message);
-      await page.keyboard.press("r");
-      await expect(field).toBeFocused();
-      await expectRow(field, "issue-page-composer", "message-reply");
     },
   },
   "margin-comment-edit": {

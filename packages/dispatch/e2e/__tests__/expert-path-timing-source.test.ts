@@ -337,11 +337,11 @@ test(
         n,
         n % 2 === 0
           ? {
-              send: { route: ROUTES.live, path: `/api/v1/agents/session-${n}/messages` },
+              send: { route: ROUTES.live, path: `/api/v1/agents/session-${n}/comments` },
               accept: {
-                route: ROUTES.acceptV2,
+                route: ROUTES.takeV2,
                 method: "PUT",
-                path: `/api/v2/messages/${uuid(n)}/deliveries/1/state`,
+                path: `/api/v2/comments/${uuid(n)}/deliveries/1/state`,
               },
             }
           : {}

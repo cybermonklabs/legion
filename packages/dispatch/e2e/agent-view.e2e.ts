@@ -22,7 +22,7 @@ import {
   createIssue,
   createProject,
   disconnectLiveSockets,
-  listAgentMessages,
+  listAgentComments,
   publishAgentStreamFrame,
   rebuildThroughResubscribe,
   replyToMessageDelivery,
@@ -30,7 +30,7 @@ import {
 } from "./api";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
+import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
@@ -43,9 +43,9 @@ import {
   walkTabStops,
 } from "./scroll-box-stops";
 import {
+  DIRECT_POST_REFUSED,
   dropPicture,
   holdPosts,
-  MESSAGE_REFUSED,
   navigateInApp,
   pastePicture,
   refusePosts,
@@ -1456,16 +1456,18 @@ test("a silent session says so in the header and in a line above its messages, i
 const NO_DELIVERY_MODE =
   "This session advertises no delivery mode, so a message sent here records a failed attempt.";
 
-/** The newest attempt Dispatch recorded for the message of a session's conversation that reads
- *  `body`, as its state and its error; undefined until that message is stored. */
+/** The newest attempt Dispatch recorded for the post of a session's conversation that reads
+ *  `body`, as its state and its error; undefined until that post is stored. */
 async function attemptOf(
   sessionID: string,
   body: string
 ): Promise<{ error: string | null; state: string } | undefined> {
-  const sent = (await listAgentMessages(sessionID))
-    .flatMap((read) => [read.message, ...(read.replies ?? [])])
-    .find((message) => message.body === body);
-  const attempt = newestDeliveryOf(sent === undefined ? [] : [sent]);
+  const sent = (await listAgentComments(sessionID))
+    .flatMap((row) => [row, ...(row.replies ?? [])])
+    .find((post) => post.body === body);
+  const attempt = [...(sent?.deliveries ?? [])]
+    .sort((one, other) => one.attempt - other.attempt)
+    .at(-1);
   return attempt === undefined ? undefined : { error: attempt.error, state: attempt.state };
 }
 
@@ -2402,8 +2404,8 @@ test("sending a message from the live view while scrolled back takes the reader 
     await scrollThreadTo(page, 1_200);
     const refuse = await refusePosts(
       page,
-      `**/api/v1/agents/${sender.session_id}/messages`,
-      MESSAGE_REFUSED
+      `**/api/v1/agents/${sender.session_id}/comments`,
+      DIRECT_POST_REFUSED
     );
     await input.fill("and this one is refused");
     await page.getByRole("button", { name: "Send" }).click();

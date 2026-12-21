@@ -3,8 +3,8 @@
  *  them. This module holds no row.
  *
  *  A request reads references in one of two ways. A single read is one of the routes a drawn
- *  reference reads at `main`: a comment (`GET /api/v1/comments/{id}`), an ask
- *  (`GET /api/v1/asks/{id}`), an issue message (`GET /api/v1/issues/{key}/messages/{id}`), a
+ *  reference reads at `main`: a comment, or a message, which is a comment with the same id
+ *  (`GET /api/v1/comments/{id}`), an ask (`GET /api/v1/asks/{id}`), a
  *  question map (`GET /api/v1/references/questions`), an issue summary
  *  (`GET /api/v1/issues/{key}/summary`), a project document's summary
  *  (`GET /api/v1/projects/{key}/artifacts/{slug}/summary`), or a block's graph read
@@ -56,22 +56,22 @@ export interface Read {
   readonly path: string;
 }
 
-/** The key of what a read reads, the same however the read is sent. */
+/** The key of what a read reads, the same however the read is sent. A message is read as the
+ *  comment with its id, so its key is that comment's. */
 export const readKeys = {
   ask: (id: string) => `ask:${id}`,
   block: (reference: string) => `block:${reference}`,
   comment: (id: string) => `comment:${id}`,
   document: (project: string, slug: string) => `document:${project}/${slug}`,
   map: (kind: string, id: string) => `map:${kind}:${id}`,
-  message: (id: string) => `message:${id}`,
+  message: (id: string) => `comment:${id}`,
   summary: (key: string) => `summary:${key}`,
 } as const;
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const SINGLE_POSTS: readonly (readonly ["ask" | "comment" | "message", RegExp])[] = [
+const SINGLE_POSTS: readonly (readonly ["ask" | "comment", RegExp])[] = [
   ["comment", new RegExp(`^/api/v\\d+/comments/(${UUID})$`)],
   ["ask", new RegExp(`^/api/v\\d+/asks/(${UUID})$`)],
-  ["message", new RegExp(`^/api/v\\d+/issues/[^/]+/messages/(${UUID})$`)],
 ];
 const SUMMARY = /^\/api\/v\d+\/issues\/([^/]+)\/summary$/;
 const DOCUMENT_SUMMARY = /^\/api\/v\d+\/projects\/([^/]+)\/artifacts\/([^/]+)\/summary$/;

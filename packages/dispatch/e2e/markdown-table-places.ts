@@ -20,7 +20,6 @@ import {
   createHandoff,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createPriority,
   createProject,
   createProjectDocument,
@@ -31,7 +30,8 @@ import {
   listPriorities,
   publishAgentStreamFrame,
   putArchitectureSource,
-  replyToMessageDelivery,
+  replyToCommentDelivery,
+  replyToDirectPost,
   requestApproval,
   resolveAsk,
   reviewArtifact,
@@ -74,7 +74,7 @@ import {
   SESSION_TITLE,
 } from "./reference-surfaces";
 import { sqlLiteral } from "./seed";
-import { MESSAGE_REFUSED, refusePosts } from "./sends";
+import { DIRECT_POST_REFUSED, refusePosts } from "./sends";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -318,17 +318,6 @@ const READING_MOUNTS: Partial<
     ),
     "features/conversation/HandoffTurn.tsx HandoffFields #2": body("conversation-handoff-body"),
   },
-  "conversation-message": {
-    "features/conversation/ConversationCards.tsx MessageTurnText": body("conversation-message"),
-  },
-  "conversation-reply": {
-    "features/conversation/ConversationCards.tsx ConversationReply": body("conversation-reply"),
-  },
-  "conversation-targeted-message": {
-    "features/conversation/ConversationCards.tsx MessageTurnText": body(
-      "conversation-targeted-message"
-    ),
-  },
   "dispatch-reference-card": {
     "features/refs/Unfurl.tsx DispatchUnfurl": preview(
       "DispatchUnfurl's description, inside the card's link"
@@ -545,10 +534,10 @@ export async function visitBlockPlaces(
   const spec = { id: host.primary_artifact_id, slug: "spec" };
   const key = host.key;
   const conversation = `/issues/${key}/conversation`;
-  const conversationMessage = (id: string) =>
+  const conversationComment = (id: string) =>
     page
       .getByRole("list", { name: "Conversation turns" })
-      .locator(conversationTurn(page, "message", id));
+      .locator(conversationTurn(page, "comment", id));
   let outline: BrowserContext | undefined;
   let outlinePage: Page | undefined;
   const getOutlinePage = async () => {
@@ -575,8 +564,8 @@ export async function visitBlockPlaces(
       await selectRow(page, replyRowId(id));
       return inboxPane(page).getByTestId(`ask-${id}`);
     };
-    const targetedMessage = (body: string, delivery: "aside" | "steer") =>
-      createMessage(key, { body, delivery, target: `session:${SESSION_ID}` });
+    const targetedPost = (body: string, delivery: "aside" | "steer") =>
+      createComment(key, { body, delivery, mentions: [{ target: `session:${SESSION_ID}` }] });
     const openAgentRow = async () => {
       await page.goto("/agents");
       const row = agentRow(page, SESSION_ID);
@@ -764,8 +753,8 @@ export async function visitBlockPlaces(
         await expect(view.getByTestId("agent-message-assistant")).toContainText(lead);
         const refuse = await refusePosts(
           page,
-          `**/api/v1/agents/${SESSION_ID}/messages`,
-          MESSAGE_REFUSED
+          `**/api/v1/agents/${SESSION_ID}/comments`,
+          DIRECT_POST_REFUSED
         );
         const held = view.getByTestId("agent-send-held");
         try {
@@ -779,21 +768,21 @@ export async function visitBlockPlaces(
         return held;
       }),
       "agents-row-message": agents(async () => {
-        const message = await targetedMessage(markdown, "aside");
+        const message = await targetedPost(markdown, "aside");
         const row = await openAgentRow();
-        return row.locator(`li[data-turn="message:${message.id}"]`);
+        return row.locator(`li[data-turn="comment:${message.id}"]`);
       }),
       "agents-row-reply": agents(async () => {
-        const message = await targetedMessage("Report on the checks.", "aside");
-        const reply = await replyToMessageDelivery(
+        const message = await targetedPost("Report on the checks.", "aside");
+        const reply = await replyToCommentDelivery(
           message.id,
           { attempt: 1, body: markdown },
           AGENT.actor
         );
-        // The endpoint can also answer a delivery receipt; only its stored message can be a turn.
+        // The endpoint can also answer a delivery receipt; only its stored reply can be a turn.
         if (!("id" in reply)) throw new Error("the delivery did not create a reply turn");
         const row = await openAgentRow();
-        return row.locator(`li[data-reply][data-turn="message:${reply.id}"]`);
+        return row.locator(`li[data-reply][data-turn="comment:${reply.id}"]`);
       }),
       "answered-ask": inbox(async () => {
         const asked = await ask(markdown);
@@ -906,11 +895,7 @@ export async function visitBlockPlaces(
         });
         const recipient = sent.recipients?.[0];
         if (recipient === undefined) throw new Error("the broadcast reached no recipient");
-        await replyToMessageDelivery(
-          recipient.message.id,
-          { attempt: 1, body: markdown },
-          AGENT.actor
-        );
+        await replyToDirectPost(recipient.message.id, { attempt: 1, body: markdown }, AGENT.actor);
         await page.goto(`/agents/broadcasts/${sent.id}`);
         return page
           .getByRole("region", { name: "Broadcast" })
@@ -953,26 +938,6 @@ export async function visitBlockPlaces(
         await card.getByRole("button", { name: "Show fields" }).click();
         return card.locator(HANDOFF_SUMMARY);
       }),
-      "conversation-message": turns(async () => {
-        const message = await createMessage(key, { body: markdown }, AGENT);
-        await page.goto(conversation);
-        return conversationMessage(message.id);
-      }),
-      "conversation-reply": turns(async () => {
-        const root = await createMessage(key, { body: "Report on the checks." });
-        const reply = await createMessage(key, { body: markdown, in_reply_to: root.id }, AGENT);
-        await page.goto(conversation);
-        const turn = conversationMessage(reply.id);
-        await expect(turn).toHaveAttribute("data-reply", "");
-        return turn;
-      }),
-      "conversation-targeted-message": turns(async () => {
-        const message = await targetedMessage(markdown, "steer");
-        await page.goto(conversation);
-        const turn = conversationMessage(message.id);
-        await expect(turn).toContainText(`Sent to ${SESSION_TITLE} (Send)`);
-        return turn;
-      }),
       "inbox-thread-turn": inbox(async () => {
         const root = await createComment(key, { body: "Report on the checks." });
         const reply = await createComment(key, { body: markdown, reply_to: root.id }, AGENT);
@@ -992,7 +957,7 @@ export async function visitBlockPlaces(
         return historyPanel(outlinePage).locator(HANDOFF_SUMMARY);
       }),
       "issue-page-history-turn": issuePage(async () => {
-        const turn = await createMessage(key, { body: markdown }, daemonOf(PROJECT));
+        const turn = await createComment(key, { body: markdown }, daemonOf(PROJECT));
         const outlinePage = await getOutlinePage();
         await outlinePage.goto(`/issues/${key}/activity`);
         return historyItem(outlinePage, turn.id);
@@ -1022,9 +987,9 @@ export async function visitBlockPlaces(
       }),
       "margin-pinned-conversation": turns(async () => {
         const lead = "Pinned release checks";
-        const message = await createMessage(key, { body: `${lead}\n\n${markdown}` }, AGENT);
+        const message = await createComment(key, { body: `${lead}\n\n${markdown}` }, AGENT);
         await page.goto(conversation);
-        const pinned = await openPinned(conversationMessage(message.id));
+        const pinned = await openPinned(conversationComment(message.id));
         return pinned.filter({ hasText: lead });
       }),
       "node-row-words": issuePage(async () => {

@@ -4,10 +4,9 @@ import {
   createIssue,
   createMessage,
   createProject,
+  getComment,
   getIssueArtifactText,
-  getMessage,
   listComments,
-  listIssueMessages,
   patchIssue,
 } from "./api";
 import {
@@ -84,13 +83,20 @@ async function seedClosedIssue(): Promise<Fixture> {
   };
 }
 
-/** The Conversation's card for message `id`, opened on the closed issue's page. */
-async function openMessage(page: Page, issueKey: string, id: string) {
+/** The Conversation's card for post `id`, opened on the closed issue's page. */
+async function openPost(page: Page, issueKey: string, id: string) {
   await page.goto(`/issues/${issueKey}/conversation`);
   await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
-  const card = page.locator(`[data-turn="message:${id}"]`).first();
+  const card = page.locator(`[data-turn="comment:${id}"]`).first();
   await expect(card).toBeVisible();
   return card;
+}
+
+/** The body and the mention targets of each reply to `parent`, oldest first. */
+async function repliesTo(issueKey: string, parent: string) {
+  return (await listComments(issueKey))
+    .filter((comment) => comment.reply_to === parent)
+    .map((comment) => [comment.body, (comment.mentions ?? []).map(({ target }) => target)]);
 }
 
 /** Sends what the docked composer holds and waits for the server to take it. */
@@ -121,7 +127,11 @@ test("a comment written in a closed issue's Conversation posts", async ({ browse
     await expect(form.getByRole("button", { exact: true, name: "Ask" })).toHaveCount(0);
     await field.fill("Posted after the close");
     await send(page, `/api/v1/issues/${issueKey}/comments`);
+    // Bob's three posts from before the close come first.
     expect((await listComments(issueKey)).map((comment) => comment.body)).toEqual([
+      "Bob's question",
+      "Planner, is the fix in?",
+      "Tester, did it pass?",
       "Posted after the close",
     ]);
     await expect(
@@ -134,8 +144,8 @@ test("a comment written in a closed issue's Conversation posts", async ({ browse
   }
 });
 
-// A person writes to an agent on an issue from that agent's thread there: the message goes on the
-// issue, addressed to the agent, and is delivered to it.
+// A person writes to an agent on an issue from that agent's thread there: the reply goes on the
+// issue, mentioning the agent, and is delivered to it.
 test("a message to an agent written on a closed issue posts and reaches the agent", async ({
   browser,
 }) => {
@@ -144,7 +154,7 @@ test("a message to an agent written on a closed issue posts and reaches the agen
 
   try {
     const page = await alice.newPage();
-    const card = await openMessage(page, issueKey, plannerMessageId);
+    const card = await openPost(page, issueKey, plannerMessageId);
     const reply = card.getByRole("button", { name: "Reply" }).first();
     await expect(reply).toBeVisible();
     await reply.click();
@@ -152,14 +162,10 @@ test("a message to an agent written on a closed issue posts and reaches the agen
       .getByRole("form", { name: "Comment composer" })
       .getByLabel("Comment")
       .fill("Message after the close");
-    await send(page, `/api/v1/issues/${issueKey}/messages`);
+    await send(page, `/api/v1/issues/${issueKey}/comments`);
     await expect
-      .poll(async () =>
-        (await listIssueMessages(issueKey))
-          .find((thread) => thread.message.id === plannerMessageId)
-          ?.replies?.map((message) => [message.body, message.target])
-      )
-      .toEqual([["Message after the close", `session:${planner.session_id}`]]);
+      .poll(() => repliesTo(issueKey, plannerMessageId))
+      .toEqual([["Message after the close", [`session:${planner.session_id}`]]]);
     await expect
       .poll(async () =>
         (await getSentMessages()).some(
@@ -180,7 +186,7 @@ test("Reply on a closed issue's message thread posts", async ({ browser }) => {
 
   try {
     const page = await alice.newPage();
-    const card = await openMessage(page, issueKey, questionId);
+    const card = await openPost(page, issueKey, questionId);
     const reply = card.getByRole("button", { name: "Reply" }).first();
     await expect(reply).toBeVisible();
     await reply.click();
@@ -188,14 +194,10 @@ test("Reply on a closed issue's message thread posts", async ({ browser }) => {
       .getByRole("form", { name: "Comment composer" })
       .getByLabel("Comment")
       .fill("Replied after the close");
-    await send(page, `/api/v1/issues/${issueKey}/messages`);
+    await send(page, `/api/v1/issues/${issueKey}/comments`);
     await expect
-      .poll(async () =>
-        (await listIssueMessages(issueKey))
-          .find((thread) => thread.message.id === questionId)
-          ?.replies?.map((message) => message.body)
-      )
-      .toEqual(["Replied after the close"]);
+      .poll(() => repliesTo(issueKey, questionId))
+      .toEqual([["Replied after the close", []]]);
   } finally {
     await alice.close();
   }
@@ -211,10 +213,11 @@ test("a delivery on a closed issue waits for the listener and lands once it take
 
   try {
     const page = await alice.newPage();
-    const card = await openMessage(page, issueKey, testerMessageId);
+    const card = await openPost(page, issueKey, testerMessageId);
+    const deliveries = card.getByRole("list", { name: "Mention deliveries" });
     // Nothing has failed: the relay holds the attempt for its next try, so the closed issue's
-    // card says the message is still going out and offers no Retry of it.
-    await expect(card).toContainText("Sending to tester (BTW)");
+    // card says the mention is still pending and offers no Retry of it.
+    await expect(deliveries).toContainText("pending");
     await expect(card).not.toContainText("Failed:");
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
@@ -224,7 +227,7 @@ test("a delivery on a closed issue waits for the listener and lands once it take
     await expect
       .poll(
         async () =>
-          ((await getMessage(issueKey, testerMessageId)).message.deliveries ?? []).map(
+          ((await getComment(testerMessageId)).comment.deliveries ?? []).map(
             ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
           ),
         {
@@ -233,7 +236,7 @@ test("a delivery on a closed issue waits for the listener and lands once it take
         }
       )
       .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
-    await expect(card).toContainText("Asking tester (BTW)");
+    await expect(deliveries).toContainText("sent");
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();

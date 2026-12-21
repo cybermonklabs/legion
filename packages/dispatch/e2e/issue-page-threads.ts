@@ -20,21 +20,13 @@ import type {
   CommentThreadPage,
   DispatchEvent,
   IssueCollaborators,
-  MessageThreadPage,
 } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type {
-  Actor,
-  Agent,
-  CommentWithTrees,
-  MessageWithTrees,
-  MyReplyRow,
-} from "../web/src/api/types";
+import type { Actor, Agent, CommentWithTrees, MyReplyRow } from "../web/src/api/types";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
-import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -135,14 +127,10 @@ export function daemonName(project: string): string {
 
 /** The words of a record's kind (R7), which `[data-thread-kind]` holds whole. The kind is read
  *  from the record's root entry: the thread's root, or for a record that a reply with a quote
- *  begins, that reply. A message whose root entry targets an agent reads `Message to <agent>`:
- *  the role's token for `role:<token>`, and for `session:<id>` that session's name as the row's
- *  who-is-in-it names it. */
+ *  begins, that reply. */
 export const KIND_WORDS = {
   ask: "Question",
   comment: "Comment",
-  message: "Message",
-  messageTo: "Message to",
   text: "Comment on text",
 } as const;
 
@@ -957,10 +945,10 @@ export async function readAs<T>(path: string, login: string = READER): Promise<T
   return (await response.json()) as T;
 }
 
-/** The three routes All and Mine read (R3, R4); Agents reads `messages` alone (R5). */
-export type Route = "asks" | "comments" | "messages";
+/** The two routes All and Mine read (R3, R4); Agents reads `comments` alone (R5). */
+export type Route = "asks" | "comments";
 
-/** One entry of a record: a comment, a message, an ask, or an ask's answer or resolution. */
+/** One entry of a record: a comment, an ask, or an ask's answer or resolution. */
 export interface Entry {
   readonly id: string;
   readonly author: Actor;
@@ -970,7 +958,6 @@ export interface Entry {
   readonly body: string;
   /** The words of the block it quotes, for a reply with a quote (`reply_block.quote`). */
   readonly quote: string | null;
-  readonly target: string | null;
   /** Whether the server's triggers count its writer as one who wrote in the thread: every entry
    *  but an ask's resolution (R7). */
   readonly joins: boolean;
@@ -982,7 +969,7 @@ export interface ThreadRecord {
   readonly id: string;
   readonly threadId: string;
   readonly route: Route;
-  readonly kind: "ask" | "comment" | "message";
+  readonly kind: "ask" | "comment";
   readonly onText: boolean;
   /** The words quoted above its root, for a record on text. */
   readonly quote: string | null;
@@ -1082,24 +1069,10 @@ function commentEntry(comment: CommentWithTrees, root: string | null): Entry {
     id: comment.id,
     joins: true,
     quote: quoteOf(comment.reply_block),
-    target: null,
   };
 }
 
-function messageEntry(message: MessageWithTrees): Entry {
-  return {
-    answers: message.in_reply_to,
-    at: message.created_at,
-    author: message.author,
-    body: message.body,
-    id: message.id,
-    joins: true,
-    quote: quoteOf(message.reply_block),
-    target: message.target,
-  };
-}
-
-/** The query a page read of the comments or messages route takes. */
+/** The query a page read of the comments route takes. */
 interface PageQuery {
   readonly author?: string;
   readonly before?: string;
@@ -1107,7 +1080,7 @@ interface PageQuery {
 }
 
 /** One page of `route` of `key`, as All, Mine and Agents read it: `order=activity`, `limit=20`,
- *  and for comments and messages `person` (R3 to R5); asks carry `thread=1`. */
+ *  and for comments `person` (R3 to R5); asks carry `thread=1`. */
 export async function readRoutePage(
   key: string,
   route: Route,
@@ -1136,27 +1109,6 @@ export async function readRoutePage(
       }),
     };
   }
-  if (route === "messages") {
-    const page = await readAs<MessageThreadPage>(
-      routeUrl("/api/v1/issues/{key}/messages", { key }, { ...shared, person: query.person }),
-      reader
-    );
-    return {
-      before: page.before,
-      remaining: page.remaining,
-      threads: (page.threads ?? []).map((row) => {
-        const thread = { id: row.message.id, lastActivity: row.last_activity_at, route };
-        const built = recordsOf(
-          thread,
-          "message",
-          messageEntry(row.message),
-          (row.replies ?? []).map(messageEntry),
-          null
-        );
-        return { ...thread, ...built, waitsOnReader: false };
-      }),
-    };
-  }
   const page = await readAs<AskThreadPage>(
     routeUrl("/api/v1/issues/{key}/asks", { key }, { ...shared, thread: "1" }),
     reader
@@ -1174,7 +1126,6 @@ export async function readRoutePage(
         id: row.id,
         joins: true,
         quote: null,
-        target: null,
       };
       const replies: Entry[] = (row.thread?.replies ?? []).map((reply) =>
         commentEntry(reply, row.id)
@@ -1188,7 +1139,6 @@ export async function readRoutePage(
           id: `${row.id}#answer`,
           joins: true,
           quote: null,
-          target: null,
         });
       }
       if (row.resolution !== undefined) {
@@ -1200,7 +1150,6 @@ export async function readRoutePage(
           id: `${row.id}#resolution`,
           joins: false,
           quote: null,
-          target: null,
         });
       }
       const built = recordsOf(thread, "ask", root, replies, row.anchor?.quote ?? null);
@@ -1283,40 +1232,39 @@ async function mergedPages(
   }
 }
 
-/** All's three routes, as the view reads them for `reader`, with `author` for Mine. */
-function threeRoutes(key: string, author?: string): RouteReader[] {
+/** All's two routes, as the view reads them for `reader`, with `author` for Mine. */
+function allRoutes(key: string, author?: string): RouteReader[] {
   return [
     (before) => readRoutePage(key, "comments", { author, before, person: "in" }),
-    (before) => readRoutePage(key, "messages", { author, before, person: "in" }),
     (before) => readRoutePage(key, "asks", { author, before }),
   ];
 }
 
 /** Every page of All (R3). */
 export function allPages(key: string): Promise<ChoicePage[]> {
-  return mergedPages(threeRoutes(key), () => true);
+  return mergedPages(allRoutes(key), () => true);
 }
 
-/** Every page of Mine (R4): the three pages with `author=` the reader, and of their records only
+/** Every page of Mine (R4): the two pages with `author=` the reader, and of their records only
  *  those that hold an entry the reader wrote, left out before the rows are taken. */
 export function minePages(key: string, reader: string = READER): Promise<ChoicePage[]> {
-  return mergedPages(threeRoutes(key, reader), (record) =>
+  return mergedPages(allRoutes(key, reader), (record) =>
     record.entries.some((entry) => isViewer(entry.author, reader))
   );
 }
 
-/** Every page of Agents (R5): `messages?person=none` alone. */
+/** Every page of Agents (R5): `comments?person=none` alone. */
 export function agentsPages(key: string): Promise<ChoicePage[]> {
   return mergedPages(
-    [(before) => readRoutePage(key, "messages", { before, person: "none" })],
+    [(before) => readRoutePage(key, "comments", { before, person: "none" })],
     () => true
   );
 }
 
-/** Every thread of All, by its id, read from every page of the three routes. */
+/** Every thread of All, by its id, read from every page of the two routes. */
 export async function allThreads(key: string): Promise<ReadonlyMap<string, ServerThread>> {
   const threads = new Map<string, ServerThread>();
-  for (const route of threeRoutes(key)) {
+  for (const route of allRoutes(key)) {
     for (let page = await route(undefined); ; page = await route(page.before ?? undefined)) {
       for (const thread of page.threads) threads.set(thread.id, thread);
       if (page.before === null) break;
@@ -1327,7 +1275,7 @@ export async function allThreads(key: string): Promise<ReadonlyMap<string, Serve
 
 /** The first page of each of All's routes: the pages the view holds once All has opened. */
 export async function allFirstPages(key: string): Promise<ReadonlySet<string>> {
-  const pages = await Promise.all(threeRoutes(key).map((route) => route(undefined)));
+  const pages = await Promise.all(allRoutes(key).map((route) => route(undefined)));
   return new Set(pages.flatMap((page) => page.threads.map((thread) => thread.id)));
 }
 
@@ -1382,20 +1330,18 @@ export async function markReads(key: string, reader: string = READER): Promise<M
   };
 }
 
-/** The event types that are writes of an entry (R7): a comment, a delivered comment
- *  reply, a message, an agent's reply message, an ask, its answer and its resolution. An edit, a
- *  delivery and an acceptance name the same ids and are no writes. */
+/** The event types that are writes of an entry (R7): a comment, a delivered comment reply, an
+ *  ask, its answer and its resolution. An edit, a delivery and an acceptance name the same ids and
+ *  are no writes. */
 export const WRITE_EVENTS: Readonly<Record<string, true>> = {
   "ask.answered": true,
   "ask.opened": true,
   "ask.resolved": true,
   "comment.answered": true,
   "comment.created": true,
-  "message.answered": true,
-  "message.created": true,
 };
 
-/** The id of the entry an event names: an ask's, a comment's or a message's `payload.id`. */
+/** The id of the entry an event names: an ask's or a comment's `payload.id`. */
 function eventEntry(event: DispatchEvent): string | undefined {
   const payload: unknown = event.payload;
   if (typeof payload !== "object" || payload === null || !("id" in payload)) return undefined;
@@ -1450,17 +1396,6 @@ export function authorName(actor: Actor, project: string): string {
   return actor.id;
 }
 
-/** The name of the agent a message's target names, as the row names it. */
-function targetName(target: string, thread: ServerThread, project: string): string {
-  const party = partyOfAddress(target);
-  if (party?.kind === "role") return party.role;
-  const id = party?.kind === "agent-session" ? party.session : target;
-  const author = thread.entries.find(
-    (entry) => entry.author.kind === "session" && entry.author.id === id
-  )?.author;
-  return authorName(author ?? { id, kind: "session" }, project);
-}
-
 /** What one row draws (R7), as the server's records say it. */
 export interface ExpectedRow {
   readonly id: string;
@@ -1480,17 +1415,8 @@ export function expectedRow(
   key: string,
   project: string
 ): ExpectedRow {
-  const target = record.root.target;
   const kind =
-    record.kind === "ask"
-      ? KIND_WORDS.ask
-      : record.kind === "comment"
-        ? record.onText
-          ? KIND_WORDS.text
-          : KIND_WORDS.comment
-        : target === null
-          ? KIND_WORDS.message
-          : `${KIND_WORDS.messageTo} ${targetName(target, thread, project)}`;
+    record.kind === "ask" ? KIND_WORDS.ask : record.onText ? KIND_WORDS.text : KIND_WORDS.comment;
   const people: string[] = [];
   for (const entry of record.entries) {
     const name = authorName(entry.author, project);

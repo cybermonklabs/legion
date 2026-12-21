@@ -1,6 +1,5 @@
 /** @stack real opens the document's live room; the reply is delivered and re-read; the session's
  *  turn comes from the relay */
-import { exchangeDelivery } from "../web/src/features/agents/exchange-delivery";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { setLiveSessions } from "./agents";
 import {
@@ -12,8 +11,8 @@ import {
   createMessage,
   createProject,
   createProjectDocument,
+  listAgentComments,
   listAgentMessages,
-  listAgents,
   listComments,
   listIssueMessages,
   listMyReplies,
@@ -338,7 +337,7 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
   }
 });
 
-test("a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode", async ({
+test("a reply sent from the pane reaches the thread, and an Agent reply with no command goes as Send", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -350,21 +349,13 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     { body: "One hour, then it gives up.", reply_to: root.id },
     asSession()
   );
-  // A Send would be delivered as `steer`; this exchange's own attempts are Asides, which is
-  // what a reply into it inherits.
+  // This exchange's own attempts are Asides. A reply with no command in front goes as Send all
+  // the same: the mode is the reply's own words', never the exchange's.
   const agent = await seedAgentThread({
     body: "What is the rollout status?",
     delivery: "aside",
     replies: ["Green."],
   });
-  const before = (await listAgentMessages(THREAD_SESSION.session_id)).find(
-    (read) => read.message.id === agent
-  );
-  const live = (await listAgents()).find(
-    (candidate) => candidate.session_id === THREAD_SESSION.session_id
-  );
-  if (before === undefined || live === undefined) throw new Error("the seeded exchange is missing");
-  const expected = exchangeDelivery(live, before);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -410,21 +401,18 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     await selectRow(page, agentRowId(agent));
     await expect(pane.getByText("Hold the mirror for an hour.", { exact: true })).toBeVisible();
 
-    // The mode the sent reply was delivered in, read back off the session's conversation, is
-    // the one the Agents page would have picked for this exchange.
-    expect(expected.target).toBe(`session:${THREAD_SESSION.session_id}`);
-    expect(expected.delivery).toBe("aside");
+    // The mode the sent reply was delivered in, read back off the session's conversation.
     await expect
       .poll(async () => {
-        const read = (await listAgentMessages(THREAD_SESSION.session_id)).find(
-          (candidate) => candidate.message.id === agent
+        const row = (await listAgentComments(THREAD_SESSION.session_id)).find(
+          (candidate) => candidate.id === agent
         );
-        const sent = (read?.replies ?? []).find(
+        const sent = (row?.replies ?? []).find(
           (reply) => reply.body === "Hold the mirror for an hour."
         );
-        return (sent?.deliveries ?? []).at(-1)?.delivery;
+        return (sent?.deliveries ?? []).map(({ delivery, target }) => ({ delivery, target }));
       })
-      .toBe(expected.delivery);
+      .toEqual([{ delivery: "steer", target: `session:${THREAD_SESSION.session_id}` }]);
   } finally {
     await alice.close();
   }

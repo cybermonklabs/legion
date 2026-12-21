@@ -27,8 +27,8 @@ import {
   patchIssue,
   putIssueState,
   replyToCommentBlock,
+  replyToCommentDelivery,
   replyToMessageBlock,
-  replyToMessageDelivery,
   resolveAsk,
   resolveComment,
 } from "./api";
@@ -456,7 +456,7 @@ test("a message reply nests under its parent with the quoted link, and deep link
     await expect(
       page
         .getByRole("list", { name: "Conversation turns" })
-        .locator(':scope > li[data-turn^="message:"]')
+        .locator(':scope > li[data-turn^="comment:"]')
     ).toHaveCount(1);
 
     await page.goto(`/issues/${issue.key}/messages/${root.id}`);
@@ -543,8 +543,8 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
   // on the outbox's back-off for 24 hours rather than settling the attempt
   // (dispatch://INFRA-7343, R2: `intentShouldRetry`, `api/relay_intent.go:369-381`, over the
   // `envoy listener: ` prefix `retryableDeliveryFailure` reads, `api/envoy_resolve.go:271-283`),
-  // so the attempt stays pending while it stands. A 404 would not do: Dispatch queues a targeted
-  // message for a session no store of the listener's holds, and a queued attempt is no wait.
+  // so the attempt stays pending while it stands. A 404 would not do: Dispatch queues a mention
+  // of a session no store of the listener's holds, and a queued attempt is no wait.
   await setSessionSendStatus("s1", 503);
   const issue = await createIssue({ project: "CORE", title: "A listener that cannot take it" });
   const question = "Did you get this?";
@@ -559,9 +559,10 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = turn(page, question);
+    const deliveries = card.getByRole("list", { name: "Mention deliveries" });
     // Nothing has failed: the relay holds the attempt for the next try, so the card says the
-    // message is still going out and offers no Retry of it.
-    await expect(card).toContainText("Sending to planner (BTW)");
+    // mention is still pending and offers no Retry of it.
+    await expect(deliveries).toContainText("pending");
     await expect(card).not.toContainText("Failed:");
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
@@ -571,7 +572,7 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
     await expect
       .poll(
         async () =>
-          ((await getMessage(issue.key, message.id)).message.deliveries ?? []).map(
+          ((await getComment(message.id)).comment.deliveries ?? []).map(
             ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
           ),
         {
@@ -580,21 +581,21 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
         }
       )
       .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
-    await expect(card).toContainText("Asking planner (BTW)");
+    await expect(deliveries).toContainText("sent");
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
-    // The session got the message and answers on that attempt.
-    const answer = (await replyToMessageDelivery(
+    // The session got the mention and answers on that attempt.
+    const answer = await replyToCommentDelivery(
       message.id,
       { attempt: 1, body: "Loud and clear." },
       { id: "s1", kind: "session" }
-    )) as { id: string; in_reply_to: string | null };
-    expect(answer.in_reply_to).toBe(message.id);
-    await expect(card).toContainText("Answered by planner");
+    );
+    if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
+    expect(answer.reply_to).toBe(message.id);
     await expect(threadReply(page, card, "Loud and clear.")).toBeVisible();
-    await expect(card.getByRole("button", { name: "Use BTW instead" })).toHaveCount(0);
-    const stored = await getMessage(issue.key, message.id);
-    expect(stored.message.deliveries).toMatchObject([
+    await expect(card.getByRole("button", { name: /instead$/ })).toHaveCount(0);
+    const { comment: stored } = await getComment(message.id);
+    expect(stored.deliveries).toMatchObject([
       { attempt: 1, error: null, reply_id: answer.id, state: "sent" },
     ]);
   } finally {
@@ -1540,7 +1541,7 @@ test("the Conversation draws one card per conversation and no event row", async 
         `ask:${retracted.id}`,
         `comment:${resolved.id}`,
         `comment:${open.id}`,
-        `message:${message.id}`,
+        `comment:${message.id}`,
       ].sort()
     );
     await expect(page.locator('[data-kind="activity"]')).toHaveCount(0);

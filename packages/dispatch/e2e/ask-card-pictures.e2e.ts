@@ -340,7 +340,7 @@ async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<S
     `UPDATE asks SET asked_of_at = now() - interval '20 minutes' WHERE id = ${sqlLiteral(handedOn.id)}`
   );
   await writtenAgo("comments", "id", comment.id, 40);
-  await writtenAgo("messages", "id", message.id, ORDER_MESSAGE.minutesAgo);
+  await writtenAgo("comments", "id", message.id, ORDER_MESSAGE.minutesAgo);
   for (const issue of ISSUES) await writtenAgo("issues", "key", issue.key, issue.openedMinutesAgo);
   // PANE-1's spec versions, a day apart, the last one yesterday.
   await sql(
@@ -853,7 +853,7 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
     }));
   await test.step("ask-card-28-quote-message", () =>
     picture(DESKTOP, async (page, shoot) => {
-      const message = page.locator(`[data-turn="message:${seeded.message}"] .dispatch-markdown`);
+      const message = page.locator(`[data-turn="comment:${seeded.message}"] .dispatch-markdown`);
       await open(page, "/issues/PANE-3/conversation", message);
       // The tab's top, as a reader who opened it stands: the issue's header above the composer.
       await page.evaluate(() => window.scrollTo(0, 0));

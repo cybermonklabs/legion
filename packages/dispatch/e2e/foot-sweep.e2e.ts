@@ -1028,7 +1028,7 @@ const TABLE_END: MomentEnd = {
 
 /** The Conversation, which the document scrolls, whose last content is its oldest turn: the tab
  *  lists the newest first. */
-const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="message:"]' };
+const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="comment:"]' };
 
 /** The chord indicator (`ChordIndicator`), a float of the foot's top layer while a chord is half
  *  typed. */
