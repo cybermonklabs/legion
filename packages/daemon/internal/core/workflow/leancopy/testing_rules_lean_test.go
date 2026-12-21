@@ -14,7 +14,10 @@ var testingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.TestingRul
 	"Workflow.TestingRules.judge_leavesCI_skips_ci", "Workflow.TestingRules.judge_former_head_fails_not_ended",
 	"Workflow.TestingRules.fence_unmet_moves_nothing", "Workflow.TestingRules.early_fail_moves_nothing",
 	"Workflow.TestingRules.tested_head_only", "Workflow.TestingRules.report_asks_bound",
-	"Workflow.TestingRules.bound_told_once", "Workflow.TestingRules.serial_report_keeps_no_verdict")
+	"Workflow.TestingRules.bound_told_once", "Workflow.TestingRules.serial_report_keeps_no_verdict",
+	"Workflow.TestingRules.report_holds_bound", "Workflow.TestingRules.no_head_marks_bound",
+	"Workflow.TestingRules.wait_bound_drops_its_wait", "Workflow.TestingRules.task_wait_decides_nothing",
+	"Workflow.TestingRules.task_wait_bound_marks")
 
 func TestLean_TestingRules_testing_rule(t *testing.T) {
 	testingRules.Check(t, "Workflow.TestingRules.testing_rule")
@@ -51,6 +54,71 @@ func TestLean_TestingRules_bound_told_once(t *testing.T) {
 }
 func TestLean_TestingRules_serial_report_keeps_no_verdict(t *testing.T) {
 	testingRules.Check(t, "Workflow.TestingRules.serial_report_keeps_no_verdict")
+}
+func TestLean_TestingRules_report_holds_bound(t *testing.T) {
+	testingRules.Check(t, "Workflow.TestingRules.report_holds_bound")
+}
+func TestLean_TestingRules_no_head_marks_bound(t *testing.T) {
+	testingRules.Check(t, "Workflow.TestingRules.no_head_marks_bound")
+}
+func TestLean_TestingRules_wait_bound_drops_its_wait(t *testing.T) {
+	testingRules.Check(t, "Workflow.TestingRules.wait_bound_drops_its_wait")
+}
+func TestLean_TestingRules_task_wait_decides_nothing(t *testing.T) {
+	testingRules.Check(t, "Workflow.TestingRules.task_wait_decides_nothing")
+}
+func TestLean_TestingRules_task_wait_bound_marks(t *testing.T) {
+	testingRules.Check(t, "Workflow.TestingRules.task_wait_bound_marks")
+}
+
+var testingTaskWaitIgnored = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.TestingTaskWaitIgnored",
+	"Workflow.Faults.TestingTaskWaitIgnored.refutes", "Workflow.Faults.TestingTaskWaitIgnored.controls")
+
+func TestLean_Faults_TestingTaskWaitIgnored_refutes(t *testing.T) {
+	testingTaskWaitIgnored.Check(t, "Workflow.Faults.TestingTaskWaitIgnored.refutes")
+}
+func TestLean_Faults_TestingTaskWaitIgnored_controls(t *testing.T) {
+	testingTaskWaitIgnored.Check(t, "Workflow.Faults.TestingTaskWaitIgnored.controls")
+}
+
+var testingTaskWaitUntold = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.TestingTaskWaitUntold",
+	"Workflow.Faults.TestingTaskWaitUntold.refutes", "Workflow.Faults.TestingTaskWaitUntold.controls")
+
+func TestLean_Faults_TestingTaskWaitUntold_refutes(t *testing.T) {
+	testingTaskWaitUntold.Check(t, "Workflow.Faults.TestingTaskWaitUntold.refutes")
+}
+func TestLean_Faults_TestingTaskWaitUntold_controls(t *testing.T) {
+	testingTaskWaitUntold.Check(t, "Workflow.Faults.TestingTaskWaitUntold.controls")
+}
+
+var testingBoundNotHeld = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.TestingBoundNotHeld",
+	"Workflow.Faults.TestingBoundNotHeld.refutes", "Workflow.Faults.TestingBoundNotHeld.controls")
+
+func TestLean_Faults_TestingBoundNotHeld_refutes(t *testing.T) {
+	testingBoundNotHeld.Check(t, "Workflow.Faults.TestingBoundNotHeld.refutes")
+}
+func TestLean_Faults_TestingBoundNotHeld_controls(t *testing.T) {
+	testingBoundNotHeld.Check(t, "Workflow.Faults.TestingBoundNotHeld.controls")
+}
+
+var testingNoHeadUnmarked = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.TestingNoHeadUnmarked",
+	"Workflow.Faults.TestingNoHeadUnmarked.refutes", "Workflow.Faults.TestingNoHeadUnmarked.controls")
+
+func TestLean_Faults_TestingNoHeadUnmarked_refutes(t *testing.T) {
+	testingNoHeadUnmarked.Check(t, "Workflow.Faults.TestingNoHeadUnmarked.refutes")
+}
+func TestLean_Faults_TestingNoHeadUnmarked_controls(t *testing.T) {
+	testingNoHeadUnmarked.Check(t, "Workflow.Faults.TestingNoHeadUnmarked.controls")
+}
+
+var testingBoundKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.TestingBoundKept",
+	"Workflow.Faults.TestingBoundKept.refutes", "Workflow.Faults.TestingBoundKept.controls")
+
+func TestLean_Faults_TestingBoundKept_refutes(t *testing.T) {
+	testingBoundKept.Check(t, "Workflow.Faults.TestingBoundKept.refutes")
+}
+func TestLean_Faults_TestingBoundKept_controls(t *testing.T) {
+	testingBoundKept.Check(t, "Workflow.Faults.TestingBoundKept.controls")
 }
 
 var testingSkipsMissing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.TestingSkipsMissing",

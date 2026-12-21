@@ -61,6 +61,7 @@ structure Keeps (K : Stepping → Prop) (st : Stepping) (ti : Nat) : Prop where
     q.s.tasks = st.s.tasks → (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true →
     (st.s.tasks.getD ti default).wait = "" →
     (0 < rt → returnRefusal q.s.issue (q.s.tasks.getD ti default) (q.s.tasks.getD ti default).«at» Testing rt = "") →
+    onMain (st.s.tasks.getD ti default) = false →
     K q → K (returnWork q ti rt c reason n w)
 
 /-! ## What a standing report says of its task -/
@@ -88,6 +89,17 @@ theorem standing_lt {s : State} {l : List Task} {ti : Nat} (h : (standingTester 
 theorem of_not_not_bool {b : Bool} (h : ¬ (!b) = true) : b = true := by simpa using h
 
 theorem eq_of_not_bne {a b : String} (h : ¬ (a != b) = true) : a = b := by simpa using h
+
+/-- The decision sends back no task on main: `failedOnMain` holds every task on main. -/
+theorem off_of_failedOnMain {st : Stepping} {t : Task} {row : Row} (h : ¬ (failedOnMain st t row).2 = true) :
+    onMain t = false := by
+  cases hm : onMain t
+  · rfl
+  · exact absurd (by simp [failedOnMain, hm]) h
+
+/-- The branch past a fail test that found no fail, and a zero test that found some. -/
+theorem absurd_fails {n : Nat} {P : Prop} (h1 : ¬ n > 0) (h2 : ¬ (n == 0) = true) : P :=
+  absurd (Nat.pos_of_ne_zero fun e => h2 (by simp [e])) h1
 
 /-! ## The writes beside the move -/
 
@@ -122,6 +134,20 @@ theorem namedReturn_pos (issue : String) (t : Task) (row : Row) (h : 0 < namedRe
     have h2 : ¬ (returnRefusal issue t t.«at» Testing row.returnTo != "") = true :=
       fun h' => hc (by rw [h', Bool.or_true])
     simpa using h2
+
+/-- A branch of a decision, read case by case: `split` stalls on the whole term of `decideTesting`. -/
+theorem keeps_ite_snd {K : Stepping → Prop} {c : Prop} [Decidable c] {a b : Id (Bool × Stepping)}
+    (ha : c → K (Id.run a).2) (hb : ¬ c → K (Id.run b).2) : K (Id.run (if c then a else b)).2 := by
+  by_cases hc : c
+  · rw [if_pos hc]; exact ha hc
+  · rw [if_neg hc]; exact hb hc
+
+theorem keeps_run_snd {K : Stepping → Prop} {x : Id (Bool × Stepping)} (h : K x.2) : K (Id.run x).2 := h
+
+theorem keeps_pure_snd {K : Stepping → Prop} {p : Bool × Stepping} (h : K p.2) :
+    K (pure p : Id (Bool × Stepping)).2 := h
+
+theorem keeps_pair_snd {K : Stepping → Prop} {b : Bool} {x : Stepping} (h : K x) : K (b, x).2 := h
 
 section
 variable {K : Stepping → Prop} {st : Stepping} {ti : Nat} (hk : Keeps K st ti)
@@ -172,41 +198,67 @@ theorem moved_moveOn (hS : (standingTester st.s (st.s.tasks.getD ti default)).2.
     (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
 
 theorem moved_returnWork (hS : (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true)
-    (hw : (st.s.tasks.getD ti default).wait = "") {R : Stepping} (hR : K R) (hRt : R.s.tasks = st.s.tasks)
-    (row : Row) (entry : Run) (fails : Bool) (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
+    (hw : (st.s.tasks.getD ti default).wait = "") (hm : onMain (st.s.tasks.getD ti default) = false) {R : Stepping}
+    (hR : K R) (hRt : R.s.tasks = st.s.tasks) (row : Row) (entry : Run) (fails : Bool) (c : Handoff)
+    (reason : String) (n : Notice) (w : StepRecord) :
     K (returnWork { settleTesterEvidence R ti row entry fails with
       s.movedAt := (settleTesterEvidence R ti row entry fails).«at» } ti
       (namedReturn (settleTesterEvidence R ti row entry fails).s.issue
         ((settleTesterEvidence R ti row entry fails).s.tasks.getD ti default) row) c reason n w) :=
   hk.returnWork _ _ c reason n w ((settleTesterEvidence_tasks R ti row entry fails).trans hRt) hS hw
-    (namedReturn_pos _ _ _) (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
+    (namedReturn_pos _ _ _) hm (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
+
+open Lean Elab Tactic Meta in
+/-- One write of the testing decision, chosen by the head of the stepping `x` of the goal `K x`, with the section's
+`hk : Keeps K st ti`; `exact h` where no write applies. Choosing by the head keeps each step from unfolding the copy. -/
+elab "testing_step" : tactic => do
+  let tgt ← instantiateMVars (← getMainTarget)
+  let x := tgt.appArg!
+  let inner : Option Expr := match x with
+    | .proj ``Prod 1 e => some e
+    | _ => if x.isAppOfArity ``Prod.snd 3 then some x.appArg! else none
+  let head := match inner with
+    | some e => e.getAppFn.constName?
+    | none => x.getAppFn.constName?
+  let hk := mkIdent `hk
+  let lemma (n : Name) : TacticM (TSyntax `tactic) := `(tactic| apply $(mkIdent n) $hk)
+  let plain (n : Name) : TacticM (TSyntax `tactic) := `(tactic| apply $(mkIdent n))
+  let tac ← (match inner.isSome, head with
+    | true, some ``Id.run => plain `Workflow.TestingFrame.keeps_run_snd
+    | true, some ``Pure.pure => plain `Workflow.TestingFrame.keeps_pure_snd
+    | true, some ``Prod.mk => plain `Workflow.TestingFrame.keeps_pair_snd
+    | true, some ``Workflow.decideTesting => lemma `Workflow.TestingFrame.decideTesting_keeps
+    | true, some ``Workflow.emit => lemma `Workflow.TestingFrame.Keeps.emit
+    | false, some ``Workflow.tellTestingBoundOnce => lemma `Workflow.TestingFrame.tellTestingBoundOnce_keeps
+    | false, some ``Workflow.askTestingBound => lemma `Workflow.TestingFrame.askTestingBound_keeps
+    | false, some ``Workflow.testingWaits => lemma `Workflow.TestingFrame.testingWaits_keeps
+    | false, some ``Workflow.tellTestingOnMain => lemma `Workflow.TestingFrame.tellTestingOnMain_keeps
+    | false, some ``Workflow.moveOn => lemma `Workflow.TestingFrame.moved_moveOn
+    | false, some ``Workflow.returnWork => lemma `Workflow.TestingFrame.moved_returnWork
+    | _, _ => `(tactic| exact $(mkIdent `h)) : TacticM (TSyntax `tactic))
+  evalTactic tac
 
 set_option hygiene false in
-/-- Closes a side goal of a write of the decision: `K q` where `q` is `st`, the read of the tested head emitted from
-it, or a bound asked of either; `q`'s tasks are `st`'s; and the facts the branches that reach a move tested. -/
-macro "testing_kp" : tactic => `(tactic| first
-  | exact h
+/-- Closes every goal the writes of the decision leave: the facts the branches that reach a move tested, an emitted
+effect's kind, a stepping's tasks, and `K` of each write by its head (`testing_step`). -/
+macro "testing_close" : tactic => `(tactic| repeat' (first
   | exact of_not_not_bool ‹_›
   | exact eq_of_not_bne ‹_›
+  | exact Or.inl rfl
+  | exact Or.inr (Or.inl rfl)
+  | exact Or.inr (Or.inr rfl)
   | rfl
-  | exact hk.emit _ _ (Or.inr (Or.inl rfl)) h
-  | exact askTestingBound_keeps hk h _
-  | exact askTestingBound_keeps hk (hk.emit _ _ (Or.inr (Or.inl rfl)) h) _)
+  | exact off_of_failedOnMain ‹_›
+  | exact absurd_fails ‹_› ‹_›
+  | testing_step))
 
 /-- The testing decision keeps every property each of its writes keeps. -/
 theorem decideTesting_keeps (h : K st) (cause : String) : K (decideTesting st ti cause).2 := by
   unfold decideTesting
   simp only [Id.run_bind, Id.run_pure, ↓pairMatchT]
-  repeat' split
+  repeat' (apply keeps_ite_snd <;> intro)
   all_goals try simp only [Id.run_pure]
-  all_goals first
-    | exact h
-    | (apply tellTestingBoundOnce_keeps hk; testing_kp)
-    | (apply askTestingBound_keeps hk; testing_kp)
-    | (apply testingWaits_keeps hk; testing_kp)
-    | (apply tellTestingOnMain_keeps hk; testing_kp)
-    | (apply moved_moveOn hk <;> testing_kp)
-    | (apply moved_returnWork hk <;> testing_kp)
+  all_goals testing_close
 
 /-- One task's step of the `testing` event keeps every property each write of its decision keeps. -/
 theorem testingEventStep_keeps (h : K st) (e : TestingEvent) : K (testingEventStep st ti e).2 := by
@@ -214,14 +266,14 @@ theorem testingEventStep_keeps (h : K st) (e : TestingEvent) : K (testingEventSt
   simp only [Id.run_bind, Id.run_pure, ↓pairMatchT]
   repeat' split
   all_goals try simp only [Id.run_pure]
-  all_goals first
-    | exact h
-    | exact tellTestingBoundOnce_keeps hk h _ _ _ _
-    | exact decideTesting_keeps hk h _
+  all_goals testing_close
 
 end
 
 /-! ## The `testing` event -/
+
+theorem val_pure_yield {β : Type} (b : β) : Rows.ForInStep.val (pure (ForInStep.yield b) : Id (ForInStep β)) = b :=
+  rfl
 
 /-- A loop whose every pass keeps `K` of its stepping keeps it. -/
 theorem keeps_forIn {α β : Type} {K : Stepping → Prop} {l : List α} {init : Stepping × β}
@@ -229,26 +281,48 @@ theorem keeps_forIn {α β : Type} {K : Stepping → Prop} {l : List α} {init :
     (hf : ∀ a (y : Stepping × β), K y.1 → K (Rows.ForInStep.val (f a y)).1) : K (forIn l init f).1 :=
   Rows.forIn_inv l init f (fun y => K y.1) h0 hf
 
-/-- The decisions of the `testing` event keep every property each task's step and the settle of the attestations
-keep. -/
-theorem testingDecisions_keeps (K : Stepping → Prop) (s : State) («at» : Core.Time) (e : TestingEvent)
+/-- The decisions of the `testing` event, where the settle of the attestations reaches a property `R` the loop's own
+steppings reach: each task's step keeps `K`, and `R` holds of a stepping that keeps `K` and of its settle. -/
+theorem testingDecisions_settles (K R : Stepping → Prop) (s : State) («at» : Core.Time) (e : TestingEvent)
     (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
-    (hsettle : ∀ st, K st → K (settleAttestations st)) : K (testingDecisions s «at» e) := by
+    (hsettle : ∀ st, K st → R (settleAttestations st)) (hR : ∀ st, K st → R st) : R (testingDecisions s «at» e) := by
   unfold testingDecisions
   simp only [Id.run_bind, Id.run_pure, Std.Legacy.Range.forIn_eq_forIn_range', ↓pairMatchT]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals first
     | (apply hsettle; apply keeps_forIn)
-    | apply keeps_forIn
+    | (apply hR; apply keeps_forIn)
   all_goals first
     | exact h0
     | (intro i y hy
        try simp only [↓pairMatchT]
        repeat' split
+       all_goals try simp only [val_pure_yield]
        all_goals first
          | exact hy
          | exact testingEventStep_keeps (hdec _ i hy) hy _)
+
+/-- The decisions of the `testing` event keep every property each task's step and the settle of the attestations
+keep. -/
+theorem testingDecisions_keeps (K : Stepping → Prop) (s : State) («at» : Core.Time) (e : TestingEvent)
+    (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
+    (hsettle : ∀ st, K st → K (settleAttestations st)) : K (testingDecisions s «at» e) :=
+  testingDecisions_settles K K s «at» e h0 hdec hsettle fun _ h => h
+
+/-- The `testing` event, where the settle of the attestations reaches a property `R` the drop of a pending bound
+keeps: its output is some stepping's that meets `R`. -/
+theorem testingEvent_settles (K R : Stepping → Prop) (Q : State × List Effect → Prop) (s : State)
+    («at» : Core.Time) (e : TestingEvent) (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
+    (hsettle : ∀ st, K st → R (settleAttestations st)) (hR : ∀ st, K st → R st)
+    (hbounds : ∀ (st : Stepping) (ws : List TestingWait), R st → R { st with s.waitBounds := ws })
+    (hQ : ∀ st, R st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) := by
+  have hD := testingDecisions_settles K R s «at» e h0 hdec hsettle hR
+  unfold testingEvent
+  dsimp only
+  split
+  · exact hQ _ (hbounds _ _ hD)
+  · exact hQ _ hD
 
 /-- The `testing` event keeps every property its decisions, the settle of the attestations and the drop of a pending
 bound keep: its output is some stepping's that keeps it. -/
@@ -256,13 +330,8 @@ theorem testingEvent_keeps (K : Stepping → Prop) (Q : State × List Effect →
     (e : TestingEvent) (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
     (hsettle : ∀ st, K st → K (settleAttestations st))
     (hbounds : ∀ (st : Stepping) (ws : List TestingWait), K st → K { st with s.waitBounds := ws })
-    (hQ : ∀ st, K st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) := by
-  have hD := testingDecisions_keeps K s «at» e h0 hdec hsettle
-  unfold testingEvent
-  dsimp only
-  split
-  · exact hQ _ (hbounds _ _ hD)
-  · exact hQ _ hD
+    (hQ : ∀ st, K st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) :=
+  testingEvent_settles K K Q s «at» e h0 hdec hsettle (fun _ h => h) hbounds hQ
 
 end Workflow.TestingFrame
 
