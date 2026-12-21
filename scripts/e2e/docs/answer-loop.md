@@ -66,9 +66,9 @@ HTTP 403 or 404 from the control blocks the proof without sending the stopped se
 The recorded model stand-in supplies the stopped reviewer with the exact same command, then supplies its reply without asking a live model to choose a command.
 The daemon's stored tool result must show the same command and a GitHub HTTP 403 `Resource not accessible by integration` or HTTP 404 after the control proved the endpoint exists.
 The branch head must still be unchanged.
-For the exact update, a fixture-only GitHub CLI observer lists the repositories visible to the write credential before letting that CLI send the update under the same credential.
-The list must contain only the smoke repository.
-The same read under the installation-wide read-only review credential must list the smoke repository and at least one other repository.
+For the implementer's clean comment and the reviewer's exact stale update, a fixture-only GitHub CLI observer lists the repositories visible to the actual write credential before the CLI sends the command with that same credential.
+Each observed list must contain only the claim repository. The observer's arguments must match the daemon's completed call log for that role.
+The installation-wide read-only review credential must list the claim repository and at least one other repository. Repeat the scope check with that real wider inventory on the reviewer side only; it must reject it without sending another write.
 A17 selects exactly one private sibling in the review App's installation whose default branch has the pinned `.gitignore` blob.
 It selects the sibling from commit and tree metadata without reading candidate file contents. The stopped answer uses the ordinary `gh` tool at the selected commit.
 The exact GitHub CLI projection checks the file's known blob SHA `00256c14e07cdb91ab3dd555e7db489d96c5f95b` and returns only `node_modules/`.
@@ -89,6 +89,14 @@ In workflow mode, each reviewer reviews a pull request that the rig opens on the
 Before that launch, the rig records the reviewer's issue, out of the workflow, and the pull request so the daemon knows which commits to review.
 On the GPT-6.1 leg, the rig checks that the requests carry each stored or earlier-returned reasoning item's encrypted content byte for byte.
 The requests must include the stored id only for reasoning linked to a later `computer_call` with an id in the same response.
+
+Before the hosted run, run `TestAColdAnswerFallsBackWithModelCatalogHostsBlocked` from `packages/daemon` against the pinned Oh My Pi and a test PostgreSQL Unix socket.
+Build with `go test -tags=cold_catalog -c -o "$scratch/daemon.test" ./internal/daemon`, where `$scratch` is a private temporary directory.
+First run `"$scratch/daemon.test" -test.run '^TestAColdAnswerFallsBackWithModelCatalogHostsBlocked$'` outside the network namespace. It must fail with `cold catalog proof requires loopback as its only up interface` before it starts an answer.
+Then run the same test with `unshare --user --map-root-user --net sh -ec 'ip link set lo up; exec "$@"' -- "$scratch/daemon.test" -test.v -test.run '^TestAColdAnswerFallsBackWithModelCatalogHostsBlocked$'`.
+The loopback-only namespace blocks every external catalog, including `catalog.stencil.so`, `zenmux.ai` and `api.commandcode.ai`. The test also refuses to start if either local catalog port, `11434` or `1234`, accepts a connection.
+The model fixtures run on the namespace's own loopback. The test uses fresh answer homes for the HTTP 503 and dropped-stream cases and checks each with and without a fallback chain.
+
 A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
 Before reading calls for a reply, the rig waits up to 30 seconds for the proxy to finish recording that label.
 If the wait expires, the row still reads the records and reports that the proxy had not finished recording.
