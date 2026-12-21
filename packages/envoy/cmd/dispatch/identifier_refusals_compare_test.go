@@ -4189,6 +4189,217 @@ func (s *identifierScannedTokens) all() []identifierSideTokenPair {
 	return slices.Clone(s.list)
 }
 
+// identifierLoneCRPlaces is each place of an answer and of its request's log lines that holds a lone
+// CR, a CR no LF follows, at any layer identifierLoneCRLayer decodes: each string of a JSON body by
+// its path, but those exceptions name, which the request may be answered with, or a body that is no
+// JSON whole; each header value; each line. A CRLF or an LF is no finding at any layer, nor is a
+// literal backslash-r of sent, the values the request sent that hold one, and a place names no value.
+func identifierLoneCRPlaces(body []byte, header http.Header, lines []string, exceptions []identifierStructuredException, sent []string) []string {
+	var runs []string
+	for _, value := range sent {
+		runs = append(runs, identifierBackslashRRuns(value)...)
+	}
+	var places []string
+	check := func(place, text string) {
+		if layer := identifierLoneCRLayer(text, runs); layer != "" {
+			places = append(places, place+" layer="+layer)
+		}
+	}
+	if root, err := decodeStrictJSON(body); err != nil {
+		check("body", string(body))
+	} else {
+		exempt := map[string]bool{}
+		for _, ex := range exceptions {
+			exempt[ex.JSONPath] = true
+		}
+		var walk func(path string, node any)
+		walk = func(path string, node any) {
+			if exempt[path] {
+				return
+			}
+			switch v := node.(type) {
+			case map[string]any:
+				for _, k := range slices.Sorted(maps.Keys(v)) {
+					check("body key "+path+"."+k, k)
+					walk(path+"."+k, v[k])
+				}
+			case []any:
+				for i, item := range v {
+					walk(fmt.Sprintf("%s[%d]", path, i), item)
+				}
+			case string:
+				check("body "+path, v)
+			}
+		}
+		walk("$", root)
+	}
+	for _, name := range slices.Sorted(maps.Keys(header)) {
+		for i, value := range header[name] {
+			check(fmt.Sprintf("header %s[%d]", name, i), value)
+		}
+	}
+	for i, line := range lines {
+		check(fmt.Sprintf("line[%d]", i), line)
+	}
+	return places
+}
+
+// identifierLoneCRLayer is the first layer of text that holds a lone CR, or "" where none does. It
+// decodes text as scanLayeredString does, raw, percent-decoded, path-unescaped, and JSON- or
+// Go-unquoted, whole or embedded, to as many layers, so an escaped spelling, such as slog's \r in a
+// quoted attribute or a %0D in a link, shows as the CR it spells. A layer that holds one of runs,
+// text a request sent with a literal backslash-r in it, holds that text with its backslash out
+// before it is checked or decoded further, since a decoder would read that backslash-r as a CR
+// once the layer that writes it as two bytes is reached.
+func identifierLoneCRLayer(text string, runs []string) string {
+	type layer struct{ name, text string }
+	seen := map[string]bool{text: true}
+	queue := []layer{{"raw", text}}
+	for step := 0; step < len(queue) && step < 12; step++ {
+		cur := queue[step]
+		for _, run := range runs {
+			cur.text = strings.ReplaceAll(cur.text, run, strings.ReplaceAll(run, `\`, "/"))
+		}
+		if r4StringHoldsLoneCR(cur.text) {
+			return cur.name
+		}
+		enqueue := func(name, decoded string) {
+			if decoded != "" && !seen[decoded] {
+				seen[decoded] = true
+				queue = append(queue, layer{cur.name + "->" + name, decoded})
+			}
+		}
+		if decoded, ok := percentDecodeAll(cur.text); ok {
+			enqueue("percent", decoded)
+		}
+		if decoded, err := url.PathUnescape(cur.text); err == nil {
+			enqueue("path-unescape", decoded)
+		}
+		if decoded, ok := unquoteJSONStringOrEmbedded(cur.text); ok {
+			enqueue("json-unquote", decoded)
+		}
+		if decoded, ok := unquoteGoQuotedOrEmbedded(cur.text); ok {
+			enqueue("go-unquote", decoded)
+		}
+	}
+	return ""
+}
+
+// identifierBackslashRRuns is the text around each literal backslash-r of value: the bytes on each
+// side up to the nearest control byte, space or double quote, as identifierLoneCRSides takes a lone
+// CR's sides.
+func identifierBackslashRRuns(value string) []string {
+	text := func(b byte) bool { return b > ' ' && b != 0x7f && b != '"' }
+	var runs []string
+	for i := 0; i+1 < len(value); i++ {
+		if value[i] != '\\' || value[i+1] != 'r' {
+			continue
+		}
+		start, end := i, i+2
+		for start > 0 && text(value[start-1]) {
+			start--
+		}
+		for end < len(value) && text(value[end]) {
+			end++
+		}
+		if !slices.Contains(runs, value[start:end]) {
+			runs = append(runs, value[start:end])
+		}
+	}
+	return runs
+}
+
+// TestIdentifierLoneCRLayerReportsEverySpellingOfALoneCR holds the shared lone-CR layer
+// (identifierLoneCRPlaces) to reporting each spelling of a lone CR, whole and embedded in other
+// text, on a log line, a header value, a body and a JSON body's member: a raw CR byte, %0D and %0d,
+// \u000d, and \r in JSON and in Go quoting. It holds the layer to reporting none of LF, CRLF or a
+// literal backslash-r the request sent, written in the same ways, while it reports the same
+// backslash-r where the request sent none, and a lone CR written beside the request's own.
+func TestIdentifierLoneCRLayerReportsEverySpellingOfALoneCR(t *testing.T) {
+	const literal = `LITAA\rLITBB`
+	type spelled struct{ name, text string }
+	surfaces := func(text string) map[string][]string {
+		member, err := json.Marshal(map[string]string{"m": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		places := map[string][]string{}
+		for _, s := range []struct {
+			name   string
+			body   []byte
+			header http.Header
+			lines  []string
+		}{
+			{name: "line", lines: []string{text}},
+			{name: "header", header: http.Header{"X-Probe": {text}}},
+			{name: "body", body: []byte(text)},
+			{name: "body member", body: member},
+		} {
+			places[s.name] = identifierLoneCRPlaces(s.body, s.header, s.lines, nil, []string{literal})
+		}
+		return places
+	}
+	reported := []spelled{
+		{"raw CR byte", "CRAA\rCRBB"},
+		{"raw CR byte embedded", "msg=request id=CRAA\rCRBB status=400"},
+		{"%0D", "CRAA%0DCRBB"},
+		{"%0D embedded", "/api/v1/issues/CRAA%0DCRBB/artifacts?x=1"},
+		{"%0d", "CRAA%0dCRBB"},
+		{"%0d embedded", "/api/v1/issues/CRAA%0dCRBB/artifacts?x=1"},
+		{`\u000d`, `"CRAA\u000dCRBB"`},
+		{`\u000d embedded`, `{"id":"CRAA\u000dCRBB","n":1}`},
+		{`JSON \r`, `"CRAA\rCRBB"`},
+		{`JSON \r embedded`, `{"id":"CRAA\rCRBB","n":1}`},
+		{`Go-quoted \r`, strconv.Quote("CRAA\rCRBB\x7f")},
+		{`Go-quoted \r embedded`, "level=INFO msg=request path=" + strconv.Quote("/api/v1/issues/CRAA\rCRBB\x7f") + " status=400"},
+		{"lone CR beside the sent backslash-r", "msg=request path=" + strconv.Quote("/api/v1/issues/"+literal) + ` id="CRAA\rCRBB"`},
+	}
+	sentLiteral := []spelled{
+		{"sent backslash-r", literal},
+		{"sent backslash-r JSON", strconv.Quote(literal)},
+		{"sent backslash-r Go-quoted embedded", "msg=request path=" + strconv.Quote("/api/v1/issues/"+literal) + " status=400"},
+		{"sent backslash-r %5C", "/api/v1/issues/LITAA%5CrLITBB"},
+		{"sent backslash-r %5c", "/api/v1/issues/LITAA%5crLITBB"},
+		{`sent backslash-r \u005c embedded`, `{"id":"LITAA\u005crLITBB"}`},
+	}
+	clean := append([]spelled{
+		{"raw LF", "LFAA\nLFBB"},
+		{"raw CRLF", "CLAA\r\nCLBB"},
+		{"raw CRLF embedded", "msg=request id=CLAA\r\nCLBB status=400"},
+		{"%0A", "LFAA%0ALFBB"},
+		{"%0D%0A", "/api/v1/issues/CLAA%0D%0ACLBB/artifacts"},
+		{"%0d%0a", "/api/v1/issues/CLAA%0d%0aCLBB/artifacts"},
+		{`JSON \n`, `"LFAA\nLFBB"`},
+		{`JSON \r\n`, `"CLAA\r\nCLBB"`},
+		{`JSON \r\n embedded`, `{"id":"CLAA\r\nCLBB","n":1}`},
+		{`\u000d\u000a`, `"CLAA\u000d\u000aCLBB"`},
+		{`\u000d\u000a embedded`, `{"id":"CLAA\u000d\u000aCLBB","n":1}`},
+		{`Go-quoted \r\n`, strconv.Quote("CLAA\r\nCLBB\x7f")},
+		{`Go-quoted \r\n embedded`, "level=INFO msg=request path=" + strconv.Quote("/api/v1/issues/CLAA\r\nCLBB\x7f") + " status=400"},
+	}, sentLiteral...)
+	for _, c := range reported {
+		for surface, places := range surfaces(c.text) {
+			if len(places) == 0 {
+				t.Errorf("%s on a %s: reported no lone CR", c.name, surface)
+				continue
+			}
+			t.Logf("%s on a %s: %s", c.name, surface, strings.Join(places, ", "))
+		}
+	}
+	for _, c := range clean {
+		for surface, places := range surfaces(c.text) {
+			if len(places) != 0 {
+				t.Errorf("%s on a %s: reported %s, want no lone CR", c.name, surface, strings.Join(places, ", "))
+			}
+		}
+	}
+	for _, c := range sentLiteral {
+		if places := identifierLoneCRPlaces(nil, nil, []string{c.text}, nil, nil); len(places) == 0 {
+			t.Errorf("%s on a line of a request that sent no backslash-r: reported no lone CR, so the sent value is not what keeps it clean", c.name)
+		}
+	}
+}
+
 func scanRefusalBody(body []byte, cfg identifierLeakScanConfig) []identifierLeakFinding {
 	if len(body) == 0 {
 		return nil
