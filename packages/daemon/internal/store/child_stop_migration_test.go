@@ -1,8 +1,11 @@
 package store
 
 import (
+	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestChildStopMigrationKeepsHeldStartsAndFinishesOnlyObsoleteEffects(t *testing.T) {
@@ -36,5 +39,28 @@ func TestChildStopMigrationKeepsHeldStartsAndFinishesOnlyObsoleteEffects(t *test
 	const ops = `select kind || ':' || coalesce(payload->>'op', '') from outbox where issue in ('LEGION-801','LEGION-802') order by id`
 	if got := rowsAsText(t, st, ops); !reflect.DeepEqual(got, []string{"supervise:step_stop", "supervise:start"}) {
 		t.Fatalf("queued effects after migration = %v, want the real stop and start only", got)
+	}
+}
+
+func TestTerminalChildWaitCanReconstructWorkFromItsTask(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const wait = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_owner)
+		values ($1, $1, 'LEGION', 'Saved start', 'awaiting_children', 1, 'in_progress', 'A', 1,
+		$2, '', '', now(), 'default')`
+	for start, key := range map[string]string{"retro": "LEGION-803", "merging": "LEGION-804"} {
+		if _, err := st.Pool().Exec(t.Context(), wait, key, start); err != nil {
+			t.Fatalf("store a report-derived %s start: %v", start, err)
+		}
+	}
+	_, err := st.Pool().Exec(t.Context(), wait, "LEGION-805", "testing")
+	var constraint *pgconn.PgError
+	if !errors.As(err, &constraint) || (constraint.ConstraintName != "issues_children_wait_task_check" &&
+		constraint.ConstraintName != "issues_children_wait_reason_check") {
+		t.Fatalf("an ordinary testing wait without text and reason returned %v, want a wait payload constraint", err)
 	}
 }

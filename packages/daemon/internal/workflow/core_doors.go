@@ -450,7 +450,11 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	open, err := e.childrenOpen(ctx, tx, issue, nil)
+	readChildren := e.childrenOpen
+	if terminalChildStart(start) {
+		readChildren = e.completionChildren
+	}
+	open, err := readChildren(ctx, tx, issue, nil)
 	if err != nil {
 		return err
 	}

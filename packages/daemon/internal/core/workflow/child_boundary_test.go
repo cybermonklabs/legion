@@ -1,6 +1,9 @@
 package workflow
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestOnlyDefaultIntegrationWaitsForUnboundChildren(t *testing.T) {
 	t.Parallel()
@@ -13,11 +16,11 @@ func TestOnlyDefaultIntegrationWaitsForUnboundChildren(t *testing.T) {
 		wantStep TaskState
 		wantEnd  TaskState
 	}{
-		{name: "default", wantStep: TaskAwaitingChildren, wantEnd: TaskHeldForChildren},
+		{name: "default", wantStep: TaskAwaitingChildren, wantEnd: TaskAwaitingChildren},
 		{name: "owner one task", explicit: true, wantStep: TaskRunning, wantEnd: TaskRunning},
 		{name: "owner several tasks", explicit: true, several: true, wantStep: TaskRunning, wantEnd: TaskRunning},
 		{name: "own pull request merged", merged: true, wantStep: TaskRunning, wantEnd: TaskRunning},
-		{name: "pull request merged into another issue", merged: true, stacked: true, wantStep: TaskAwaitingChildren, wantEnd: TaskHeldForChildren},
+		{name: "pull request merged into another issue", merged: true, stacked: true, wantStep: TaskAwaitingChildren, wantEnd: TaskAwaitingChildren},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -46,6 +49,18 @@ func TestOnlyDefaultIntegrationWaitsForUnboundChildren(t *testing.T) {
 				if got.Tasks[0].State != b.want || got.Tasks[0].At != s.Tasks[0].At+1 {
 					t.Errorf("%s: task at %d in %s, want %d in %s; effects %+v",
 						b.name, got.Tasks[0].At, got.Tasks[0].State, s.Tasks[0].At+1, b.want, effects)
+				}
+				if b.want == TaskAwaitingChildren {
+					start := s.Tasks[0].Line[s.Tasks[0].At].Phase
+					if got.ChildrenWait.Owner != "a" || got.ChildrenWait.Start != start ||
+						!slices.Equal(got.ChildrenWait.Children, []string{"LEG-8"}) {
+						t.Errorf("%s: saved child wait = %+v, want task a at %s for LEG-8", b.name, got.ChildrenWait, start)
+					}
+					if !slices.ContainsFunc(effects, func(e Effect) bool {
+						return e.Kind == EffectAwaitChildren && e.Owe.Task == "a" && e.Owe.Phase == start
+					}) {
+						t.Errorf("%s: no persisted child wait is owed at %s", b.name, start)
+					}
 				}
 			}
 		})

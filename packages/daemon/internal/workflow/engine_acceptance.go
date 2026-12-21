@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -219,6 +220,25 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return waits[issue.Key].Open, err
 }
 
+func (e *Engine) completionChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
+	if members == nil {
+		var err error
+		if members, err = e.treeMembers(ctx, tx, issue); err != nil {
+			return nil, err
+		}
+	}
+	open, err := e.childrenOpen(ctx, tx, issue, members)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range record.WorkBeneath(issue, members) {
+		if !slices.ContainsFunc(open, func(child record.OpenChild) bool { return child.Key == key }) {
+			open = append(open, record.OpenChild{Key: key})
+		}
+	}
+	return open, nil
+}
+
 // signOff is the architect's acceptance of the step before it, which the workflow core judges and
 // applies (CoreEvents.SignOff, the core's sign_off event): refused by the core's judgement, or
 // else the acceptance's sign-off written, which the core reads as the acceptance's completed row,
@@ -335,6 +355,13 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // starts together (StartHeldRetro).
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role, reports []record.PhaseRow) error {
+	if held.code != signOffRestingRoot {
+		open, err := e.completionChildren(ctx, tx, s.issue, nil)
+		if err != nil {
+			return err
+		}
+		return e.holdForChildren(ctx, tx, s, trigger, to, place, handoff, pr, reason, open, ended, reports)
+	}
 	from, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
 	if err != nil {
 		return err

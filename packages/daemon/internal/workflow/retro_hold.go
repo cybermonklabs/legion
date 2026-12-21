@@ -320,8 +320,17 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 		}
 		reports[len(reports)-1] = last
 	}
-	// A new start selects the task's current branch-own pull request once.
-	pull, err := e.startPull(ctx, tx, s, taskPull{})
+	from := phase.Held
+	var pull taskPull
+	var readmission *record.Readmission
+	if wait := parent.ChildrenWait; wait != nil && wait.Owner == s.taskID && terminalChildStart(wait.Start) {
+		from = phase.AwaitingChildren
+		readmission = wait.Readmission
+		pull, err = e.savedPull(ctx, tx, s, wait.TaskPull)
+		s.issue.SetChildrenWait(nil)
+	} else {
+		pull, err = e.startPull(ctx, tx, s, taskPull{})
+	}
 	if err != nil {
 		return err
 	}
@@ -362,7 +371,7 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 		started = "its merge and its retro start"
 	}
 	e.logOnCommit(ctx, "workflow: nothing holds a parent held before its retro any longer, and "+started, "issue", parent.Key, "tree", parent.Tree,
-		"task", w.Task, "act", "children_done", "from", phase.Held, "to", into, "status", parent.Status)
+		"task", w.Task, "act", "children_done", "from", from, "to", into, "status", parent.Status)
 	// The rest is the part of a move the release shares with the pass of the last step (startMove,
 	// as transition calls it), whose end of the waits on an accepted issue ends every wait of a step
 	// of another root on the parent as an ancestor: the parent now stands in its retro or its merge,
@@ -381,7 +390,7 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	// conflict. The start carries each report of the final step or join and the selected pull request.
 	return e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
 		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
-		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
-			AgentWaitSince: agentWaitSince},
+		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: from, AgentWaitEffect: agentWait,
+			AgentWaitSince: agentWaitSince, Readmission: readmission},
 		skipsMergeForward: !w.RetroBesideMerge})
 }

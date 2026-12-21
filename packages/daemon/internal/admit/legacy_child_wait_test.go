@@ -55,3 +55,48 @@ func TestAdmissionReturnsOnlyTheLegacyOwnerPlanChildWait(t *testing.T) {
 		t.Fatalf("default task after two passes = %s, wait %+v, want the same held review", held.Phase, held.ChildrenWait)
 	}
 }
+
+func TestAdmissionActivatesASavedTerminalChildWaitOnce(t *testing.T) {
+	t.Parallel()
+	for _, hasChild := range []bool{false, true} {
+		name := "no dependency when read"
+		if hasChild {
+			name = "a live child"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			a := quiet(t, 1)
+			const parent, child = "LEGION-830", "LEGION-831"
+			spWaiting(t, pool, parent, phase.Retro, "", "", nil)
+			seedPullRequest(t, pool, parent, 43, record.PullRequestOpen)
+			if hasChild {
+				spMirror(t, pool, child, "todo", parent, 1)
+				spPass(t, pool, a)
+				if got := issue(t, pool, parent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil {
+					t.Fatalf("the open child did not keep its parent's terminal wait: phase %s, wait %+v", got.Phase, got.ChildrenWait)
+				}
+				spMirror(t, pool, child, "done", parent, 2)
+			}
+			spPass(t, pool, a)
+			spPass(t, pool, a)
+			got := issue(t, pool, parent)
+			if got.Phase != phase.Retro || got.ChildrenWait != nil || got.Generation != 1 {
+				t.Fatalf("after two passes: phase %s, wait %+v, generation %d; want the saved retro at generation 1",
+					got.Phase, got.ChildrenWait, got.Generation)
+			}
+			var retro int
+			for _, row := range pwPayloads[record.SuperviseRequest](t, pool, parent) {
+				if row.Op == "start" && row.Role == claim.RoleImplementer && row.Phase == phase.Retro {
+					retro++
+				}
+				if row.Op == "start" && row.Role == claim.RoleTester {
+					t.Fatal("activating the saved retro rewound the task to testing")
+				}
+			}
+			if retro != 1 {
+				t.Fatalf("number of retro starts = %d, want one", retro)
+			}
+		})
+	}
+}

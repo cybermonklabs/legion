@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/core/childwait/childwait.go
++++ b/packages/daemon/internal/core/childwait/childwait.go
+@@ -4,7 +4,7 @@
+ // Needed reports whether an unbound child is an input of the default integration task.
+ // In either case, included work can still hold the issue's close.
+ func Needed(explicitPlan, ownPullMerged bool) bool {
+-	return !explicitPlan && !ownPullMerged
++	return !ownPullMerged
+ }
+
+ // StartPhase reports whether starting this phase can wait for child work.
+ func StartPhase(p string) bool {

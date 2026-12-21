@@ -2,17 +2,14 @@
 
 - `parent-waits.sh`
 
-  a parent starts no phase while a Dispatch child of it is open (dispatch://INFRA-3320's k14, R9 to R12), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the child's moves as Dispatch envelopes, the opening and the merge of its pull request as GitHub envelopes, and each role's registration, turns, grants, release and completion over the daemon's own HTTP routes and worker stream:
-  a root implementing in its slot, whose architect releases a child under it with `release_children`, stands in `awaiting_children` at the next admission pass, in `admission.blocked` naming the child and in neither `admission.active` nor `admission.waiting`;
-  its implementer, in the middle of the phase, gets one message on its own role topic naming the child and saying the phase ended, and keeps its turn, and its architect gets one `awaiting-children` notice;
-  the implementer's completion of the ended phase is refused `409 HANDOFF_NOT_CURRENT_PHASE`, and the root stays in `awaiting_children`;
-  and once the child's pull request has merged and the child is done, the root stands in `implementing` with a slot, and its implementer is started with a task that names the child that merged and asks for no merge of the default branch.
+  an architect releases a Dispatch child while its parent is implementing. The parent's worker keeps its step and completes it. The default task's next start, testing, waits in `awaiting_children` with no admission slot. The architect receives one `awaiting-children` notice. When the child merges and closes, the tester takes the held task, which names the child's merged pull request and asks for no merge of the default branch.
+  The proof boots the whole daemon over PostgreSQL and its own `nats-server`. Dispatch and GitHub facts arrive as envelopes, and each role uses the daemon's HTTP routes and worker stream.
   A second run seeds the child at `merging`, drives GitHub's merge to `verifying`, and closes the child on the daemon's checks while the mirror still shows `testing`.
-  Repeated real admission passes keep the parent's phase, phase entry, slot and confirmed worker task unchanged before and after the close echo, with no retirement or children-wait effect in the durable outbox history.
-  A newer reopen already in the mirror holds the parent before and after the issue event reaches the child record, and a filed child that was never released holds it too.
+  Repeated real admission passes keep the parent's phase, phase entry, slot and confirmed worker task unchanged before and after the close echo. No child appears open to the next task boundary, and durable outbox history contains no parent transition or worker stop.
+  A newer reopen in the mirror holds the default task's next start after the implementer completes, even before the issue event applies to the child record. A filed, unreleased child can hold the same start.
   A third run commits the child's checks close after the daemon wrote `testing` but before the child's record applied that `testing` echo, while the mirror already shows `testing`, and three real admission passes keep the parent's work and queue no parent effect.
   Four more runs restart the daemon after that close, its done write held unmade: with the `testing` echo on the stream and in Dispatch's event log, with that echo in the event log alone, with a person's later `in_progress` in that log alone, and with a history-only person round trip back to the already observed `testing`.
-  The parent keeps its work through the first two and their done write, and each person's move holds it.
+  The parent keeps its work through the first two runs and their done write. Each person's move holds its next start once the implementer completes.
   The history-only daemon-echo run also restarts on a newer ordinary edit and a same-status write; neither replaces the committed close or interrupts the parent.
   An eleventh run seeds a closed own-tree child whose last observed Dispatch status is `todo` at sequence 1, with its legion label retained.
   It restarts through the real boot listing with no new stream event.
@@ -21,8 +18,8 @@
   Three further runs prepare a verifying child's listing before its independent real checks close.
   Boot and retry snapshots wait behind an unrelated stream event, then keep the close and the parent's work when that original snapshot releases.
   The retry starts with a real HTTP 503 on boot preparation.
-  A person's later history-only round trip under the same hold must apply and hold the parent.
-  Two more runs answer the boot's history read with HTTP 503 and commit the close before the first retry, which then applies the person's round trip or keeps the close over the daemon's testing.
+  A person's later history-only round trip under the same hold must apply and hold the default task's next start.
+  Two more runs answer the boot's history read with HTTP 503 and commit the close before the first retry. The retry applies the person's round trip or keeps the close over the daemon's testing.
   No GitHub, no cluster, no agent
 
 ```sh
@@ -30,14 +27,15 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/parent-waits.sh     # → "parent waits e2e: PASS in <n>s", exit 0
 ```
 
-dispatch://INFRA-3320's check k14: a parent starts no phase while a Dispatch child of it is open (R9), its worker and its architect are told (R10), it waits holding no slot (R11), and once no open child is left it comes back as the step its return takes (`record.ReturnStep`: the start it held, or for a held testing, reviewing or accepting the first step of its walk after the implementer's), on a task that names each child that merged during the wait and asks for no forward merge (R12).
+An open child with no explicit binding is an input to the parent's default task. It can hold that task at its next start or completion. It does not stop a running step or cancel a start that Legion already queued. A plan registered by the owner does not acquire a dependency on an unbound child, even if the plan has one task. These runs drive the default task's start wait and return, not an owner plan or the issue's separate close decision.
+[`TestDefaultIntegrationWaitsAtItsNextBoundaryWithoutRestartingCurrentStep`](../../../packages/daemon/internal/daemon/tasks_child_boundary_test.go) separately compares the default task with an owner's one-task plan. The default waits and starts testing once the child closes. The owner plan starts testing once while the child is still open.
 Runs on any Linux host with `go`, `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no agent, no GitHub — so a Legion pod, CI and a devbox all run it.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 Each of the nineteen runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 The script builds one `-tags e2e` test binary and hands it to all nineteen runs through `live_daemon_proof`'s `DRIVER` argument.
-`TestParentWaitsLive` runs the four-step released-child case.
+`TestParentWaitsLive` runs the three-step released-child case.
 `TestParentWaitsCloseEchoLive` boots a separate daemon for the committed-close interval and its controls.
 `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` boots a third daemon for a close that commits before C's record applies the echo of the daemon's own `testing` write.
 `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` boots a fourth for the same close, and applies that late `testing` echo and then the close echo.
@@ -68,12 +66,11 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 | `driver` | the shared test binary already built by the script; this check builds nothing |
 | `proof` | `TestParentWaitsLive` in `released-child`, `TestParentWaitsCloseEchoLive` in `close-before-echo`, `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` in `testing-echo-before-close`, `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` in `late-testing-echo`, `TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` in `reopen-before-close-echo`, `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` in `closed-root-child`, `TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive` in `restart-late-testing-echo`, `TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive` in `restart-caught-up-listing`, `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive` in `restart-person-move`, `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive` in `restart-person-roundtrip`, `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` in `equal-sequence-todo`, `TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive` in `held-boot-listing`, `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive` in `held-retry-listing`, `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive` in `held-listing-person`, `TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive` in `retry-after-close-person`, `TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive` in `retry-after-close-echo`, `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive` in `stale-marked-todo`, `TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive` in `unmarked-mirror-todo`, or `TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive` in `rerun-before-apply`; the first two print what they drove and read back between their steps' `== <name>` and `ok <name>`, and the other seventeen print their notes under no named step |
 
-Each test boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and its own broker, and seeds one root R implementing on an open pull request at `pw1` with base `main`, holding its tree's slot, its design gate approved, its implementer's claim mid-launch, serving run 1, and its architect's claim mid-launch, both of which the boot relaunches.
-R's implementer has no phases row, so its implementing phase stands under way with no start written and not delivered: the case where the admission pass stops a worker in the middle of its phase.
+Each test boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and its own broker. The shared fixture seeds root R implementing on an open pull request at `pw1` with base `main`. It seeds R's admission slot, approved design gate and interrupted implementer and architect launches.
 In the released-child case, child C is on the Dispatch stand-in alone, unlabelled in backlog under R, as an architect files a child it has not released;
 the stand-in lists no issue at boot, so the daemon has no record and no mirror row of C until its release.
-The close-echo, testing-echo, late-echo, reopen, four restart, three held-listing and two retry-after-close cases instead seed C at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot.
-Each drives GitHub's merge from that phase to `verifying`, rather than assuming a merge moves a still-planning child there.
+The close-echo, testing-echo, late-echo, reopen, restart, held-listing, retry-after-close and mirror-only todo cases instead seed C at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot. Before boot they replace R's active fixture with a saved, undelivered start of the default task at `implementing` and release R's slot. They seed C's `retro` mirror row as the input that holds that start.
+Each drives GitHub's merge from `merging` to `verifying`. R then takes a slot and its implementer takes the returned task. These cases do not stop a running worker to establish the initial wait.
 Facts enter only as production's do:
 C's moves as `notifications.dispatch.issue.…` envelopes on the `ENVOY_NOTIFICATIONS` stream, and the opening and the merge of C's pull request as `notifications.github.….pr.<n>` envelopes on the same stream;
 the daemon's own HTTP routes for each role's registration, readiness and grants, the architect's `release_children` and the implementer's completion;
@@ -82,20 +79,22 @@ Each step prints `GET /legion/v1/state`'s `admission` member as the route served
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered` | the architect's and the implementer's registration and readiness on the launches the boot made, and the implementer's `agent_start` of a turn of its own | R in `implementing` with a slot and in `admission.active`, its implementer `working` on its registered session, its architect on its own, nothing in `admission.blocked`, and no record of C |
-| `step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told` | the architect's `POST /legion/v1/waves/release` of C, then Dispatch's echo of the release's write (status todo under R, actor `legion-daemon:<project>`, the next sequence) | 200, and the Dispatch stand-in took the release's status write of C to todo; one message on `notifications.role.<R's implementer's claim>` saying the daemon ended its implementing phase, that R is in `awaiting_children`, that a completion of implementing is refused `HANDOFF_NOT_CURRENT_PHASE` and that the next task comes once the children are finished, naming `C (todo)`, printed in full; R in `awaiting_children`, status `in_progress`, with no slot, in `admission.blocked` waiting on C and in neither `admission.active` nor `admission.waiting`, and C recorded in R's tree; one `awaiting-children` notice on R's architect topic saying R holds the start of implementing, naming `C (todo)`; over three seconds no second message and no second notice, and the implementer's claim still `working` its turn |
-| `step3-the-implementers-completion-of-the-ended-phase-is-refused` | from that turn, the implementer's own implement record and its `POST /legion/v1/handoff/complete` naming it at `pw1`; then its `agent_end` | `409 HANDOFF_NOT_CURRENT_PHASE` in the engine's words; over three seconds R stays in `awaiting_children` with no slot |
-| `step4-the-childs-merge-and-done-take-the-root-back-to-implementing-naming-the-child` | GitHub's events of the opening of C's pull request and of its merge into `main`, then Dispatch's event of a person's move of C to done | C's pull request recorded open, then merged; C at `done`; R in `implementing` with a slot, out of `admission.blocked`, its implementer given the phase entry the return raised; the implementer's connection is sent its start, the task R held, ending with `These Dispatch children of R merged during the wait: C (pull request #<n>).` and asking for no merge of the default branch, printed in full |
-| `close-setup-the-childs-merge-reaches-verifying-and-the-parent-takes-its-returned-task` | the second test registers R's architect and implementer, the implementer acknowledges and starts the phase task its ready is given, and a real controller observation of seeded C in retro is applied; after R waits, the implementer ends its turn and GitHub's merge envelope arrives; Dispatch echoes testing | R first waits on C alone without a slot; C then reaches `verifying` with its pull request merged, R returns to `implementing` with its slot and new phase entry, and its implementer acknowledges and works the next prompt, which is the confirmed delivery the store holds for that entry |
-| `step5-a-committed-child-close-keeps-the-parents-slot-entry-and-task-before-and-after-echo` | the close read is released only after C is observed verifying and R has taken its returned task; the done write then waits at the outbox hook after the close commits | C recorded done on its checks while its mirror still shows testing; three real admission passes at each boundary, before the done write, after Dispatch accepts it but before its echo, and after the echo; R keeps its phase, entry, slot index and admission time, and its persisted confirmed delivery and task; the durable outbox history contains no parent phase, slot or wait transition, replacement worker start, task retirement or awaiting-children effect |
-| `step6-a-newer-mirrored-reopen-holds-before-and-after-the-record-applies-it` | a real controller tick first observes C at todo at a newer sequence, then C's issue envelope arrives at that same sequence | the mirror already shows the reopen while C's record still says done at its older applied sequence; R waits in awaiting_children with no slot on C alone, both before and after C's record applies the reopen |
-| `step7-a-filed-never-released-child-still-holds-the-parent` | the tick observes a new backlog child filed under R and C closed, then C's close event arrives | R waits on the filed child alone over further real admission passes; no record or worker start of that child exists |
+| `step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered` | The architect and implementer register and become ready on the launches the boot made. The implementer takes its implementing task. | R in `implementing`, with a slot in `admission.active`. The implementer is `working` on its registered session, and the architect is on its own registered session. R has no entry in `admission.blocked`, and C has no issue record. |
+| `step2-a-released-child-holds-the-parents-next-start-and-the-architect-is-told` | The architect releases C with `POST /legion/v1/waves/release`. Dispatch echoes the resulting `todo` under R at the next sequence, with the daemon as actor. The implementer completes at `pw1` and ends its turn. | The release returns 200 and writes `todo`. C joins R's tree while R is still implementing in its slot. The implementer's completion returns 200. R then enters `awaiting_children`, status `in_progress`, with no slot. `admission.blocked` names C, and R is in neither `admission.active` nor `admission.waiting`. R's architect receives one `awaiting-children` notice naming C and the held start of `testing`. No second such notice arrives over three seconds. |
+| `step3-the-childs-merge-and-done-start-the-held-testing-step-naming-the-child` | GitHub delivers the open and merge of C's pull request into `main`. Dispatch delivers a person's move of C to `done`. | C's pull request is recorded open, then merged. C reaches `done`. R takes a slot in `testing`, with a nonzero phase entry and no entry in `admission.blocked`. The tester takes the returned task, which includes `These Dispatch children of R merged during the wait: C (pull request <repo>#<n>).` and does not ask it to merge the default branch. |
+| `close-setup-the-childs-merge-reaches-verifying-and-the-parent-takes-its-returned-task` | The second test registers R's architect and implementer and applies a controller observation of seeded C in `retro`. It delivers GitHub's merge envelope and then Dispatch's `testing` echo. | R first stays in its saved wait on C alone with no slot. C reaches `verifying` with its pull request merged. R enters `implementing` with a slot, and its implementer takes the confirmed delivery of the entry that the return raised. |
+| `step5-a-committed-child-close-keeps-the-parents-slot-entry-and-task-before-and-after-echo` | The close read is released after C reaches `verifying` and R takes its returned task. After the close commits, the `done` write waits at the outbox hook. | C is `done` on its checks while its mirror still shows `testing`. Three real admission passes run before the `done` write, three after Dispatch accepts it but before its echo, and three after the echo. R keeps its phase, entry, slot index, admission time, and confirmed delivery and task. Its next boundary sees no open children. Durable outbox history contains no parent phase, slot or wait transition, replacement worker start, worker stop, suspension, close or `awaiting-children` notice. |
+| `step6-a-newer-mirrored-reopen-holds-before-and-after-the-record-applies-it` | A real controller tick observes C at `todo` at a newer sequence, while C's record still says `done`. R's implementer completes. C's issue envelope then arrives at the sequence the mirror already saw. | R's next start waits in `awaiting_children` with no slot and only C as its blocker. The wait begins before the reopen applies to C's record and persists after the event. |
+| `step7-a-filed-never-released-child-still-holds-the-parent` | A tick observes a new backlog child filed under R and C closed. C's close event then arrives. | R's next start remains held on the filed child alone over further real admission passes. The daemon has no issue record or worker start for that child. |
+
+In the reopen controls, `heldOn` completes R's implementing step if it is still running. It then checks `awaiting_children`, no slot, the named child as the only blocker, and R absent from both `admission.active` and `admission.waiting`. The mirror read does not itself stop R's implementer.
+For the preservation cases, `parentKeeps` checks both the running work and the children the next boundary would see. Unchanged running work alone would not catch a stale echo that incorrectly made a child look open.
 
 The `testing-echo-before-close` run has no named steps.
 Its test registers R's architect and implementer, applies a real controller observation of C in retro, and drives GitHub's merge of C to `verifying`, as the close setup does.
 Once Dispatch takes the daemon's `testing` write of C, a real controller tick puts that `testing` in the mirror at the next sequence, while C's record still says `retro` at the older one, and R's implementer takes its returned task.
 The test then releases C's close read, and the checks close commits with C's done write held at the outbox hook: C's record says `done`, its `DispatchStatus` is still `retro`, and the mirror's `testing` is newer.
-Three real admission passes keep R's phase, slot and confirmed worker task, and the durable outbox history holds none of the parent effects step 5 forbids.
+Three real admission passes keep R's phase, slot and confirmed worker task. Its next boundary sees no open children, and durable history contains none of the parent effects step 5 forbids.
 The run passes when the driver prints `--- PASS: TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive`.
 
 The `late-testing-echo` run makes the same close, then publishes the daemon's `testing` event of C at the mirror's sequence.
@@ -105,12 +104,12 @@ It passes when the driver prints `--- PASS: TestALateTestingEchoAfterTheChildClo
 
 The `reopen-before-close-echo` run takes C's merge to `verifying` and its checks close as far as Dispatch's acceptance of the done write.
 A person's move of C to `todo` then reaches the mirror through a real controller tick, at a sequence past the done, while C's record still says `done` with `DispatchStatus` `testing`.
-Once C's record applies the close echo, an admission pass holds R on C, and once the reopen applies too and C is back in the workflow, three more passes hold it.
+Once C's record applies the close echo, the implementer completes and R's next start waits on C. After the reopen applies too and C is back in the workflow, three more passes keep that wait.
 It passes when the driver prints `--- PASS: TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive`.
 
 The `closed-root-child` run seeds C done under R as the root of a tree of its own, done in Dispatch at the first sequence.
 A person's move of C to `in_progress`, with no legion label, reaches the mirror through a real controller tick before its event.
-R keeps its work before the event, with no parent effect in the durable history, and three passes after the event keep it too.
+R keeps its work before the event and for three passes after it, with no parent effect in the durable history and no open child at the next boundary.
 It passes when the driver prints `--- PASS: TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive`.
 
 The four restart runs make the `testing-echo-before-close` run's close with C's done write held unrun in the outbox (`holdOutbox`), rather than at its barrier, so no write of the daemon's is under way when the run stops the daemon.
@@ -119,7 +118,7 @@ The stand-in's listing then shows every issue it holds, C at the sequence its ev
 
 The `restart-late-testing-echo` run publishes the daemon's `testing` event of C on the stream and keeps it in Dispatch's event log too.
 The boot's listing shows C at `testing`, behind that log, so admission holds C's summary until the Dispatch consumer has applied the echo, whose actor is the daemon's, and C's record keeps the committed done.
-Three passes keep R's work after the restart, three more after the done write and its echo, and a person's reopen after both holds R.
+Three passes keep R's work after the restart and three more after the `done` write and its echo. A person's reopen after both holds R's next start after the implementer completes.
 It passes when the driver prints `--- PASS: TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive`.
 
 The `restart-caught-up-listing` run keeps the daemon's `testing` event of C in Dispatch's event log alone and publishes nothing.
@@ -127,7 +126,7 @@ Before the boot it reads JetStream: the stopped daemon's Dispatch consumer has n
 So the boot reads the consumer caught up and applies its listing at once; nothing in the daemon is set to take it so.
 The listing's preparation reads C's event log over the stand-in's `GET /api/v1/issues/{key}/events`, since C's record holds a close committed, and finds the daemon's own `testing` the newest status change at or below the listing's sequence.
 Right after the boot, with no wait, C's record keeps the committed done, with `DispatchStatus` `testing` at that sequence.
-Three passes before the restart, three after it and three after the done write and its echo each keep R's phase, phase entry, slot, admission place and confirmed task, with no parent effect in the durable history, and a person's reopen after both echoes holds R.
+Three passes before the restart, three after it and three after the `done` write and its echo each keep R's phase, entry, slot, admission place and confirmed task. Its next boundary sees no open children, and durable history has no parent effect. A person's reopen after both echoes holds the next start once the implementer completes.
 Before releasing the done write, two further caught-up restarts retain a person's title edit and then a same-status write, each at a newer sequence but with no changed status.
 The earlier daemon status event remains in the HTTP history, below `EventsAfter`'s applied-sequence lower bound.
 Each boot must record the newer sequence with committed `done` kept, and three passes keep the same parent work, admission place and durable outbox history.
@@ -136,7 +135,7 @@ It passes when the driver prints `--- PASS: TestACaughtUpRestartListingOfTheDaem
 The `restart-person-move` run keeps in Dispatch's event log alone the daemon's `testing` event of C and, after it, a person's move of C to `in_progress`, a status a phase writes too, and publishes neither.
 Three passes before the restart keep R's work as in the `restart-caught-up-listing` run.
 The consumer stands caught up as above, and the listing shows C at `in_progress`.
-The newest status change at or below the listing's sequence is the person's, so the listing applies the move as its own event would: C's record takes `in_progress` at that sequence, and the next pass holds R on C.
+The newest status change at or below the listing's sequence is the person's. The listing applies it as its own event would: C's record takes `in_progress` at that sequence. The implementer completes, and R's next start waits on C.
 It passes when the driver prints `--- PASS: TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive`.
 
 The `restart-person-roundtrip` run first delivers the daemon's `testing` echo through the real consumer, after the checks close.
@@ -146,7 +145,7 @@ While no daemon runs, a person moves C to `in_progress` at 3 and back to `testin
 The stopped consumer has no pending message or acknowledgement; its prior testing envelope may remain in the stream only if its issue sequence is already applied and its stream sequence acknowledged.
 No message is deleted and no caught-up flag is set.
 The listing's preparation selects the person's actual status change at 4, so the boot must record `testing` at 4, not mistake equal endpoint strings for an ordinary edit and keep `done`.
-The next pass holds R on C.
+After the implementer completes, R's next start waits on C.
 It passes when the driver prints `--- PASS: TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive`.
 
 The `held-boot-listing` and `held-retry-listing` runs restart before the checks close, while C is still verifying with committed status `testing`, DispatchStatus `retro` and LastDispatchSeq 1.
@@ -165,7 +164,7 @@ The unrelated consumer's acknowledgement floor must remain below the target, wit
 Releasing its HTTP response lets delivery finish; admission then applies the original held snapshot.
 The test waits for the measured target and C's observed sequence, not for the desired status.
 Its child assertion requires done, unchanged generation, and testing observed at 2.
-`parentKeeps` requires the parent's phase, entry, slot, admission time and confirmed task to remain unchanged, and rejects parent transitions or worker effects in durable outbox history.
+`parentKeeps` requires the parent's phase, entry, slot, admission time and confirmed task to remain unchanged. It also checks that the next boundary sees no open children and that durable outbox history contains no parent transition or worker effect.
 The done write and its echo follow, with the same parent checks afterwards.
 
 The retry case answers the boot's first child-history read at `after=1` with HTTP 503.
@@ -178,7 +177,7 @@ The `held-listing-person` counterpart retains the daemon's testing at 2, then a 
 It prepares the same status-equal verifying record, holds the listing at observation sequence 4, commits the real checks close and releases the original snapshot through the same boundary.
 The recovered status change at sequence 4 is authored by a person by `dispatch.Actor.Person()`, not merely another session.
 Its outcome assertion requires testing at 4 and unchanged generation; the fresh move must not stay hidden behind done.
-A real admission pass must hold the parent on C with no slot.
+Once the implementer completes, R's next start must wait on C with no slot.
 These runs use `testwait` milestones and release blocked HTTP requests before daemon/database cleanup, including on failure.
 
 The `retry-after-close-person` and `retry-after-close-echo` runs restart while C is still verifying, with committed status `testing`, DispatchStatus `retro` and LastDispatchSeq 1, as the held runs do.
@@ -191,10 +190,10 @@ The done-write barrier then proves the real checks close committed before that f
 The test then restores the history read and waits for the first retry pass's post-commit line, not for C's sequence, a second history read or the parent's hold.
 The done write stays held through the outcome assertions, because the stand-in would list C as done at the listing's sequence once it lands.
 The close moved no applied sequence, so the retry still owes C its read, and C's preparation reads its history as a committed done/done record's does.
-In the person run, the outcome assertion starting `the retry after the checks close did not apply the person's testing round trip` requires `testing` at 4 at unchanged generation 1, and a real admission pass must then hold R on C.
+In the person run, the outcome assertion starting `the retry after the checks close did not apply the person's testing round trip` requires `testing` at 4 at unchanged generation 1. Once the implementer completes, R's next start must wait on C.
 In the echo run, the daemon's own `testing` is the newest status change, so the close stands.
 Its assertion starting `the retry after the checks close did not keep the close over the daemon's testing` requires C done on checks at generation 1 with `testing` at 2; a dropped obligation leaves C at `retro` at 1.
-`parentKeeps` then requires R's work to remain unchanged, with no parent effect in durable history.
+`parentKeeps` then checks R's work, the empty list of open children for its next boundary and the absence of parent effects in durable history.
 They pass when the driver prints `--- PASS: TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive` and `--- PASS: TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive`.
 
 Only an actual changed-status event strictly after the record's applied sequence and at or below the listing's sequence can supply this history proof.
@@ -240,7 +239,7 @@ The parent-waits and [held-merge-close](./held-merge-close.md#held-merge-closesh
 `seedGatedRoot` records only the running root, its approved design gate and its interrupted claims; each parent-waits constructor supplies the child its case needs.
 The two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
-R, its pull request, its slot, its design gate and the two claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture;
+The fixtures seed R, its pull request, its approved design gate and its interrupted claims through the store. The released-child and own-tree child cases seed R with a slot. The other cases seed R without a slot and with the saved implementing start described above.
 C is recorded by the daemon from its release and envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth, seventh to tenth and twelfth to nineteenth, and seeded done as a tree of its own in the sixth and eleventh.
 In the second to fifth, seventh to tenth and twelfth to nineteenth runs, no checks result or close is seeded in the daemon.
 GitHub's merge enters verifying through the real workflow, and the outbox reads the real close handler's external stand-ins.
@@ -262,14 +261,13 @@ The script prints `parent waits e2e: PASS` only after all nineteen fresh-broker 
 
 Eighteen negative controls cover these rules, in nineteen runs: ten controls run the whole script, the ninth runs the stale-person retry regression alone, the seventh's mutant also runs the held retry regression alone, the twelfth runs the held-person counterpart alone, the thirteenth runs the retry-after-close person test alone, the fourteenth runs the restart's person-move case alone, and four more run the todo cases alone.
 The first eight each change the daemon and run the whole script.
-Making `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child fails step 2, because no phase-ended message reaches R's implementer after C's release.
-That control's wait lasts until 30 s before the test binary's 20-minute deadline.
-Removing the `ChildOpen` branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` fails the `testing-echo-before-close` run at the assertion starting `the child's pending testing echo interrupted its parent after the close`: C's mirrored `testing`, newer than its record's `retro`, is read as a reopen of the committed done, so the parent loses its work.
+Making `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child must fail the released-child run at step 2: the default task enters `testing` instead of waiting after the successful implementing handoff.
+Removing the `ChildOpen` branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` must fail the `testing-echo-before-close` run at the open-child check in `parentKeeps`. C's mirrored `testing`, newer than its record's `retro`, incorrectly supplies C as an input to the next boundary.
 The `close-before-echo` run passes under that mutation, because its mirror shows `testing` at the record's own sequence and `record.closedByRecord` closes C before `ChildOpen` reads it.
-Replacing the todo arm's `return ClosedMemberTodo(*recorded, child.Status, child.Seq)` with `return false` fails step 6 before the issue event reaches C's record.
-Dropping the phase-status return's `recorded.DispatchStatus == DoneStatus` term fails the `testing-echo-before-close` run: C's mirrored `testing`, newer than its record's `retro`, reads as a reopen before the record applies Dispatch's close, so the parent loses its work.
-Making the workflow's `echoUnderClose` (`internal/workflow/engine_dispatch.go`) answer false fails the `late-testing-echo` run: the applied `testing` echo replaces C's committed done, so the parent loses its work.
-Moving that `ChildOpen` branch above the rule for a child that is a tree of its own fails the `closed-root-child` run before the move's event.
+Replacing the todo arm's `return ClosedMemberTodo(*recorded, child.Status, child.Seq)` with `return false` must fail step 6. The next start fails to wait after the implementer completes and before the issue event reaches C's record.
+Dropping the phase-status return's `recorded.DispatchStatus == DoneStatus` term must fail the `testing-echo-before-close` run: the open-child check sees C's mirrored `testing`, newer than its record's `retro`, as a reopen before the record applies Dispatch's close.
+Making the workflow's `echoUnderClose` (`internal/workflow/engine_dispatch.go`) answer false must fail the `late-testing-echo` run: the applied `testing` echo replaces C's committed `done`.
+Moving that `ChildOpen` branch above the rule for a child that is a tree of its own must fail the `closed-root-child` run at the open-child check before the move's event.
 Removing the line of `reconcileListing` (`internal/daemon/workflow.go`) that copies the status change's `DaemonActor` onto the listed fact fails the `restart-caught-up-listing` run right after the restart: the caught-up listing's `testing` replaces C's committed done.
 Removing the adjacent `fact.StatusMoveSeq = change.Seq` assignment fails the `restart-person-roundtrip` run at `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive`'s immediate post-boot assertion: `the caught-up listing treated the person's testing round trip … as an edit of the committed close`.
 The child incorrectly keeps status `done` instead of taking the person's `testing` at 4.
@@ -312,7 +310,7 @@ It returns no source for a status-equal listing and otherwise reads only for com
 Keep every test unchanged and run the whole script with that mutation.
 The `held-boot-listing` run must execute the real close and release, then fail its child-state assertion starting `the original held boot listing prepared before the checks close replaced that close`.
 That assertion must observe testing replacing done at sequence 2, not a timeout waiting for the mutation to make a history read.
-The child error is nonfatal so the run continues into `parentKeeps`; retain any resulting parent work or durable-effect failure as separate evidence of disruption.
+The child error is nonfatal so the run continues into `parentKeeps`. Retain any failure of the open-child, parent work or durable-effect checks as separate evidence.
 
 The retry close race also needs an outcome-sensitive run of the seventh control: remove the `fact.DaemonActor = change.DaemonActor` assignment while keeping `listedWrite`'s read gate and the initial HTTP 503.
 Run only `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive`, on a fresh broker through `live_daemon_proof`.
@@ -335,7 +333,7 @@ A failure at setup or in a wait is not the catch.
 The fourteenth control makes `record.closedByRecord` (`internal/record/children_first.go`) close a child by its phase alone: `OutOfWorkflow(child.Status)` becomes `child.Phase == phase.Done`.
 A person's reopen that the daemon has applied leaves C at phase `done` with a status in the workflow, and the mutant reads C as closed anyway.
 Run only `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive`, on a fresh broker through `live_daemon_proof`.
-It must pass the restart and the listing's application of the person's `in_progress` to C's record and mirror, then fail at its parent-hold wait, `the person's in_progress the caught-up listing applied holds the parent`.
+It must apply the person's `in_progress` to C's record and mirror after the restart, then accept the parent's implementation completion. It must then fail at the wait for the next start to be held, `the person's in_progress the caught-up listing applied holds the parent`.
 A failure before that wait is not the catch.
 
 For an isolated live control, in a subshell at the repository root set `set -euo pipefail` and `root=$PWD`, source `scripts/e2e/lib/live-daemon-proof.sh`, then call `live_daemon_proof LABEL SLUG TEST EVIDENCE`.
@@ -356,7 +354,7 @@ In the deciding transaction, `keepStaleTodoReading` re-reads the current record 
 The consumed-source branch runs first: a decoded actual change with `0 < S <= L` is already consumed, as `record.Issue.Outdates(EventSeq, S)` and workflow's `statusMoved` define it.
 While the record remains a done/done member, the reading keeps that decision without an identity the native sweep may have retired.
 For `S > L`, the positive witness instead requires the newest change's exact WriteID, a kept identity of this same issue, `ReadSeq < S`, and `MatchedSeq == 0` or `MatchedSeq == S`, with current phase done, status done and NextChange zero.
-Anything missing, failed or inconclusive leaves the mirror row ahead and holds the parent, including a fresh person's todo and a route's unmarked todo.
+Anything missing, failed or inconclusive leaves the mirror row ahead and the child open for the default task's next boundary. This includes a fresh person's `todo` and a route's unmarked `todo`.
 
 Only `StartNextChange` queues the marked row, atomically writing its generation, NextChange and status todo.
 Its marked event never moves the record: `ownNextChangeWrite` consumes it before re-entry.
@@ -378,34 +376,34 @@ In `stale-marked-todo`, the failed after-merge HTTP result starts generation 2 a
 A passing HTTP read then ends the change without a pull request, and the real checks close commits while the later phase and done writes remain unrun.
 The test prints the actual UUID, request fence, S, generation, resolved change and committed close before it reads the mirror.
 A later person's same-status todo supplies no changed-status event.
-The actual controller channel drives HTTP listing and source recovery; `parentKeeps` then drives admission passes with no reading and compares phase, entry, slot, admission time, confirmed delivery and task, plus durable parent effects.
+The actual controller channel drives HTTP listing and source recovery. `parentKeeps` then drives admission passes with no new child reading and checks the open-child inputs, phase, entry, slot, admission time, confirmed delivery and task, and durable parent effects.
 The native marked envelope then applies, and the same assertions run again.
 The native status repair retires the finished identity, a real non-status comment advances V, and a new real reading must preserve the consumed S and the same parent work through another no-read pass.
-Finally a person moves away and back to todo in retained history: that fresh source must hold before native application even though the endpoint equals DispatchStatus, and its native events keep the parent held.
+Finally a person moves away and back to `todo` in retained history. After the parent completes implementation, that fresh source must hold the next start before the child's native events apply, even though the endpoint equals `DispatchStatus`. The wait persists after those events.
 
-`unmarked-mirror-todo` takes a real checks close, reads a fresh person's unmarked todo through the actual controller source, and requires a hold before native delivery and afterward.
+`unmarked-mirror-todo` takes a real checks close and reads a fresh person's unmarked `todo` through the actual controller source. The default task's next start must wait after implementation completes, both before and after native delivery.
 `rerun-before-apply` takes the real change/end/close setup and applies the real close echo without a tick sweeping the earlier unmatched identity.
 The architect's actual rerun_child PATCH then records a new unmarked todo, and the board holds its HTTP reply before the route can apply it.
-A real controller read must hold the parent while the child still records done.
-Releasing the reply applies the native route fact and the parent stays held.
+The controller read must leave C's record at `done` while its `todo` mirror entry makes the default task wait after implementation completes.
+Releasing the reply applies the native route fact, and the next start remains held.
 
 Four additional negative controls run on separate fresh brokers, with no test changes:
 
 - Remove only the `markedTodoWitness` call and its witnessed-recording arm in `keepStaleTodoReading`, leaving the consumed-source branch and default hold.
   Run `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive`.
-  It must fail at the parent-work assertion beginning `the stale marked todo reading interrupted its parent's work`, after the actual next-change request, resolving read, close and mirror-read milestones.
+  It must fail at the open-child check in `parentKeeps`, after the actual next-change request, resolving read, close and mirror-read milestones.
 
 - Insert `if change.DaemonActor { return e.recordOwnWrite(ctx, tx, *issue, reading) }` immediately before `markedTodoWitness` in `keepStaleTodoReading`.
   Run `TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive`.
-  It must fail at `the real rerun_child todo did not hold its parent before route apply`, after the actual PATCH was retained and its HTTP reply is held.
+  After Dispatch retains the actual PATCH and while its reply is held, `assertTodoHolds` must fail at `a mirror status gained movement or readmission authority`. The mutant advances the child's recorded sequence to the mirror's `todo` before the route applies it, so the test fails before it checks the parent's next start.
 
 - At that same point, instead preserve through `recordOwnWrite` whenever `e.store.OpenStatusWrites(ctx, tx, issue.Key, 0)` reports an identity, irrespective of the newest change's WriteID.
   Run the same rerun-before-apply test.
-  It must fail at the same parent-work assertion; the test requires the actual earlier unmatched identity before it sends the rerun.
+  It must fail at the same child sequence assertion. The test requires the earlier unmatched identity before it sends the rerun.
 
 - Remove only the `if consumedTodoSource(*issue, *change)` arm in `keepStaleTodoReading`.
   Run `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive`.
-  It must pass the initial exact-source and native-delivery assertions, retire the identity through the native sweep, append the non-status comment and commit the new actual reading, then fail at the parent-work assertion beginning `a comment after the native identity sweep interrupted its parent's work`.
+  It must pass the initial exact-source and native-delivery assertions, retire the identity through the native sweep, append the non-status comment and commit the new actual reading. It then fails at the open-child check in `parentKeeps`.
 
 Each control must reach its named consumer-visible outcome, not fail in setup, a log wait, compilation or source preparation.
 `TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks` covers bounded source choice and link recovery.

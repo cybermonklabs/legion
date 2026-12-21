@@ -447,8 +447,8 @@ func TestMergedStandsTable(t *testing.T) {
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
 		{name: "site5_control_open", start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
-			want: []string{"task b: at=2 state=held_for_children wait= pass=0 pull=open joinAttempt=0",
-				"effect notice", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
+			want: []string{"task b: at=2 state=awaiting_children wait= pass=0 pull=open joinAttempt=0",
+				"effect notice", "effect await_children", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
 		// Go only: site 5's guard at a passed task's line's end, which the core makes (step.go moveOn,
 		// doneState): the event moves nothing.
 		{name: "site5_go_only_passed_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i")}),

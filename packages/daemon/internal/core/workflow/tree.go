@@ -68,11 +68,16 @@ type retroHold struct {
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, ended Notice) bool {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if hold, ok := retroHoldOf(st.s, t); ok {
-		st.holdRetro(ti, t, hold, ended)
+		if hold.code == signOffRestingRoot {
+			st.holdRetro(ti, t, hold, ended)
+		} else {
+			st.tellEnded(ended)
+			st.awaitChildren(ti, t, movedBack, carried, ended, completionChildren(st.s))
+		}
 		return true
 	}
 	if st.childrenHold(t, ended.Phase) {
-		st.awaitChildren(ti, t, movedBack, carried, ended)
+		st.awaitChildren(ti, t, movedBack, carried, ended, st.s.OpenChildren)
 		return true
 	}
 	if _, at := heldBefore(t); at && t.RetroHeldTold != nil {
@@ -170,20 +175,20 @@ func ChildCanHoldStart(explicitPlan, ownPullMerged, waiting bool, to Phase) bool
 // of the wait outlives it: every run started before it ran up to a phase the wait stopped, and the
 // return starts that work again on an entry of its own, so no such run reports its phase. The owner
 // is told the wait in place of the step's end (ended), since no phase starts.
-func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, ended Notice) {
+func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, ended Notice, open []OpenChild) {
 	s := st.s
 	step := t.Line[t.At-1]
 	from := ended.Phase
 	cause := heldCause(from, ended.Role, movedBack)
 	var children []string
-	for _, child := range s.OpenChildren {
+	for _, child := range open {
 		if !slices.Contains(children, child.Key) {
 			children = append(children, child.Key)
 		}
 	}
 	t.State = TaskAwaitingChildren
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, s.OpenChildren),
+	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, open),
 		Since: st.at, Children: children}
 	st.s.ChildrenWaitedAt = st.at
 	if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {
@@ -196,7 +201,20 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		Phase: step.Phase, MovedBack: movedBack, Report: carried}})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
-		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
+		Why: awaitingChildrenWords(s.Issue, t, cause, open)}})
+}
+
+func completionChildren(s State) []OpenChild {
+	if len(s.Beneath) == 0 {
+		return s.OpenChildren
+	}
+	open := slices.Clone(s.OpenChildren)
+	for _, key := range s.Beneath {
+		if !slices.ContainsFunc(open, func(child OpenChild) bool { return child.Key == key }) {
+			open = append(open, OpenChild{Key: key})
+		}
+	}
+	return open
 }
 
 // childrenReturnPlace is the place the return out of the wait takes the start held at t's place

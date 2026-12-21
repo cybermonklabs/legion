@@ -213,9 +213,8 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 
 // A sign-off moves the task it accepts and leaves every other: of two tasks at their acceptance the
 // one it names moves to its tester; of one at its acceptance and one at its implementer the one at
-// the acceptance moves; an acceptance before a reviewer moves the task to its reviewer. On an
-// attesting plan it writes the row and moves nothing, and the next settle moves the task, telling no
-// notice of the sign-off.
+// the acceptance moves; an acceptance before a reviewer moves the task to its reviewer.
+// An attesting sign-off records acceptance and settles it in the same event, without a notice.
 func TestStepSignOffEventMoves(t *testing.T) {
 	t.Parallel()
 	acceptTester := []LineStep{
@@ -254,14 +253,14 @@ func TestStepSignOffEventMoves(t *testing.T) {
 		s.Tasks[0].Line, s.Tasks[0].Wait = signOffLine()[:4], WaitAttestation
 	})
 	written, effects := Step(attesting, NewSignOff(300, ""))
-	if want := with(attesting, func(s *State) {
-		s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
-	}); len(effects) != 0 || !reflect.DeepEqual(written, want) {
-		t.Fatalf("the sign-off on an attesting plan answered %s and left\n%s\nwant the row written and nothing moved", encoded(effects), encoded(written))
+	if signed := rowAt(written.Rows, "a", 3, Architect); signed.Completed != 300 || written.Tasks[0].At != 4 ||
+		!slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask && f.Owe.Phase == Retro }) ||
+		slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectNotice }) {
+		t.Fatalf("attesting sign-off: acceptance completed at %d, task at %d, effects %s; want one transition to retro and no sign-off notice",
+			signed.Completed, written.Tasks[0].At, encoded(effects))
 	}
 	settled, effects := Step(written, NewSettle(400))
-	if settled.Tasks[0].At != 4 || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectNotice }) {
-		t.Errorf("the settle after the attesting sign-off left the task at %d and answered %s, want it at its retro, 4, telling no notice",
-			settled.Tasks[0].At, encoded(effects))
+	if settled.Tasks[0].At != 4 || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask }) {
+		t.Errorf("settle after sign-off: task at %d, effects %s; want no second start", settled.Tasks[0].At, encoded(effects))
 	}
 }
