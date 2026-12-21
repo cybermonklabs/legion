@@ -226,8 +226,9 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // repository by a header alone. GET and POST /repos/{owner}/{repo}/issues/{issue_number}/comments
 // list and make an issue's comments (github_comments.go), and the three routes under
 // /event-subscriptions answer GitHub's Event Streams (github_events.go). Each route is one row of
-// githubRoutes for each method it takes, and route reads that table alone, so GET and HEAD /app are
-// two operations of one route (GitHubOperations). Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a
+// githubRoutes for each method and path form it takes (a subscription is read or deleted with or
+// without a trailing slash), and route reads that table alone, so GET and HEAD /app are two
+// operations of one route (GitHubOperations). Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a
 // Service answering as one makes a github-app secret mint against this process.
 //
 // It remembers what each token it minted reaches and holds and when it expires, since the
