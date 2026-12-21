@@ -414,10 +414,10 @@ def mismatches(document, case):
     # The gate starts on every pull_request run, a draft's too, and on no other event.
     if case.event != "pull_request":
         want.discard("gate")
-    # On a pull request the gate's check alone starts build and the test jobs: held and stale start
-    # neither, and a draft starts no targets either.
+    # On a pull request the gate's check alone starts build, the test jobs and selection-report:
+    # held and stale start none of them, and a draft starts no targets either.
     if case.event == "pull_request" and case.decision != "check":
-        want -= WORK_JOBS | {"build"}
+        want -= WORK_JOBS | {"build", "selection-report"}
     if case.event == "pull_request" and case.draft:
         want = {"gate", "ci-ok"}
     # pr-title runs on every event but a dispatch, where none of its steps checks anything, and the
@@ -520,7 +520,10 @@ class Routes(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/usr/bin/env bash\n{ printf %s "${0##*/}"; printf " %q" "$@"; echo; } >> "$CALLS"\n')
                 path.chmod(0o755)
-            env = {**case.environment(), **evaluated_env(step, Evaluator(case.context(document))),
+            # The select step names its own check run, job.check_run_id, which the shared evaluator
+            # does not model, as the selection snapshot's producer: a stand-in number here.
+            own = {**step, "env": {name: value for name, value in step["env"].items() if name != "CHECK_RUN_ID"}}
+            env = {**case.environment(), **evaluated_env(own, Evaluator(case.context(document))), "CHECK_RUN_ID": "97",
                    "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
                    "RUNNER_TEMP": str(runner), "GITHUB_WORKSPACE": str(workspace)}
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=workspace, env=env,
@@ -1343,7 +1346,7 @@ class Shape(unittest.TestCase):
                  ["ci.yaml job selection-report does not open with the gate's decision",
                   "ci.yaml job selection-report reads a job output"])):
             with self.subTest(replacement=replacement):
-                self.assertEqual(self.condition_faults(load(mutate((selection, replacement)))), fault)
+                self.assertEqual(self.condition_faults(mutate((selection, replacement))), fault)
         titled = load(CI_TEXT)
         titled["jobs"]["pr-title"]["if"] = f"${{{{ {self.GATE}{titled['jobs']['pr-title']['if']}) }}}}"
         self.assertEqual(self.condition_faults(titled), ["ci.yaml job pr-title reads a job output"])
@@ -2965,10 +2968,10 @@ class Gate(unittest.TestCase):
                 self.assertEqual(outcome != "skipped", case.event == "pull_request")
 
     def test_each_pull_request_run_starts_the_jobs_its_decision_owes(self):
-        # check: gate, targets, pr-title, each build leg, each test job's legs and ci-ok; held and
-        # stale: gate, targets, pr-title and ci-ok, whatever the selection; a draft: gate, pr-title
-        # and ci-ok.
-        owed = {"check": 4 + sum(MOST.values()), "held": 4, "stale": 4, "draft": 3}
+        # check: gate, targets, pr-title, each build leg, each test job's legs, selection-report and
+        # ci-ok; held and stale: gate, targets, pr-title and ci-ok, whatever the selection; a draft:
+        # gate, pr-title and ci-ok.
+        owed = {"check": 5 + sum(MOST.values()), "held": 4, "stale": 4, "draft": 3}
         for case in CASES:
             if case.event == "pull_request":
                 with self.subTest(case=case.name):

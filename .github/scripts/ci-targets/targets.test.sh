@@ -2420,7 +2420,7 @@ class SelectionSnapshot(unittest.TestCase):
 
     def test_a_pull_requests_snapshot_names_every_test_it_did_not_run(self):
         graph = Graph()
-        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//a:slow_test"], extra=self.PRODUCER)
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//a:external_test"], extra=self.PRODUCER)
                          .returncode, 0, graph.stderr)
         snapshots = self.snapshot(graph)
         self.assertEqual(len(snapshots), 1, snapshots)
@@ -2436,25 +2436,28 @@ class SelectionSnapshot(unittest.TestCase):
         self.assertIn("//a:graph_audit_test", snapshot["not_selected"])
         self.assertEqual(snapshot["reached"], ["//a:arm_test"])
         self.assertEqual(snapshot["not_selected"], sorted(set(universe) - {"//a:arm_test"}))
-        # The group-only test the change reaches, and one it does not reach, are both not selected.
-        self.assertIn("//a:slow_test", snapshot["not_selected"])
+        # The group-only test the change reaches (external, which a pull request leaves out), and
+        # one it does not reach, are both not selected.
+        self.assertEqual(graph.pr_left_out(), {"//a:external_test": "external"})
+        self.assertIn("//a:external_test", snapshot["not_selected"])
         self.assertIn("//x:x86_test", snapshot["not_selected"])
-        self.assertEqual(universe["//a:slow_test"], ["external", "slow"])
+        self.assertEqual(universe["//a:external_test"], ["external"])
         self.assertEqual((snapshot["commit"], snapshot["tested_tree"], snapshot["base"], snapshot["comparison_head"],
                           snapshot["configuration"]), ("", SHA, graph.base, "", ""))
         self.assertEqual(snapshot["producer"], {"job": "targets", "check_run_id": 97, "run_id": 46000000001, "run_attempt": 2})
 
     def test_a_widened_pull_request_still_names_its_group_only_tests(self):
         # A change to what a run of ci.yaml executes selects every test a pull request runs, and the
-        # tests only a group runs are still not selected, so they read at the base.
+        # tests only a group runs (the external test and the listener image's readers) are still not
+        # selected, so they read at the base.
         graph = Graph()
         graph.change(EXECUTED[0])
         self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"], extra=self.PRODUCER).returncode, 0,
                          graph.stderr)
         snapshot = self.snapshot(graph)[0]
-        self.assertEqual(snapshot["reached"], sorted(ARM + X86_PR + BROWSER + IMAGE))
-        self.assertEqual(sorted(set(snapshot["not_selected"]) & {"//a:slow_test", "//x:x86_slow_test"}),
-                         ["//a:slow_test", "//x:x86_slow_test"])
+        self.assertEqual(snapshot["reached"], sorted(ARM + X86 + BROWSER))
+        self.assertEqual(sorted(set(snapshot["not_selected"]) & {"//a:external_test", *IMAGE}),
+                         sorted(["//a:external_test", *IMAGE]))
 
     def test_no_snapshot_off_a_pull_request_or_with_nothing_selected_or_no_check_run(self):
         for name, kwargs in (
