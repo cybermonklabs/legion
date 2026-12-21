@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -20,7 +21,7 @@ var (
 
 func cshapedTestPlan(t *testing.T, role string, forms []string, delays *cshapedDelayFile) cshapedPlan {
 	t.Helper()
-	plan, err := cshapedMakePlan(7290, role, cshapedTestIssues, forms, cshapedRunKinds, false, delays)
+	plan, err := cshapedMakePlan(7290, role, cshapedTestIssues, forms, cshapedRunKinds, false, delays, cshapedCommentAll)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
@@ -104,14 +105,14 @@ func TestCshapedPlanIsTheSeeds(t *testing.T) {
 	if string(ja) != string(jb) {
 		t.Error("two plans of one seed differ")
 	}
-	other, err := cshapedMakePlan(7291, "record", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, false, nil)
+	other, err := cshapedMakePlan(7291, "record", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, false, nil, cshapedCommentAll)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if slices.Equal(cshapedHeadFirst(a.First), cshapedHeadFirst(other.First)) {
 		t.Error("seeds 7290 and 7291 put the head first in the same pairs")
 	}
-	alone, err := cshapedMakePlan(7290, "rerun", cshapedTestIssues, cshapedTestForms, []string{cshapedComment}, false, nil)
+	alone, err := cshapedMakePlan(7290, "rerun", cshapedTestIssues, cshapedTestForms, []string{cshapedComment}, false, nil, cshapedCommentAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestCshapedPlanIsTheSeeds(t *testing.T) {
 	}
 	heads, all := 0, 0
 	for seed := uint64(1); seed <= 40; seed++ {
-		p, err := cshapedMakePlan(seed, "record", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, false, nil)
+		p, err := cshapedMakePlan(seed, "record", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, false, nil, cshapedCommentAll)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,16 +149,18 @@ func TestCshapedPlanRefuses(t *testing.T) {
 		name                string
 		role                string
 		issues, forms, kind []string
+		comment             string
 	}{
-		{"role", "timed", cshapedTestIssues, cshapedTestForms, cshapedRunKinds},
-		{"issue twice", "record", []string{"A", "A", "B"}, cshapedTestForms, cshapedRunKinds},
-		{"form", "record", cshapedTestIssues, []string{"stored"}, cshapedRunKinds},
-		{"kind", "record", cshapedTestIssues, cshapedTestForms, []string{"until"}},
-		{"no kind", "record", cshapedTestIssues, cshapedTestForms, nil},
-		{"control without delays", "control", cshapedTestIssues, cshapedTestForms, cshapedRunKinds},
-		{"calibration cuts of two issues", "calibration", []string{"A", "B"}, cshapedTestForms, cshapedRunKinds},
+		{"role", "timed", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, cshapedCommentAll},
+		{"issue twice", "record", []string{"A", "A", "B"}, cshapedTestForms, cshapedRunKinds, cshapedCommentAll},
+		{"form", "record", cshapedTestIssues, []string{"stored"}, cshapedRunKinds, cshapedCommentAll},
+		{"kind", "record", cshapedTestIssues, cshapedTestForms, []string{"until"}, cshapedCommentAll},
+		{"no kind", "record", cshapedTestIssues, cshapedTestForms, nil, cshapedCommentAll},
+		{"control without delays", "control", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, cshapedCommentAll},
+		{"calibration cuts of two issues", "calibration", []string{"A", "B"}, cshapedTestForms, cshapedRunKinds, cshapedCommentAll},
+		{"comment per start", "record", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, "two"},
 	} {
-		if _, err := cshapedMakePlan(1, c.role, c.issues, c.forms, c.kind, false, nil); err == nil {
+		if _, err := cshapedMakePlan(1, c.role, c.issues, c.forms, c.kind, false, nil, c.comment); err == nil {
 			t.Errorf("%s: no refusal", c.name)
 		}
 	}
@@ -220,10 +223,10 @@ func TestCshapedControlDelays(t *testing.T) {
 	if plan.MaxPassing != 3 || plan.DelaysSource != "test" {
 		t.Errorf("max passing %d from %q", plan.MaxPassing, plan.DelaysSource)
 	}
-	if _, err := cshapedMakePlan(1, "control", cshapedTestIssues, []string{"stored_or_live", "noform", "landing"}, cshapedRunKinds, false, cshapedTestDelays()); err == nil {
+	if _, err := cshapedMakePlan(1, "control", cshapedTestIssues, []string{"stored_or_live", "noform", "landing"}, cshapedRunKinds, false, cshapedTestDelays(), cshapedCommentAll); err == nil {
 		t.Error("a table with no m = 45 gave a plan at m = 45")
 	}
-	if _, err := cshapedMakePlan(1, "control", []string{"A", "B"}, cshapedTestForms, cshapedRunKinds, false, cshapedTestDelays()); err == nil {
+	if _, err := cshapedMakePlan(1, "control", []string{"A", "B"}, cshapedTestForms, cshapedRunKinds, false, cshapedTestDelays(), cshapedCommentAll); err == nil {
 		t.Error("a table of three issues gave a plan of two")
 	}
 }
@@ -537,7 +540,7 @@ func (s *cshapedSynth) build() {
 			start := cshapedStartRecord{Kind: cshapedComment, Pair: p.Pair, Side: side, Form: p.Form, Qnull: qnull, Ended: true,
 				CountedBeforeComment: map[string]bool{"PRJC-1": side == "head" && (p.Pair/2)%2 == 0}}
 			s.starts = append(s.starts, start)
-			for _, issue := range s.plan.Issues {
+			for _, issue := range p.issues(s.plan.Issues) {
 				for range s.plan.Sizes.CommentReads {
 					s.read(side, cshapedComment, cshapedComment, p.Pair, p.Pair, issue, p.Form, 100)
 				}
@@ -891,5 +894,232 @@ func TestCshapedScriptCutsFrom(t *testing.T) {
 		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
 			t.Errorf("role %s, %s %s start: cuts from %q (%v), want %q", c.role, c.side, c.kind, got, err, c.want)
 		}
+	}
+}
+
+func cshapedOnePlan(t *testing.T, seed uint64, forms []string, dry bool) cshapedPlan {
+	t.Helper()
+	plan, err := cshapedMakePlan(seed, "record", cshapedTestIssues, forms, cshapedRunKinds, dry, nil, cshapedCommentOne)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	return plan
+}
+
+func cshapedCommentOrder(plan cshapedPlan) []string {
+	out := make([]string, len(plan.Comment))
+	for i, p := range plan.Comment {
+		out[i] = p.Issue + "|" + p.Form
+	}
+	return out
+}
+
+// TestCshapedPlanOneCommentPerStart holds the plan with one comment instance a start to its sizes:
+// 32 head and 32 base starts of the first reads per form and 16 comment starts per issue per form,
+// so 160 starts a side at m = 30 and 240 at m = 45, the first reads' starts as with three instances
+// a start; and to the seed's draw: each start one issue in one form, each issue 16 starts in each
+// form, one seed one order, another seed another, and not the issues in a fixed turn.
+func TestCshapedPlanOneCommentPerStart(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		forms     []string
+		m, starts int
+	}{
+		{cshapedTestForms, 30, 160},
+		{[]string{"stored_or_live", "noform", "landing"}, 45, 240},
+	} {
+		plan := cshapedOnePlan(t, 7290, c.forms, false)
+		if plan.M != c.m || len(plan.First)+len(plan.Comment) != c.starts || plan.CommentPerStart != cshapedCommentOne {
+			t.Errorf("%d forms: m = %d with %d starts a side (%d first, %d comment) at %q, want m = %d with %d", len(c.forms), plan.M,
+				len(plan.First)+len(plan.Comment), len(plan.First), len(plan.Comment), plan.CommentPerStart, c.m, c.starts)
+		}
+		starts := map[string]int{}
+		for i, p := range plan.Comment {
+			if p.Pair != i || !slices.Contains(cshapedTestIssues, p.Issue) || !slices.Contains(c.forms, p.Form) {
+				t.Fatalf("%d forms: comment start %d is pair %d of %q in %q, want pair %d of one issue in one form", len(c.forms), i, p.Pair, p.Issue, p.Form, i)
+			}
+			starts[p.Issue+"|"+p.Form]++
+		}
+		if len(starts) != len(cshapedTestIssues)*len(c.forms) {
+			t.Errorf("%d forms: the comment starts hold %d sets, want %d", len(c.forms), len(starts), len(cshapedTestIssues)*len(c.forms))
+		}
+		for set, n := range starts {
+			if n != 16 {
+				t.Errorf("%d forms: set %s has %d comment starts, want 16", len(c.forms), set, n)
+			}
+		}
+		all, err := cshapedMakePlan(7290, "record", cshapedTestIssues, c.forms, cshapedRunKinds, false, nil, cshapedCommentAll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fmt.Sprint(plan.First) != fmt.Sprint(all.First) || fmt.Sprint(plan.Warm) != fmt.Sprint(all.Warm) || fmt.Sprint(plan.Minute) != fmt.Sprint(all.Minute) {
+			t.Errorf("%d forms: one comment a start changed the other kinds' starts", len(c.forms))
+		}
+	}
+	a, b, other := cshapedOnePlan(t, 7290, cshapedTestForms, false), cshapedOnePlan(t, 7290, cshapedTestForms, false), cshapedOnePlan(t, 7291, cshapedTestForms, false)
+	if !slices.Equal(cshapedCommentOrder(a), cshapedCommentOrder(b)) || !slices.Equal(cshapedHeadFirst(a.Comment), cshapedHeadFirst(b.Comment)) {
+		t.Error("two plans of one seed drew other comment starts")
+	}
+	if slices.Equal(cshapedCommentOrder(a), cshapedCommentOrder(other)) {
+		t.Error("seeds 7290 and 7291 drew the same comment starts")
+	}
+	var turn []string
+	for range 16 {
+		for _, issue := range cshapedTestIssues {
+			for _, form := range cshapedTestForms {
+				turn = append(turn, issue+"|"+form)
+			}
+		}
+	}
+	grouped := slices.Clone(turn)
+	slices.Sort(grouped)
+	if order := cshapedCommentOrder(a); slices.Equal(order, turn) || slices.Equal(order, grouped) {
+		t.Error("the comment starts take the issues in a fixed turn, not drawn from the seed")
+	}
+	if dry := cshapedOnePlan(t, 7290, cshapedTestForms, true); len(dry.Comment) != len(cshapedTestIssues)*len(cshapedTestForms) {
+		t.Errorf("the dry run has %d comment starts, want one per issue and form", len(dry.Comment))
+	}
+}
+
+// TestCshapedScriptOneCommentPerStart runs the Job script's live_comment_kind over a plan with one
+// comment a start: both sides of each pair cite the pair's one issue in its form, in the plan's
+// order, the head first where the pair draws it; over a plan with three a start, no issue is named,
+// so each side cites the three.
+func TestCshapedScriptOneCommentPerStart(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile("cshaped/cshaped-v26.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(script)
+	start := strings.Index(text, "\nlive_comment_kind() {\n")
+	if start < 0 {
+		t.Fatal("the script defines no live_comment_kind")
+	}
+	end := strings.Index(text[start:], "\n}\n")
+	for _, mode := range []string{cshapedCommentOne, cshapedCommentAll} {
+		plan, err := cshapedMakePlan(7290, "record", cshapedTestIssues, cshapedTestForms, []string{cshapedComment}, false, nil, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := t.TempDir() + "/plan.json"
+		data, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fn := strings.ReplaceAll(text[start+1:start+end+3], "/work/plan.json", path)
+		stub := "live_side_start() { echo \"$1 $3 $4 ${7:--}\"; }\n"
+		out, err := exec.Command("bash", "-c", stub+fn+"\nlive_comment_kind").Output()
+		if err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) != 2*len(plan.Comment) {
+			t.Fatalf("%s: %d starts, want %d", mode, len(lines), 2*len(plan.Comment))
+		}
+		for i, p := range plan.Comment {
+			issue := cmp.Or(p.Issue, "-")
+			first, second := "head", "base"
+			if !p.HeadFirst {
+				first, second = second, first
+			}
+			want := []string{fmt.Sprintf("%s %d %s %s", first, p.Pair, p.Form, issue), fmt.Sprintf("%s %d %s %s", second, p.Pair, p.Form, issue)}
+			if got := lines[2*i : 2*i+2]; !slices.Equal(got, want) {
+				t.Fatalf("%s: pair %d started %q, want %q", mode, p.Pair, got, want)
+			}
+		}
+	}
+}
+
+// TestCshapedCommentCounts holds the record's two lines of a head instance after a comment: its own
+// issue's first count committed after the comment, past the end of its reads, and as a figure that
+// gates nothing the counts of other issues whose claim to commit overlapped its reads, by the fill
+// or the mark loop; a count of the instance's own issue, or one outside its reads, is no other count.
+func TestCshapedCommentCounts(t *testing.T) {
+	t.Parallel()
+	healthz := int64(1797750134000) // 2026-12-20T07:02:14.000Z
+	log := strings.Join([]string{
+		`time=2026-12-20T07:02:14.090Z level=INFO msg="dispatch: backlink count stored" issue=B generation=1 oldest_mark_at=2026-12-20T07:02:13.780Z claimed_at=2026-12-20T07:02:14.030Z committed_at=2026-12-20T07:02:14.090Z`,
+		`time=2026-12-20T07:02:14.110Z level=INFO msg="dispatch: backlink count stored" issue=AAA-1 generation=1 oldest_mark_at=none claimed_at=2026-12-20T07:02:14.100Z committed_at=2026-12-20T07:02:14.110Z`,
+		`time=2026-12-20T07:02:14.400Z level=INFO msg="dispatch: backlink count stored" issue=A generation=1 oldest_mark_at=2026-12-20T07:02:14.012Z claimed_at=2026-12-20T07:02:14.300Z committed_at=2026-12-20T07:02:14.400Z`,
+		`time=2026-12-20T07:02:14.700Z level=INFO msg="dispatch: backlink count stored" issue=AAA-2 generation=1 oldest_mark_at=none claimed_at=2026-12-20T07:02:14.500Z committed_at=2026-12-20T07:02:14.700Z`,
+	}, "\n") + "\n"
+	client := strings.Join([]string{
+		fmt.Sprintf("ua-1\tcomment\t5\tA\tnoform\t1\t%d\t%d\t200\t17\t0", healthz+50, healthz+110),
+		fmt.Sprintf("ua-2\tcomment\t5\tA\tnoform\t2\t%d\t%d\t200\t17\t0", healthz+52, healthz+120),
+	}, "\n") + "\n"
+	meta := cshapedStartMeta{Kind: cshapedComment, Pair: 5, Side: "head", Form: "noform", Name: "h-comment-5", HealthzMs: healthz,
+		CommentSentMs: map[string]int64{"A": healthz + 10}, CutsFrom: "log", Ended: true}
+	record, reads, err := cshapedMakeStart(meta, []string{"A", "B", "C"}, strings.NewReader(client), strings.NewReader(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.CommentCountMs["A"] != 400 || record.CountedBeforeComment["A"] || len(record.Counts) != 4 {
+		t.Fatalf("own count %v, counted before %v, counts %+v: want A at 400 after its comment and the log's 4 counts", record.CommentCountMs, record.CountedBeforeComment, record.Counts)
+	}
+	if c := record.Counts[0]; c != (cshapedCount{Issue: "B", By: "mark loop", ClaimedMs: 30, CommittedMs: 90}) || record.Counts[1].By != "fill" {
+		t.Errorf("counts %+v, want B by the mark loop at 30..90 and AAA-1 by the fill", record.Counts)
+	}
+	got := cshapedCommentCountOf(record, "A", "noform", 5, reads)
+	if got.SentMs != 10 || got.ReadsFromMs != 50 || got.ReadsToMs != 120 || got.OwnCountMs == nil || *got.OwnCountMs != 400 ||
+		len(got.OtherCounts) != 2 || got.OtherCounts[0].Issue != "B" || got.OtherCounts[1].Issue != "AAA-1" {
+		t.Fatalf("instance %+v, want reads 50..120, its own count at 400, and B and AAA-1 beside its reads", got)
+	}
+	stopped := record
+	stopped.CommentCountMs = map[string]int64{}
+	stopped.Counts = []cshapedCount{{Issue: "A", By: "mark loop", ClaimedMs: 60, CommittedMs: 100}}
+	met := cshapedCommentCountOf(stopped, "A", "noform", 7, reads)
+	met.OwnCountMs = new(int64)
+	*met.OwnCountMs = 100
+	none := cshapedCommentCountOf(stopped, "A", "noform", 9, reads)
+	var out strings.Builder
+	cshapedJudgement{CommentCounts: []cshapedCommentCount{got, met, none}}.print(&out)
+	for _, want := range []string{
+		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=5 sent_ms=10 reads_ms=50..120 own_count_committed_ms=400 reads_ended_before_it=true\n",
+		"LIVE-COMMENT-OTHER-COUNTS comment|A|noform pair=5 n=2 counts=[B:mark-loop:30..90 AAA-1:fill:100..110] (beside the verdict; gates nothing)\n",
+		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=7 sent_ms=10 reads_ms=50..120 own_count_committed_ms=100 reads_ended_before_it=false\n",
+		"LIVE-COMMENT-OTHER-COUNTS comment|A|noform pair=7 n=0 counts=[] (beside the verdict; gates nothing)\n",
+		"LIVE-COMMENT-OWN-COUNT comment|A|noform pair=9 sent_ms=10 reads_ms=50..120 own_count_committed_ms=none-before-the-stop reads_ended_before_it=true\n",
+		"LIVE-COMMENT-COUNTS instances=3 own_count_met_by_reads=1 with_another_issues_count_beside=1 (beside the verdict; gates nothing)\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the record lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// TestCshapedJudgeOneCommentPerStart holds the judge over a plan with one comment a start: each
+// comment set takes its 16 starts' instances alone, identical sides pass, an instance whose issue was
+// counted before its comment gives no pair, and each judged head instance has its two lines.
+func TestCshapedJudgeOneCommentPerStart(t *testing.T) {
+	t.Parallel()
+	plan := cshapedOnePlan(t, 7290, cshapedTestForms, false)
+	alike := &cshapedSynth{plan: plan, elapsed: cshapedAlike}
+	alike.build()
+	j := cshapedJudge(plan, alike.starts, alike.reads)
+	judged := 0
+	for _, issue := range cshapedTestIssues {
+		for _, form := range cshapedTestForms {
+			s := cshapedSetOf(t, j, "comment|"+issue+"|"+form)
+			dropped := 0
+			for _, p := range plan.Comment {
+				if p.Issue == issue && p.Form == form && issue == "PRJC-1" && (p.Pair/2)%2 == 0 {
+					dropped++
+				}
+			}
+			if s.Planned != 16 || s.Pairs != 16-dropped || !s.Finished {
+				t.Errorf("set comment|%s|%s planned %d with %d pairs (finished %t), want 16 with %d", issue, form, s.Planned, s.Pairs, s.Finished, 16-dropped)
+			}
+			if s.Pairs >= cshapedMinPairs && s.Verdict != cshapedPass {
+				t.Errorf("set comment|%s|%s of identical sides: %s", issue, form, s.Verdict)
+			}
+			judged += s.Pairs
+		}
+	}
+	if len(j.CommentCounts) != judged {
+		t.Errorf("%d head instances with their counts, want one per judged pair, %d", len(j.CommentCounts), judged)
 	}
 }

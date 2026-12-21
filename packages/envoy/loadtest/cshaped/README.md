@@ -49,6 +49,17 @@ the record role it also deletes the sweep lease's rows once before the stored st
 stored start that `DRY_OVERLAP` names (`warm` by default) after its day was served, so that start
 sweeps and its set runs again.
 
+`COMMENT_PER_START=one` (Verification v28's comment kind; `all`, the default, is v27's) gives each
+start of the reads after a comment one comment, citing one issue, and that issue's one instance,
+sent as soon as the process answers `/healthz`. The plan draws the issue and form of each pair
+from the seed so that each issue has 16 starts in each form, and both sides follow that order:
+160 starts a side at m = 30 (64 of the first reads and 96 after a comment), 240 at m = 45. For
+each judged head instance after a comment the judge writes `LIVE-COMMENT-OWN-COUNT` (when its own
+issue's count committed after its comment, and whether its reads ended before it) and
+`LIVE-COMMENT-OTHER-COUNTS` (the logged counts of other issues whose claim to commit overlapped its
+reads, by the fill or the mark loop), with their sum in `LIVE-COMMENT-COUNTS`; these gate no
+verdict. A count whose commit the stop cut off writes no line, so neither figure names it.
+
 ## Each server over its own Postgres
 
 The head's databases are in one Postgres and the base's in another (port 5433, database names

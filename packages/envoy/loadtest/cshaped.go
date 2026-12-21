@@ -39,6 +39,14 @@ const (
 	cshapedWarmStart = "warmstart"
 )
 
+// A comment start's comment cites each of the three issues in turn and the start reads each one's
+// instance after its comment ("all"), or it cites one issue and the start reads that one instance
+// ("one"), so that no issue's reads run beside the mark loop's count of the issue cited before it.
+const (
+	cshapedCommentAll = "all"
+	cshapedCommentOne = "one"
+)
+
 var (
 	cshapedSetKinds = []string{cshapedFirst, cshapedUntil, cshapedComment, cshapedWarm, cshapedMinute}
 	// One start of the first reads also gives the reads until the count, so a Job runs four kinds.
@@ -96,11 +104,21 @@ var cshapedRecordedCuts = []cshapedCutRun{
 }
 
 type cshapedStartPair struct {
-	Pair      int     `json:"pair"`
-	Form      string  `json:"form"`
-	HeadFirst bool    `json:"head_first"`
-	CutRun    string  `json:"cut_run,omitempty"`
-	Cuts      []int64 `json:"cuts,omitempty"`
+	Pair      int    `json:"pair"`
+	Form      string `json:"form"`
+	HeadFirst bool   `json:"head_first"`
+	// Issue is the one issue a comment start cites where the plan has one a start.
+	Issue  string  `json:"issue,omitempty"`
+	CutRun string  `json:"cut_run,omitempty"`
+	Cuts   []int64 `json:"cuts,omitempty"`
+}
+
+// issues is the issues the start reads: its one issue where it has one, else all.
+func (p cshapedStartPair) issues(all []string) []string {
+	if p.Issue != "" {
+		return []string{p.Issue}
+	}
+	return all
 }
 
 type cshapedHeldPair struct {
@@ -118,22 +136,23 @@ type cshapedMinuteRound struct {
 }
 
 type cshapedPlan struct {
-	Seed         uint64                    `json:"seed"`
-	Role         string                    `json:"role"`
-	Issues       []string                  `json:"issues"`
-	Forms        []string                  `json:"forms"`
-	Kinds        []string                  `json:"kinds"`
-	M            int                       `json:"m"`
-	Alpha        float64                   `json:"alpha"`
-	DryRun       bool                      `json:"dry_run"`
-	Sizes        cshapedSizes              `json:"sizes"`
-	First        []cshapedStartPair        `json:"first,omitempty"`
-	Comment      []cshapedStartPair        `json:"comment,omitempty"`
-	Warm         []cshapedHeldPair         `json:"warm,omitempty"`
-	Minute       []cshapedMinuteRound      `json:"minute,omitempty"`
-	Delays       map[string]map[string]int `json:"delays,omitempty"`
-	MaxPassing   int                       `json:"max_passing,omitempty"`
-	DelaysSource string                    `json:"delays_source,omitempty"`
+	Seed            uint64                    `json:"seed"`
+	Role            string                    `json:"role"`
+	Issues          []string                  `json:"issues"`
+	Forms           []string                  `json:"forms"`
+	Kinds           []string                  `json:"kinds"`
+	CommentPerStart string                    `json:"comment_per_start"`
+	M               int                       `json:"m"`
+	Alpha           float64                   `json:"alpha"`
+	DryRun          bool                      `json:"dry_run"`
+	Sizes           cshapedSizes              `json:"sizes"`
+	First           []cshapedStartPair        `json:"first,omitempty"`
+	Comment         []cshapedStartPair        `json:"comment,omitempty"`
+	Warm            []cshapedHeldPair         `json:"warm,omitempty"`
+	Minute          []cshapedMinuteRound      `json:"minute,omitempty"`
+	Delays          map[string]map[string]int `json:"delays,omitempty"`
+	MaxPassing      int                       `json:"max_passing,omitempty"`
+	DelaysSource    string                    `json:"delays_source,omitempty"`
 }
 
 // cshapedDelayFile is the second control's table: for each m, each kind's delay of each issue in
@@ -169,7 +188,7 @@ func cshapedDistinctIn(name string, values, allowed []string) error {
 	return nil
 }
 
-func cshapedMakePlan(seed uint64, role string, issues, forms, kinds []string, dry bool, delays *cshapedDelayFile) (cshapedPlan, error) {
+func cshapedMakePlan(seed uint64, role string, issues, forms, kinds []string, dry bool, delays *cshapedDelayFile, commentPerStart string) (cshapedPlan, error) {
 	if !slices.Contains(cshapedRoles, role) {
 		return cshapedPlan{}, fmt.Errorf("role %q is none of %v", role, cshapedRoles)
 	}
@@ -177,6 +196,7 @@ func cshapedMakePlan(seed uint64, role string, issues, forms, kinds []string, dr
 		cshapedDistinctIn("issue", issues, nil),
 		cshapedDistinctIn("form", forms, cshapedForms),
 		cshapedDistinctIn("kind", kinds, cshapedRunKinds),
+		cshapedDistinctIn("comment per start", []string{commentPerStart}, []string{cshapedCommentAll, cshapedCommentOne}),
 	} {
 		if check != nil {
 			return cshapedPlan{}, check
@@ -193,7 +213,7 @@ func cshapedMakePlan(seed uint64, role string, issues, forms, kinds []string, dr
 	if dry {
 		sizes = cshapedDrySizes
 	}
-	plan := cshapedPlan{Seed: seed, Role: role, Issues: issues, Forms: forms, Kinds: kinds, DryRun: dry, Sizes: sizes}
+	plan := cshapedPlan{Seed: seed, Role: role, Issues: issues, Forms: forms, Kinds: kinds, CommentPerStart: commentPerStart, DryRun: dry, Sizes: sizes}
 	plan.M = len(cshapedSetKinds) * len(issues) * len(forms)
 	plan.Alpha = cshapedFamilyAlpha / float64(plan.M)
 	if role == "control" {
@@ -217,8 +237,26 @@ func cshapedMakePlan(seed uint64, role string, issues, forms, kinds []string, dr
 	}
 	if slices.Contains(kinds, cshapedComment) {
 		order := cshapedStream(seed, 2)
-		for i := range sizes.CommentPairsPerForm * len(forms) {
-			plan.Comment = append(plan.Comment, cshapedStartPair{Pair: i, Form: forms[i%len(forms)], HeadFirst: cshapedCoin(order)})
+		if commentPerStart == cshapedCommentOne {
+			// Each issue's starts in each form, drawn into one order that both sides follow.
+			var draws []cshapedStartPair
+			for _, issue := range issues {
+				for _, form := range forms {
+					for range sizes.CommentPairsPerForm {
+						draws = append(draws, cshapedStartPair{Issue: issue, Form: form})
+					}
+				}
+			}
+			draw := cshapedStream(seed, 6)
+			draw.Shuffle(len(draws), func(i, j int) { draws[i], draws[j] = draws[j], draws[i] })
+			for i, pair := range draws {
+				pair.Pair, pair.HeadFirst = i, cshapedCoin(order)
+				plan.Comment = append(plan.Comment, pair)
+			}
+		} else {
+			for i := range sizes.CommentPairsPerForm * len(forms) {
+				plan.Comment = append(plan.Comment, cshapedStartPair{Pair: i, Form: forms[i%len(forms)], HeadFirst: cshapedCoin(order)})
+			}
 		}
 	}
 	if slices.Contains(kinds, cshapedWarm) {
@@ -280,6 +318,7 @@ func runCshapedPlan(args []string) error {
 	kinds := fs.String("kinds", strings.Join(cshapedRunKinds, " "), "the kinds the Job runs")
 	dry := fs.Bool("dry-run", false, "the dry run's sizes")
 	delaysPath := fs.String("delays", "", "the second control's delays (the control role)")
+	commentPerStart := fs.String("comment-per-start", cshapedCommentAll, "the issues a comment start comments on: all three in turn, or one")
 	out := fs.String("out", "", "where the plan is written (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -295,7 +334,7 @@ func runCshapedPlan(args []string) error {
 		}
 		delays = &file
 	}
-	plan, err := cshapedMakePlan(*seed, *role, cshapedFields(*issues), cshapedFields(*forms), cshapedFields(*kinds), *dry, delays)
+	plan, err := cshapedMakePlan(*seed, *role, cshapedFields(*issues), cshapedFields(*forms), cshapedFields(*kinds), *dry, delays, *commentPerStart)
 	if err != nil {
 		return err
 	}
@@ -315,9 +354,9 @@ func runCshapedPlan(args []string) error {
 		}
 		return n
 	}
-	fmt.Printf("PLAN seed=%d role=%s m=%d alpha=%.6g forms=%s kinds=%s dry_run=%t first_pairs=%d (head first %d) comment_pairs=%d (head first %d) warm_pairs=%d minute_rounds=%d\n",
+	fmt.Printf("PLAN seed=%d role=%s m=%d alpha=%.6g forms=%s kinds=%s dry_run=%t first_pairs=%d (head first %d) comment_per_start=%s comment_pairs=%d (head first %d) warm_pairs=%d minute_rounds=%d\n",
 		plan.Seed, plan.Role, plan.M, plan.Alpha, strings.Join(plan.Forms, ","), strings.Join(plan.Kinds, ","), plan.DryRun,
-		len(plan.First), headFirst(plan.First), len(plan.Comment), headFirst(plan.Comment), len(plan.Warm), len(plan.Minute))
+		len(plan.First), headFirst(plan.First), plan.CommentPerStart, len(plan.Comment), headFirst(plan.Comment), len(plan.Warm), len(plan.Minute))
 	if plan.Delays != nil {
 		for _, kind := range cshapedSetKinds {
 			parts := make([]string, 0, len(plan.Issues))
@@ -372,11 +411,17 @@ type cshapedStartRecord struct {
 	CutSource            string           `json:"cut_source"`
 	CommentSentMs        map[string]int64 `json:"comment_sent_ms,omitempty"`
 	CountedBeforeComment map[string]bool  `json:"counted_before_comment,omitempty"`
-	Qnull                map[string]int64 `json:"qnull,omitempty"`
-	DeadlineMs           int64            `json:"deadline_ms,omitempty"`
-	Reads                int              `json:"reads"`
-	Unlogged             int              `json:"unlogged"`
-	Ended                bool             `json:"ended"`
+	// CommentCountMs is each commented issue's first count committed after its comment, absent
+	// where none committed before the process stopped.
+	CommentCountMs map[string]int64 `json:"comment_count_ms,omitempty"`
+	// Counts is every count a comment start's log names, for the counts of other issues that ran
+	// beside an instance's reads.
+	Counts     []cshapedCount   `json:"counts,omitempty"`
+	Qnull      map[string]int64 `json:"qnull,omitempty"`
+	DeadlineMs int64            `json:"deadline_ms,omitempty"`
+	Reads      int              `json:"reads"`
+	Unlogged   int              `json:"unlogged"`
+	Ended      bool             `json:"ended"`
 }
 
 type cshapedRead struct {
@@ -450,11 +495,23 @@ func cshapedAtoi(fields map[string]string, key string) int {
 	return n
 }
 
-// cshapedReadLog takes each request line by its user agent and each issue's first committed count,
-// in epoch ms. A count that found its part set unchanged committed too, so it counts as a cut.
-func cshapedReadLog(log io.Reader) (map[string]cshapedAccess, map[string]int64, error) {
+// cshapedCount is one committed count a server log names: its issue, who counted it (the mark
+// loop, whose line names its oldest mark, or the fill, whose line names none) and its claim and
+// commit, in epoch ms in the log and in ms after /healthz in a start record.
+type cshapedCount struct {
+	Issue       string `json:"issue"`
+	By          string `json:"by"`
+	ClaimedMs   int64  `json:"claimed_ms"`
+	CommittedMs int64  `json:"committed_ms"`
+}
+
+// cshapedReadLog takes each request line by its user agent, each issue's first committed count,
+// in epoch ms, and every committed count. A count that found its part set unchanged committed
+// too, so it counts as a cut.
+func cshapedReadLog(log io.Reader) (map[string]cshapedAccess, map[string]int64, []cshapedCount, error) {
 	access := map[string]cshapedAccess{}
 	commits := map[string]int64{}
+	var counts []cshapedCount
 	scanner := bufio.NewScanner(log)
 	scanner.Buffer(make([]byte, 0, 1<<16), 1<<24)
 	for scanner.Scan() {
@@ -467,7 +524,7 @@ func cshapedReadLog(log io.Reader) (map[string]cshapedAccess, map[string]int64, 
 				continue
 			}
 			if _, dup := access[ua]; dup {
-				return nil, nil, fmt.Errorf("two request lines name the user agent %q", ua)
+				return nil, nil, nil, fmt.Errorf("two request lines name the user agent %q", ua)
 			}
 			access[ua] = cshapedAccess{ElapsedMs: cshapedAtoi(f, "elapsed_ms"),
 				RosterWaitMs: cshapedAtoi(f, "roster_wait_ms"), DbMs: cshapedAtoi(f, "db_ms"), DbCalls: cshapedAtoi(f, "db_calls"),
@@ -476,15 +533,24 @@ func cshapedReadLog(log io.Reader) (map[string]cshapedAccess, map[string]int64, 
 			f := cshapedLogFields(line)
 			at, err := time.Parse(time.RFC3339Nano, f["committed_at"])
 			if err != nil {
-				return nil, nil, fmt.Errorf("a count line's committed_at %q: %w", f["committed_at"], err)
+				return nil, nil, nil, fmt.Errorf("a count line's committed_at %q: %w", f["committed_at"], err)
+			}
+			claimed, err := time.Parse(time.RFC3339Nano, f["claimed_at"])
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("a count line's claimed_at %q: %w", f["claimed_at"], err)
 			}
 			ms := at.UnixMilli()
 			if old, ok := commits[f["issue"]]; !ok || ms < old {
 				commits[f["issue"]] = ms
 			}
+			by := "mark loop"
+			if mark, ok := f["oldest_mark_at"]; !ok || mark == "none" {
+				by = "fill"
+			}
+			counts = append(counts, cshapedCount{Issue: f["issue"], By: by, ClaimedMs: claimed.UnixMilli(), CommittedMs: ms})
 		}
 	}
-	return access, commits, scanner.Err()
+	return access, commits, counts, scanner.Err()
 }
 
 // cshapedReadClient reads the script's line of each read: user agent, kind, pair, issue, form,
@@ -514,7 +580,7 @@ func cshapedReadClient(client io.Reader) ([]cshapedRead, error) {
 }
 
 func cshapedMakeStart(meta cshapedStartMeta, issues []string, client, log io.Reader) (cshapedStartRecord, []cshapedRead, error) {
-	access, commits, err := cshapedReadLog(log)
+	access, commits, counts, err := cshapedReadLog(log)
 	if err != nil {
 		return cshapedStartRecord{}, nil, err
 	}
@@ -553,10 +619,19 @@ func cshapedMakeStart(meta cshapedStartMeta, issues []string, client, log io.Rea
 	if len(meta.CommentSentMs) > 0 {
 		record.CommentSentMs = map[string]int64{}
 		record.CountedBeforeComment = map[string]bool{}
+		record.CommentCountMs = map[string]int64{}
 		for issue, sent := range meta.CommentSentMs {
 			record.CommentSentMs[issue] = sent - meta.HealthzMs
 			at, counted := commits[issue]
 			record.CountedBeforeComment[issue] = counted && at <= sent
+			if counted && at > sent {
+				record.CommentCountMs[issue] = at - meta.HealthzMs
+			}
+		}
+		for _, c := range counts {
+			c.ClaimedMs -= meta.HealthzMs
+			c.CommittedMs -= meta.HealthzMs
+			record.Counts = append(record.Counts, c)
 		}
 	}
 	for i := range reads {
@@ -876,6 +951,38 @@ const (
 	cshapedUnfinished = "no-verdict:unfinished"
 )
 
+// cshapedCommentCount is one head instance after a comment, in ms after its start's /healthz: its
+// comment and reads, its own issue's first count committed after the comment (nil where the
+// process stopped first), and the counts of other issues whose claim to commit overlapped its
+// reads.
+type cshapedCommentCount struct {
+	Issue       string         `json:"issue"`
+	Form        string         `json:"form"`
+	Pair        int            `json:"pair"`
+	SentMs      int64          `json:"sent_ms"`
+	ReadsFromMs int64          `json:"reads_from_ms"`
+	ReadsToMs   int64          `json:"reads_to_ms"`
+	OwnCountMs  *int64         `json:"own_count_ms"`
+	OtherCounts []cshapedCount `json:"other_counts"`
+}
+
+func cshapedCommentCountOf(start cshapedStartRecord, issue, form string, pair int, reads []cshapedRead) cshapedCommentCount {
+	c := cshapedCommentCount{Issue: issue, Form: form, Pair: pair, SentMs: start.CommentSentMs[issue],
+		ReadsFromMs: reads[0].StartMs, ReadsToMs: reads[0].EndMs, OtherCounts: []cshapedCount{}}
+	for _, r := range reads[1:] {
+		c.ReadsFromMs, c.ReadsToMs = min(c.ReadsFromMs, r.StartMs), max(c.ReadsToMs, r.EndMs)
+	}
+	if at, ok := start.CommentCountMs[issue]; ok {
+		c.OwnCountMs = &at
+	}
+	for _, n := range start.Counts {
+		if n.Issue != issue && n.ClaimedMs <= c.ReadsToMs && n.CommittedMs >= c.ReadsFromMs {
+			c.OtherCounts = append(c.OtherCounts, n)
+		}
+	}
+	return c
+}
+
 type cshapedJudgement struct {
 	Role         string             `json:"role"`
 	M            int                `json:"m"`
@@ -894,6 +1001,9 @@ type cshapedJudgement struct {
 	RerunKinds   []string           `json:"rerun_kinds"`
 	TracesFailed bool               `json:"traces_failed"`
 	DryRun       bool               `json:"dry_run"`
+	// CommentCounts gives each judged head instance after a comment its own count and the other
+	// issues' counts beside its reads; it gates no verdict.
+	CommentCounts []cshapedCommentCount `json:"comment_counts,omitempty"`
 }
 
 type cshapedStartKey struct {
@@ -984,9 +1094,10 @@ func cshapedJudge(plan cshapedPlan, starts []cshapedStartRecord, reads []cshaped
 			}
 		}
 	}
+	var commentCounts []cshapedCommentCount
 	for _, p := range plan.Comment {
 		h, _, ok := ran(cshapedComment, p.Pair)
-		for _, issue := range plan.Issues {
+		for _, issue := range p.issues(plan.Issues) {
 			s := set(cshapedComment, issue, p.Form)
 			s.Planned++
 			if !ok {
@@ -995,6 +1106,9 @@ func cshapedJudge(plan cshapedPlan, starts []cshapedStartRecord, reads []cshaped
 			}
 			if h.CountedBeforeComment[issue] {
 				continue
+			}
+			if hr := byKey[cshapedReadKey{cshapedComment, p.Pair, "head", issue, p.Form, cshapedComment, p.Pair}]; len(hr) > 0 {
+				commentCounts = append(commentCounts, cshapedCommentCountOf(h, issue, p.Form, p.Pair, hr))
 			}
 			addPair(s, p.Pair,
 				cshapedInstance{byKey[cshapedReadKey{cshapedComment, p.Pair, "head", issue, p.Form, cshapedComment, p.Pair}]},
@@ -1024,7 +1138,7 @@ func cshapedJudge(plan cshapedPlan, starts []cshapedStartRecord, reads []cshaped
 	}
 	held(cshapedMinute, minutePairs)
 
-	j := cshapedJudgement{Role: plan.Role, M: plan.M, Alpha: plan.Alpha, MaxPassing: plan.MaxPassing, DryRun: plan.DryRun}
+	j := cshapedJudgement{Role: plan.Role, M: plan.M, Alpha: plan.Alpha, MaxPassing: plan.MaxPassing, DryRun: plan.DryRun, CommentCounts: commentCounts}
 	rerun := map[string]bool{}
 	for _, kind := range cshapedSetKinds {
 		for _, issue := range plan.Issues {
@@ -1218,6 +1332,31 @@ func (j cshapedJudgement) print(w io.Writer) {
 	}
 	for _, line := range j.Over200 {
 		fmt.Fprintf(w, "LIVE-OVER200 %s\n", line)
+	}
+	beside, met := 0, 0
+	for _, c := range j.CommentCounts {
+		own, before := "none-before-the-stop", true
+		if c.OwnCountMs != nil {
+			own, before = strconv.FormatInt(*c.OwnCountMs, 10), *c.OwnCountMs > c.ReadsToMs
+		}
+		if !before {
+			met++
+		}
+		fmt.Fprintf(w, "LIVE-COMMENT-OWN-COUNT comment|%s|%s pair=%d sent_ms=%d reads_ms=%d..%d own_count_committed_ms=%s reads_ended_before_it=%t\n",
+			c.Issue, c.Form, c.Pair, c.SentMs, c.ReadsFromMs, c.ReadsToMs, own, before)
+		others := make([]string, 0, len(c.OtherCounts))
+		for _, n := range c.OtherCounts {
+			others = append(others, fmt.Sprintf("%s:%s:%d..%d", n.Issue, strings.ReplaceAll(n.By, " ", "-"), n.ClaimedMs, n.CommittedMs))
+		}
+		if len(others) > 0 {
+			beside++
+		}
+		fmt.Fprintf(w, "LIVE-COMMENT-OTHER-COUNTS comment|%s|%s pair=%d n=%d counts=[%s] (beside the verdict; gates nothing)\n",
+			c.Issue, c.Form, c.Pair, len(others), strings.Join(others, " "))
+	}
+	if len(j.CommentCounts) > 0 {
+		fmt.Fprintf(w, "LIVE-COMMENT-COUNTS instances=%d own_count_met_by_reads=%d with_another_issues_count_beside=%d (beside the verdict; gates nothing)\n",
+			len(j.CommentCounts), met, beside)
 	}
 	for _, s := range j.Sets {
 		noise := "normal"

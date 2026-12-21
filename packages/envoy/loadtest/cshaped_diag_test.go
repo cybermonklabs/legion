@@ -99,7 +99,7 @@ func TestCshapedCommentLags(t *testing.T) {
 
 func TestCshapedPlanDiagnostic(t *testing.T) {
 	t.Parallel()
-	plan, err := cshapedMakePlan(7290, "diagnostic", cshapedTestIssues, cshapedTestForms, []string{cshapedFirst, cshapedComment}, false, nil)
+	plan, err := cshapedMakePlan(7290, "diagnostic", cshapedTestIssues, cshapedTestForms, []string{cshapedFirst, cshapedComment}, false, nil, cshapedCommentAll)
 	if err != nil {
 		t.Fatal(err)
 	}

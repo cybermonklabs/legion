@@ -32,6 +32,14 @@ if [ -n "${DIAG_HEAD_FILL_PASSES:-}" ]; then
   HEAD_PASSES_ENV=(DISPATCH_BACKLINK_COUNT_PASSES="$DIAG_HEAD_FILL_PASSES")
 fi
 [ "$ROLE" != diagnostic ] || say "DIAG head_worker=$DIAG_HEAD_WORKER head_fill_passes=${DIAG_HEAD_FILL_PASSES:-default} kinds=$LIVE_KINDS (not a reading)"
+# COMMENT_PER_START=one gives each start of the reads after a comment one comment, citing one
+# issue, and that issue's one instance, the issue and form of each start drawn from the seed; all
+# (the default) has each start cite the three in turn.
+COMMENT_PER_START=${COMMENT_PER_START:-all}
+case $COMMENT_PER_START in
+  all | one) ;;
+  *) fail "COMMENT_PER_START $COMMENT_PER_START is neither all nor one" ;;
+esac
 DRY_RUN=${DRY_RUN:-0}
 FILL_SECONDS=${FILL_SECONDS:-3600}
 SWEEP_STOP_AFTER=${SWEEP_STOP_AFTER:-100}
@@ -244,7 +252,7 @@ COMMENTED=$(q "$LIVE_HEAD_DB" "select key from public.issues where key not in ($
   fail "the head's and the base's copies name another issue to comment on"
 
 # ---- the plan
-plan_args=(-seed "$SEED" -role "$ROLE" -issues "$THREE" -forms "$LIVE_FORMS" -kinds "$LIVE_KINDS" -out /work/plan.json)
+plan_args=(-seed "$SEED" -role "$ROLE" -issues "$THREE" -forms "$LIVE_FORMS" -kinds "$LIVE_KINDS" -comment-per-start "$COMMENT_PER_START" -out /work/plan.json)
 [ "$DRY_RUN" = 0 ] || plan_args+=(-dry-run)
 if [ "$ROLE" = control ]; then
   : "${CONTROL_DELAYS:?the control role needs CONTROL_DELAYS, the delay table of the second control}"
@@ -473,10 +481,11 @@ diag_sample_stop() {
   DIAG_SAMPLER=
 }
 
-# live_side_start <side> <kind> <pair> <form> <deadline ms> [plan cuts json]: one side's start of
-# the first reads or of the reads after a comment. A head start begins in a cutover's state.
+# live_side_start <side> <kind> <pair> <form> <deadline ms> [plan cuts json] [issue]: one side's
+# start of the first reads or of the reads after a comment, whose comment cites the one issue given
+# or else the three in turn. A head start begins in a cutover's state.
 live_side_start() {
-  local side=$1 kind=$2 pair=$3 form=$4 deadline=$5 plan_cuts=${6:-[]} name binary db port hz first_end=0 cuts_from k f n status
+  local side=$1 kind=$2 pair=$3 form=$4 deadline=$5 plan_cuts=${6:-[]} cited=${7:-$THREE} name binary db port hz first_end=0 cuts_from k f n status
   local comments='{}' sent=()
   local -a pids=() env=()
   cuts_from=$(live_cuts_from "$side" "$kind")
@@ -518,7 +527,7 @@ live_side_start() {
       done
     done
   else
-    for k in $THREE; do
+    for k in $cited; do
       now_ms
       sent+=("\"$k\":$NOW_MS")
       status=$(curl -sS --max-time 300 -o /dev/null -w '%{http_code}' -A "cs26-$name-write-$k" -H 'X-Dispatch-User: alice' -H 'Content-Type: application/json' \
@@ -573,16 +582,16 @@ live_first_kind() {
 }
 
 live_comment_kind() {
-  local pair form head_first
-  while IFS=$'\t' read -r pair form head_first; do
+  local pair form head_first issue
+  while IFS=$'\t' read -r pair form head_first issue; do
     if [ "$head_first" = true ]; then
-      live_side_start head comment "$pair" "$form" 0
-      live_side_start base comment "$pair" "$form" 0
+      live_side_start head comment "$pair" "$form" 0 '[]' "$issue"
+      live_side_start base comment "$pair" "$form" 0 '[]' "$issue"
     else
-      live_side_start base comment "$pair" "$form" 0
-      live_side_start head comment "$pair" "$form" 0
+      live_side_start base comment "$pair" "$form" 0 '[]' "$issue"
+      live_side_start head comment "$pair" "$form" 0 '[]' "$issue"
     fi
-  done < <(jq -r '.comment[] | [.pair, .form, .head_first] | @tsv' /work/plan.json)
+  done < <(jq -r '.comment[] | [.pair, .form, .head_first, (.issue // "")] | @tsv' /work/plan.json)
 }
 
 # live_held <warm|minute>: the held kinds, with the head's worker off over a cutover's state, so no
