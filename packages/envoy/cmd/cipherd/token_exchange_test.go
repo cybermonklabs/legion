@@ -1837,11 +1837,8 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 	// register records a pod's session and the key it may trade with, as the daemon does.
 	register := func(t *testing.T, name, uid, session, thumbprint string) {
 		t.Helper()
-		body := map[string]any{"pod_token": mintNamedPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid, name), "session": session}
-		if thumbprint != "" {
-			body["thumbprint"] = thumbprint
-		}
-		status, answer := live.postJSON(t, "/v1/oauth/exchange/pod-sessions", body, registrarToken)
+		token := mintNamedPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid, name)
+		status, answer := live.registerPodSession(t, token, session, thumbprint, registrarToken)
 		gotThumbprint, _ := answer["thumbprint"].(string)
 		if status != http.StatusOK || answer["session"] != session || gotThumbprint != thumbprint {
 			t.Fatalf("registering %s answered %d %v, want 200 naming the session and thumbprint %q", session, status, answer, thumbprint)
@@ -2061,19 +2058,22 @@ func (l *liveBroker) introspected(t *testing.T, token, bearer string) oauthwire.
 	return answer
 }
 
-// registerPodSession records that the pod podToken names may exchange under session, the way a
-// deployment's daemon does: its own ServiceAccount login token on the Authorization header, the
-// pod's enrolment-audience token and the name in a JSON body. An empty bearer sends no header.
-func (l *liveBroker) registerPodSession(t *testing.T, podToken, session, bearer string) (int, map[string]any) {
+// registerPodSession sends the enrolment token, session name, and optional key thumbprint.
+// An empty bearer sends no Authorization header.
+func (l *liveBroker) registerPodSession(t *testing.T, podToken, session, thumbprint, bearer string) (int, map[string]any) {
 	t.Helper()
-	return l.postJSON(t, "/v1/oauth/exchange/pod-sessions", map[string]any{"pod_token": podToken, "session": session}, bearer)
+	body := map[string]any{"pod_token": podToken, "session": session}
+	if thumbprint != "" {
+		body["thumbprint"] = thumbprint
+	}
+	return l.postJSON(t, "/v1/oauth/exchange/pod-sessions", body, bearer)
 }
 
 // registered registers the pod for session and fails the test unless the broker took it: a step
 // a test makes on the way to an exchange, not the thing it is proving.
 func (l *liveBroker) registered(t *testing.T, podToken, session, bearer string) {
 	t.Helper()
-	if status, body := l.registerPodSession(t, podToken, session, bearer); status != http.StatusOK || body["session"] != session {
+	if status, body := l.registerPodSession(t, podToken, session, "", bearer); status != http.StatusOK || body["session"] != session {
 		t.Fatalf("registering a pod for %s = %d %v, want 200 naming that session", session, status, body)
 	}
 }

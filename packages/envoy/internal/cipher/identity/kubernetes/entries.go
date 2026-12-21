@@ -42,14 +42,11 @@ type AccountEntry struct {
 	// other caller. oauthwire.LegionDaemonSessionPrefix + Project makes the entry a Legion
 	// daemon's own (exchange.Claims.LegionStatus).
 	Session string
-	// IssueCreatePod is the name of the one pod of the account whose named tokens hold the OAuth
-	// scope oauthwire.ScopeIssueCreate when not narrowed to reading
-	// (BROKER_EXCHANGE_ISSUE_CREATE_PODS), such as a project's controller pod among the project's
-	// issue pods, which run as the same account; empty for none. The exchange reads the pod's name
-	// from the token's signed claims (kubernetes.io → pod → name). Such an entry must name one
-	// Project and a Person, must not carry Job, and must not fix a Session, so the controller
-	// keeps its own dynamic session across resume and fresh-session replacement rather than
-	// sharing a fixed daemon session.
+	// IssueCreatePod is the signed name of the one pod eligible for oauthwire.ScopeIssueCreate
+	// among the pods sharing this account, or empty for none (BROKER_EXCHANGE_ISSUE_CREATE_PODS).
+	// The exchange grants the scope only when the pod proves its registered key and does not
+	// narrow the token to reading. The entry names one Project and a Person, carries no Job,
+	// and fixes no Session.
 	IssueCreatePod string
 	// Issuers is the names, in BROKER_K8S_OIDC_ISSUER, of the issuers whose tokens the exchange
 	// takes for this account: those the entry names, or the list's first issuer alone where it

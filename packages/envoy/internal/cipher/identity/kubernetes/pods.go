@@ -162,7 +162,9 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	uid := podUID(token)
+	kubernetes, _ := token["kubernetes.io"].(map[string]any)
+	boundPod, _ := kubernetes["pod"].(map[string]any)
+	uid, _ := boundPod["uid"].(string)
 	listing, err := p.podEntry(account, uid)
 	if errors.Is(err, exchange.ErrNoEntry) {
 		return p.personPod(ctx, raw, token, account, uid, session, projects, err)
@@ -191,7 +193,11 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 		return exchange.Claims{}, err
 	}
 	claims.LegionStatus = isLegionDaemon(entry)
-	claims.IssueCreate = entry.IssueCreatePod != "" && podName(token) == entry.IssueCreatePod
+	if entry.IssueCreatePod != "" {
+		// The API server binds the signed pod name to its UID and account.
+		podName, _ := boundPod["name"].(string)
+		claims.IssueCreate = podName == entry.IssueCreatePod
+	}
 	if entry.Session == "" {
 		claims.Instance = uid
 	}
@@ -381,24 +387,4 @@ func (p *Provider) Registration(account, podUID, session string) error {
 		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.PersonPodSessionRule)
 	}
 	return nil
-}
-
-// podUID is the uid of the pod a projected service-account token is bound to (kubernetes.io → pod
-// → uid), and "" for a token bound to no pod, such as one kubectl create token mints.
-func podUID(token map[string]any) string {
-	kubernetes, _ := token["kubernetes.io"].(map[string]any)
-	pod, _ := kubernetes["pod"].(map[string]any)
-	uid, _ := pod["uid"].(string)
-	return uid
-}
-
-// podName is the name of the pod a projected service-account token is bound to (kubernetes.io →
-// pod → name), and "" for a token bound to no pod or carrying no name. The Kubernetes API server
-// binds the name to the pod's UID and account when it mints the token, so a signed name is the
-// pod's own.
-func podName(token map[string]any) string {
-	kubernetes, _ := token["kubernetes.io"].(map[string]any)
-	pod, _ := kubernetes["pod"].(map[string]any)
-	name, _ := pod["name"].(string)
-	return name
 }
