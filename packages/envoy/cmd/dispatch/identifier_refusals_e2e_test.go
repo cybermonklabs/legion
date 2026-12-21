@@ -1690,10 +1690,11 @@ func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
 // identifierWToBEventTables is, by event type, the tables the positive value contract reads for an
 // event of that type: the thread's user_threads rows for person-inbox read (1) (wtobThreadEvent),
 // with the messages a message event's thread root is found up (wtobEventThread), the ask's
-// ask_followers rows for an event whose follower copies are gap routes (wtobGapRoute), and an ask
-// event's ask with its project for read (3) (wtobAskedOfPerson). A comment event names an ask for
-// read (3) only where it is in an ask's thread, and no entry writes a comment there, so a comment
-// type reads no asks.
+// ask_followers rows for an event whose follower copies are gap routes (wtobGapRoute), an ask
+// event's ask with its project for read (3) (wtobAskedOfPerson), and a project.updated's project
+// rows of project_rank_orders and delivery_rank_project_revisions, which WB-34 binds W's rank_order
+// and WB-17 B's rank_revision to. A comment event names an ask for read (3) only where it is in an
+// ask's thread, and no entry writes a comment there, so a comment type reads no asks.
 var identifierWToBEventTables = map[string][]string{
 	"comment.created":  {"user_threads", "ask_followers"},
 	"comment.answered": {"user_threads"},
@@ -1709,6 +1710,7 @@ var identifierWToBEventTables = map[string][]string{
 	"ask.asked_of":     {"asks", "projects"},
 	"message.created":  {"messages", "user_threads"},
 	"message.answered": {"messages", "user_threads"},
+	"project.updated":  {"project_rank_orders", "delivery_rank_project_revisions"},
 }
 
 // identifierWToBCaptureTables is the tables of identifierWToBAfterTables a request of entry adds to
@@ -1768,9 +1770,10 @@ func identifierWToBCapturingBuilders(builders map[string]registeredEntryBuilder)
 // WB-11a or WB-14a reads every table of identifierWToBAfterTables, one whose events effect names an
 // event of person-inbox read (1) reads user_threads, and messages for a message event, one whose
 // events effect names an ask event reads asks and projects for read (3), which one naming a comment
-// event does not, one whose events effect names no type reads them all, each after the builder's
-// own read tables and none twice; every request compares only the tables its builder names, any
-// other request builds as it did, and the registry's own builders stay as they were.
+// event does not, one whose events effect names a project.updated reads the project's rank rows,
+// one whose events effect names no type reads them all, each after the builder's own read tables
+// and none twice; every request compares only the tables its builder names, any other request
+// builds as it did, and the registry's own builders stay as they were.
 func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 	t.Parallel()
 	building := func(req identifierBuiltRequest) identifierEntryBuilder {
@@ -1794,6 +1797,7 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 			Effects: []string{"comment_deliveries", "events:comment.delivery"}},
 		"message-delivery-v2": {Method: http.MethodPost, Pattern: "/api/v2/messages/{id}/deliveries", Field: "actor.id",
 			Effects: []string{"message_deliveries", "events:message.delivery"}},
+		"project": {Method: http.MethodPut, Pattern: "/api/v1/projects/{key}/default-repository", Field: "actor.id", Effects: []string{"projects", "events:project.updated"}},
 	}
 	registered := map[string]registeredEntryBuilder{}
 	own := map[string]identifierBuiltRequest{
@@ -1832,6 +1836,7 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"comment-delivery-v1": nil,
 		"comment-delivery-v2": {"comment_mentions"},
 		"message-delivery-v2": nil,
+		"project":             {"project_rank_orders", "delivery_rank_project_revisions"},
 	} {
 		req := requestOf(capturing, id)
 		if !slices.Equal(req.ReadTables, want) {
@@ -3441,8 +3446,15 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 	}
 }
 
+// ensureSeedProject creates the project key on s, after the delivery rank cutover where s's build
+// makes one (identifierAwaitRankCutover): the create then stores the cutover's one_board_order and
+// starts the project's revision row at 1, and the cutover appends no project.updated to the
+// project, which WB-17 binds a B project's rank_revision 1 to.
 func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 	t.Helper()
+	if err := identifierAwaitRankCutover(context.Background(), s.Pool, r4PreparedWait); err != nil {
+		t.Fatalf("%s seed project %s: %v", s.Role, key, err)
+	}
 	h := s.credentialHeaders(t, credPersonalPerson, http.MethodPost, "/api/v1/projects")
 	h.Set("User-Agent", s.nextUserAgent("seed-project-"+s.Role))
 	body, _ := json.Marshal(map[string]any{
@@ -3454,6 +3466,70 @@ func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/projects"), idRefCanonicalHost, h, string(body))
 	if ans.status != http.StatusCreated && ans.status != http.StatusConflict {
 		t.Fatalf("%s seed project %s: status=%d body=%s", s.Role, key, ans.status, string(ans.body))
+	}
+}
+
+// identifierAwaitRankCutover waits, on a database whose build makes the delivery rank cutover (its
+// migration, r4RankCutoverMigration, applied), until the cutover is made and its own events are
+// published (r4RankCutoverEventPending, as r4PreparedAwaitRankCutover reads it), asking every 200
+// ms, and fails after bound naming what the cutover still owes. A build without the migration, W's,
+// makes no cutover and is not waited for.
+func identifierAwaitRankCutover(ctx context.Context, q r4FactReader, bound time.Duration) error {
+	var cuts bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, r4RankCutoverMigration).Scan(&cuts); err != nil {
+		return fmt.Errorf("read whether the delivery rank cutover's migration is applied: %w", err)
+	}
+	if !cuts {
+		return nil
+	}
+	deadline := time.NewTimer(bound)
+	defer deadline.Stop()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		owed, err := r4RankCutoverEventPending(ctx, q)
+		if err != nil {
+			return err
+		}
+		if owed == "" {
+			return nil
+		}
+		select {
+		case <-deadline.C:
+			return fmt.Errorf("waited %s for the delivery rank cutover before the create; it still owes: %s", bound, owed)
+		case <-tick.C:
+		}
+	}
+}
+
+// TestIdentifierAwaitRankCutoverWaitsForTheCutover holds the wait a seed project's create takes
+// (identifierAwaitRankCutover) to its behaviour: on a database whose cutover never comes it fails
+// after its bound, naming the cutover it waited for; once the cutover has run, while it waits, it
+// returns; on a database without the cutover's migration, as W's, it returns at once although
+// nothing is cut over.
+func TestIdentifierAwaitRankCutoverWaitsForTheCutover(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	err := identifierAwaitRankCutover(ctx, database.Pool, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "waited 1s for the delivery rank cutover") || !strings.Contains(err.Error(), "the delivery rank cutover is not made") {
+		t.Errorf("a cutover that never comes must fail the wait, named: %v", err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- identifierAwaitRankCutover(ctx, database.Pool, time.Minute) }()
+	if _, err := database.Pool.Exec(ctx, `alter table project_rank_orders alter column rank_order set default 'one_board_order'`); err != nil {
+		t.Fatalf("make the cutover: %v", err)
+	}
+	if err := testwait.Receive(t, "the wait's end once the cutover has run", waited); err != nil {
+		t.Errorf("once the cutover has run the wait must return: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		alter table project_rank_orders alter column rank_order drop default;
+		delete from schema_migrations where version = `+strconv.Itoa(r4RankCutoverMigration)); err != nil {
+		t.Fatalf("take the cutover and its migration away: %v", err)
+	}
+	if err := identifierAwaitRankCutover(ctx, database.Pool, time.Second); err != nil {
+		t.Errorf("a build without the cutover's migration must not be waited for: %v", err)
 	}
 }
 
