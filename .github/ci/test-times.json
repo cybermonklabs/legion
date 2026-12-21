@@ -24,6 +24,22 @@
     "50601219288": "24995b3d29e2bb817d3e73784395d54d5b48b148"
   },
   "targets": {
+    "//.github/drill:sandbox_canary": {
+      "uncached_seconds": 20.0,
+      "uncached_runs": ["50425862988"]
+    },
+    "//tests/drill-cgo:probe_check_go_work_sum": {
+      "uncached_seconds": 20.0,
+      "uncached_runs": ["50425862988"]
+    },
+    "//tests/drill-cgo:probe_runner_nested_command_test": {
+      "uncached_seconds": 20.0,
+      "uncached_runs": ["50425862988"]
+    },
+    "//tests/drill-cgo:probe_registry_test": {
+      "uncached_seconds": 20.0,
+      "uncached_runs": ["50425862988"]
+    },
     "//.github/actions/architecture-check:check_test": {
       "uncached_seconds": 1.2,
       "uncached_runs": ["50592398535"]
