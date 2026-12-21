@@ -365,9 +365,8 @@ async function fallbackPane(
       request: Request,
       running: RunningPane
     ) => Response;
-    /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2, an
-     * issue of the FALL-1 tree, whose pane carries the project token the daemon puts on every pane
-     * (`LEGION_PROJECT`), which its activity report names (`sessionActivityRequest`). */
+    /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2,
+     * an issue of the FALL-1 tree. */
     readonly role?: "architect" | "implementer";
     /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
     readonly chains?: readonly string[];
