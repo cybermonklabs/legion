@@ -69,7 +69,7 @@ type RefsFormsTick struct {
 // refs_result_forms_owed (refs.RefsResultFormsOwed, migrations 20261211023000-20261211023100), of
 // every source an older build indexed and settled without reading `dispatch://result/<uuid>`; and
 // the two queues of the rule that gives each mention one source (migrations
-// 20261220035148-20261220035150): the live queue, refs_one_source_owed (refs.RefsOneSourceOwed),
+// 20261221013737-20261221013739): the live queue, refs_one_source_owed (refs.RefsOneSourceOwed),
 // of every source the release before this one indexed and settled reading a mention inside an ask
 // block under the ask as well as the document, a mention in an old ask opener's answer under the
 // document, or a key or a `#id` written bare in code as an edge, and the bootstrap queue,
@@ -493,7 +493,7 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // owed as the block index leaves it, for the settlement that writes its next version, and
 // remembered in liveAhead as the block index remembers one; a version an older build writes then
 // owes the row again (migration 20261117025904, and the relays of migrations 20261126040100,
-// 20261206140100, 20261211023100 and 20261220035149 once that build settles it), and one this
+// 20261206140100, 20261211023100 and 20261221013738 once that build settles it), and one this
 // build writes indexes
 // the document and settles it.
 //

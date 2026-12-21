@@ -275,7 +275,7 @@ type OneSourceSeedBatch struct {
 
 // SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits
 // it: it takes the cursor of the first kind not yet seeded (refs_one_source_seed_cursor, migration
-// 20261220035150), reads up to limit sources of that kind past the cursor's key in primary key
+// 20261221013739), reads up to limit sources of that kind past the cursor's key in primary key
 // order, parses each the kind's pre-filter holds for (oneSourceMoves, reading with origins as the
 // indexer does), inserts into RefsOneSourceSeedOwed each one whose edges this build's rule moves,
 // and moves the cursor to the last key it read. A batch that reads fewer than limit has read the
@@ -304,7 +304,7 @@ type OneSourceSeedBatch struct {
 // since the text was written moves nothing the seed can see.
 //
 // A source written after its kind's cursor passed its key is not read again, nor need it be: the
-// relay owes each text the release before indexes and settles (migration 20261220035149), and this
+// relay owes each text the release before indexes and settles (migration 20261221013738), and this
 // build indexes its own writes by its own rule. A source read twice, by the seed and the relay, is
 // indexed once, and a complete index clears its row of each queue (settleRelayedFormsStatement).
 func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {

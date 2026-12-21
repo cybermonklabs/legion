@@ -1,5 +1,5 @@
 -- unbatched_one_source_seed.sql: the one-statement seed of the one source queue as
--- cybermonklabs/legion#10408 carried it at 2323dc19, in migration 20261220035150, before
+-- cybermonklabs/legion#10408 carried it at 2323dc19, in migration 20261221013739, before
 -- INFRA-4847's ruling moved the seed into the forms duty's batches (refs.SeedOneSourceBatch). The
 -- tests hold the batched seed to owe the same rows (TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed);
 -- nothing runs it on a database outside a test.

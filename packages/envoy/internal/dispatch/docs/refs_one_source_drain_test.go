@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // storedBeforeTheRelease puts the one source seed's cursor back at the start of every kind, as the
@@ -150,7 +152,7 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 }
 
 // citingRows is each row, as "<table> <source>", that cites the issue key: the refs rows of every
-// source, and the block edges of a document, a comment and an ask.
+// source, and the block edges of a document, a comment, an ask and a message.
 func citingRows(t *testing.T, database *store.Store, key string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -161,6 +163,8 @@ func citingRows(t *testing.T, database *store.Store, key string) []string {
 		select 'comment_block_refs ' || comment_id::text from comment_block_refs where to_kind = 'issue' and to_id = $1
 		union all
 		select 'ask_block_refs ' || ask_id::text from ask_block_refs where to_kind = 'issue' and to_id = $1
+		union all
+		select 'message_block_refs ' || message_id::text from message_block_refs where to_kind = 'issue' and to_id = $1
 		order by 1
 	`, key)
 	if err != nil {
@@ -181,31 +185,137 @@ func citingRows(t *testing.T, database *store.Store, key string) []string {
 	return citing
 }
 
+// citingEdges is citingRows of each key the stored texts and the message cite, every row as
+// "<key> <table> <source>", sorted: CORE-2, which the block ask's question names; CORE-3, which
+// every text writes bare in a code span; and CORE-4, whose address a fence holds and which the
+// plain comment writes in prose.
+func citingEdges(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	var edges []string
+	for _, key := range []string{"CORE-2", "CORE-3", "CORE-4"} {
+		for _, row := range citingRows(t, database, key) {
+			edges = append(edges, key+" "+row)
+		}
+	}
+	slices.Sort(edges)
+	return edges
+}
+
+// oneSourceEdges is every edge of the stored texts and the message, by the rule that writes it,
+// each as citingEdges writes it. head is what the one source rule writes: the document's edge to
+// CORE-2 and its ask block's, the document's edge to CORE-4 and its fence's, the comment's edge to
+// CORE-4 and its fence's, and the plain comment's edge to CORE-4 and its paragraph's. The others
+// are what the rule before writes beside them: the block ask's own edge to CORE-2 and its question
+// part's (ask), the edge of the key written bare in a code span in the document's paragraph and in
+// the comment, with each one's block edge (code), and the same of the message (message).
+type oneSourceEdges struct{ head, ask, code, message []string }
+
+func edgesByRule(stored oneSourceStored, message string) oneSourceEdges {
+	return oneSourceEdges{
+		head: []string{
+			"CORE-2 block_refs " + stored.notes, "CORE-2 refs artifact " + stored.notes,
+			"CORE-4 block_refs " + stored.notes, "CORE-4 refs artifact " + stored.notes,
+			"CORE-4 comment_block_refs " + stored.comment, "CORE-4 refs comment " + stored.comment,
+			"CORE-4 comment_block_refs " + stored.plain, "CORE-4 refs comment " + stored.plain,
+		},
+		ask: []string{"CORE-2 ask_block_refs " + stored.ask, "CORE-2 refs ask " + stored.ask},
+		code: []string{
+			"CORE-3 block_refs " + stored.notes, "CORE-3 refs artifact " + stored.notes,
+			"CORE-3 comment_block_refs " + stored.comment, "CORE-3 refs comment " + stored.comment,
+		},
+		message: []string{"CORE-3 message_block_refs " + message, "CORE-3 refs message " + message},
+	}
+}
+
+// edgeSet is the sorted union of lists.
+func edgeSet(lists ...[]string) []string {
+	var all []string
+	for _, list := range lists {
+		all = append(all, list...)
+	}
+	slices.Sort(all)
+	return all
+}
+
+// writeMessageByTheRuleBefore writes a message as the release before writes it during the roll and
+// answers its id: its insert owes the forms queue; its index writes the edge of the key it writes
+// bare in a code span and its block's edge, as that release's index reads the whole grammar with
+// no code rule (refs.IndexItem over mentions.Mentions, which refs.Reader.Mentions reads less
+// text.Indexed); and its settle clears every queue that release knows, which the relay of the
+// forms queue's delete owes the one source queue.
+func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
+	t.Helper()
+	database, ctx := stored.database, context.Background()
+	const body = "Run `CORE-3` now."
+	message := createRawMessage(t, database, body)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('message', $1, 'issue', 'CORE-3', $2)
+	`, message, refsGrammarWritten); err != nil {
+		t.Fatalf("write the message's edge as the rule before indexes it: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the message's block index: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	origins := stored.service.origins
+	located, err := mentions.Mentions(body, origins, refs.NewReader(ctx, tx, model.Actor{Kind: "session", ID: "s1"}, "message", message, origins))
+	if err != nil {
+		t.Fatalf("read the message's mentions as the rule before does: %v", err)
+	}
+	if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message, body, origins, refsGrammarWritten, located, nil); err != nil {
+		t.Fatalf("index the message's blocks as the rule before does: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the message's block index: %v", err)
+	}
+	for _, statement := range []string{
+		`with grammar as (delete from refs_grammar_owed where kind = 'message' and id = $1::uuid)
+		 delete from refs_forms_owed where kind = 'message' and id = $1::uuid`,
+		`with seed as (delete from refs_decisions_forms_seed_owed where kind = 'message' and id = $1::uuid),
+		      decisions as (delete from refs_decisions_forms_owed where kind = 'message' and id = $1::uuid),
+		      stored as (delete from refs_store_forms_owed where kind = 'message' and id = $1::uuid)
+		 delete from refs_result_forms_owed where kind = 'message' and id = $1::uuid`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, message); err != nil {
+			t.Fatalf("settle the message as the release before does (%s): %v", statement, err)
+		}
+	}
+	if citing := citingRows(t, database, "CORE-3"); !slices.Contains(citing, "refs message "+message) || !slices.Contains(citing, "message_block_refs "+message) {
+		t.Fatalf("the rule before's index of the message left %v citing CORE-3, want the message's edge and its block's", citing)
+	}
+	return message
+}
+
 // Edges stored by the rule before converge to the one source rule with no command run (INFRA-7366
 // R2): the forms duty's seed owes the bootstrap queue the text stored before the release, in
 // batches by primary key (seedOneSource), the relay owes the live queue a message the release
 // before writes and settles during the roll, and one tick of the forms duty indexes each again.
-// After it the key a block ask's question cites has one edge and one backlink, from the document;
-// the key written bare in a code span has no edge in the document, the comment or the message; the
-// address written in a fenced block keeps its edges; the comment with no code marker was owed
-// nothing and keeps its edge; and every queue is empty. In the first row the seed runs to its end
-// before the message is written, so the message is owed by the relay alone; in the last the tick
-// seeds by itself, the message among the texts it reads.
+// After it every source holds the one source rule's edges and no other (oneSourceEdges.head): the
+// key a block ask's question cites has one edge and one backlink, from the document; the key
+// written bare in a code span has no edge, and no block edge, in the document, the comment or the
+// message; the address written in a fenced block keeps its edges; the comment with no code marker
+// was owed nothing and keeps its edge; and every queue is empty. In the first row the seed runs to
+// its end before the message is written, so the message is owed by the relay alone; in the last
+// the tick seeds by itself, the message among the texts it reads.
 //
-// The controls take one way of owing away. Without the seed, its cursor marked finished, the text
-// stored before the release is owed nothing and keeps every edge of the rule before, while the
+// The controls take one way of converging away. Without the seed, its cursor marked finished, the
+// text stored before the release is owed nothing and keeps every edge of the rule before, while the
 // relayed message converges. Without the relay, as a database that never ran its migration, the
-// message keeps its code key's edge, while the seeded text converges.
+// message keeps its code key's edge and its block's, while the seeded text converges. Without the
+// one source drain - the tick's other drains run, and the one source step does not - the seed and
+// the relay have owed every text, and every edge of the rule before stays.
 func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                   string
-		seed, seedFirst, relay bool
+		name                          string
+		seed, seedFirst, relay, drain bool
 	}{
-		{"the seed and the relay", true, true, true},
-		{"control without the seed", false, false, true},
-		{"control without the relay", true, true, false},
-		{"the tick seeds", true, false, true},
+		{"the seed and the relay", true, true, true, true},
+		{"control without the seed", false, false, true, true},
+		{"control without the relay", true, true, false, true},
+		{"control without the one source drain", true, true, true, false},
+		{"the tick seeds", true, false, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -235,61 +345,45 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				}
 			}
 
-			// A message the release before writes during the roll, after the seed: its insert owes
-			// the forms queue, its index writes the code key's edge, and its settle clears every
-			// queue it knows.
-			message := createRawMessage(t, database, "Run `CORE-3` now.")
-			for _, statement := range []string{
-				`insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('message', $1, 'issue', 'CORE-3', '2026-01-02T03:04:05Z')`,
-				`with grammar as (delete from refs_grammar_owed where kind = 'message' and id = $1::uuid)
-				 delete from refs_forms_owed where kind = 'message' and id = $1::uuid`,
-				`with seed as (delete from refs_decisions_forms_seed_owed where kind = 'message' and id = $1::uuid),
-				      decisions as (delete from refs_decisions_forms_owed where kind = 'message' and id = $1::uuid),
-				      stored as (delete from refs_store_forms_owed where kind = 'message' and id = $1::uuid)
-				 delete from refs_result_forms_owed where kind = 'message' and id = $1::uuid`,
-			} {
-				if _, err := database.Pool.Exec(ctx, statement, message); err != nil {
-					t.Fatalf("write and settle the message as the release before does (%s): %v", statement, err)
-				}
-			}
+			// A message the release before writes during the roll, after the seed.
+			message := writeMessageByTheRuleBefore(t, stored)
 			relayed := oneSourceOwedRows(t, database)
 			if _, owed := relayed["message "+message]; owed != row.relay || len(relayed) > 1 {
 				t.Fatalf("the one source queue holds %v after the release before settled its message, want the message owed = %t", relayed, row.relay)
 			}
 
-			wait := service.refsFormsTick(ctx, newFormsDuty())
-
-			if wait != BlockIndexReconcileInterval {
-				t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
-			}
-			counts := issueBacklinks(t, database, "CORE-2", "CORE-3", "CORE-4")
-			if row.seed {
-				if citing := citingRows(t, database, "CORE-2"); !slices.Equal(citing, []string{"block_refs " + stored.notes, "refs artifact " + stored.notes}) {
-					t.Fatalf("after the tick CORE-2 is cited by %v, want the document's edge and its block's alone", citing)
-				}
-				if counts["CORE-2"] != 1 {
-					t.Fatalf("after the tick CORE-2 counts %d backlinks, want 1, the document's", counts["CORE-2"])
-				}
-				for _, source := range []struct{ kind, id string }{{"artifact", stored.notes}, {"comment", stored.comment}} {
-					if citesIssue(t, database, source.kind, source.id, "CORE-3") {
-						t.Fatalf("after the tick %s %s keeps its edge to CORE-3, written bare in a code span", source.kind, source.id)
-					}
+			if row.drain {
+				if wait := service.refsFormsTick(ctx, newFormsDuty()); wait != BlockIndexReconcileInterval {
+					t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
 				}
 			} else {
-				if !citesIssue(t, database, "ask", stored.ask, "CORE-2") || counts["CORE-2"] != 2 {
-					t.Fatalf("without the seed the ask's edges are %#v and CORE-2 counts %d backlinks, want the rule before's edge kept and 2", refsFrom(t, database, "ask", stored.ask), counts["CORE-2"])
-				}
-				if !citesIssue(t, database, "artifact", stored.notes, "CORE-3") || !citesIssue(t, database, "comment", stored.comment, "CORE-3") {
-					t.Fatal("without the seed the document or the comment lost its edge to CORE-3, which nothing owed")
+				for _, drain := range newFormsDuty().drains {
+					service.formsDrainPass(ctx, drain, 0, clock.Real())
 				}
 			}
-			if cites := citesIssue(t, database, "message", message, "CORE-3"); cites == row.relay {
-				t.Fatalf("after the tick the message cites CORE-3 = %t, want %t: only the relay owes the release before's write", cites, !row.relay)
+
+			byRule := edgesByRule(stored, message)
+			want := [][]string{byRule.head}
+			if !row.seed || !row.drain {
+				want = append(want, byRule.ask, byRule.code)
 			}
-			if row.seed && row.relay {
-				if citing := citingRows(t, database, "CORE-3"); len(citing) != 0 || counts["CORE-3"] != 0 {
-					t.Fatalf("after the tick CORE-3 is cited by %v and counts %d backlinks, want none: every source writes it bare in code", citing, counts["CORE-3"])
-				}
+			if !row.relay || !row.drain {
+				want = append(want, byRule.message)
+			}
+			if got, wantEdges := citingEdges(t, database), edgeSet(want...); !slices.Equal(got, wantEdges) {
+				t.Fatalf("after the drain the keys are cited by\n%v\nwant\n%v", got, wantEdges)
+			}
+			counts := issueBacklinks(t, database, "CORE-2", "CORE-3", "CORE-4")
+			// The document's block alone once the ask converged; the ask's part beside it before.
+			wantCORE2 := 2
+			if row.seed && row.drain {
+				wantCORE2 = 1
+			}
+			if counts["CORE-2"] != wantCORE2 {
+				t.Fatalf("after the drain CORE-2 counts %d backlinks, want %d", counts["CORE-2"], wantCORE2)
+			}
+			if row.seed && row.relay && row.drain && counts["CORE-3"] != 0 {
+				t.Fatalf("after the tick CORE-3 counts %d backlinks, want none: every source writes it bare in code", counts["CORE-3"])
 			}
 			fence := holderOf(t, service, stored.notes, "dispatch://CORE-4")
 			if !slices.ContainsFunc(blockPairsOf(t, database, stored.notes), func(pair blockPair) bool {
@@ -297,12 +391,61 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			}) {
 				t.Fatalf("the document's blocks hold %#v, want the fenced block %s citing CORE-4: an address in code is a reference", blockPairsOf(t, database, stored.notes), fence)
 			}
-			for _, source := range []struct{ kind, id string }{{"artifact", stored.notes}, {"comment", stored.comment}, {"comment", stored.plain}} {
-				if !citesIssue(t, database, source.kind, source.id, "CORE-4") {
-					t.Fatalf("after the tick %s %s lost its edge to CORE-4", source.kind, source.id)
+			if row.drain {
+				requireFormsQueuesEmpty(t, database, "after the tick")
+			}
+		})
+	}
+}
+
+// Edges stored by the rule before converge to the one source rule through rebuild-refs too, with
+// no drain of this change's queues: refs.RebuildAll re-reads every source's own edges by this
+// build's rule and owes every document, comment, message and ask a block index, and the block-index
+// reconciliation (ReconcileBlockIndex) rewrites each one's block edges. After both every source
+// holds the one source rule's edges and no other (oneSourceEdges.head), the message written by
+// the release before during the roll among them. The control runs the block-index drain without
+// the rebuild: nothing is owed, and every edge of the rule before stays.
+func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		rebuild bool
+	}{
+		{"rebuild-refs", true},
+		{"control without the rebuild", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored := storeTextByTheRuleBefore(t)
+			database, service := stored.database, stored.service
+			ctx := context.Background()
+			message := writeMessageByTheRuleBefore(t, stored)
+			if row.rebuild {
+				report, err := refs.RebuildAll(ctx, database.Pool, service.origins)
+				if err != nil {
+					t.Fatalf("rebuild-refs: %v", err)
+				}
+				if report.BlocksOwed == 0 || report.ItemsOwed == 0 {
+					t.Fatalf("rebuild-refs owed %d documents and %d items a block index, want both", report.BlocksOwed, report.ItemsOwed)
 				}
 			}
-			requireFormsQueuesEmpty(t, database, "after the tick")
+			for ticks := 1; ; ticks++ {
+				tick := reconcileBlockIndex(t, service, "")
+				if tick.Documents+tick.Items+tick.ItemBlocks+tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks == 0 {
+					break
+				}
+				if ticks == 16 {
+					t.Fatalf("the block index still owes after %d ticks: %#v", ticks, tick)
+				}
+			}
+			byRule := edgesByRule(stored, message)
+			want := edgeSet(byRule.head)
+			if !row.rebuild {
+				want = edgeSet(byRule.head, byRule.ask, byRule.code, byRule.message)
+			}
+			if got := citingEdges(t, database); !slices.Equal(got, want) {
+				t.Fatalf("after the block-index drain the keys are cited by\n%v\nwant\n%v", got, want)
+			}
 		})
 	}
 }

@@ -698,7 +698,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	// the event's insert, after it.
 	// Whether the document's block index holds the ask's block was read as a column of the ask's
 	// row (readTransitionAsk), so it costs no statement of its own. A write of that index after
-	// the read owes the ask a new index (migration 20261220035151's trigger), and the forms drain
+	// the read owes the ask a new index (migration 20261221013740's trigger), and the forms drain
 	// writes the edges the rule then gives.
 	at := refs.AskPartsAt(ask)
 	changes, err := s.queueAskParts(ctx, ledger, ask, refs.AskIndexedText(ask, blockHeld), nil, at, false, model.ReferenceChanges{})

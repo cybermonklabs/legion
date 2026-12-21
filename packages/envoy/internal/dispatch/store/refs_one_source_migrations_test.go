@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// beforeRefsOneSource is a schema before 20261220035148_refs_one_source_owed, which the queues,
+// beforeRefsOneSource is a schema before 20261221013737_refs_one_source_owed, which the queues,
 // their relay and the seed's cursor follow, for a test that stores its text before them.
 const beforeRefsOneSource = 20261217112821
 

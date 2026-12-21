@@ -15,7 +15,7 @@ import (
 
 // drainAskBlockChanges runs what the server runs on its own ticks after a block leaves a document
 // or comes back: the block index, which writes the document's blocks and owes the ask whose block
-// it adds or drops a new index (migration 20261220035151), and then the forms drain, which indexes
+// it adds or drops a new index (migration 20261221013740), and then the forms drain, which indexes
 // that ask again, until the forms queue owes nothing.
 func drainAskBlockChanges(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
@@ -133,7 +133,7 @@ func TestAnAskWhoseBlockLeftItsDocumentKeepsItsQuestionsOneSource(t *testing.T) 
 				t.Fatalf("the open ask whose block a person removed reads %s %+v, want it retracted", read.State, read.Resolution)
 			}
 			// The question's edge comes back at the forms drain's next pass, within its 30 s
-			// interval: the block index's write owes the ask (migration 20261220035151), and that
+			// interval: the block index's write owes the ask (migration 20261221013740), and that
 			// drain indexes it. Giving the ask its edge inside the write that drops the block was
 			// tried at c87a88d9 and taken out: it made the version write take the ask's owner lock
 			// and its rows, which the store's lock order forbids (docs'

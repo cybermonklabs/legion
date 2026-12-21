@@ -1,5 +1,5 @@
--- 20261220035150_refs_one_source_seed_cursor.up.sql
--- The cursor of the seed that owes refs_one_source_seed_owed (20261220035148) each text stored
+-- 20261221013739_refs_one_source_seed_cursor.up.sql
+-- The cursor of the seed that owes refs_one_source_seed_owed (20261221013737) each text stored
 -- before the one source rule whose edges that rule can change. The seed is no statement of this
 -- migration: one statement over every comment, ask, issue message and latest document version
 -- would hold the deploy's migrate step for a time that grows with the data and that the runner's

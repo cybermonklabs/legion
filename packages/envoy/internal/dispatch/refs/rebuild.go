@@ -543,7 +543,7 @@ var RefsStoreFormsOwed = OwedQueue{table: "refs_store_forms_owed"}
 var RefsResultFormsOwed = OwedQueue{table: "refs_result_forms_owed"}
 
 // RefsOneSourceOwed is the queue of sources a build that read a mention from more than one source
-// indexed (migration 20261220035148, refs_one_source_owed): it indexed a mention inside an ask
+// indexed (migration 20261221013737, refs_one_source_owed): it indexed a mention inside an ask
 // block under the ask as well as the document, a mention in the `selected` or `answer` value of an
 // old ask opener under the document, and a key or a `#id` written bare in code as an edge, where
 // this build indexes the first under the document alone (AskIndexedText), the second under the
@@ -555,7 +555,7 @@ var RefsResultFormsOwed = OwedQueue{table: "refs_result_forms_owed"}
 // release settles RefsFormsOwed and clears the rows the settle relays into RefsDecisionsFormsOwed,
 // RefsStoreFormsOwed and RefsResultFormsOwed in the transaction that wrote the edges of its rule,
 // so nothing in any of them says the text was indexed by it. A trigger on RefsFormsOwed relays
-// each row a delete removes from it into this queue too (migration 20261220035149), whoever
+// each row a delete removes from it into this queue too (migration 20261221013738), whoever
 // deletes it, and that release knows nothing of this table, so the row it relays stays. This
 // build deletes the row its own settle relays in settleRelayedFormsStatement, after the delete
 // from RefsFormsOwed, in every transaction that indexed the source's whole text, and the forms
@@ -598,10 +598,10 @@ var RefsDecisionsFormsOwed = OwedQueue{table: "refs_decisions_forms_owed"}
 // kept for one release: decisions-ref-repair
 var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owed"}
 
-// RefsOneSourceSeedOwed is the bootstrap half of RefsOneSourceOwed (migration 20261220035148,
+// RefsOneSourceSeedOwed is the bootstrap half of RefsOneSourceOwed (migration 20261221013737,
 // refs_one_source_seed_owed): the sources already stored when this release was deployed whose
 // edges its rule can change, which the forms duty's seed owes an index by that rule, in batches by
-// primary key (SeedOneSourceBatch, its cursor migration 20261220035150): every ask a document
+// primary key (SeedOneSourceBatch, its cursor migration 20261221013739): every ask a document
 // block holds, every document whose latest version holds an old ask opener's answer, and every
 // text holding a code marker. Nothing else inserts into it, and the relay inserts nowhere else, so
 // no writer of either build waits for a seed batch's uncommitted rows. A source in both queues is
