@@ -45,8 +45,7 @@ const windowClaimedHeads = `with candidates as materialized (
 		where h.state = 'open'
 	)
 	select repo, number, head_sha, head_ref, checked_at, event_at from claims
-	where issue_key = $2
-		or (unread or issue_key is null) and number = any($3::int[])
+	where issue_key = $2 or unread or issue_key is null
 	order by number`
 
 // MergeBotClaimedHeads returns the open heads explicitly claimed by issue. A possible subject

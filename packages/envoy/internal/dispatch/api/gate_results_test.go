@@ -355,17 +355,36 @@ func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
 func TestTheGateKeepsUnreadOpenPartsInBranchPlacement(t *testing.T) {
 	t.Parallel()
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
-	for _, tc := range []struct{ name, sql string }{
-		{"link read owed", `insert into pull_request_link_reads (repo, number, generation, due_at)
+	for _, tc := range []struct {
+		name, sql         string
+		previousBodyClaim bool
+	}{
+		{name: "link read owed", sql: `insert into pull_request_link_reads (repo, number, generation, due_at)
 			values ('acme/widgets', 70, nextval('pull_request_link_read_generations'), clock_timestamp())`},
-		{"head not stamped", `update pull_request_heads set checked_at = null where repo = 'acme/widgets' and number = 70`},
-		{"body not read", `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`},
+		{name: "head not stamped", sql: `update pull_request_heads set checked_at = null where repo = 'acme/widgets' and number = 70`},
+		{name: "body not read", sql: `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`},
+		{name: "previous body claim now unread", previousBodyClaim: true,
+			sql: `update pull_request_heads set event_at = clock_timestamp() where repo = 'acme/widgets' and number = 70`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
 				":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n")
 			r.head(t, 70, partBranch, headCommit, nil)
+			if tc.previousBodyClaim {
+				other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue the part mentions")
+				pool, ctx := r.served.deps.Store.Pool, t.Context()
+				if _, err := pool.Exec(ctx, `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = $2 and number = 70`, other.Key, r.repo); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key)
+					select repo, number, head_sha, event_at, $2 from pull_request_heads where repo = $1 and number = 70`, r.repo, r.issue); err != nil {
+					t.Fatal(err)
+				}
+			}
 			r.head(t, 71, wholeBranch, newHeadCommit, nil)
 			r.head(t, 72, partBranch, ciEachHeadH3, nil)
 			r.pass(t, "p1", ciEachHeadH3)
