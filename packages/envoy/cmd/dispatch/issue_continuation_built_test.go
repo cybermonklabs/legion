@@ -237,6 +237,14 @@ func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent st
 	})
 }
 
+// builtTotalText is a page's total as a failure names it: none where the page answered none.
+func builtTotalText(total *int) string {
+	if total == nil {
+		return "none"
+	}
+	return strconv.Itoa(*total)
+}
+
 // TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer is check c-continuation on the
 // built server: envoy-dispatch built from this tree (cmdtest.Build), running with a 1 s
 // maintenance sweep interval against AccessTree, arrangeChangedAfterPages's padding, and project
@@ -245,12 +253,19 @@ func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent st
 // no-write, cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP, whole-list
 // continued walks under concurrent HTTP writers (plain in each of sort=status, -status, rank and
 // -rank, route_status=unknown, pinned=true, ancestor=, key= with next_number, a read-only personal
-// token, priority=, advances=, advances= with own=true, whose lists it first holds apart, and
-// label=), each compared with the same filters' list read whole just before its first page,
-// beside an offset negative control, every row of plan section 13's refusal table including the
-// 1 s sweep's deletion of expired rows (row 7 and row 9 held FOR KEY SHARE), access loss between
-// pages, and the changed_after rel="next" cursor link. When ISSUE_CONTINUATION_CAPTURE_DIR is set,
-// it also captures the load client and judge fixtures there.
+// token, priority=, advances=, advances= with own=true, whose lists it first holds apart, label=,
+// and each of updated_from=, updated_to=, closed_from= and closed_to=, whose first pages read the
+// times of issue_list_times), each compared with the same filters' list read whole just before its
+// first page. Before each window's read it updates, closes and reopens an issue of WALK over HTTP,
+// with the bound taken from the database's times so that each write moves its issue across the
+// window's edge (the close and the reopen alone under a closed window, whose edge no update moves),
+// and holds that read to the new times. Beside the walks stand an offset negative control and a
+// window control: with issue_list_times's update trigger dropped, the same writes make each
+// window's continued walk differ from its list read whole, after which the trigger is made again
+// as its migration made it and the table synced. It also proves every row of plan section 13's
+// refusal table including the 1 s sweep's deletion of expired rows (row 7 and row 9 held FOR KEY
+// SHARE), access loss between pages, and the changed_after rel="next" cursor link. When
+// ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
 //
 // Base verdict: fails at the base commit (continuation=true and page_token are each 400
 // QUERY_KEY_UNKNOWN on both /api/v2 issue-list routes).
@@ -364,7 +379,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				answer := sendAs(t, member, http.MethodGet, target, "")
 				page := builtPage(t, target, answer)
 				if len(page.Items) != 10 || page.Total == nil || *page.Total != len(walkSeed.all) {
-					t.Fatalf("%s: %d items, total=%v, want 10 of %d", target, len(page.Items), page.Total, len(walkSeed.all))
+					t.Fatalf("%s: %d items, total=%s, want 10 of %d", target, len(page.Items), builtTotalText(page.Total), len(walkSeed.all))
 				}
 				if links := continuationNextLinks(answer.header); len(links) != 0 {
 					t.Fatalf("%s carried rel=\"next\" %q, want none", target, links)
@@ -390,7 +405,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			answer := sendAs(t, member, http.MethodGet, target, "")
 			page := builtPage(t, target, answer)
 			if len(page.Items) != 3 || page.Total == nil || *page.Total != 3 {
-				t.Fatalf("%s: %d items, total=%v, want 3 of 3", target, len(page.Items), page.Total)
+				t.Fatalf("%s: %d items, total=%s, want 3 of 3", target, len(page.Items), builtTotalText(page.Total))
 			}
 			if links := continuationNextLinks(answer.header); len(links) != 0 {
 				t.Fatalf("%s carried rel=\"next\" %q, want none", target, links)
@@ -573,7 +588,11 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	// walkWriter makes concurrent HTTP mutations between pages of a walk on WALK, in the walk's sort:
 	// a status change and a rank move that each pull an unread issue into the pages already read (in
 	// the one board order, which reads no status, the status change leaves the issue's place), a
-	// create, a close, and under route_status or pinned an unroute or unpin.
+	// create, a close, and under route_status or pinned an unroute or unpin. Under updated_to every
+	// write moves its issue's updated_at past the window's edge, so the moved issues leave the list.
+	// A closed window's list holds closed issues alone: there the status change reopens an unread
+	// issue, which leaves the list, the rank move moves a closed one, and the close closes an open
+	// issue the list does not hold.
 	type walkWriterState struct {
 		filters     url.Values
 		listTarget  string
@@ -592,6 +611,9 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	writerDone := func(w *walkWriterState) bool {
 		return w.statusMoved != "" && w.rankMoved != "" && w.created != "" && w.closed != "" && (w.aside != "" || !needsAside(w))
 	}
+	closedWindow := func(w *walkWriterState) bool {
+		return w.filters.Has("closed_from") || w.filters.Has("closed_to")
+	}
 	creates := 0
 	mutateBetweenPages := func(t *testing.T, w *walkWriterState, readCount int) {
 		t.Helper()
@@ -608,6 +630,12 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				t.Fatalf("%s: %s now stands at place %d, want one of the %d places already read", what, key, place, readCount)
 			}
 		}
+		assertLeftTheList := func(what, key string) {
+			if place := slices.Index(standingKeys(), key); place >= 0 {
+				t.Fatalf("%s: %s still stands at place %d, want none: the write moved it out of the walk's window", what, key, place)
+			}
+		}
+		closedList := closedWindow(w)
 
 		sort := w.filters.Get("sort")
 		rankOrder := sort == "rank" || sort == "-rank"
@@ -619,7 +647,8 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		// 1. Status change. In the status order, either way, move an unread open issue to the first
 		//    status but done of the walk's order whose issues, with those of every status before it,
 		//    stand in fewer than readCount places, pulling it across the boundary into the pages
-		//    already read. In the one board order, move an unread open issue to triage.
+		//    already read. In the one board order, move an unread open issue to triage. Under a
+		//    closed window the issue is a closed one, which the move reopens out of the list.
 		if w.statusMoved == "" {
 			cur := standingPage()
 			target := ""
@@ -642,7 +671,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			if target != "" {
 				for i := len(unread) - 1; i >= 0; i-- {
 					cand := unread[i]
-					if taken(cand.Key) || cand.Status == target || cand.Status == "done" {
+					if taken(cand.Key) || cand.Status == target || (cand.Status == "done") != closedList {
 						continue
 					}
 					ans := sendAs(t, owner, http.MethodPatch, "/api/v1/issues/"+cand.Key, `{"status":"`+target+`"}`)
@@ -650,7 +679,10 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 						t.Fatalf("status move %s: %s", cand.Key, ans)
 					}
 					w.statusMoved = cand.Key
-					if !rankOrder {
+					switch {
+					case closedList || w.filters.Has("updated_to"):
+						assertLeftTheList("status move", cand.Key)
+					case !rankOrder:
 						assertNowInReadPages("status move", cand.Key)
 					}
 					break
@@ -661,6 +693,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		// 2. Rank move: move an unread issue's rank beside the first issue of the pages already read
 		//    that it can stand beside, one of its own status in the status order or any in the one
 		//    board order: before it where the order's ranks run up, after it where they run down.
+		//    Under a closed window the issue is a closed one, which stays in the list.
 		if w.rankMoved == "" {
 			cur := standingPage()
 			read := cur.Items[:min(readCount, len(cur.Items))]
@@ -670,7 +703,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 			for i := len(unread) - 1; i >= 0; i-- {
 				cand := unread[i]
-				if taken(cand.Key) || cand.Status == "done" {
+				if taken(cand.Key) || (cand.Status == "done") != closedList {
 					continue
 				}
 				at := slices.IndexFunc(read, func(item builtIssueItem) bool { return rankOrder || item.Status == cand.Status })
@@ -683,7 +716,11 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 					t.Fatalf("rank move %s %s %s: %s", cand.Key, side, read[at].Key, ans)
 				}
 				w.rankMoved = cand.Key
-				assertNowInReadPages("rank move", cand.Key)
+				if w.filters.Has("updated_to") {
+					assertLeftTheList("rank move", cand.Key)
+				} else {
+					assertNowInReadPages("rank move", cand.Key)
+				}
 				break
 			}
 		}
@@ -740,10 +777,16 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// 4. Close an unread open issue over HTTP.
+		// 4. Close an unread open issue over HTTP, or under a closed window, whose list holds no
+		//    open issue but the one the status change reopened, an open issue of WALK outside it.
 		if w.closed == "" {
-			for i := len(unread) - 1; i >= 0; i-- {
-				cand := unread[i]
+			candidates := unread
+			if closedList {
+				candidates = builtPage(t, "open issues of "+walkSeed.project,
+					w.sendRead(t, "/api/v2/projects/"+walkSeed.project+"/issues?open=true&limit=250")).Items
+			}
+			for i := len(candidates) - 1; i >= 0; i-- {
+				cand := candidates[i]
 				if taken(cand.Key) || cand.Status == "done" {
 					continue
 				}
@@ -790,27 +833,160 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		return process.send(t, http.MethodGet, target, "", readOnlyHeader)
 	}
 
+	type walkIssueTimes struct {
+		key       string
+		updatedAt time.Time
+		closedAt  *time.Time
+	}
+	// walkTimes reads every issue of WALK with its times from the issues table, oldest updated_at
+	// first, then by number.
+	walkTimes := func(t *testing.T) []walkIssueTimes {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select key, updated_at, closed_at from issues where project_key = $1 order by updated_at, number
+		`, walkSeed.project)
+		if err != nil {
+			t.Fatalf("read the times of %s's issues: %v", walkSeed.project, err)
+		}
+		defer rows.Close()
+		var times []walkIssueTimes
+		for rows.Next() {
+			var it walkIssueTimes
+			if err := rows.Scan(&it.key, &it.updatedAt, &it.closedAt); err != nil {
+				t.Fatalf("scan the times of %s's issues: %v", walkSeed.project, err)
+			}
+			times = append(times, it)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the times of %s's issues: %v", walkSeed.project, err)
+		}
+		return times
+	}
+	inWindow := func(param string, bound time.Time, it walkIssueTimes) bool {
+		switch param {
+		case "updated_from":
+			return !it.updatedAt.Before(bound)
+		case "updated_to":
+			return it.updatedAt.Before(bound)
+		case "closed_from":
+			return it.closedAt != nil && !it.closedAt.Before(bound)
+		}
+		return it.closedAt != nil && it.closedAt.Before(bound)
+	}
+	// windowWrite is one write arrangeWindow made, the issue it wrote, and whether that issue's new
+	// times put it in the window.
+	type windowWrite struct {
+		what, key string
+		kept      bool
+	}
+	// arrangeWindow changes the title of an open issue of WALK, closes another and reopens a closed
+	// one over HTTP, and returns the bound of the window param, taken from the database's times so
+	// that each write moves its issue across the window's edge: into updated_from's, out of
+	// updated_to's, and under a closed window, whose edge no update moves, the closed issue in and
+	// the reopened one out. Both updated windows part WALK just after the oldest updated_at of a
+	// closed issue: a narrower updated_from would hold little but the triage and done issues earlier
+	// writers made, leaving its own writer no unread issue to move into triage. closed_from keeps
+	// sixteen closes, more than three pages of 4, and closed_to every close up to the one it writes.
+	arrangeWindow := func(t *testing.T, param string) (time.Time, []windowWrite) {
+		t.Helper()
+		const atTheEdge = 16
+		times := walkTimes(t)
+		var open, closed []walkIssueTimes
+		for _, it := range times {
+			switch {
+			case it.key == walkSeed.root:
+			case it.closedAt == nil:
+				open = append(open, it)
+			default:
+				closed = append(closed, it)
+			}
+		}
+		if len(open) < 2 || len(closed) < atTheEdge {
+			t.Fatalf("%s holds %d open and %d closed issues besides its root, want 2 and %d", walkSeed.project, len(open), len(closed), atTheEdge)
+		}
+		updated, closing, reopened := open[0], open[1], closed[0]
+		var bound time.Time
+		switch param {
+		case "updated_from", "updated_to":
+			bound = reopened.updatedAt.Add(time.Microsecond)
+		case "closed_from":
+			byClose := slices.Clone(closed)
+			slices.SortFunc(byClose, func(a, b walkIssueTimes) int { return b.closedAt.Compare(*a.closedAt) })
+			reopened = byClose[atTheEdge-1]
+			bound = *reopened.closedAt
+		}
+		for _, write := range []struct{ key, body string }{
+			{updated.key, `{"title":"Walk issue updated before the ` + param + ` walk"}`},
+			{closing.key, `{"status":"done"}`},
+			{reopened.key, `{"status":"todo"}`},
+		} {
+			if ans := sendAs(t, owner, http.MethodPatch, "/api/v1/issues/"+write.key, write.body); ans.status != http.StatusOK {
+				t.Fatalf("PATCH %s %s: %s", write.key, write.body, ans)
+			}
+		}
+		now := map[string]walkIssueTimes{}
+		for _, it := range walkTimes(t) {
+			now[it.key] = it
+		}
+		if param == "closed_to" {
+			bound = now[closing.key].closedAt.Add(time.Microsecond)
+		}
+		var written []windowWrite
+		for _, w := range []struct {
+			what string
+			was  walkIssueTimes
+		}{{"updated", updated}, {"closed", closing}, {"reopened", reopened}} {
+			is := now[w.was.key]
+			if !is.updatedAt.After(w.was.updatedAt) {
+				t.Fatalf("the %s issue %s kept updated_at %s", w.what, is.key, is.updatedAt)
+			}
+			before, after := inWindow(param, bound, w.was), inWindow(param, bound, is)
+			if before == after && (strings.HasPrefix(param, "updated_") || w.what != "updated") {
+				t.Fatalf("the %s issue %s stands in the %s=%s window: %v both before and after its write (updated_at %s then %s, closed_at %v then %v)",
+					w.what, is.key, param, bound, after, w.was.updatedAt, is.updatedAt, w.was.closedAt, is.closedAt)
+			}
+			written = append(written, windowWrite{what: w.what, key: is.key, kept: after})
+		}
+		return bound, written
+	}
+	// requireWindowList holds a window's list read whole to the times arrangeWindow wrote.
+	requireWindowList := func(t *testing.T, what string, kept []string, written []windowWrite) {
+		t.Helper()
+		for _, w := range written {
+			if slices.Contains(kept, w.key) != w.kept {
+				t.Fatalf("%s holds the %s issue %s: %v, want %v as its new times say", what, w.what, w.key, !w.kept, w.kept)
+			}
+		}
+	}
+
+	// A window walk's case names its window, whose bound arrangeWindow takes just before the walk's
+	// recorded read.
 	walkCases := []struct {
 		name    string
 		filters url.Values
 		limit   int
 		keyWalk bool
 		send    func(t *testing.T, target string) httpAnswer
+		window  string
 	}{
-		{"plain", url.Values{}, 25, false, readAsMember},
-		{"plain sort=status", url.Values{"sort": {"status"}}, 25, false, readAsMember},
-		{"plain sort=-status", url.Values{"sort": {"-status"}}, 25, false, readAsMember},
-		{"plain sort=rank", url.Values{"sort": {"rank"}}, 25, false, readAsMember},
-		{"plain sort=-rank", url.Values{"sort": {"-rank"}}, 25, false, readAsMember},
-		{"route_status=unknown", url.Values{"route_status": {model.RouteUnknown}}, 4, false, readAsMember},
-		{"pinned=true", url.Values{"pinned": {"true"}}, 4, false, readAsMember},
-		{"ancestor=", url.Values{"ancestor": {walkSeed.root}}, 4, false, readAsMember},
-		{"key=", url.Values{}, 4, true, readAsMember},
-		{"read-only personal token", url.Values{}, 25, false, readAsReadOnlyToken},
-		{"priority=", url.Values{"priority": {walkSeed.priority}}, 4, false, readAsMember},
-		{"advances=", url.Values{"advances": {walkSeed.advances}}, 4, false, readAsMember},
-		{"advances= with own=true", url.Values{"advances": {walkSeed.advances}, "own": {"true"}}, 4, false, readAsMember},
-		{"label=", url.Values{"label": {walkSeed.label}}, 4, false, readAsMember},
+		{"plain", url.Values{}, 25, false, readAsMember, ""},
+		{"plain sort=status", url.Values{"sort": {"status"}}, 25, false, readAsMember, ""},
+		{"plain sort=-status", url.Values{"sort": {"-status"}}, 25, false, readAsMember, ""},
+		{"plain sort=rank", url.Values{"sort": {"rank"}}, 25, false, readAsMember, ""},
+		{"plain sort=-rank", url.Values{"sort": {"-rank"}}, 25, false, readAsMember, ""},
+		{"route_status=unknown", url.Values{"route_status": {model.RouteUnknown}}, 4, false, readAsMember, ""},
+		{"pinned=true", url.Values{"pinned": {"true"}}, 4, false, readAsMember, ""},
+		{"ancestor=", url.Values{"ancestor": {walkSeed.root}}, 4, false, readAsMember, ""},
+		{"key=", url.Values{}, 4, true, readAsMember, ""},
+		{"read-only personal token", url.Values{}, 25, false, readAsReadOnlyToken, ""},
+		{"priority=", url.Values{"priority": {walkSeed.priority}}, 4, false, readAsMember, ""},
+		{"advances=", url.Values{"advances": {walkSeed.advances}}, 4, false, readAsMember, ""},
+		{"advances= with own=true", url.Values{"advances": {walkSeed.advances}, "own": {"true"}}, 4, false, readAsMember, ""},
+		{"label=", url.Values{"label": {walkSeed.label}}, 4, false, readAsMember, ""},
+		{"updated_from=", url.Values{}, 4, false, readAsMember, "updated_from"},
+		{"updated_to=", url.Values{}, 4, false, readAsMember, "updated_to"},
+		{"closed_from=", url.Values{}, 4, false, readAsMember, "closed_from"},
+		{"closed_to=", url.Values{}, 4, false, readAsMember, "closed_to"},
 	}
 
 	// The two advances walks read different lists: WALK-98..WALK-113 only inherit the priority, so
@@ -852,15 +1028,25 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 					keys = append(keys, wantCreated)
 					q["key"] = keys
 				}
+				var written []windowWrite
+				if wc.window != "" {
+					var bound time.Time
+					bound, written = arrangeWindow(t, wc.window)
+					q.Set(wc.window, bound.UTC().Format(time.RFC3339Nano))
+				}
 
 				listTarget := route.path + "?" + q.Encode()
 				whole := builtPage(t, "whole "+wc.name, wc.send(t, continuationTargetWith(t, listTarget, "limit", "250")))
 				kept := whole.keys()
 				if whole.Total == nil || *whole.Total != len(kept) {
-					t.Fatalf("whole %s: %d items, total=%v (must fit one limit=250 read)", wc.name, len(kept), whole.Total)
+					t.Fatalf("whole %s: %d items, total=%s (must fit one limit=250 read)", wc.name, len(kept), builtTotalText(whole.Total))
 				}
 				if len(kept) <= 3*wc.limit {
 					t.Fatalf("whole %s: %d items, want more than 3 pages at limit=%d", wc.name, len(kept), wc.limit)
+				}
+				if wc.window != "" {
+					requireWindowList(t, "whole "+wc.name, kept, written)
+					t.Logf("%s=%s: %d issues read whole after %+v", wc.window, q.Get(wc.window), len(kept), written)
 				}
 
 				firstTarget := continuationTargetWith(t, continuationTargetWith(t, listTarget, "limit", strconv.Itoa(wc.limit)), "continuation", "true")
@@ -878,7 +1064,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 					ans := wc.send(t, target)
 					page := builtPage(t, fmt.Sprintf("page %d of %s", pages+1, wc.name), ans)
 					if page.Total == nil || *page.Total != len(kept) {
-						t.Fatalf("page %d: total=%v, want %d", pages+1, page.Total, len(kept))
+						t.Fatalf("page %d: total=%s, want %d", pages+1, builtTotalText(page.Total), len(kept))
 					}
 					if page.Offset != len(gotItems) {
 						t.Fatalf("page %d: offset=%d, want %d", pages+1, page.Offset, len(gotItems))
@@ -913,6 +1099,10 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 					t.Fatalf("walk %s answered %s, which was created after its first page", wc.name, writer.created)
 				}
 				switch place := slices.Index(gotKeys, writer.closed); {
+				case closedWindow(writer):
+					if place >= 0 {
+						t.Fatalf("walk %s answered %s, an issue outside its list that the writer closed between its pages", wc.name, writer.closed)
+					}
 				case place < 0:
 					t.Fatalf("walk %s did not answer %s, which it kept and the writer closed between its pages", wc.name, writer.closed)
 				case gotItems[place].Status != "done":
@@ -934,6 +1124,108 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			})
 		}
 	}
+
+	t.Run("negative control: without the update trigger of issue_list_times each window walk differs from its list read whole", func(t *testing.T) {
+		const trigger = "issues_issue_list_times_update"
+		triggerDefinition := func() (string, error) {
+			var definition string
+			err := database.Pool.QueryRow(ctx, `
+				select pg_get_triggerdef(oid) from pg_trigger where tgrelid = 'issues'::regclass and tgname = $1
+			`, trigger).Scan(&definition)
+			return definition, err
+		}
+		definition, err := triggerDefinition()
+		if err != nil {
+			t.Fatalf("read the definition of %s: %v", trigger, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `drop trigger `+trigger+` on issues`); err != nil {
+			t.Fatalf("drop %s: %v", trigger, err)
+		}
+		// The subtests after this one read issue_list_times through their continued pages. create
+		// trigger holds every write of issues back until its transaction commits, so the sync beside
+		// it leaves no issue's row behind.
+		t.Cleanup(func() {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Errorf("begin making %s again: %v", trigger, err)
+				return
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, definition); err != nil {
+				t.Errorf("make %s again: %v", trigger, err)
+				return
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into issue_list_times as l (key, updated_at, closed_at)
+				select key, updated_at, closed_at from issues
+				on conflict (key) do update set updated_at = excluded.updated_at, closed_at = excluded.closed_at
+				where l.updated_at is distinct from excluded.updated_at or l.closed_at is distinct from excluded.closed_at
+			`); err != nil {
+				t.Errorf("sync issue_list_times with issues: %v", err)
+				return
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Errorf("commit %s and the sync: %v", trigger, err)
+				return
+			}
+			if again, err := triggerDefinition(); err != nil || again != definition {
+				t.Errorf("%s made again: %q, %v; want %q", trigger, again, err, definition)
+			}
+			var drifted int
+			if err := database.Pool.QueryRow(ctx, `
+				select count(*)::int
+				from issues i full join issue_list_times l on l.key = i.key
+				where i.key is null or l.key is null or l.updated_at <> i.updated_at or l.closed_at is distinct from i.closed_at
+			`).Scan(&drifted); err != nil || drifted != 0 {
+				t.Errorf("after the sync %d issues or rows of issue_list_times disagree (%v)", drifted, err)
+			}
+		})
+
+		route := walkRoutes[0]
+		for _, param := range []string{"updated_from", "updated_to", "closed_from", "closed_to"} {
+			t.Run(param, func(t *testing.T) {
+				bound, written := arrangeWindow(t, param)
+				q := url.Values{}
+				for k, v := range route.query {
+					q[k] = slices.Clone(v)
+				}
+				q.Set(param, bound.UTC().Format(time.RFC3339Nano))
+				listTarget := route.path + "?" + q.Encode()
+				kept := builtPage(t, "whole "+param, readAsMember(t, continuationTargetWith(t, listTarget, "limit", "250"))).keys()
+				requireWindowList(t, "whole "+param, kept, written)
+
+				var got []string
+				pages := 0
+				target := continuationTargetWith(t, continuationTargetWith(t, listTarget, "limit", "4"), "continuation", "true")
+				for {
+					what := fmt.Sprintf("page %d of %s", pages+1, param)
+					ans := readAsMember(t, target)
+					got = append(got, builtPage(t, what, ans).keys()...)
+					pages++
+					if len(continuationNextLinks(ans.header)) == 0 {
+						break
+					}
+					target, _ = continuationNextTarget(t, what, ans)
+				}
+				if slices.Equal(got, kept) {
+					t.Fatalf("without %s the %s=%s walk answered the %d keys of its list read whole after %+v", trigger, param, q.Get(param), len(kept), written)
+				}
+				var missing, extra []string
+				for _, key := range kept {
+					if !slices.Contains(got, key) {
+						missing = append(missing, key)
+					}
+				}
+				for _, key := range got {
+					if !slices.Contains(kept, key) {
+						extra = append(extra, key)
+					}
+				}
+				t.Logf("without %s, %s=%s after %+v: the walk answered %d keys in %d pages, the list read whole %d; missing %v, extra %v",
+					trigger, param, q.Get(param), written, len(got), pages, len(kept), missing, extra)
+			})
+		}
+	})
 
 	t.Run("negative control: offset paging with the same writer repeats or skips a key", func(t *testing.T) {
 		const limit = 25
