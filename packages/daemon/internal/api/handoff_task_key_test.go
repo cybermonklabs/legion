@@ -13,11 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// taskStanding is where one task of a seeded plan stands: its state, its place (a step's place
-// from 1, 0 for none) and its pass.
+// taskStanding seeds a running task at place (from 1), or a waiting task at 0, and its pass.
 type taskStanding struct {
 	task  string
-	state record.TaskState
 	place int
 	pass  int
 }
@@ -43,11 +41,6 @@ func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 				return err
 			}
 		}
-		if s.state == record.TaskStopped {
-			if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, s.task), "task "+s.task+" of "+key+" was stopped by its owner"); err != nil {
-				return err
-			}
-		}
 		return records.PutReturnCounts(ctx, tx, key, 1, s.task, record.ReturnCounts{Pass: s.pass})
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
@@ -66,22 +59,11 @@ func seedImplementerPass(t *testing.T, h *harness, key string, pass int) {
 	}
 }
 
-// holdForTheStop records key, whose plan rows stand its task stopped at the tester's step, held
-// from testing for the stop, as the owner's stop leaves it (workflow's stopTask holds the issue
-// from the phase the task stood in): seeded at testing over those rows, then held (recordtest.SeedAt).
-func holdForTheStop(t *testing.T, h *harness, key string) {
-	t.Helper()
-	seedIssueAt(t, h, key, phase.Testing)
-	setIssue(t, h, key, func(issue *record.Issue) {
-		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
-	})
-}
-
 // The completion of an issue with plan rows names the task of its plan in its key, and its pass is
 // that task's count of returns, never the implementer's phases row's: a new task at pass 0 takes no
 // key an earlier task of the issue used. The task is the plan's one task whatever its state
-// (record.StoredPlan.Task), a stopped one among them, whose issue is held for the stop. Each case
-// writes its plan rows first and seeds the issue over them (recordtest.SeedAt).
+// (record.StoredPlan.Task). Each case writes its plan rows first and seeds the issue over them
+// (recordtest.SeedAt).
 func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	for _, tc := range []struct {
@@ -99,19 +81,19 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				// first where it stands with no plan rows, admitted (recordtest.SeedAt).
 				seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 				seedImplementerPass(t, h, "LEGION-208", 5)
-				seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
+				seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a", place: 2, pass: 2})
 				seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			},
 			want: func(record string) string { return "handoff:LEGION-208:1:1:1:tester:testing:a:2:" + record + ":pass" },
 		},
 		{
-			name:  "the plan's one task, stopped by its owner, its issue held for the stop",
+			name:  "the plan's one task, held after a failed claim",
 			issue: "LEGION-210",
 			seed: func(t *testing.T) {
-				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", state: record.TaskStopped, place: 2, pass: 4})
-				holdForTheStop(t, h, "LEGION-210")
+				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", place: 2, pass: 4})
+				seedIssueAt(t, h, "LEGION-210", phase.Testing)
+				holdFrom(t, h, "LEGION-210", phase.Testing)
 			},
-			// The issue is held for the stop, so the key names the phase it stands in, held.
 			want: func(record string) string { return "handoff:LEGION-210:1:1:1:tester:held:a:4:" + record + ":pass" },
 		},
 	} {

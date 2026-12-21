@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -35,8 +37,31 @@ func TestTheReleaseRecordsRouteAnswersRouteRemoved(t *testing.T) {
 }
 
 func TestTheRemovedTaskStopRouteDoesNotReadTheRequest(t *testing.T) {
-	h := newHarness(t)
 	const route = "/legion/v1/tasks/stop"
-	response := h.request(http.MethodPost, route, "{", nil)
-	refusedSaying(t, response, http.StatusGone, "ROUTE_REMOVED", "This route is removed: Legion stops no single task of a plan. To stop the issue, move it to backlog in Dispatch or remove its legion label.")
+	const reason = "This route is removed: Legion stops no single task of a plan. To stop the issue, move it to backlog in Dispatch or remove its legion label."
+	h, facts, _ := planHarness(t)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"old request with an unrecognized grant", `{"grantId":"not-a-grant","issue":"LEGION-208","task":"a"}`},
+		{"no body", ""},
+		{"malformed JSON", "{"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.NewReader(tc.body)
+			recorder := httptest.NewRecorder()
+			h.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, route, body))
+			refusedSaying(t, recorder, http.StatusGone, "ROUTE_REMOVED", reason)
+			if got := body.Len(); got != len(tc.body) {
+				t.Errorf("the removed route consumed %d request bytes, want none", len(tc.body)-got)
+			}
+		})
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Errorf("the removed route recorded %#v, want no fact", got)
+	}
+	if got := RemovedRoutes()["POST "+route]; got != entryNumber(taskStopRemovedContract) {
+		t.Errorf("the stop route is recorded removed at contract %d, want %d", got, entryNumber(taskStopRemovedContract))
+	}
 }

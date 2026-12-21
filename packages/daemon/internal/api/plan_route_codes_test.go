@@ -18,13 +18,12 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The packages that say what register_plan and stop_task answer of their own: this one, whose
-// plan.go holds the two routes and the functions that write their refusals (writeFailure), the
-// workflow, whose planGiven and taskStopped decide each fact the routes commit, and intake, whose
-// constructors write each refusal the workflow answers with. Of this package only plan.go is
-// read: the refusals of the helpers every architect route shares (the grant's redemption, the
-// body's decoding, the fact's intake) are no part of this census, since they are no answer of these
-// two routes alone.
+// The packages that say what register_plan answers of its own: this one, whose plan.go holds the
+// route and the functions that write its refusals (writeFailure), the workflow, whose planGiven
+// decides each fact the route commits, and intake, whose constructors write each refusal the
+// workflow answers with. Of this package only plan.go is read: the refusals of the helpers every
+// architect route shares (the grant's redemption, the body's decoding, the fact's intake) are no
+// part of this census, since they are no answer of this route alone.
 const (
 	planRouteFile     = "plan.go"
 	planRouteWorkflow = "../workflow"
@@ -35,14 +34,14 @@ const (
 // comment line.
 var historyEntry = regexp.MustCompile(`(?m)^// \d+: `)
 
-// Every refusal code register_plan and stop_task answer of their own is named in an entry of the
-// daemon API contract history (version.go's numbered entries and each entry's own file), which is where a plugin's author reads what a route
-// answers. The codes are read from the type-checked source, not copied: each code a function of
-// plan.go reachable from the two routes writes, and each code of a refusal that the workflow's
-// planGiven or taskStopped, or a function of the workflow or of intake they reach, answers the fact
-// with. A code a change adds to either route fails here until an entry names it, and a code the
-// census cannot read fails here naming where it stands (codeCensus.code). The control is the
-// newest code taken out of its entry, which this test then names.
+// Every refusal code register_plan answers of its own is named in an entry of the daemon API
+// contract history (version.go's numbered entries and each entry's own file), which is where a
+// plugin's author reads what a route answers. The codes are read from the type-checked source, not
+// copied: each code a function of plan.go reachable from the route writes, and each code of a
+// refusal that the workflow's planGiven, or a function of the workflow or of intake it reaches,
+// answers the fact with. A code a change adds to the route fails here until an entry names it, and
+// a code the census cannot read fails here naming where it stands (codeCensus.code). The control
+// is the newest code taken out of its entry, which this test then names.
 func TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory(t *testing.T) {
 	census := loadCodeCensus(t)
 	route := census.reached(t, census.named(t, "api", "registerPlan"))
@@ -79,10 +78,10 @@ func TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory(t *testing.T) {
 	codes := slices.Compact(slices.Sorted(slices.Values(append(route, workflow...))))
 	for _, code := range codes {
 		if !regexp.MustCompile(`\b` + code + `\b`).MatchString(history) {
-			t.Errorf("register_plan or stop_task can answer %s, and no entry of the contract history (version.go and the entry files) names it", code)
+			t.Errorf("register_plan can answer %s, and no entry of the contract history (version.go and the entry files) names it", code)
 		}
 	}
-	t.Logf("codes the two routes answer of their own, each held to the history of version.go and %d entry files: %v", len(entries), codes)
+	t.Logf("codes the route answers of its own, each held to the history of version.go and %d entry files: %v", len(entries), codes)
 }
 
 // codeCensus is the type-checked source of this package, the workflow and intake: each function

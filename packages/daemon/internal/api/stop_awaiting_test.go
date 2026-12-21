@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -11,31 +12,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A root that waits on a person before its first step stands in awaiting_person, where the
-// record holds no hold (the issues table's issues_held_from_check and issues_awaiting_shape), so
-// stop_task cannot stop its task there. The route and the daemon's own workflow answer the stop
-// 409 TASK_AWAITING_PERSON, naming what the owner can do, and write nothing: the root still waits
-// on its person, holds no hold, and its plan stands as it did, none for a root whose owner gave
-// none (the stop settles no plan) and the owner's task still waiting where it gave one.
-func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
+// An old client's request to the removed task-stop route leaves an awaiting-person root, its ask
+// and its plan unchanged, whether or not the architect registered a plan while it waited.
+func TestTheRemovedTaskStopLeavesAnAwaitingRootAndItsPlanAlone(t *testing.T) {
 	const root, task = "LEGION-208", "a"
 	for _, tc := range []struct {
-		name string
-		// task is the task the stop names: the task default of the project's default steps that the
-		// first step would take where the owner gave no plan, or the owner's task a.
-		task string
-		// gives says whether the owner gives its plan through register_plan before the stop.
+		name  string
 		gives bool
 	}{
-		{name: "with no plan given", task: "default"},
-		{name: "with the owner's plan", task: task, gives: true},
+		{name: "with no plan given"},
+		{name: "with the owner's plan", gives: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -44,8 +36,10 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 			h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 				Project: testProject, Title: root, Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 				LastDispatchSeq: 3, Awaiting: &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 3, At: since}}})
-			architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+			requestTask := "default"
 			if tc.gives {
+				architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+				requestTask = task
 				h.handoffs.documents = map[string]string{planDoc: root}
 				h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
 				h.handoffs.plans = map[string]dispatch.DocumentVersion{}
@@ -55,15 +49,18 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 				}
 			}
 			before := planTaskStates(t, h, root)
-
-			refusal := intake.TaskAwaitsPerson(root, tc.task)
-			refusedSaying(t, stopTask(h, architect.grant(t), root, tc.task), refusal.Status, refusal.Code, refusal.Message)
+			if (tc.gives && (len(before) != 1 || before[task] != record.TaskWaiting)) || (!tc.gives && len(before) != 0) {
+				t.Fatalf("before the old stop request, %s has tasks %v; given plan = %t, want only its waiting task if given", root, before, tc.gives)
+			}
+			response := h.requestUnsettled(http.MethodPost, "/legion/v1/tasks/stop",
+				map[string]string{"grantId": "not-a-grant", "issue": root, "task": requestTask}, nil)
+			refused(t, response, http.StatusGone, "ROUTE_REMOVED")
 
 			got := recordedChild(t, h, root)
 			if got == nil || got.Phase != phase.AwaitingPerson || got.Hold != nil || got.Awaiting == nil || got.Awaiting.Ask != "ask-1" {
 				t.Fatalf("%s once its stop was refused = %#v, want it still awaiting the person on ask-1 with no hold", root, got)
 			}
-			if after := planTaskStates(t, h, root); len(after) != len(before) || (tc.gives && after[task] != record.TaskWaiting) {
+			if after := planTaskStates(t, h, root); !maps.Equal(after, before) {
 				t.Fatalf("the plan tasks of %s once its stop was refused = %v, want them as they stood before it, %v", root, after, before)
 			}
 		})
