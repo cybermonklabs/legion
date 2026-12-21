@@ -292,6 +292,18 @@ func (r *Reconciler) headHeld(head unreadHead, at *stop) {
 	r.noteHeld(head.heldKey(), at)
 }
 
+// headDeferred remembers that the pass left head unread until until, when a start read's rollup of
+// it a rate limit deferred is due (dueRollups), with no failure counted: the pass leaves it out of
+// its read of the heads until then, and takes it up at the first pass at or after it, whose start
+// read asks its rollup. It holds no other reader of the head: the limit that deferred the rollup
+// held no read of the head itself.
+func (r *Reconciler) headDeferred(head unreadHead, until time.Time) {
+	wait := r.headWaits[head.key()]
+	wait.failures = 0
+	wait.readAt, wait.retryAt = r.clock(), until
+	remember(&r.headWaits, head.key(), wait)
+}
+
 // headRetryNextPass forgets any wait for head after a refused verify-stop clear, so the next pass
 // reads its carriage again without the unrecorded heads' wait.
 func (r *Reconciler) headRetryNextPass(head unreadHead) {

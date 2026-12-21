@@ -180,7 +180,7 @@ A route learns its window only from GitHub's answer to the process's own call, r
 The process sends every other call: a route no answer of that process named, after a restart among them, is sent, and GitHub's refusal, if it comes, is recorded and teaches the route its window.
 A secondary REST limit, a refusal that names no window, or an incomplete refusal whose status and available headers or body bytes establish a limit is recorded under `installation:<id>`.
 This installation hold stops every call with that token except the rate reader's `ReadPastHold` probe; a window's row does not hold GraphQL queries.
-An incomplete GraphQL refusal that still establishes a limit stops queries on that GraphQL scope only.
+An incomplete GraphQL refusal that still establishes a limit is held as a whole answer with the same status and headers is: a secondary limit by its status and headers alone (a 429, or a `Retry-After` with requests remaining) holds the installation, every call of it, since the cut can only have lost GitHub's wording; any other limit stops queries on that GraphQL scope only.
 A refusal from a host off the API's origin carries no installation credential and holds none of its budget.
 Of the applicable rows, the one that ends last determines the hold; a new refusal cannot shorten a deadline another process already recorded.
 A window's row is deleted by a limit write a day or more after the window's hold ended; that cleanup runs after the write and can fail, which leaves the row for a later write.

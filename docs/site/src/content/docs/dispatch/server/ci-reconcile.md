@@ -79,7 +79,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Before taking up its first batch of heads, the process reads their records from KV alone (`readStart` in [`cireconcile/start.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go)).
   It logs each missing head as `ci reconcile start: no record for head` with `repository`, `pr` and `sha`, then logs `ci reconcile start: records read` with inspected, missing and uncarried counts and completeness.
   The counts judge records one at a time and fold none: a head the start read counts carried can still be one whose fold the pass's look before a read answers uncarried (A head an event left unread, above), and that look, not the start read, decides whether the pass reads it.
-  A batch with no head logs zero counts and `complete=true`; no later pass repeats these lines.
+  A batch with no head logs zero counts and `complete=true`; a later pass logs these lines again only for the heads whose rollup a rate limit deferred, once that limit has ended.
   KV metadata supplies every recorded spelling of a repository; the read tries matching spellings without case until it finds a carried record.
   A head is missing only when every matching read misses, and uncarried only when every record found carries nothing on by itself, each judged alone (`cistore.HeadRecord`'s `Carried`).
   Where the marks scan did not read every key, only a carried record found under the row's spelling is conclusive; every other head remains unjudged, is counted as neither missing nor uncarried, and leaves `complete=false`.
@@ -94,6 +94,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   `ci reconcile start: rollups read` reports queried heads, queries, concluded, pending, null and unread rollups and the first error.
   A whole-query failure or the pass's end stops the rollup read, and so does a rate limit on the App's budget, which defers every head the read had not asked about yet; a rate limit on one installation's budget or GraphQL points defers that installation's heads alone, and the read goes on with the next installation's.
   A later pass whose heads include deferred ones runs the start read again for them once the limit has ended, and the rollups line counts the heads it deferred (`deferred`).
+  A carried head whose rollup a limit deferred is left unread, with no failure counted, until its rollup is due, rather than stamped on the record it found, which would keep a listener that marks records from ever offering it again.
   An error attributable to one head leaves that head unread; a non-rate-limit token failure leaves that repository unread while others continue.
   A null field or missing commit is unread, not a null rollup.
 
@@ -102,7 +103,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Within each class, missing records precede other records, newest first; among existing concluded records, those waiting on an end precede the rest.
   A carried record whose rollup concluded while it still waits on an end is read again; other carried records are stamped.
   If no rollup could be read, the fallback order is missing records first, newest first, then every other head newest first, dropping none.
-  Later passes keep newest-first order and stamp carried heads; each sends a startup rollup query only for heads a limit deferred, and reads whole every head a start read marked to repair until one read of it lands, whichever pass that is.
+  Later passes keep newest-first order and stamp carried heads, but for those whose rollup a limit deferred; each sends a startup rollup query only for heads a limit deferred, and reads whole every head a start read marked to repair until one read of it lands, whichever pass that is, forgetting a repair whose head no read of the heads has listed for the hours `UnrecordedRetryMax` names and that the pass waits on no more.
 
 - **The listener the pass runs beside.**
   The pass tells it by what that listener writes, with no setting (`besideMarks`, `waits.go`): a listener of #6376's release or later sets the mark at every webhook write, and one of the release before neither writes it nor keeps it.

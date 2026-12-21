@@ -1,13 +1,17 @@
 package cireconcile
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -360,5 +364,166 @@ func TestAVerifyHoldWritesItsEndOnTheHeadsRecord(t *testing.T) {
 	state := h.stateAt(gitHubRepository, 7, headSHA)
 	if state == nil || state.VerifyDeferredUntil != failed.limitUntil.UnixMilli() || state.VerifyHeldRev != request.Revision || state.VerifyHeldStream != request.Stream {
 		t.Fatalf("the head's record is %+v, want it to carry the hold of request %d and the deferral's end %d", state, request.Revision, failed.limitUntil.UnixMilli())
+	}
+}
+
+// deferralWriter is a CI record writer that records each deferral written to it
+// (Writer.MarkDeferred), and answers that every one changed a record; it writes nothing else.
+type deferralWriter struct {
+	Writer
+	deferrals []contracts.CIVerifyRequest
+}
+
+func (w *deferralWriter) MarkDeferred(_ context.Context, head contracts.CIHead, revision uint64, stream int64, _ time.Time) (bool, error) {
+	w.deferrals = append(w.deferrals, contracts.CIVerifyRequest{Head: head, Revision: revision, Stream: stream})
+	return true, nil
+}
+
+// A deferral is written once for each request and end: a request held across many passes writes
+// it once, but a request written again, a new episode's among them, or one of a bucket made again
+// is another revision or stream, which the listener counts a deferral of only where it names it,
+// so its deferral is written again at the same end. A later end is written again too.
+func TestADeferralIsWrittenAgainForAnotherRequestAtTheSameEnd(t *testing.T) {
+	t.Parallel()
+	r := &Reconciler{now: func() time.Time { return harnessStart }, Logger: slog.New(slog.DiscardHandler)}
+	writer := &deferralWriter{}
+	head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA}
+	key := verifyHeadKey(head)
+	until := harnessStart.Add(2 * time.Hour)
+	for _, step := range []struct {
+		name     string
+		revision uint64
+		stream   int64
+		until    time.Time
+		writes   bool
+	}{
+		{"the first deferral", 5, 1, until, true},
+		{"the same request at the same end", 5, 1, until, false},
+		{"the same request at an earlier end", 5, 1, until.Add(-time.Minute), false},
+		{"the request written again, at the same end", 6, 1, until, true},
+		{"a bucket made again, at the same revision and end", 6, 2, until, true},
+		{"the same request at a later end", 6, 2, until.Add(time.Minute), true},
+	} {
+		before := len(writer.deferrals)
+		request := contracts.CIVerifyRequest{Head: head, Revision: step.revision, Stream: step.stream}
+		r.deferVerify(t.Context(), writer, request, key, r.verifyFailed[key], step.until, nil)
+		if wrote := len(writer.deferrals) > before; wrote != step.writes {
+			t.Errorf("%s: a deferral was written %t, want %t", step.name, wrote, step.writes)
+		}
+	}
+}
+
+// The pass reads the App's row once before a head's token, not twice: the check before every read
+// reads it, and the check of an installation the client's cache already knows reads that
+// installation's own row alone; the check after the token reads both again, for a row recorded
+// meanwhile. The ledger reads of one head's take-up are those three, in that order.
+func TestThePassReadsTheAppsRowOnceBeforeAHeadsToken(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	if _, err := h.reconciler.GitHub.RepositoryInstallation(h.ctx, gitHubOwner, gitHubName); err != nil {
+		t.Fatalf("look up the repository's installation: %v", err)
+	}
+	installation := githubapp.InstallationScope(h.github.installationID())
+	var reads [][]string
+	taking := false
+	h.reconciler.hooks = &passHooks{
+		headsListed: func([]unreadHead) { taking = true },
+		ledgerRead: func(scopes []string) {
+			if taking {
+				reads = append(reads, slices.Clone(scopes))
+			}
+		},
+	}
+
+	h.pass()
+
+	want := [][]string{{githubapp.AppScope}, {installation}, {githubapp.AppScope, installation}}
+	if len(reads) < len(want) || !slices.EqualFunc(reads[:len(want)], want, slices.Equal) {
+		t.Fatalf("the head's take-up read the shared limits of %v, want it to begin %v", reads, want)
+	}
+}
+
+// A start read's deferral of a carried head's rollup survives the limit beside a listener that
+// marks records, which takes up unread heads alone. Installation 1's own row is in force; its two
+// heads have marked records that hold a run in progress, which carry them while they wait on an
+// end GitHub lists come. The first pass asks installation 2's rollup alone, and leaves installation
+// 1's heads unread rather than stamping them on their records; once the row has ended, a later pass
+// asks their rollups and reads them whole, writing their runs completed. Stamped in the first pass,
+// a head beside such a listener is never taken up again, and its record keeps the run in progress.
+func TestADeferredRollupOfACarriedHeadSurvivesTheLimitBesideAMarkingListener(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+	h.restart()
+	const other = "Other/Tools"
+	h.github.setRepository(other, other, repositoryID+2)
+	h.github.installOn(other, 2)
+	b1, a1, a2 := head(523), head(521), head(522)
+	h.seedHead(other, b1.number, b1.sha, "open", longAgo)
+	h.putRecordAt("Other", "Tools", b1, h.runningRecord())
+	h.github.setCheckRuns(other, b1.sha,
+		atHead(other, b1.sha, checkRun(runningRunID, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:06:00Z")))
+	h.staleHead(a1, longAgo.Add(time.Minute), h.marked(h.runningRecord()))
+	h.staleHead(a2, longAgo.Add(2*time.Minute), h.marked(h.runningRecord()))
+	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.InstallationScope(h.github.installationID()), time.Hour); err != nil {
+		t.Fatalf("record a limit on installation 1: %v", err)
+	}
+	advance := h.clockAt(h.ciClock.Now())
+	from := h.github.count()
+
+	h.pass()
+
+	if queried := len(h.github.sincePath(from, graphQLPath)); queried != 1 {
+		t.Fatalf("the first pass sent %d rollup queries, want one: installation 2's", queried)
+	}
+	for _, pull := range []fakePull{a1, a2} {
+		if read := h.ciReadSHA(gitHubRepository, pull.number); read != "" {
+			t.Fatalf("the first pass stamped #%d read at %q, want it left unread for its deferred rollup", pull.number, read)
+		}
+	}
+	h.clearLimits()
+	advance(time.Hour + time.Minute)
+	from = h.github.count()
+
+	h.pass()
+
+	if queried := len(h.github.sincePath(from, graphQLPath)); queried != 1 {
+		t.Fatalf("the pass after installation 1's limit ended sent %d rollup queries, want one for its deferred heads", queried)
+	}
+	for _, pull := range []fakePull{a1, a2} {
+		if asked := len(h.github.sincePath(from, runsOf(pull))); asked != 1 {
+			t.Errorf("the pass after the limit read #%d's check runs %d times, want once rather than stamping it", pull.number, asked)
+		}
+		wantRunCompleted(t, h.stateAt(gitHubRepository, pull.number, pull.sha), fmt.Sprintf("#%d after its deferred rollup", pull.number))
+	}
+}
+
+// A repair of a head is forgotten once no read of the heads has listed it for heldForget and the
+// pass waits on it no more: the head closed or moved to another commit, so no pass takes it up
+// again. A repair listed within heldForget, and one of a head the pass still waits on, a hold of
+// any length among them, is kept. Forgetting reads nothing.
+func TestARepairOfAHeadNoReadListsIsForgotten(t *testing.T) {
+	t.Parallel()
+	gone, recent, waited := headKey{repo: gitHubRepository, number: 1, sha: headSHA}, headKey{repo: gitHubRepository, number: 2, sha: headSHA}, headKey{repo: gitHubRepository, number: 3, sha: headSHA}
+	r := &Reconciler{
+		carriedRepairs: map[headKey]time.Time{
+			gone:   harnessStart,
+			recent: harnessStart.Add(heldForget),
+			waited: harnessStart,
+		},
+		headWaits: map[headKey]headWait{waited: {retryAt: harnessStart.Add(3 * heldForget), limitUntil: harnessStart.Add(3 * heldForget)}},
+	}
+
+	r.forgetRepairs(harnessStart.Add(heldForget + time.Minute))
+
+	if _, kept := r.carriedRepairs[gone]; kept {
+		t.Error("the repair of a head no read has listed for heldForget, which the pass waits on no more, is kept")
+	}
+	if _, kept := r.carriedRepairs[recent]; !kept {
+		t.Error("control: the repair of a head listed within heldForget is forgotten")
+	}
+	if _, kept := r.carriedRepairs[waited]; !kept {
+		t.Error("control: the repair of a head the pass still waits on is forgotten")
 	}
 }

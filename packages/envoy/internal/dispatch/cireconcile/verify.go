@@ -120,9 +120,13 @@ type verifyFailure struct {
 	at         time.Time
 	suiteRuns  map[string][]string
 	limitUntil time.Time
-	// deferredUntil is the end of the rate limit this loop last wrote it defers its answer to
-	// (deferVerify), zero where it wrote none since its last hold (cistore's Writer.MarkHeld).
-	deferredUntil time.Time
+	// deferredUntil, deferredRevision and deferredStream are the end of the rate limit this loop
+	// last wrote it defers its answer to, and the request revision and stream it wrote it for
+	// (deferVerify); deferredUntil is zero where it wrote none since its last hold (cistore's
+	// Writer.MarkHeld).
+	deferredUntil    time.Time
+	deferredRevision uint64
+	deferredStream   int64
 }
 
 // verifyCurrentnessKey binds a currentness decision to one request, never just its SHA or episode.
@@ -829,13 +833,18 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 // deferVerify writes on the head's record that this loop defers its answer to request until
 // until, the end of the rate limit that holds the head (cistore's Writer.MarkDeferred), so the
 // listener waiting on the request neither gives its episode up nor logs an ERROR of it inside the
-// limit, however long GitHub's wait is. failed is the head's entry, which keeps the end written
-// (verifyFailure.deferredUntil): a head held across many of the loop's passes writes it once, and
-// again only where the limit's end moved on. A write that fails is named at WARN and tried again
+// limit, however long GitHub's wait is. failed is the head's entry, which keeps the end written and
+// the request revision and stream it was written for (verifyFailure.deferredUntil): a request held
+// across many of the loop's passes writes it once, and again only where the limit's end moved on
+// or the request is another revision or stream. A write that fails is named at WARN and tried again
 // at the next pass; one that changes no record (the bucket holds none of the head, or a hold of a
-// later request) is named at WARN and not tried again for that end.
+// later request) is named at WARN and not tried again for that request and end.
 func (r *Reconciler) deferVerify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, key string, failed verifyFailure, until time.Time, fields []any) {
-	if !until.After(failed.deferredUntil) {
+	if failed.deferredRevision == request.Revision && failed.deferredStream == request.Stream && !until.After(failed.deferredUntil) {
+		// The record carries this deferral of this request already. A request written again,
+		// a new episode's among them, or one of a bucket made again, is a new revision or
+		// stream, which the listener counts a deferral of only where it names it (cistore's
+		// checkVerify), so its deferral is written again whatever its end.
 		return
 	}
 	marked, err := writer.MarkDeferred(ctx, request.Head, request.Revision, request.Stream, until)
@@ -850,7 +859,7 @@ func (r *Reconciler) deferVerify(ctx context.Context, writer Writer, request con
 	}
 	// The entry outlives the age cut-off while the limit holds (forgetVerifyFailures), a head
 	// another reader's limit holds, which this loop has no failure of, among them.
-	failed.deferredUntil = until
+	failed.deferredUntil, failed.deferredRevision, failed.deferredStream = until, request.Revision, request.Stream
 	if until.After(failed.limitUntil) {
 		failed.limitUntil = until
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrate/githubratetest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -333,6 +334,11 @@ func cutLimitAnswer(w http.ResponseWriter, status int) {
 	panic(http.ErrAbortHandler)
 }
 
+// A GraphQL refusal whose body is cut short keeps the rate signal its status and headers carry. A
+// 429 with Retry-After and requests remaining is a secondary limit by those alone
+// (githubrate.ClassifyLimit), and the cut can only have taken GitHub's wording with it, so it holds
+// the installation, every call of it, as a whole answer with these headers does, and its next query
+// is held before it is sent.
 func TestIncompleteGraphQLRefusalKeepsItsRateSignal(t *testing.T) {
 	ctx := t.Context()
 	fake := startLimitGitHub(t)
@@ -354,18 +360,18 @@ func TestIncompleteGraphQLRefusalKeepsItsRateSignal(t *testing.T) {
 		t.Fatalf("query returned %q, %d, %v, %v; want the cut answer beside the read error", body, status, header, err)
 	}
 	limited, ok := AsRateLimit(err)
-	if !ok || limited.Scope != "graphql:installation:7" || limited.Wait != 2*time.Hour {
-		t.Fatalf("rate error = %+v; want a two-hour GraphQL installation limit", limited)
+	if !ok || limited.Scope != "installation:7" || limited.Wait < 2*time.Hour {
+		t.Fatalf("rate error = %+v; want a secondary limit of at least two hours on the installation, as a whole answer with these headers holds", limited)
 	}
-	limit, found, err := ledger.InForce(ctx, "graphql:installation:7")
-	if err != nil || !found || limit.Wait < 119*time.Minute || limit.Wait > 2*time.Hour {
-		t.Errorf("GraphQL ledger = %+v, %t, %v; want a two-hour limit", limit, found, err)
+	limit, found, err := ledger.InForce(ctx, "installation:7")
+	if err != nil || !found || limit.Wait < 119*time.Minute {
+		t.Errorf("installation ledger = %+v, %t, %v; want at least a two-hour limit", limit, found, err)
 	}
 	if !limited.Until.Equal(limit.Until) {
 		t.Errorf("query rate error ends %v; want the ledger's deadline %v", limited.Until, limit.Until)
 	}
-	if _, found, err := ledger.Get(ctx, "installation:7"); err != nil || found {
-		t.Errorf("REST ledger found = %t, err = %v; want no row", found, err)
+	if _, found, err := ledger.Get(ctx, "graphql:installation:7"); err != nil || found {
+		t.Errorf("GraphQL points ledger found = %t, err = %v; want no row: a secondary limit is the installation's", found, err)
 	}
 	_, _, _, err = client.GraphQL(ctx, token, query, nil)
 	held, ok := AsRateLimit(err)
@@ -374,6 +380,35 @@ func TestIncompleteGraphQLRefusalKeepsItsRateSignal(t *testing.T) {
 	}
 	if got := fake.count("POST /graphql"); got != 1 {
 		t.Errorf("GitHub got %d queries; want only the refused one", got)
+	}
+}
+
+// A GraphQL refusal cut short whose status and headers say only that the installation's points are
+// spent, a 403 with no requests remaining and no Retry-After, holds its queries alone, as a whole
+// answer that names no secondary limit does: the installation's REST calls are sent.
+func TestIncompleteGraphQLPrimaryRefusalHoldsQueriesAlone(t *testing.T) {
+	ctx := t.Context()
+	fake := startLimitGitHub(t)
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	fake.answerGraphQL(graphQLAnswer{write: func(w http.ResponseWriter) {
+		w.Header().Set("X-RateLimit-Resource", githubrate.GraphQL)
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		cutLimitAnswer(w, http.StatusForbidden)
+	}})
+	ledger := ratelimit.New(storetest.Open(t).Pool)
+	client := fake.newClient(t, WithLimits(ledger))
+	token, err := client.RepositoryToken(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = client.GraphQL(ctx, token, "query { viewer { login } }", nil)
+	limited, ok := AsRateLimit(err)
+	if !ok || limited.Scope != "graphql:installation:7" {
+		t.Fatalf("rate error = %+v; want a limit on the installation's GraphQL points", limited)
+	}
+	if _, found, err := ledger.Get(ctx, "installation:7"); err != nil || found {
+		t.Errorf("installation ledger found = %t, err = %v; want no row: spent points hold no REST call", found, err)
 	}
 }
 

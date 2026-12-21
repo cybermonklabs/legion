@@ -297,15 +297,17 @@ type Reconciler struct {
 	// repositories projects default to with the App's installations (checkApp). startRead says
 	// this process's start read has run (readStart), at its first pass that read the heads it
 	// takes up. carriedRepairs is the heads a start read found carried whose record waits on an
-	// end GitHub's rollup says has come (unreadHead.readCarried), which every pass reads whole
-	// until one wrote what it read (takeUpHead), whichever pass takes them up. deferredRollups is
+	// end GitHub's rollup says has come (unreadHead.readCarried), each with when a read of the
+	// heads last listed it, which every pass reads whole until one wrote what it read
+	// (takeUpHead), whichever pass takes them up, and forgets once no read of the heads has listed
+	// it for heldForget and the pass waits on it no more (forgetRepairs). deferredRollups is
 	// the heads whose rollup a rate limit kept the start read from asking, each with the limit's
 	// end, which a later pass's start read asks at or after it (dueRollups). Only Pass touches
 	// them.
 	githubNames     map[string]string
 	appCheckedAt    time.Time
 	startRead       bool
-	carriedRepairs  map[headKey]bool
+	carriedRepairs  map[headKey]time.Time
 	deferredRollups map[headKey]time.Time
 	// held is the rate limits that stopped a read of a head, which the pass and the verify loop
 	// both wait out (heldHeads). It keeps its own lock.
@@ -392,6 +394,9 @@ func (s *stop) endedThe(what string) error {
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 	if r.Limits == nil {
 		return nil
+	}
+	if hooks := r.hooks; hooks != nil && hooks.ledgerRead != nil {
+		hooks.ledgerRead(under)
 	}
 	limit, found, err := r.Limits.InForce(ctx, under...)
 	if err != nil {

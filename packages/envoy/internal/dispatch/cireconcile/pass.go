@@ -515,6 +515,9 @@ type passHooks struct {
 	// beforeClear runs after the mark of a head whose record is gone, before the clear of its
 	// deadline (clearExpiry).
 	beforeClear func(head unreadHead)
+	// ledgerRead runs at each read of the shared rate limits (limited), with the scopes it reads,
+	// before the read.
+	ledgerRead func(scopes []string)
 }
 
 // leaveUnread clears the stamp of one stamped head whose read left a record that carries nothing,
@@ -760,7 +763,8 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // answered, and that pass takes the heads up in the order the start read answers, which readStart
 // states. A later pass runs the start read again for the heads it takes up whose rollup a rate
 // limit kept a start read from asking about, once that limit has ended (dueRollups), and keeps its
-// own order. Every pass reads whole each head a start read marked to repair (carriedRepairs).
+// own order. Every pass reads whole each head a start read marked to repair (carriedRepairs), and
+// forgets a repair of a head no read of the heads has listed for long enough (forgetRepairs).
 func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
 	r.forgetGivenUp(r.clock())
 	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
@@ -776,15 +780,31 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	} else if due := r.dueRollups(heads, r.clock()); len(due) > 0 {
 		r.readStart(ctx, writer, due, c, marks)
 	}
+	now := r.clock()
 	for i := range heads {
-		if r.carriedRepairs[heads[i].key()] {
+		if _, repair := r.carriedRepairs[heads[i].key()]; repair {
 			heads[i].readCarried = true
+			r.carriedRepairs[heads[i].key()] = now
 		}
 	}
+	r.forgetRepairs(now)
 	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {
 		hooks.headsListed(heads)
 	}
 	return heads
+}
+
+// forgetRepairs forgets each repair of a head (carriedRepairs) that no read of the heads has listed
+// for heldForget and that the pass waits on no more (headWaits): the head closed, moved to another
+// commit, or another process stamped it, so no pass takes it up again. A head the pass still waits
+// on, a rate limit's hold of any length among them, is kept: the read of the heads leaves it out
+// until its wait ends. It reads nothing, of GitHub or the database.
+func (r *Reconciler) forgetRepairs(now time.Time) {
+	for key, listed := range r.carriedRepairs {
+		if _, waits := r.headWaits[key]; !waits && now.Sub(listed) > heldForget {
+			delete(r.carriedRepairs, key)
+		}
+	}
 }
 
 // takeUp takes up heads in turn (takeUpHead), until the last of them, the pass's own bound, a rate
@@ -903,6 +923,15 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	if carried && !head.readCarried {
+		if until, deferred := r.deferredRollups[head.key()]; deferred {
+			// A start read's rollup of the head is still to be asked (dueRollups), which decides
+			// whether its record is repaired or stamped: the head is left unread, so the pass
+			// beside a listener that marks records, which takes up unread heads alone, takes it
+			// up again, and it waits until the rollup is due (headDeferred).
+			r.headDeferred(head, until)
+			r.leftUnstamped(ctx, writer, head)
+			return nil
+		}
 		c.recorded++
 		r.stampRead(ctx, writer, head, c.marks, first.Created)
 		return nil
@@ -949,11 +978,12 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	// The installation's own row is checked before the token call where the shared cache knows
 	// the repository's installation: a mint or a renewal is an App call that row's hold makes in
-	// vain. The check after the token call stays, for an installation the cache does not know yet
-	// and a row recorded meanwhile. Either stop is remembered on the head (headHeld), so the pass
-	// does not take the head up again before the limit ends.
+	// vain. The App's row was read above, and is read again with the installation's after the token
+	// call, for an installation the cache does not know yet and a row recorded meanwhile. Either
+	// stop is remembered on the head (headHeld), so the pass does not take the head up again before
+	// the limit ends.
 	if installation, known := r.GitHub.KnownRepositoryInstallation(owner, name); known {
-		if at := r.limited(ctx, scopes(githubapp.InstallationScope(installation))...); at != nil {
+		if at := r.limited(ctx, githubapp.InstallationScope(installation)); at != nil {
 			r.leftUnstamped(ctx, writer, head)
 			r.headHeld(head, at)
 			return at

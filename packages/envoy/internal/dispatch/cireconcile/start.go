@@ -177,9 +177,10 @@ func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unrea
 			delete(r.deferredRollups, head.key())
 		}
 	}
+	found := r.clock()
 	for _, head := range ordered {
 		if head.readCarried {
-			remember(&r.carriedRepairs, head.key(), true)
+			remember(&r.carriedRepairs, head.key(), found)
 		}
 	}
 	return ordered

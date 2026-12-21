@@ -1338,7 +1338,9 @@ func TestAWindowHoldStopsTheVerifyLoopsReadsOfAHeadUntilItEnds(t *testing.T) {
 // the hold makes the listener ask again in a new episode, and the verify loop asks a new episode
 // afresh, whatever the last one met; but no read inside the hold can complete: its check runs
 // would be sent on X and thrown away, and its check suites held at Y. Two passes after the new
-// episode, inside Y's hold, ask GitHub for nothing more.
+// episode, inside Y's hold, ask GitHub for nothing more, and the head's record carries the hold's
+// deferral for the new episode's request, at the same end: the listener counts a deferral only of
+// the request it names, so without it the new request would log its ERRORs inside the hold.
 func TestAWindowHoldOfAVerifyHeadLastsThroughANewEpisode(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -1366,6 +1368,9 @@ func TestAWindowHoldOfAVerifyHeadLastsThroughANewEpisode(t *testing.T) {
 
 	if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
 		t.Fatalf("verify passes inside Y's hold, after a new episode, asked GitHub for the head's check runs %d times and its check suites %d times, want each once: the head's read is held until Y's limit ends", runs, suites)
+	}
+	if state := h.stateAt(gitHubRepository, 7, headSHA); state == nil || state.VerifyHeldRev != renewed.Revision || state.VerifyDeferredUntil == 0 {
+		t.Fatalf("the head's record is %+v, want it to carry a deferral of the new episode's request %d", state, renewed.Revision)
 	}
 }
 
