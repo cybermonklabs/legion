@@ -19,7 +19,7 @@ theorem drop_alert_breaks_effects_emitted :
   have := halert defaultLimits
     (stateAt stepDropAlert defaultLimits [openEvent 1000 (deliver task)] 1)
     (pointEvent 2001000 task pointAlert) (newEntry defaultLimits 1000 121000 (deliver task))
-    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
   revert this
   decide
 

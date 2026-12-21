@@ -16,7 +16,7 @@ def holdingTask : Table := stateAt stepTable defaultLimits [openEvent 1000 (deli
 theorem do_nothing_breaks_outage_item_holds : ¬ OutageHolds stepDoNothing := by
   rintro ⟨-, hjoin, -⟩
   obtain ⟨x', hx', hne, -⟩ := hjoin defaultLimits holdingTask (pointEvent 2011000 task pointOutage)
-    (newEntry defaultLimits 1000 121000 (deliver task)) rfl rfl (by decide) (by decide) (by decide)
+    (newEntry defaultLimits 1000 121000 (deliver task)) rfl rfl (by decide) (by decide) (by decide) (by decide)
   have hsame : find? task (stepDoNothing defaultLimits holdingTask
       (pointEvent 2011000 task pointOutage)).1.entries =
       some (newEntry defaultLimits 1000 121000 (deliver task)) := by decide

@@ -33,7 +33,7 @@ theorem alert_twice_breaks_alert_once : ¬ AlertOnce stepAlertTwice := by
   rintro ⟨-, -, h3⟩
   obtain ⟨k, -, -, h0⟩ := h3 defaultLimits twiceRun 2 (pointEvent 2001100 task pointAlert)
     { newEntry defaultLimits 1000 121000 (deliver task) with alerted := true } rfl rfl rfl
-    (by decide) (by decide)
+    (by decide) (by decide) (by decide)
   by_cases hk : k = 1
   · subst hk
     have := h0 2 (by decide)

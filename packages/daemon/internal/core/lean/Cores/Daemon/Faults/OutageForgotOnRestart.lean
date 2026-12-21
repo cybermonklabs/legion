@@ -25,7 +25,7 @@ def forgetRun : List TableEvent :=
 theorem forgot_on_restart_breaks_outage_item_holds : ¬ OutageHolds stepForgetOnRestart := by
   rintro ⟨-, -, hstays, -⟩
   have := hstays defaultLimits forgetRun 1 (pointEvent 2011000 task pointOutage)
-    (newEntry defaultLimits 1000 121000 (deliver task)) rfl rfl rfl (by decide) (by decide) 3
+    (newEntry defaultLimits 1000 121000 (deliver task)) rfl rfl rfl (by decide) (by decide) (by decide) 3
     (newEntry defaultLimits 1000 121000 (deliver task)) (by decide) (by decide)
   exact this.1 (by decide)
 
