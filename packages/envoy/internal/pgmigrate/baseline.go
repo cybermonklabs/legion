@@ -269,24 +269,27 @@ func (p Plan) Len() int {
 }
 
 // PlanRun decides what a run of migrations, a whole set in version order, does over a version table
-// that records the versions recorded holds, through target, inclusive, math.MaxInt for the whole set.
+// that records the versions recorded holds, for the versions selected admits: v <= target for a
+// run through target, every version for the whole set, or exactly the versions a caller lists.
 //
-// Where recorded is empty and a baseline has a version at most target, the run starts from the
-// newest such baseline: it runs its statements and records every file it covers, each older
-// baseline and itself (RecordBaseline), then applies, in version order, each migration at most
-// target that it neither covers nor is and that is no baseline. A file merged after the cut with a
-// version below it is among them, since a baseline covers the files it names and no range.
+// Where recorded is empty and a baseline is one selected admits with every file it covers and each
+// older baseline, the run starts from the newest such baseline: it runs its statements and records
+// every file it covers, each older baseline and itself (RecordBaseline), so it records only versions
+// selected admits, then applies, in version order, each migration selected admits that it neither
+// covers nor is and that is no baseline. A file merged after the cut with a version below it is
+// among them, since a baseline covers the files it names and no range.
 //
-// Otherwise no baseline runs: the steps are the migrations at most target that recorded lacks, in
+// Otherwise no baseline runs: the steps are the migrations selected admits that recorded lacks, in
 // version order, each baseline among them as a step that records it once the files it covers are
-// recorded, which the files below it in the same run see to. A table that records any version, one
-// a later release wrote and this set has no file of among them, never runs a baseline, since the
-// version table decides and a look at the schema never does.
-func PlanRun(migrations []Migration, recorded map[int]bool, target int) Plan {
+// recorded. In a run through a target the files below it in the same run see to that; a selection
+// that leaves out a file it covers leaves it unrecorded, and Dispatch's runner fails at that step.
+// A table that records any version, one a later release wrote and this set has no file of among
+// them, never runs a baseline, since the version table decides and a look at the schema never does.
+func PlanRun(migrations []Migration, recorded map[int]bool, selected func(version int) bool) Plan {
 	var plan Plan
 	if len(recorded) == 0 {
 		for i := range migrations {
-			if m := &migrations[i]; m.Baseline != nil && m.Version <= target {
+			if m := &migrations[i]; m.Baseline != nil && selectsAllOf(migrations, m, selected) {
 				plan.Baseline = m
 			}
 		}
@@ -300,7 +303,7 @@ func PlanRun(migrations []Migration, recorded map[int]bool, target int) Plan {
 	}
 	for _, m := range migrations {
 		switch {
-		case m.Version > target:
+		case !selected(m.Version):
 		case plan.Baseline != nil && (m.Baseline != nil || covered[m.Version]):
 		case recorded[m.Version]:
 		default:
@@ -308,6 +311,31 @@ func PlanRun(migrations []Migration, recorded map[int]bool, target int) Plan {
 		}
 	}
 	return plan
+}
+
+// selectsAllOf says whether selected admits every version a run of baseline records: its own, each
+// file it covers and each older baseline of migrations.
+func selectsAllOf(migrations []Migration, baseline *Migration, selected func(version int) bool) bool {
+	if !selected(baseline.Version) {
+		return false
+	}
+	for _, c := range baseline.Baseline.Covers {
+		if !selected(c.Version) {
+			return false
+		}
+	}
+	for _, m := range migrations {
+		if m.Baseline != nil && m.Version < baseline.Version && !selected(m.Version) {
+			return false
+		}
+	}
+	return true
+}
+
+// Through is PlanRun's selector of a run through target: every version at most target, and
+// math.MaxInt for the whole set.
+func Through(target int) func(version int) bool {
+	return func(version int) bool { return version <= target }
 }
 
 // ExecBaseline is Exec for a baseline's statements: it pins tx (Pin), runs them while the lock watch

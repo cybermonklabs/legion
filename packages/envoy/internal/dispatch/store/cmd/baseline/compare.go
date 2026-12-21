@@ -977,7 +977,7 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 		}
 		recorded[v] = true
 	}
-	if plan := pgmigrate.PlanRun(head, recorded, math.MaxInt); plan.Baseline != nil {
+	if plan := pgmigrate.PlanRun(head, recorded, pgmigrate.Through(math.MaxInt)); plan.Baseline != nil {
 		findings = append(findings, finding{"plan", fmt.Sprintf("the plan of this set over C0's %d versions runs the baseline %s", len(recorded), plan.Baseline.Name)})
 	}
 	if cMigrated != nil {

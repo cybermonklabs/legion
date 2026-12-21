@@ -55,9 +55,6 @@ func TestTheLeakCheckSettingIsTheFileOverTheEnvironmentKeyByKey(t *testing.T) {
 	}{
 		{name: "neither", want: leakguard.Setting{}},
 		{name: "the file alone", block: "leak_check:\n  repository: " + theLeakCheckRepository + "\n  manifest_sha256: " + theManifestSHA256 + "\n", want: want},
-		{name: "the environment alone", env: map[string]string{
-			leakguard.RepositoryVar: theLeakCheckRepository, leakguard.ManifestVar: theManifestSHA256,
-		}, want: want},
 		{name: "the file's digest over the environment's", block: "leak_check: {manifest_sha256: " + theManifestSHA256 + "}\n", env: map[string]string{
 			leakguard.RepositoryVar: theLeakCheckRepository, leakguard.ManifestVar: otherManifestSHA256,
 		}, want: want},

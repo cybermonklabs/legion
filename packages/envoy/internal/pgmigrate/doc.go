@@ -51,16 +51,17 @@
 // not cover each file an older one covers with the same pinned record. All are directive lines, so
 // the statement rule (below) holds them byte for byte once the baseline lands.
 //
-// [PlanRun] decides a run. Where the version table records no version, the newest baseline at
-// most the run's target runs: its statements, the record of each file it covers, each older
-// baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]), then each
-// file it does not cover in version order. Every other table never runs a baseline's statements:
-// it applies each file it lacks, as before, and records each baseline at most its target once
-// every file the baseline covers is recorded. The version table decides, never a look at the
-// schema, so a table that records only a version a later release wrote runs no baseline. Dispatch's
-// runner reads the table again under its advisory lock before it runs a baseline (dispatch's
-// store.migrateSet). [Exec] refuses a baseline, so the broker's runner, which plans none, applies
-// none.
+// [PlanRun] decides a run over the versions it selects: those through a target, or exactly the
+// versions a caller lists. Where the version table records no version, the newest baseline the run
+// selects with every version it records runs: its statements, the record of each file it covers,
+// each older baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]),
+// then each selected file it does not cover in version order. Every other table never runs a
+// baseline's statements: it applies each selected file it lacks, as before, and records each
+// selected baseline once every file the baseline covers is recorded. The version table decides,
+// never a look at the schema, so a table that records only a version a later release wrote runs no
+// baseline. Dispatch's runner reads the table again under its advisory lock before it runs a
+// baseline (dispatch's store.applyPending). [Exec] refuses a baseline, so the broker's runner,
+// which plans none, applies none.
 //
 // # Recording versions and identities
 //

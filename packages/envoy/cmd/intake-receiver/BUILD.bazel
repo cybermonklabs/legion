@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "intake-receiver_lib",
@@ -30,9 +31,14 @@ go_test(
         "drain_test.go",
         "settings_test.go",
     ],
-    data = ["//packages/envoy:tree"],  # keep
+    # These tests build the actual command with the host Go tool in the checkout (cmdtest.Build):
+    # its data are what that build reads, the command's sources (commands_go_srcs) and the
+    # workspace and module files (//:go_work).
+    data = [
+        ":commands_go_srcs",
+        "//:go_work",
+    ],  # keep
     embed = [":intake-receiver_lib"],
-    # These tests build the actual command with the host Go tool in the checkout.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -53,4 +59,12 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# The sources of the command and of every package of this repository it imports, for the tests
+# that build it with the host go (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":intake-receiver"],
 )

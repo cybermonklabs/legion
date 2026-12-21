@@ -282,7 +282,7 @@ func TestABaselinePlanRunsOnlyOnAnEmptyTable(t *testing.T) {
 		"a table that records the files only": {recorded: recordedOf(10, 20, 25, 30, 50, 60, 80), target: math.MaxInt, steps: []int{40, 70}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			plan := PlanRun(set, tc.recorded, tc.target)
+			plan := PlanRun(set, tc.recorded, Through(tc.target))
 			baseline := 0
 			if plan.Baseline != nil {
 				baseline = plan.Baseline.Version
@@ -308,7 +308,7 @@ func TestABaselinePlanRunsOnlyOnAnEmptyTable(t *testing.T) {
 				ordinary = append(ordinary, m)
 			}
 		}
-		if plan := PlanRun(ordinary, nil, math.MaxInt); plan.Baseline != nil || plan.Len() != len(ordinary) {
+		if plan := PlanRun(ordinary, nil, Through(math.MaxInt)); plan.Baseline != nil || plan.Len() != len(ordinary) {
 			t.Errorf("PlanRun of a set with no baseline = %+v, Len %d; want every file, %d", plan, plan.Len(), len(ordinary))
 		}
 	})
@@ -316,12 +316,42 @@ func TestABaselinePlanRunsOnlyOnAnEmptyTable(t *testing.T) {
 
 func TestABaselinePlanAppliesALateLowerFile(t *testing.T) {
 	t.Parallel()
-	plan := PlanRun(planSet(), map[int]bool{}, math.MaxInt)
+	plan := PlanRun(planSet(), map[int]bool{}, Through(math.MaxInt))
 	if plan.Baseline == nil || plan.Baseline.Version != 70 {
 		t.Fatalf("PlanRun's baseline = %+v, want 70", plan.Baseline)
 	}
 	if n := slices.Index(versionsOf(plan.Steps), 25); n < 0 || slices.Index(versionsOf(plan.Steps)[n+1:], 25) >= 0 {
 		t.Errorf("steps %v, want 25 once", versionsOf(plan.Steps))
+	}
+}
+
+// A run of exactly the versions a caller lists, on an empty table, starts from a baseline only
+// where the list holds it, every file it covers and each older baseline, since the baseline records
+// all of them; otherwise it applies each listed version, the baselines among them as steps.
+func TestAnExactSelectionPlansABaselineOnlyWhereItHoldsEverythingTheBaselineRecords(t *testing.T) {
+	t.Parallel()
+	set := planSet()
+	for name, tc := range map[string]struct {
+		listed   []int
+		baseline int
+		steps    []int
+	}{
+		"the newest baseline with all it records":   {listed: []int{10, 20, 25, 30, 40, 50, 60, 70}, baseline: 70, steps: []int{25}},
+		"the older baseline with all it records":    {listed: []int{10, 20, 25, 30, 40, 50}, baseline: 40, steps: []int{25, 50}},
+		"no baseline":                               {listed: []int{10, 20, 30, 50}, steps: []int{10, 20, 30, 50}},
+		"a baseline without a file it covers":       {listed: []int{10, 20, 40}, steps: []int{10, 20, 40}},
+		"the newest baseline without the older one": {listed: []int{10, 20, 30, 50, 60, 70}, steps: []int{10, 20, 30, 50, 60, 70}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := PlanRun(set, nil, func(v int) bool { return slices.Contains(tc.listed, v) })
+			baseline := 0
+			if plan.Baseline != nil {
+				baseline = plan.Baseline.Version
+			}
+			if steps := versionsOf(plan.Steps); baseline != tc.baseline || !slices.Equal(steps, tc.steps) {
+				t.Errorf("PlanRun = baseline %d, steps %v; want baseline %d, steps %v", baseline, steps, tc.baseline, tc.steps)
+			}
+		})
 	}
 }
 

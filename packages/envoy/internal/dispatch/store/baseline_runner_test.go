@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"slices"
 	"strings"
@@ -300,6 +301,56 @@ func TestABaselineHoldsMigrateThroughTargets(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// MigrateVersions applies exactly the versions it is given, so on an empty table it starts from a
+// baseline only where the list holds the baseline and every version the baseline records: the
+// files it covers and each older baseline. With such a list it runs the newest such baseline and
+// records exactly the list, the covered files with the baseline's pinned records; with a list that
+// leaves the baselines out it applies each covered file and records no baseline.
+func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testing.T) {
+	t.Parallel()
+	set, pinned := baselineRunnerSet(t)
+	files, err := fs.Sub(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		listed []int
+		ran    []int
+	}{
+		"the older baseline and the files it covers":                  {listed: []int{10, 20, 25, 30, 40}, ran: []int{40}},
+		"the newest baseline, the older one and the files they cover": {listed: []int{10, 20, 25, 30, 40, 50, 60, 70}, ran: []int{70}},
+		"the covered files without a baseline":                        {listed: []int{10, 20, 25, 30}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := openEmptyTestStore(t)
+			if err := store.MigrateVersions(context.Background(), files, tc.listed); err != nil {
+				t.Fatalf("MigrateVersions %v: %v", tc.listed, err)
+			}
+			if ran := checkpointsRan(t, store); !slices.Equal(ran, append([]int{}, tc.ran...)) {
+				t.Errorf("baselines that ran: %v, want %v", ran, tc.ran)
+			}
+			rows := readVersionRows(t, store)
+			want := []int64{}
+			for _, v := range tc.listed {
+				want = append(want, int64(v))
+			}
+			if got := versionsOfRows(rows); !slices.Equal(got, want) {
+				t.Errorf("schema_migrations records %v, want exactly the list %v", got, want)
+			}
+			// The set's file 20 is edited (baselineRunnerSet), so the row a run of the file writes
+			// records its own applied text, and the row a baseline writes the pinned one.
+			i := slices.IndexFunc(rows, func(r versionRow) bool { return r.Version == 20 })
+			if i < 0 {
+				return
+			}
+			if fromBaseline := deref(rows[i].Applied) == pinned[20].Applied; fromBaseline != (len(tc.ran) > 0) {
+				t.Errorf("version 20 records the applied text %s, the baseline's pinned one %v; want the baseline's %v", deref(rows[i].Applied), fromBaseline, len(tc.ran) > 0)
+			}
+		})
 	}
 }
 
