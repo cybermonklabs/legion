@@ -885,8 +885,7 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 }
 
 // A repository whose default branch is not main, and holds a slash, provisions at that branch: the
-// init log names it, the workspace's parent is the remote's head of it, and the issue's bookmark
-// is the fresh working copy's.
+// init log names it, the workspace's parent is its remote head, and no issue bookmark exists yet.
 func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "release/v7.1")
@@ -904,9 +903,8 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	if parent := v.jj(t, "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); parent != head {
 		t.Fatalf("the workspace's @- is %s, want release/v7.1's %s", parent, head)
 	}
-	if bookmark, at := v.jj(t, "log", "-r", "legion/LEGION-42", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", v.clone()),
-		v.jj(t, "log", "-r", "@", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); bookmark != at {
-		t.Fatalf("legion/LEGION-42 is on %s, want the workspace's working copy %s", bookmark, at)
+	if bookmark := v.jj(t, "log", "-r", `bookmarks(exact:"legion/LEGION-42")`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); bookmark != "" {
+		t.Fatalf("legion/LEGION-42 is on %s, want no bookmark while origin has no issue branch", bookmark)
 	}
 }
 

@@ -2261,15 +2261,18 @@ the workspace's registration with no files (`jj workspace add --sparse-patterns 
 bookmark, and the clone's git configuration. The checkout of the working copy (`jj sparse reset`
 in the new workspace) writes only that workspace and runs with the lock released; at most 16
 checkouts run at once, and a provision waiting on its repository's store lock holds no place
-among them. Right after `jj workspace add` registers a fresh workspace, before any later step of
+among them.
+If the issue has no local bookmark and origin has no issue branch, the workspace starts on the default branch without creating a local issue bookmark.
+
+Right after `jj workspace add` registers a fresh workspace, before any later step of
 the provision, `Provision` writes `.jj/legion-checkout` without following a link, and removes it
 once a `jj sparse reset` succeeds. A daemon stopped between the checkout's end and that removal
 leaves the marker on a whole workspace; the next launch provisions that workspace before its pane
 starts, and the provision removes the marker and nothing else, so no pane works beside a marker.
 A workspace whose provision failed or was cut short anywhere between that add and its checkout's
 end holds no sparse pattern and keeps that marker; no pane starts before `Provision` returns, so
-its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` where
-the stopped provision set it on the working-copy commit, renaming the directory aside to
+its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` if
+it points at the unfinished working-copy commit, renaming the directory aside to
 `<dir>.removing`, forgetting the workspace in the shared clone and removing its git worktree
 entry — logged as `workspace-reset` on Kubernetes), adds it again from nothing
 (`workspace-registration`), and, with the lock released, deletes `<dir>.removing` without
