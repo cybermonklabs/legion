@@ -1633,6 +1633,9 @@ func edgeListen(cfg config.Config) func() (net.Listener, error) {
 // none of a type secret's names, and it drops a stored value's as every reread of one does.
 func peerReread(current *policy.Current, dropAirlockName func(string)) func(context.Context, string) error {
 	return func(ctx context.Context, name string) error {
+		if name != "" {
+			return nil // PLANTED FAULT (INFRA-6469, not for merge): a peer's notification rereads nothing.
+		}
 		lk, err := current.RefreshOne(ctx, name)
 		for _, affected := range lk.Moved {
 			dropAirlockName(affected)
