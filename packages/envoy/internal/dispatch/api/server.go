@@ -145,6 +145,7 @@ type Deps struct {
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
+	Decider  *Decider
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -502,6 +503,7 @@ type DepsInput struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
+	Decider  *Decider
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
@@ -702,6 +704,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Docs:                     input.Docs,
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
+		Decider:                  input.Decider,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
@@ -762,6 +765,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 type server struct {
 	deps           Deps
 	goingRunEvents *GoingRunEventSignal
+	agentReads     http.Handler
 	goingReaders   goingRunReaders
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
@@ -910,6 +914,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
+		ListenAgent:               s.listenAgentAtItsDirectory,
 		ArmExit:                   s.natsExit.arm,
 		ResumeDeliveries:          s.resumeOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
@@ -929,6 +934,8 @@ func (s *server) background() Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
+	// ListenAgent binds the private socket the worker supervisor uses.
+	ListenAgent func(runtime string) (*AgentListener, error)
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
@@ -1282,8 +1289,14 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, routes)
+	agentReads := http.NewServeMux()
+	s.agentReads = agentReads
 	for _, route := range routes {
-		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
+		handler := s.routeHandler(route)
+		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
+		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
+			agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+		}
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
