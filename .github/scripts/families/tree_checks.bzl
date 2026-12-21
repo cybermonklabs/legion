@@ -461,36 +461,58 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
     # the GritQL plugin of .github/biome over every test file in its scope, with the tree's own
-    # configurations, then the Bun list's policy against the list at the change base,
-    # LEGION_BASE_SHA, which with-legion-base.sh hands it as BIOME_SLEEP_BASE once it has checked
-    # that the checkout holds the commit; git fetches the base's list as it reads it
-    # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
-    # writes a canary test file there for each configuration that runs the plugin, which it
-    # removes before it ends. cpu:4, as shellcheck_changed: its command spent 141 CPU-seconds over
-    # the 809 test files in scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's
-    # four.
-    harness_test(
+    # configurations, then the Bun list's policy against the list at the change base. Its data is
+    # the files the check reads (check_biome_sleeps_files): every file of the rule's suffixes, which
+    # the policy holds each plugin override's includes to and to which it holds its own suffixes
+    # (BIOME_SLEEP_SUFFIXES), every Biome configuration and ignore file, and .github/biome; so an
+    # edit to any other file leaves its result cached. It runs in the sandbox
+    # (check-biome-sleeps-ci.sh says how): with-tools.sh makes those files a git repository of one
+    # commit and publishes the declared Bun install into it, and the check runs in a copy of it under
+    # /tmp, where Biome honours the nested configurations it ignores below a directory named .cache,
+    # as Bazel's output base is, and writes its canaries there. The list at the change base is
+    # @biome_sleep_base (bazel/change_base.bzl), keyed on the list's bytes at LEGION_BASE_SHA, not on
+    # the commit. cpu:4, as shellcheck_changed: its command spent 141 CPU-seconds over the 809 test
+    # files in scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's four.
+    biome_sleep_suffixes = [
+        ".test.ts",
+        ".test.tsx",
+        ".e2e.ts",
+    ]
+    tree_files(
+        name = "check_biome_sleeps_files",
+        srcs = ["//:tree"],
+        directories = [".github/biome"],
+        name_suffixes = biome_sleep_suffixes,
+        names = [
+            ".gitignore",
+            ".ignore",
+            "biome.json",
+            "biome.jsonc",
+        ],
+        paths = [
+            ".github/biome/bun-sleep-allowlist.json",
+            ".github/biome/no-test-sleep.grit",
+        ],
+    )
+    tool_harness_test(
         name = "check_biome_sleeps",
         size = "medium",
-        src = "with-legion-base.sh",
-        args = [
-            "BIOME_SLEEP_BASE",
-            ".github/scripts/check-biome-sleeps.sh",
-        ],
-        checkout = True,
+        src = "check-biome-sleeps-ci.sh",
         data = [
             "check-biome-sleeps.sh",
             "check-biome-sleeps.ts",
-            "//:tree",
+            ":check_biome_sleeps_files",
+            "@biome_sleep_base//:base",
         ],
-        env_inherit = [
-            "CI_COMPARISON_KIND",
-            "LEGION_BASE_SHA",
-        ],
-        tags = [
-            "cpu:4",
-            "no-sandbox",
-            "requires-network",
+        env = {
+            "BIOME_SLEEP_BASE_STATE": "$(rlocationpath @biome_sleep_base//:base)",
+            "BIOME_SLEEP_SUFFIXES": " ".join(biome_sleep_suffixes),
+        },
+        tags = ["cpu:4"],
+        tools = [
+            "bun",
+            "bun_checkout",
+            "source_tree_git",
         ],
     )
 

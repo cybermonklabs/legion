@@ -8,21 +8,26 @@
 // clean, and what the list was compared with. Exits 0 when the policy holds, 1 when it breaks a
 // rule, naming each, and 2 when it cannot read the policy, naming why.
 //
-// The list is compared with the list at BIOME_SLEEP_BASE, the change base that
-// .github/scripts/with-legion-base.sh sets from LEGION_BASE_SHA. With no BIOME_SLEEP_BASE (a run
-// that carries CI_COMPARISON_KIND=none, or a local run), only the fixed boundary below holds.
+// The list is compared with the list at the change base, which the repository @biome_sleep_base
+// (bazel/change_base.bzl, keyed on LEGION_BASE_SHA) holds as bytes, and whose state file
+// BIOME_SLEEP_BASE_STATE names: the test //.github/scripts:check_biome_sleeps runs this check so
+// (check-biome-sleeps-ci.sh). With no BIOME_SLEEP_BASE_STATE (a local run), or a repository of the
+// no-base fact (CI_COMPARISON_KIND=none), only the fixed boundary below holds.
 //
 // Run from anywhere, after `bun install`: bun .github/scripts/check-biome-sleeps.ts
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, posix, relative } from "node:path";
+import { dirname, isAbsolute, join, posix, relative } from "node:path";
 import type TypeScript from "typescript";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const MATCHER = ".github/biome/no-test-sleep.grit";
 const LIST = ".github/biome/bun-sleep-allowlist.json";
 const BIOME = "node_modules/.bin/biome";
+// The suffixes of the test files the rule reads. The test's data holds the tree's files of these
+// suffixes alone (families/tree_checks.bzl), and its BIOME_SLEEP_SUFFIXES names them, which
+// checkSuffixes holds equal to these.
 const SUFFIXES = [".test.ts", ".test.tsx", ".e2e.ts"];
 // A test file in scope is a tracked file of one of SUFFIXES outside the two directories of
 // LEFT_OUT. This check requires nothing of those two paths.
@@ -126,7 +131,6 @@ function problem(where: string, what: string): void {
 type Run = { readonly exitCode: number; readonly stdout: string; readonly stderr: string };
 type Json = Record<string, unknown>;
 type Config = { readonly path: string; readonly dir: string; readonly json: Json };
-type Base = { readonly sha: string; readonly label: string };
 
 function isObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -337,9 +341,9 @@ function parseConfig(path: string, text: string, ts: typeof TypeScript): Json {
 }
 
 /** A file's text, or undefined where it does not exist; any other failure to read it throws. */
-function readIfPresent(path: string): string | undefined {
+function readIfPresent(file: string): string | undefined {
   try {
-    return readFileSync(join(ROOT, path), "utf8");
+    return readFileSync(file, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;
@@ -356,7 +360,7 @@ function readConfigs(tracked: ReadonlySet<string>, ts: typeof TypeScript): Map<s
   for (const path of paths.sort()) {
     const dir = posix.dirname(path) === "." ? "" : posix.dirname(path);
     if (configs.has(dir)) continue;
-    const text = readIfPresent(path);
+    const text = readIfPresent(join(ROOT, path));
     if (text === undefined) continue;
     configs.set(dir, { path, dir, json: parseConfig(path, text, ts) });
   }
@@ -479,7 +483,17 @@ function checkConfigurations(
     for (const override of pluginOverrides(config)) {
       const seenScopeExclusions = new Set<string>();
       for (const entry of strings(override.includes)) {
-        if (!entry.startsWith("!")) continue;
+        if (!entry.startsWith("!")) {
+          // The test's data holds the tree's files of SUFFIXES alone, so a file of another name
+          // that a plugin override took would reach the rule here and not in the test.
+          if (!SUFFIXES.some((suffix) => entry.endsWith(suffix))) {
+            problem(
+              config.path,
+              `the plugin override includes "${entry}", which takes files of other names than the rule's suffixes (${SUFFIXES.join(", ")}); a plugin override includes test files of those suffixes alone`
+            );
+          }
+          continue;
+        }
         const body = entry.slice(1).replace(/^\.\//, "");
         if (config.dir === "" && SCOPE_EXCLUSIONS.includes(body)) {
           seenScopeExclusions.add(body);
@@ -847,50 +861,73 @@ function checkStale(files: readonly string[], configs: ReadonlyMap<string, Confi
   }
 }
 
-/** The base the list is compared with: BIOME_SLEEP_BASE, which .github/scripts/with-legion-base.sh
- *  sets to the change base, LEGION_BASE_SHA, once it has checked that the checkout holds it; none
- *  where it is unset. This check fetches nothing: a base the checkout lacks is unreadable. */
-function resolveBase(): Base | undefined {
-  const explicit = process.env.BIOME_SLEEP_BASE ?? "";
-  if (explicit === "") return undefined;
-  const label = `BIOME_SLEEP_BASE=${explicit}`;
-  const done = run([
-    "git",
-    "rev-parse",
-    "--verify",
-    "--quiet",
-    "--end-of-options",
-    `${explicit}^{commit}`,
-  ]);
-  if (done.exitCode !== 0) {
-    throw new Unreadable(`could not read the base, ${label}: this checkout holds no such commit`);
-  }
-  return { sha: done.stdout.trim(), label };
-}
-
-/** Each key of the list that the list at the base lacks, where the base holds a list; returns what
- *  the list was compared with. checkEntries holds every key to the fixed boundary on every run, so
- *  with no base, or a base that holds no list, the boundary is the only limit, and the run proves
- *  no shrink-only result. */
+/** Each key of the list that the list at the change base lacks, where the base holds a list;
+ *  returns what the list was compared with. The base's list is the bytes of the repository
+ *  @biome_sleep_base (bazel/change_base.bzl: its state, its paths and files/<path>), whose state
+ *  file BIOME_SLEEP_BASE_STATE names; this check reads no history and fetches nothing.
+ *  checkEntries holds every key to the fixed boundary on every run, so with no base, or a base that
+ *  holds no list, the boundary is the only limit, and the run proves no shrink-only result. */
 function checkBase(entries: Json): string {
-  const base = resolveBase();
-  if (base === undefined) {
-    return `bound by ${BOUNDARY} alone, with no base (no BIOME_SLEEP_BASE), so this run proves no shrink-only result`;
+  const stateFile = process.env.BIOME_SLEEP_BASE_STATE ?? "";
+  if (stateFile === "") {
+    return `bound by ${BOUNDARY} alone, with no base (no BIOME_SLEEP_BASE_STATE), so this run proves no shrink-only result`;
   }
-  const at = `commit ${base.sha} (${base.label})`;
-  const held = git(["ls-tree", "-z", "--name-only", base.sha, "--", LIST], `read ${LIST} at ${at}`);
-  if (held === "") {
-    return `compared with ${BOUNDARY} alone: ${at} holds no list, so the boundary is the limit`;
+  const repository = `the change-base repository of ${stateFile}`;
+  const read = (file: string, what: string): string | undefined => {
+    try {
+      return readIfPresent(file);
+    } catch (error) {
+      throw new Unreadable(`could not read ${what} of ${repository} (${message(error)})`);
+    }
+  };
+  const state = read(stateFile, "the state")?.trim();
+  switch (state) {
+    case "base":
+      break;
+    case "none":
+      return `bound by ${BOUNDARY} alone, with no base (the no-base fact CI_COMPARISON_KIND=none), so this run proves no shrink-only result`;
+    case "unset":
+      throw new Unreadable(
+        "no change base: neither LEGION_BASE_SHA nor the no-base fact CI_COMPARISON_KIND=none is in Bazel's environment, which @biome_sleep_base reads. CI's test legs export one (.github/scripts/ci-leg.sh); outside CI, run LEGION_BASE_SHA=<commit> bazel test //.github/scripts:check_biome_sleeps"
+      );
+    default:
+      throw new Unreadable(
+        state === undefined
+          ? `${repository} holds no state file`
+          : `${repository} holds the state "${state}", none of base, none and unset`
+      );
   }
-  const shown = run(["git", "show", `${base.sha}:${LIST}`]);
-  if (shown.exitCode !== 0) throw new Unreadable(`could not read ${LIST} at ${at}: ${said(shown)}`);
-  const before = readList(shown.stdout, `${LIST} at ${at}`);
+  const dir = dirname(stateFile);
+  const paths = read(join(dir, "paths"), "the paths");
+  if (paths !== `${LIST}\n`) {
+    throw new Unreadable(
+      `${repository} reads ${paths === undefined ? "no paths file" : JSON.stringify(paths)} at the base, and the list is ${LIST}: name that path, alone, in MODULE.bazel's biome_sleep_base`
+    );
+  }
+  const text = read(join(dir, "files", LIST), "the list");
+  if (text === undefined) {
+    return `compared with ${BOUNDARY} alone: the change base holds no list, so the boundary is the limit`;
+  }
+  const before = readList(text, `${LIST} at the change base`);
   for (const key of Object.keys(entries)) {
     if (!Object.hasOwn(before, key)) {
-      problem(LIST, `${key}: not on the list at ${at}; the list only gets shorter`);
+      problem(LIST, `${key}: not on the list at the change base; the list only gets shorter`);
     }
   }
-  return `compared with ${BOUNDARY} and with the list at ${at}`;
+  return `compared with ${BOUNDARY} and with the list at the change base`;
+}
+
+/** Where the test names the suffixes its data holds the test files of (BIOME_SLEEP_SUFFIXES), that
+ *  they are SUFFIXES: a suffix the data lacks would leave its test files out of the run unread. */
+function checkSuffixes(): void {
+  const declared = process.env.BIOME_SLEEP_SUFFIXES;
+  if (declared === undefined) return;
+  const named = declared.split(/\s+/).filter((suffix) => suffix !== "");
+  if ([...named].sort().join(" ") !== [...SUFFIXES].sort().join(" ")) {
+    throw new Unreadable(
+      `the test's data holds the test files of the suffixes ${JSON.stringify(declared)} (BIOME_SLEEP_SUFFIXES), and the rule reads ${SUFFIXES.join(", ")}: the two lists of families/tree_checks.bzl and this file name the same suffixes`
+    );
+  }
 }
 
 function printProblems(): void {
@@ -900,8 +937,9 @@ function printProblems(): void {
 }
 
 function main(ts: typeof TypeScript): number {
+  checkSuffixes();
   if (!existsSync(join(ROOT, MATCHER))) throw new Unreadable(`${MATCHER} is missing`);
-  const listText = readIfPresent(LIST);
+  const listText = readIfPresent(join(ROOT, LIST));
   if (listText === undefined) throw new Unreadable(`${LIST} is missing`);
   const entries = readList(listText, LIST);
   const tracked = new Set(git(["ls-files", "-z"], "list the tracked files").split("\0"));

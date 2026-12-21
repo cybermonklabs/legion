@@ -30,9 +30,13 @@ The quality report decides nothing ([the quality report](#the-quality-report)), 
 
 ## The sleep rule of the TypeScript tests
 
-`//.github/scripts:check_biome_sleeps` runs `.github/scripts/check-biome-sleeps.sh`: Biome's plugin `.github/biome/no-test-sleep.grit` alone (`biome lint . --only=plugin`) over the whole tree, then the policy check `.github/scripts/check-biome-sleeps.ts`.
+`//.github/scripts:check_biome_sleeps` runs `.github/scripts/check-biome-sleeps.sh`: Biome's plugin `.github/biome/no-test-sleep.grit` alone (`biome lint . --only=plugin`) over the tree, then the policy check `.github/scripts/check-biome-sleeps.ts`.
 The whole-tree Biome check runs every other rule and skips the plugin (`--skip=plugin`), so neither target pays for the other's rules.
 The target is sized medium and tagged `cpu:4`, since the plugin over every test file in scope takes several CPU-minutes.
+
+The target declares the files the check reads, and no other: each `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file, each `biome.json`, `biome.jsonc`, `.gitignore` and `.ignore`, and `.github/biome`, kept out of the whole tree by `tree_files` (`bazel/tree_files.bzl`), so an edit to any other file leaves its result cached.
+It runs in the sandbox (`.github/scripts/check-biome-sleeps-ci.sh`): the `source_tree_git` tool makes those files a git repository of one commit, the `bun_checkout` tool publishes the declared Bun install into it, and the check runs in a copy of that tree under `/tmp`.
+Biome 2.5.15 ignores every path with a component named `.cache` (among others), above the project's root too, so below Bazel's output base (`~/.cache/bazel`) it would load no nested configuration and lint `packages/claude-envoy` and `packages/test-fixtures` with the root's.
 
 The plugin reports a real-clock sleep written in a test file, with its file and line.
 It reads each tracked `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file outside `packages/dispatch/e2e` and `packages/dispatch/web/src`; the check requires nothing of those two paths.
@@ -52,11 +56,12 @@ It holds the 26 paths of `SEED`; `ADDED`, each path added after the seed with th
 That pull request removes its own entries, in the list and in `PENDING`, in the change that converts them.
 So a test file outside the boundary, a new or a renamed one too, converts its sleeps rather than joining the list.
 
-The list is compared with the list at `BIOME_SLEEP_BASE`, which `.github/scripts/with-legion-base.sh` sets from `LEGION_BASE_SHA`, the base CI gives the target.
+The list is compared with the list at the change base, `LEGION_BASE_SHA`, the base CI gives the target, which the repository `@biome_sleep_base` (`bazel/change_base.bzl`) holds as bytes: the target's key holds the base's list, not the base's commit, so a new base with the same list leaves its result cached.
 A key the list at the base does not hold is refused, so a path that left the list cannot come back.
-Where the base holds no list, as the base of the first list does, and where no base is set (`CI_COMPARISON_KIND=none`, or a local run), the boundary alone is the limit, and the run says it proves no shrink-only result.
+Where the base holds no list, as the base of the first list does, and where no base is set (`CI_COMPARISON_KIND=none`, or a run of the script outside Bazel), the boundary alone is the limit, and the run says it proves no shrink-only result.
+A Bazel run with neither variable exits 2, naming `LEGION_BASE_SHA`.
 
-The policy check exits 2 when it cannot read the policy: the plugin or the list is missing, the list is not JSON, a tracked `biome.json` or `biome.jsonc` is not valid, TypeScript cannot load, the base is not a commit of the checkout or its list is not JSON, or Biome's output cannot be parsed.
+The policy check exits 2 when it cannot read the policy: the plugin or the list is missing, the list is not JSON, a tracked `biome.json` or `biome.jsonc` is not valid, TypeScript cannot load, the change-base repository has no base and no no-base fact, reads another path than the list, or holds a list that is not JSON, the suffixes the target declares are not the rule's, or Biome's output cannot be parsed.
 The wrapper also exits 2 when Biome fails, prints no summary line, or checked no file.
 Each of these exits 1, naming the file:
 
@@ -66,6 +71,7 @@ Each of these exits 1, naming the file:
 - Biome does not read a test file in scope: a verbose lint run must list each one under `Files processed:`, so a `files.includes` force-ignore, a `.gitignore` line or a linter turned off fails by the file's name;
 - no plugin override of a test file's configuration includes it, or the linter is off for it;
 - a plugin override leaves out a directory, a glob or a force-ignore, other than the root's four scope paths, or the root's override does not leave out one of them;
+- a plugin override includes a pattern that does not end in one of the rule's suffixes, which would take files the target does not declare;
 - a `!` entry names a path the list does not hold, or sits in another configuration than the one that holds its file, or a listed file has other than one `!` entry;
 - a comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` that names `lint`, `lint/plugin` or `lint/plugin/no-test-sleep` among its categories, read with TypeScript's parser so that a string holds none;
 - a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;

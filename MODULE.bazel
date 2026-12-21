@@ -767,6 +767,13 @@ change_base(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
+# The Bun sleep list at the change base, which //.github/scripts:check_biome_sleeps's policy holds
+# the head's list to: a key the base's list lacks is refused.
+change_base(
+    name = "biome_sleep_base",
+    paths = [".github/biome/bun-sleep-allowlist.json"],
+)
+
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
 # tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,
 # REGISTRY_HEAD_SHA and CI_COMPARISON_KIND in Bazel's client environment), each built by a cached

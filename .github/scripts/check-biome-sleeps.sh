@@ -15,11 +15,11 @@
 # cannot tell what Biome read or cannot read the policy, or when Biome itself fails. A run that read
 # nothing is never reported clean.
 #
-# Run from anywhere, after `bun install`: .github/scripts/check-biome-sleeps.sh. The policy compares
-# the list with the list at BIOME_SLEEP_BASE where it is set:
-# LEGION_BASE_SHA=<commit> .github/scripts/with-legion-base.sh BIOME_SLEEP_BASE .github/scripts/check-biome-sleeps.sh
-# CI runs it so, as the test target //.github/scripts:check_biome_sleeps, in a leg of a test job of
-# ci.yaml.
+# Run from anywhere, after `bun install`: .github/scripts/check-biome-sleeps.sh. Run so, the policy
+# has no base, and holds the list to its fixed boundary alone. The test target
+# //.github/scripts:check_biome_sleeps, which CI runs in a leg of a test job of ci.yaml, runs it in
+# the sandbox over the files it declares, with the list at the change base
+# (check-biome-sleeps-ci.sh): LEGION_BASE_SHA=<commit> bazel test //.github/scripts:check_biome_sleeps
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
