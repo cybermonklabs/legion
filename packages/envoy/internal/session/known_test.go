@@ -547,7 +547,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	awaitKnown(t, "the repaired store to report its bucket open", known.Opened)
 	const repaired = "ses_after_the_repair"
 	const topic = "notifications.team.repaired-move"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{repaired}) {
