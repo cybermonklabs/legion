@@ -22,7 +22,10 @@ import (
 //     (bodyNamesWriter) and for a route that acts as the person on every request (its OAuthScopes
 //     hold person, actingPerson);
 //   - ACTOR_KIND, for a body that names its writer where the route does not act as the person
-//     (bearerSessionActor).
+//     (bearerSessionActor);
+//   - APPROVE_ONLY_TOKEN, for a route that answers asks of every kind and that an approve-only
+//     token may call for an approval request alone (ApproveApprovalAsks), since the write holds
+//     the token to that rule itself where no key brought it to the gate (approveOnlyAnswerRefusal).
 //
 // A code a handler writes that is none of these is a layer's, written outside the handler, or the
 // row declares it. The codes of a layer are not here (layerRefusalCodes).
@@ -40,6 +43,9 @@ func (route apiRoute) handlerRefusalCodes() []apicode.Code {
 	}
 	if namesWriter && !actsAsPerson {
 		codes = append(codes, apicode.ActorKind)
+	}
+	if route.ApproveApprovalAsks {
+		codes = append(codes, apicode.ApproveOnlyToken)
 	}
 	return codes
 }

@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -36,6 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeSession,
-		Refusals:    markWriteRefusals(),
+		Refusals: append(markWriteRefusals(),
+			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery}),
 	}
 })

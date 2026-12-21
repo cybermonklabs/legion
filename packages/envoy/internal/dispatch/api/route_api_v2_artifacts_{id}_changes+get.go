@@ -31,6 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.QueryVersionStoresFile, Code: apicode.NotDocument},
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
+			{Condition: apicode.ChangeSetVersionsInvalid, Code: apicode.InvalidQuery},
 		},
 	}
 })
