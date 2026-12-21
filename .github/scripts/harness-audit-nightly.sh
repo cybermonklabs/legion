@@ -7,8 +7,7 @@ output_base=$work/output
 run_bazel() {
   bazel --output_base="$output_base" --max_idle_secs=120 "$@"
 }
-universe='//packages/daemon/internal/agentsession/auditcontrols:all + //packages/daemon/internal/agentsession/e2e:all'
-run_bazel query --output=label "kind('.*_test rule', attr(tags, '\\bnightly-harness-control\\b', $universe))" > "$EVIDENCE_DIR/targets.txt"
+run_bazel query --output=label 'attr(tags, "\bnightly-harness-control\b", tests(//...))' > "$EVIDENCE_DIR/targets.txt"
 mapfile -t targets < "$EVIDENCE_DIR/targets.txt"
 if (( ${#targets[@]} == 0 )); then
   echo 'UNKNOWN: no nightly harness controls were enumerated' >&2
@@ -16,8 +15,10 @@ if (( ${#targets[@]} == 0 )); then
 fi
 printf 'Nightly harness controls: %d\n' "${#targets[@]}"
 result=0
-for label in "${targets[@]}"; do
-  name=${label##*:}
+for i in "${!targets[@]}"; do
+  label=${targets[i]}
+  # Two packages can have tests with the same target name.
+  name="$i-${label##*:}"
   status=0
   /usr/bin/time -f "$name elapsed=%e s user=%U s sys=%S s" \
     bazel --output_base="$output_base" --max_idle_secs=120 test --config=ci \
