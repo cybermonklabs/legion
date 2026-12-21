@@ -22,11 +22,11 @@ body: |-
   `envoy-infra barrier-read` and `envoy-infra step-read` are read-only prerequisite checks of a
   clustered hub stack before a barrier capture and a layout step: every static user refuses the
   stream barriers and both flow-control forms, the auth service runs `--auth-floor`, a commit of
-  `main`, or a later commit, and the hub's pods run the render its ConfigMap holds (`barrier-read`), or the
-  step's render and its plugin release pass the same rules (`step-read`). `barrier-read
-  --role-lease-keys` also holds every static user to the three role-lease keys. A pass proves
-  prerequisites only, never effective flow-control protection. They exit 0 on a pass, 1 on a
-  refusal and 2 on a usage error.
+  `main`, or a later commit, and the hub's pods run the denies of the render its ConfigMap holds
+  (`barrier-read`), or the step's render and its plugin release pass the same rules (`step-read`).
+  `barrier-read --role-lease-keys` also holds every static user to the three role-lease keys. A
+  pass proves prerequisites only, never effective flow-control protection. They exit 0 on a pass, 1
+  on a refusal and 2 on a usage error.
 time: 2026-12-21T02:17:44Z
 custom:
   Issue: pr11502

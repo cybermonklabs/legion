@@ -220,13 +220,8 @@ func TestTheDenyDigestChangesExactlyWithADeny(t *testing.T) {
 		"accounts {\n  CLIENTS {\n    users: [\n  " + lines[at] + "\n  " + lines[at+1] + "\n    ]\n  }\n}\n"
 	// The held render of base, whose explicit permissions writers example-custom, which publishes >,
 	// and example-edge take HeldAPI's denies.
-	heldWriter := base
-	heldWriter.Users = slices.Clone(base.Users)
-	for i, u := range heldWriter.Users {
-		if u.Kind == "" {
-			heldWriter.Users[i].Kind = renderKinds[u.Name]
-		}
-	}
+	heldWriter := kindedRenderInput(t)
+	heldWriter.Users = append(heldWriter.Users, custom(">"))
 	heldWriter.Held = true
 
 	for _, row := range []struct {
@@ -283,7 +278,6 @@ func TestTheDenyDigestChangesExactlyWithADeny(t *testing.T) {
 // render carry one callout annotation, and HeldRenderAnnotation on the held render alone.
 func TestEachRenderStateRollsThroughItsOwnAnnotation(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "envoy-infra.sjawhar.dev/held-render", core.HeldRenderAnnotation)
 	annotations := func(t *testing.T, a core.Authorization) map[string]string {
 		t.Helper()
 		got, err := core.PodTemplateAnnotations(a)

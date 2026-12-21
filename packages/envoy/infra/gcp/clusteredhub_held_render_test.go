@@ -22,9 +22,10 @@ func heldRenderArgs() *gcp.ClusteredNatsHubArgs {
 // heldRender set renders the held render into the hub's auth.conf: its marker line, the held
 // session grant for the session user, the held daemon grant for the daemon user and HeldAPI of
 // example-operator's rules, which publish >, while the host's, Dispatch's, the listener host's and
-// the hub's own listener's users keep theirs. The pod template carries the held render's
-// deny-render annotation, its text's deny digest, and unset the release render's, which differ, so
-// applying either rolls the pods.
+// the hub's own listener's users keep theirs. The held render's pod template carries
+// core.HeldRenderAnnotation and the release render's does not, so applying either rolls the pods;
+// each carries its own text's deny digest, and the two differ, since example-operator's held grant
+// adds HeldAPI's denies.
 func TestTheClusteredHubHeldRenderRollsThePods(t *testing.T) {
 	t.Parallel()
 	release := chartValues(t, runClusteredHub(t, heldRenderArgs()))
@@ -65,5 +66,7 @@ func TestTheClusteredHubHeldRenderRollsThePods(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, releaseDigest, podAnnotations(release)[core.DenyRenderAnnotation], "the release render's pods carry another deny digest")
 	require.Equal(t, heldDigest, podAnnotations(held)[core.DenyRenderAnnotation], "the held render's pods carry another deny digest")
-	require.NotEqual(t, releaseDigest, heldDigest, "the held render carries the release render's annotation, so its apply rolls no pod")
+	require.NotEqual(t, releaseDigest, heldDigest, "example-operator's held grant adds no deny")
+	require.NotContains(t, podAnnotations(release), core.HeldRenderAnnotation, "the release render's pods carry the held render's annotation")
+	require.NotEmpty(t, podAnnotations(held)[core.HeldRenderAnnotation], "the held render's pods carry no annotation of their own, so its apply rolls no pod")
 }

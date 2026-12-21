@@ -403,8 +403,8 @@ type clusteredHubSettings struct {
 	metricsNamespaces            []string
 	authConf                     string
 	// podAnnotations are the hub pods' annotations its authorization calls for
-	// (core.PodTemplateAnnotations): the session user's key, the callout lines' digest and the
-	// deny digest, each of which rolls the pods when it changes.
+	// (core.PodTemplateAnnotations): the session user's key, the callout lines' digest, the deny
+	// digest and the held render's annotation, each of which rolls the pods when it changes.
 	podAnnotations map[string]string
 	// privateProjects is the input of that name: the chart waits on the hub pods' NetworkPolicy
 	// beside it (newClusteredHubKubernetes).

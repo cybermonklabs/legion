@@ -4,11 +4,11 @@
 # must fail: TestEachRenderStateRollsThroughItsOwnAnnotation
 --- a/packages/envoy/infra/core/deny_render.go
 +++ b/packages/envoy/infra/core/deny_render.go
-@@ -276,8 +276,5 @@
+@@ -275,8 +275,5 @@
  		sum := sha256.Sum256([]byte(lines))
  		annotations[AuthCalloutAnnotation] = hex.EncodeToString(sum[:])
  	}
--	if slices.Contains(strings.Split(text, "\n"), HeldRenderMarker) {
+-	if a.Held {
 -		annotations[HeldRenderAnnotation] = "true"
 -	}
  	return annotations, nil

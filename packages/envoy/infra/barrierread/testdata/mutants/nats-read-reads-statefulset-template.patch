@@ -12,8 +12,8 @@
  
  // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
 @@ -361,20 +362,11 @@
- // rollout ended. A pod of the update revision was made from that template, so it started after a
- // render with that digest applied.
+ // auth service's rollout ended. A pod of the update revision was made from that template, so it
+ // started after a render with that digest applied.
  func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool, rolloutEnded time.Time) error {
 -	if sts.ObservedGeneration != sts.Generation {
 -		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,

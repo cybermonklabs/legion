@@ -3,7 +3,7 @@
 # must fail: TestTheReleaseRenderRollsTheHubOnce
 --- a/packages/envoy/infra/core/deny_render.go
 +++ b/packages/envoy/infra/core/deny_render.go
-@@ -267,7 +267,7 @@
+@@ -266,7 +266,7 @@
  	if err != nil {
  		return nil, err
  	}

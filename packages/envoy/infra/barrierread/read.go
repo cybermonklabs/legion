@@ -355,11 +355,11 @@ func restartRemedy(statefulSet string) string {
 	return fmt.Sprintf("a rollout restart of the hub's pods (kubectl rollout restart statefulset/%s), once the auth service's rollout has ended, satisfies it", statefulSet)
 }
 
-// condition3 holds the hub's pods to the render its ConfigMap holds: the StatefulSet's status is
-// current, its update revision's template carries authConf's deny digest, every pod of its
-// declared replicas runs that revision, and, with a callout, started after the auth service's
-// rollout ended. A pod of the update revision was made from that template, so it started after a
-// render with that digest applied.
+// condition3 holds the hub's pods to the deny digest of the render its ConfigMap holds: the
+// StatefulSet's status is current, its update revision's template carries authConf's deny digest,
+// every pod of its declared replicas runs that revision, and, with a callout, started after the
+// auth service's rollout ended. A pod of the update revision was made from that template, so it
+// started after a render with that digest applied.
 func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool, rolloutEnded time.Time) error {
 	if sts.ObservedGeneration != sts.Generation {
 		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,

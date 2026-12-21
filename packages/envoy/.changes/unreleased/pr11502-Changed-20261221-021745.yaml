@@ -13,8 +13,8 @@ body: |-
   whose publish rules admit a stream barrier or a flow-control form without an explicit deny of
   each: give a hand-written `permissions` user that publishes `>` those four denies before moving
   the pin. A clustered hub's pod template gains `envoy-infra.sjawhar.dev/deny-render`, the digest
-  of its render's denies, step and held render, so this release rolls each clustered hub once and a
-  later change of a deny rolls it again; move the auth service first, then the hub's pin, or else
+  of each static user's name and denies, so this release rolls each clustered hub once and a later
+  change of a deny rolls it again; move the auth service first, then the hub's pin, or else
   restart the hub's pods once the auth service has rolled out. A `gcp:NatsHub` that renders a user
   built on the listener grant replaces its VM once; an `aws:NatsService` is unchanged. A clustered
   hub's chart values are refused where they could give JetStream a domain.
