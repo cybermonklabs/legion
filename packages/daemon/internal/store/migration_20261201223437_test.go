@@ -150,7 +150,7 @@ func execAll(t *testing.T, store *Store, statements ...string) {
 // reads, and moves no row: on a database of every migration below 20261201223437, every issue the
 // upgrade finds, one in each phase but verifying, keeps its phase, its status and its generation,
 // but the parent waiting on its open children, which the children holds' release
-// (20261219223719), applied after it, takes to the step its wait held, implementing.
+// (20261221061117), applied after it, takes to the step its wait held, implementing.
 // After it a write of verifying is taken, and before it refused, and a hold from verifying is
 // refused after it as before, since no role works the phase. Each production check it finds reads
 // generation 0, which binds no generation, and relook 0. Each issue reads its tree's generation as
@@ -216,9 +216,11 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 		t.Fatalf("writing verifying before the migration = %v, want issues_phase_check to refuse it", err)
 	}
 
-	// The held issue's hold has no reason, a failed claim's, which 20261219212515_failed_claim_holds
-	// releases, so the store migrates up to that migration.
+	// The held issue's hold has no reason, a failed claim's, which 20261221061116_failed_claim_holds
+	// releases, so the store migrates up to that migration, and then applies the children holds'
+	// release, which takes the waiting parent to its step, out of the order of its stamp.
 	migrateThrough(t, store, failedClaimHoldsVersion-1)
+	applyVersion(t, store, childrenHoldsVersion)
 
 	if after := rowsAsText(t, store, kept); !reflect.DeepEqual(after, released) {
 		t.Fatalf("the issues after the migration = %v, want each as the release before left it, the waiting parent released: %v", after, released)

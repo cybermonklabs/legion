@@ -23,7 +23,7 @@ func TestTheOldPostMergePhaseMigratesToMergingAndTheConstraintsSwap(t *testing.T
 		       ('LEGION-210', 'LEGION-208', 'LEGION', 'reviewing child', 'reviewing', 1, 'needs_review', 'C', 1, null)`); err != nil {
 		t.Fatal(err)
 	}
-	// The held child's hold has no reason, a failed claim's, which 20261219212515_failed_claim_holds
+	// The held child's hold has no reason, a failed claim's, which 20261221061116_failed_claim_holds
 	// releases, so the store migrates up to that migration.
 	migrateThrough(t, store, failedClaimHoldsVersion-1)
 	for _, want := range []struct{ key, phase, heldFrom string }{

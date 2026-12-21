@@ -75,7 +75,7 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 // after the boot is the one the issue stood at, by that step's role, and no step of an earlier place
 // is taken. The claims the boot resumes keep the sessions the release before recorded
 // (resumedInItsSession). The deploy releases the held issue's hold
-// (20261219212515_failed_claim_holds), and the boot resumes its tester as it resumes the others.
+// (20261221061116_failed_claim_holds), and the boot resumes its tester as it resumes the others.
 //
 // Its control (the check's second): the boot starts each issue of one task that the release before
 // left at a step again at its first step. In workflow's booted (internal/workflow/resume.go), after

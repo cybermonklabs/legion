@@ -128,10 +128,15 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	stopRuntime()
 	restarted, _ := newSupervisorRuntime()
 	runner = newRunner(restarted)
-	// The stored role's orderly stop completes independently of the runtime watch population.
+	// The stored role's orderly stop completes independently of the runtime watch population, and
+	// the restarted daemon restores its claim as its boot restores every stored claim, so the tree's
+	// close can retire it, and the tree's cleanup, which deletes the Sandbox, waits on nothing.
 	stored.State = supervise.StateSuspended
 	if err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := restarted.restore(ctx, []supervise.Claim{stored}); err != nil {
+		t.Fatalf("restore the stored planner: %v", err)
 	}
 	clock = clock.Add(time.Minute)
 	if err := runner.RunOnce(ctx); err != nil {
@@ -651,7 +656,9 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	// The root carries the Legion label, which a member's start reads on its tree's root
+	// (workflow.StoppedAncestor).
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}
 	parent := root.Key
 	rootSandbox := "legion-legion-" + strings.ToLower(root.Key)
 	sandboxes := []map[string]any{issueSandbox(rootSandbox, "sandbox-uid-root", root.Key, root.Key)}
@@ -1047,7 +1054,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		clock := time.Now()
-		root := record.Issue{Key: "LEGION-308", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-308", Title: "root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+		root := record.Issue{Key: "LEGION-308", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-308", Title: "root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5, HandedOver: true}
 		parent := root.Key
 		member := record.Issue{Key: "LEGION-309", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "member", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "V", LastDispatchSeq: 3}
 		for _, issue := range []record.Issue{root, member} {

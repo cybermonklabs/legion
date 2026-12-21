@@ -7,8 +7,8 @@ import (
 
 // childrenHoldsVersion is the version of the migration that releases the holds open children kept
 // on their parents' work and drops the columns of an issue's wait on its children
-// (20261219223719_children_holds).
-const childrenHoldsVersion = 20261219223719
+// (20261221061117_children_holds).
+const childrenHoldsVersion = 20261221061117
 
 // childrenHoldsRelease names the release whose way back that migration's header carries, as a
 // failure to read that block names it.

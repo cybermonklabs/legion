@@ -664,14 +664,14 @@ const signOffTimeMigration = 20261217084900
 const noRoundCountMigration = 20261217084908
 
 // childrenHoldsMigration drops the columns of an issue's wait on its open children
-// (20261219223719_children_holds), which the step runs read, so it applies only after the step
+// (20261221061117_children_holds), which the step runs read, so it applies only after the step
 // runs; the release before writes those columns.
-const childrenHoldsMigration = 20261219223719
+const childrenHoldsMigration = 20261221061117
 
 // failedClaimHoldsMigration releases failed claims' holds and clears hold_origin_unknown
-// (20261219212515_failed_claim_holds), a column the step runs add, so it applies only after the
+// (20261221061116_failed_claim_holds), a column the step runs add, so it applies only after the
 // step runs.
-const failedClaimHoldsMigration = 20261219212515
+const failedClaimHoldsMigration = 20261221061116
 
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that

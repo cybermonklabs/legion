@@ -31,9 +31,9 @@ const (
 	// issue with no plan rows its plan of one task and stamps its phases rows with that task's steps:
 	// the store is seeded as the release before that one left it, and that migration converts it.
 	legacyStepRunsVersion = 20261207052831
-	// noLingerVersion is the version of 20261219224228_no_linger, which drops issues.linger_until,
+	// noLingerVersion is the version of 20261221061118_no_linger, which drops issues.linger_until,
 	// which this migration reads: a rollback past it undoes it first.
-	noLingerVersion = 20261219224228
+	noLingerVersion = 20261221061118
 )
 
 // legacyReviewNow is the instant the state is read at and a start is made at.
@@ -313,7 +313,7 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 // its plan of one task, default, and each reviewer's row the stamp of that task's reviewing step,
 // place 4. The fixture also takes 20261211171401_saved_start_pull,
 // 20261212225005_pull_request_draft, 20261217084907_core_agent_wait and
-// 20261219212319_task_stop_cause out of order, since this release's run readers, its read of a plan
+// 20261221061115_task_stop_cause out of order, since this release's run readers, its read of a plan
 // and StartRun name their columns; each only adds columns with defaults (the last gives each stop an
 // episode, and the fixture holds none), so the rows read are the release's.
 // At the version before this one no reviewer's run of that step holds an entry

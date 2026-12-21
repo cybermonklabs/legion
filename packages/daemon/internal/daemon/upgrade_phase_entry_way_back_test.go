@@ -40,8 +40,8 @@ const coreRunnerMigration = 20261217084903
 // round counts the release before reads, then coreRunnerMigration's, then handoffReportMigration's.
 const handoffReportMigration = 20261217084902
 
-// stopCauseMigration is the version of 20261219212319_task_stop_cause.
-const stopCauseMigration = 20261219212319
+// stopCauseMigration is the version of 20261221061115_task_stop_cause.
+const stopCauseMigration = 20261221061115
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
 // header's last paragraph, the one transaction an operator runs, read from the embedded migration,

@@ -27,9 +27,9 @@ import (
 // A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
-// stopCauseStamp is the stamp of 20261219212319_task_stop_cause, whose columns record's writes and
+// stopCauseStamp is the stamp of 20261221061115_task_stop_cause, whose columns record's writes and
 // reads of a plan's tasks name, so the fixture below the legacy wait conversion takes it out of order.
-const stopCauseStamp = 20261219212319
+const stopCauseStamp = 20261221061115
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -77,7 +77,7 @@ func waitingTasks(s coreworkflow.State) []string {
 
 // poolBelow is a database of its own as a daemon of the release before the migration stamped stamp
 // left it: every embedded migration stamped below stamp, applied as the store applies one (the SQL
-// and its schema_version row in one transaction), and 20261219212319_task_stop_cause out of order
+// and its schema_version row in one transaction), and 20261221061115_task_stop_cause out of order
 // where it is stamped at or above stamp (stopCauseStamp). It answers a pool for the fixtures, with
 // migratedPool's legacy-mode runs, and the store whose Migrate is the deploy of this release: it
 // applies what the binary embeds at or above that stamp.

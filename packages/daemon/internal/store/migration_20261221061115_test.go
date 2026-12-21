@@ -12,7 +12,7 @@ import (
 
 // stopCauseVersion is the version of the migration this file tests, so the test can migrate through
 // everything before it whatever lands beside it.
-const stopCauseVersion = 20261219212319
+const stopCauseVersion = 20261221061115
 
 // stopCauseRelease names the release whose way back the migration's header carries, as a failure to
 // read that block names it.
@@ -51,7 +51,7 @@ func stopCauseFixture(t *testing.T, state, cause, reason string) *Store {
 	return st
 }
 
-// 20261219212319 records the cause of a stop only where a writer of this release names it, and gives
+// 20261221061115 records the cause of a stop only where a writer of this release names it, and gives
 // each stop an episode. Every stop recorded before it has no cause the record knows, whatever its
 // reason says: the test seeds, by plain SQL before the migration, tasks stopped with an owner's
 // reason, a lost role's, a lost model's and a failed step's, a running task, a task held escalated,
@@ -136,7 +136,7 @@ func TestMigrationStopCauseMakesEveryOldStopUnknownWithAnEpisode(t *testing.T) {
 		}
 	}
 	for what, query := range map[string]string{
-		"version row": `select count(*)::text from schema_version where version = 20261219212319`,
+		"version row": `select count(*)::text from schema_version where version = 20261221061115`,
 		"sequence":    `select count(*)::text from pg_class where relname = 'plan_tasks_stop_episode_seq'`,
 		"index":       `select count(*)::text from pg_class where relname = 'plan_tasks_unknown_stops'`,
 		"functions":   `select count(*)::text from pg_proc where proname in ('plan_tasks_stop_episode', 'plan_tasks_legacy_held_episode')`,
