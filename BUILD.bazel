@@ -630,6 +630,7 @@ filegroup(
         "//packages/daemon/cmd/legion-toolwrap:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
+        "//packages/daemon/internal/agentsession/access:all_files",
         "//packages/daemon/internal/agentsession/agentdef:all_files",
         "//packages/daemon/internal/agentsession/driver:all_files",
         "//packages/daemon/internal/agentsession/e2e:all_files",
