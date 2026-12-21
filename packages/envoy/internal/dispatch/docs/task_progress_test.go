@@ -393,6 +393,9 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	database := storetest.Open(t)
 	late := seedUncountedIssue(t, database, 1, oneOfTwo)
 	service, counter, fake := tracedTaskProgressService(t, database)
+	// A boot batch a bound ended would wait out its retry on the fake clock, which the row moves only
+	// once the boot round has ended (publishBoundsOff).
+	service.taskProgressTest = &taskProgressTest{bounds: publishBoundsOff()}
 
 	started := time.Now()
 	loop := runTaskProgressLoop(t, service)
@@ -648,6 +651,7 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	moved, kept := keys[0], keys[1]
 	rig := newLifetimeRig(t, database)
+	rig.test.bounds = publishBoundsOff()
 	count, nextCount := newParkOnce(t), newParkOnce(t)
 	calls := 0
 	rig.test.inCount = func(context.Context, []string) {
@@ -678,6 +682,7 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	appendSpecVersion(t, database, moved, 2, threeOfAll)
 	count.free()
 	testwait.Receive(t, "the next batch to park after the first publish", nextCount.parked)
+	rig.requireFirstPublishCommitted(t)
 	requireUncounted(t, database, moved)
 	requireCounted(t, database, kept, 2, 3, 1)
 	nextCount.free()
@@ -688,6 +693,37 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	rig.requireEndedInTime(t, "a parked count")
 	requireCounted(t, database, moved, 3, 3, 2)
 	requireCounted(t, database, kept, 2, 3, 1)
+}
+
+// publishBoundsOff is taskProgressLimits with the idle bound off and the statement bound at the
+// transaction bound, as in the bounds' own rows (task_progress_bounds_test.go), for a row that
+// needs a publish to commit and tests neither bound: at 500 ms and 1 s, a runner that stalls the
+// worker between a publish's statements, or stretches one, ends that publish, and its batch is
+// counted again before any publish has written. The transaction and lock bounds stay the
+// product's.
+func publishBoundsOff() *taskProgressBounds {
+	bounds := taskProgressLimits
+	bounds.idle = 0
+	bounds.statement = bounds.transaction
+	return &bounds
+}
+
+// requireFirstPublishCommitted fails, naming what ended it, unless the first publish the rig
+// recorded committed: where a bound ended it, the batch that runs next is the same batch, counted
+// again from its start, and the row would judge the issues of a publish that never wrote.
+func (r *lifetimeRig) requireFirstPublishCommitted(t *testing.T) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, record := range r.records {
+		if record.phase == "publish" {
+			if record.err != nil {
+				t.Fatalf("the first publish ended with %v, want it committed", record.err)
+			}
+			return
+		}
+	}
+	t.Fatal("the worker recorded no publish before its next batch")
 }
 
 // A count the snapshot took is discarded where, by the publish, the issue's version moved under
@@ -704,6 +740,8 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	var mu sync.Mutex
 	var publishes []taskProgressTransaction
 	service.taskProgressTest = &taskProgressTest{
+		// The row wants exactly one publish, which must commit (publishBoundsOff).
+		bounds:  publishBoundsOff(),
 		inCount: func(context.Context, []string) { count.park(0) },
 		afterTransaction: func(record taskProgressTransaction) {
 			if record.phase == "publish" {
