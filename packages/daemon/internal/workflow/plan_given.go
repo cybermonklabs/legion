@@ -272,7 +272,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	if given.recorded && (given.stored == nil || !given.stored.TaskAttestations) {
-		if refusal, err := e.legacyAttestsRefusal(ctx, tx, &fact); err != nil || refusal != nil {
+		if refusal, err := e.legacyAttestsRefusal(ctx, tx, &fact, given.stored); err != nil || refusal != nil {
 			return givenVersion{}, refusal, err
 		}
 	}
@@ -315,16 +315,18 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
-func (e *Engine) legacyAttestsRefusal(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven) (*intake.Refusal, error) {
+func (e *Engine) legacyAttestsRefusal(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, held *record.StoredPlan) (*intake.Refusal, error) {
 	at := slices.IndexFunc(fact.Plan.Tasks, func(task plan.Task) bool { return task.Attests != nil })
 	if at < 0 {
 		return nil, nil
 	}
-	// A missing run row leaves the mode undecided. Changing the mode of a started run
-	// would reinterpret the task states and passed heads it has already recorded.
+	// Old runs can predate the run row while already holding a task's entered place.
 	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
-	if err != nil || run == nil || run.TaskAttestations {
+	if err != nil || run != nil && run.TaskAttestations {
 		return nil, err
+	}
+	if run == nil && (held == nil || !slices.ContainsFunc(held.Tasks, func(task record.PlanTask) bool { return task.Place.Started() })) {
+		return nil, nil
 	}
 	task := fact.Plan.Tasks[at].ID
 	return intake.PlanRefused([]plan.Refusal{{
@@ -1023,16 +1025,21 @@ func versionAttestationRefusals(tasks []plan.Task, effectiveStepRows []record.Pl
 			}
 		}
 	}
-	if len(held.Done) == 0 && !slices.ContainsFunc(effectiveStepRows, func(step record.PlanStep) bool {
+	hasAttests := slices.ContainsFunc(tasks, func(task plan.Task) bool { return task.Attests != nil })
+	if len(held.Done) == 0 && !hasAttests && !slices.ContainsFunc(effectiveStepRows, func(step record.PlanStep) bool {
 		return step.Type == plan.TypeImplementation && step.AgentKey != ""
-	}) && !slices.ContainsFunc(tasks, func(task plan.Task) bool { return task.Attests != nil }) {
+	}) {
 		return nil
 	}
-	if len(held.Done) != 0 {
-		held.Tasks = make([]plan.Task, len(stored.Tasks))
+	if len(held.Done) != 0 || hasAttests && len(held.Unchangeable) != 0 {
+		if len(held.Done) != 0 {
+			held.Tasks = make([]plan.Task, len(stored.Tasks))
+		}
 		held.Steps = make(map[string][]plan.AttestationStep, len(stored.Steps))
 		for i, task := range stored.Tasks {
-			held.Tasks[i] = plan.Task{ID: task.Task, Needs: task.Needs, Attests: task.Attests}
+			if held.Tasks != nil {
+				held.Tasks[i] = task.Block()
+			}
 			steps := stored.Steps[task.Task]
 			typed := make([]plan.AttestationStep, len(steps))
 			for j, step := range steps {

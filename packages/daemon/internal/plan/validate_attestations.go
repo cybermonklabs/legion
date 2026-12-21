@@ -20,10 +20,17 @@ type attestationGraph struct {
 	origins map[int]int
 }
 
-func attestationEdges(tasks []Task, implements []bool, direction attestationDirection) attestationGraph {
+func attestationTaskIndex(tasks []Task) map[string]int {
 	at := make(map[string]int, len(tasks))
 	for i, task := range tasks {
 		at[task.ID] = i
+	}
+	return at
+}
+
+func attestationEdges(tasks []Task, implements []bool, at map[string]int, direction attestationDirection) attestationGraph {
+	if at == nil {
+		at = attestationTaskIndex(tasks)
 	}
 	g := attestationGraph{edges: make([][]int, len(tasks))}
 	add := func(from, to int) {
@@ -48,8 +55,6 @@ func attestationEdges(tasks []Task, implements []bool, direction attestationDire
 		if g.origins == nil {
 			g.origins = make(map[int]int)
 		}
-		// A selection applies to this attester, not to other tasks that reach it while
-		// resolving their default targets.
 		origin := len(g.edges)
 		g.edges = append(g.edges, nil)
 		g.origins[i] = origin
@@ -67,6 +72,16 @@ func (g attestationGraph) origin(i int) int {
 		return node
 	}
 	return i
+}
+
+func (g attestationGraph) reversed() attestationGraph {
+	reverse := attestationGraph{edges: make([][]int, len(g.edges)), origins: g.origins}
+	for from, targets := range g.edges {
+		for _, to := range targets {
+			reverse.edges[to] = append(reverse.edges[to], from)
+		}
+	}
+	return reverse
 }
 
 type attestationWalk struct {
@@ -217,7 +232,7 @@ func findNewDoneInputs(walk *attestationWalk, tasks []Task, held AttestationStan
 		heldAt[task.ID] = i
 		heldImplements[i] = lastImplementation(held.Steps[task.ID]) != -1
 	}
-	heldGraph := attestationEdges(held.Tasks, heldImplements, towardAttesters)
+	heldGraph := attestationEdges(held.Tasks, heldImplements, heldAt, towardAttesters)
 	previous := newAttestationMasks(heldGraph.edges)
 	current := newAttestationMasks(walk.edges)
 	// A bit names the same done task in both versions. Compare newest witnesses first so a
@@ -308,7 +323,7 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 			doneRoots = append(doneRoots, i)
 		}
 	}
-	checkExplicitAttestationTargets(&found, tasks, implements, held.Unchangeable)
+	at := checkExplicitAttestationTargets(&found, tasks, implements, held)
 	if len(makers) == 0 && len(doneRoots) == 0 {
 		return found.refusals()
 	}
@@ -379,14 +394,14 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 	// Walking separately from each integration task would repeatedly read the same chain.
 	var walk attestationWalk
 	if len(doneChecks) != 0 || len(byKey) != 0 {
-		walk = newAttestationWalk(attestationEdges(tasks, implements, towardAttesters))
+		walk = newAttestationWalk(attestationEdges(tasks, implements, at, towardAttesters))
 	}
 	if len(doneChecks) != 0 {
 		findNewDoneInputs(&walk, tasks, held, doneRoots, doneChecks, checks)
 	}
 	if len(keyedTasks) != 0 {
 		// Every path that can name a witness for a keyed attester stays inside this set.
-		reachable := newAttestationWalk(attestationEdges(tasks, implements, towardAttestedWork))
+		reachable := newAttestationWalk(walk.reversed())
 		for i, task := range keyedTasks {
 			keyedTasks[i] = reachable.origin(task)
 		}
@@ -422,13 +437,17 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 	return found.refusals()
 }
 
-func checkExplicitAttestationTargets(found *reasons, tasks []Task, implements []bool, unchangeable map[string]bool) {
-	var implemented map[string]bool
+func checkExplicitAttestationTargets(found *reasons, tasks []Task, implements []bool, held AttestationStanding) map[string]int {
+	var at map[string]int
 	for i, task := range tasks {
-		if task.Attests == nil || unchangeable[task.ID] {
+		if task.Attests == nil {
 			continue
 		}
+		unchangeable := held.Unchangeable[task.ID]
 		if implements[i] {
+			if unchangeable {
+				continue
+			}
 			found.add(implementerAttests, task.ID, func() string {
 				return fmt.Sprintf("task %s names attests [%s] but has an implementation step and attests its own work. Remove attests.",
 					task.ID, listed(task.Attests))
@@ -438,19 +457,28 @@ func checkExplicitAttestationTargets(found *reasons, tasks []Task, implements []
 		if len(task.Attests) == 0 {
 			continue
 		}
-		if implemented == nil {
-			implemented = make(map[string]bool, len(tasks))
-			for j, target := range tasks {
-				implemented[target.ID] = implements[j]
-			}
+		if at == nil {
+			at = attestationTaskIndex(tasks)
 		}
 		for _, target := range task.Attests {
-			if implementation, known := implemented[target]; known && !implementation {
-				found.add(attestsNonImplementer, task.ID, func() string {
-					return fmt.Sprintf("task %s cannot attest task %s, which has no implementation step. Remove %s from attests.",
-						task.ID, target, target)
-				})
+			j, known := at[target]
+			if !known || implements[j] {
+				continue
 			}
+			if unchangeable {
+				if lastImplementation(held.Steps[target]) != -1 {
+					found.add(attestsNonImplementer, target, func() string {
+						return fmt.Sprintf("task %s would have no implementation step, but task %s still attests it. Keep an implementation step in task %s.",
+							target, task.ID, target)
+					})
+				}
+				continue
+			}
+			found.add(attestsNonImplementer, task.ID, func() string {
+				return fmt.Sprintf("task %s cannot attest task %s, which has no implementation step. Remove %s from attests.",
+					task.ID, target, target)
+			})
 		}
 	}
+	return at
 }

@@ -260,6 +260,7 @@ To attest only some of the implementation tasks it directly needs, list those ta
 For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
 Without `attests`, Legion resolves attestation targets from `needs`, including implementation tasks reached through integration tasks.
 Legion refuses a target that the task does not need, that names no task in the plan, or that names a task with no implementation step.
+A later version must not remove a selected task's last implementation step while the attester's selection is fixed.
 A task with an implementation step attests its own work, so it cannot name `attests`.
 An issue that started before task attestations keeps its original completion rules. Give a later plan for that run without `attests`.
 

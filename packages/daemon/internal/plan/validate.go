@@ -328,18 +328,20 @@ func Validate(p Plan, d Deployment) []Refusal {
 				return fmt.Sprintf("task %s lists %s in attests, which names no task of this plan.", task.ID, quoted(word))
 			})
 		}
-		if len(task.Attests) != 0 {
-			needed := make(map[string]bool, len(task.Needs))
+		var needed map[string]bool
+		if len(task.Attests) > 1 {
+			needed = make(map[string]bool, len(task.Needs))
 			for _, id := range task.Needs {
 				needed[id] = true
 			}
-			for _, id := range task.Attests {
-				if !needed[id] {
-					found.add(unneededAttest, task.ID, func() string {
-						return fmt.Sprintf("task %s lists task %s in attests but does not need it.", task.ID, id)
-					})
-				}
+		}
+		for _, id := range task.Attests {
+			if needed[id] || (needed == nil && slices.Contains(task.Needs, id)) {
+				continue
 			}
+			found.add(unneededAttest, task.ID, func() string {
+				return fmt.Sprintf("task %s lists task %s in attests but does not need it.", task.ID, id)
+			})
 		}
 		refused := map[string]bool{}
 		for i, step := range task.Steps {

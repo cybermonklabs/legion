@@ -94,7 +94,7 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 	}
 	var walk attestationWalk
 	if len(roots) != 0 {
-		walk = newAttestationWalk(attestationEdges(p.Tasks, implements, towardAttestedWork))
+		walk = newAttestationWalk(attestationEdges(p.Tasks, implements, nil, towardAttestedWork))
 		for i, root := range roots {
 			roots[i] = walk.origin(root)
 		}

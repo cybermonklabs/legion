@@ -349,6 +349,25 @@ func TestAttestationRefusalsCompareStoredAndNewSelectionsForDoneWork(t *testing.
 	}
 }
 
+func TestAttestationRefusalsKeepDefaultTraversalThroughAnExplicitAttester(t *testing.T) {
+	t.Parallel()
+	tasks := []Task{
+		{ID: "a"}, {ID: "b"},
+		{ID: "inner", Needs: []string{"a", "b"}, Attests: []string{"a"}},
+		{ID: "outer", Needs: []string{"inner"}},
+	}
+	steps := map[string][]AttestationStep{
+		"a":     {{Step: Step{Role: "implementer"}, Type: TypeImplementation}},
+		"b":     {{Step: Step{Role: "implementer", Key: "shared"}, Type: TypeImplementation}},
+		"inner": {{Step: Step{Role: "tester", Key: "shared"}, Type: TypeTesting}},
+		"outer": {{Step: Step{Role: "tester", Key: "shared"}, Type: TypeTesting}},
+	}
+	got := AttestationRefusals(tasks, steps, AttestationStanding{})
+	if len(got) != 1 || got[0].Task != "outer" || !strings.Contains(got[0].Reason, "attests task b and uses the same key") {
+		t.Errorf("only the outer attester should attest b and conflict with its key, got %+v", got)
+	}
+}
+
 // cmpOr is s, or or where s is empty.
 func cmpOr(s, or string) string {
 	if s == "" {

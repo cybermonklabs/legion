@@ -576,12 +576,14 @@ const legionMergeWaitView = z.object({
   toldState: legionMergeState.optional(),
 });
 
+const planTaskIDs = z.array(nonEmptyString).optional();
+
 /** `api.TaskView` — one task of the current plan. Words are open to values added by a later daemon. */
 const legionTaskView = z.object({
   id: nonEmptyString.optional(),
   state: nonEmptyString.optional(),
-  needs: z.array(nonEmptyString).optional(),
-  attests: z.array(nonEmptyString).optional(),
+  needs: planTaskIDs,
+  attests: planTaskIDs,
   kind: nonEmptyString.optional(),
   phase: nonEmptyString.optional(),
   branch: nonEmptyString.optional(),
@@ -3261,8 +3263,8 @@ export const LegionPlanRegisterResponse = z.object({
           z.object({
             id: nonEmptyString.optional(),
             steps: z.array(nonEmptyString).optional(),
-            needs: z.array(nonEmptyString).optional(),
-            attests: z.array(nonEmptyString).optional(),
+            needs: planTaskIDs,
+            attests: planTaskIDs,
             running: z
               .array(
                 z.object({

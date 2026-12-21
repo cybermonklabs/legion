@@ -832,9 +832,53 @@ func TestRegisterPlanRefusesToAttestANonImplementingDependency(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRefusesToRemoveTheImplementationAnOngoingStepAttests(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	work := taskBlock("work", "implementer reviewer")
+	input := needing(taskBlock("input", "implementer reviewer"), "work")
+	review := needing(taskBlock("review", "tester"), "input")
+	review.Attributes["attests"] = "input"
+	w.h.handoffs.givePlan(childDoc, 1, work, input, review)
+	grant := w.root.grant(t)
+	if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+		t.Fatalf("register first plan = %d: %s", answer.Code, answer.Body)
+	}
+	w.firstStep(t)
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Plan(ctx, tx, "LEGION-209", 1)
+		if err != nil {
+			return err
+		}
+		for _, state := range []struct {
+			id       string
+			position int
+			state    record.TaskState
+		}{{"work", 2, record.TaskDone}, {"input", 2, record.TaskPassed}, {"review", 1, record.TaskRunning}} {
+			task, _ := stored.TaskOf(state.id)
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: state.position}, state.state); err != nil {
+				return err
+			}
+		}
+		task, _ := stored.TaskOf("input")
+		return records.StopTask(ctx, tx, task.ID, "Change task input.")
+	}); err != nil {
+		t.Fatalf("move the plan to the stopped input and running attester: %v", err)
+	}
+	input.Attributes["steps"] = "planner"
+	w.h.handoffs.givePlan(childDoc, 2, work, input, review)
+	answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
+	requireAttestationRefusal(t, answer, "input", "task review", "no implementation step", "Keep an implementation step")
+	if versions := w.versionsOf(t, 1); len(versions) != 1 || versions[0].Version != 1 {
+		t.Errorf("the refused plan changed the recorded versions: %+v", versions)
+	}
+}
+
 func TestRegisterPlanDoesNotSilentlyIgnoreAttestsInAStartedRun(t *testing.T) {
-	for _, legacy := range []bool{true, false} {
-		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+	for _, mode := range []string{"legacy", "legacy without a run row", "current"} {
+		t.Run(mode, func(t *testing.T) {
+			legacy := mode != "current"
 			w := newPlanWorld(t, true)
 			w.givesWithSlug()
 			a, b := taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer")
@@ -850,6 +894,12 @@ func TestRegisterPlanDoesNotSilentlyIgnoreAttestsInAStartedRun(t *testing.T) {
 				}
 			}
 			w.firstStep(t)
+			if mode == "legacy without a run row" {
+				result, err := w.h.store.Pool().Exec(t.Context(), "delete from run_retros where issue = 'LEGION-209' and generation = 1")
+				if err != nil || result.RowsAffected() != 1 {
+					t.Fatalf("remove only the fixture's run row: %v, %v", result, err)
+				}
+			}
 			read := func() *record.StoredPlan {
 				t.Helper()
 				var stored *record.StoredPlan

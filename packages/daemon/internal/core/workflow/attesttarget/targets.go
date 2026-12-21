@@ -36,11 +36,12 @@ func Direct(task string, implements bool, explicit, needs []string, taskIDs iter
 	case 0:
 		return explicit
 	case 1:
-		if slices.Contains(needs, explicit[0]) {
-			for id := range taskIDs {
-				if id == explicit[0] {
-					return explicit
-				}
+		if !slices.Contains(needs, explicit[0]) {
+			return explicit[:0:0]
+		}
+		for id := range taskIDs {
+			if id == explicit[0] {
+				return explicit
 			}
 		}
 		return explicit[:0:0]
