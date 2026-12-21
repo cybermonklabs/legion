@@ -211,6 +211,7 @@ function addLayoutSheet({ faces, files, id, sheet }: LayoutSheetInit): void {
  *  once the page has settled, in the document current then. A failure's message carries what the
  *  document holds of the sheet's install and of its faces. */
 export async function expectPinnedFaces(page: Page): Promise<void> {
+  // This read waits inside the document until its font set is ready.
   const { diagnostics, problems } = await page.evaluate(
     async ({ faces, sheetId }) => {
       // A web font of the page's own that lands after the wait widens every line it sets. The
