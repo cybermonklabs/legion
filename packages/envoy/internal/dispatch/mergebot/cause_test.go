@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -504,4 +505,54 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		}
 		wantVerdict(t, c, mergebot.CauseSplits, nil)
 	})
+}
+
+// logLineTexts are the forms of a failed build's log line that a member's departure can carry,
+// each with the text EndStaging stores of it: gitHubTexts' forms, and a line whose 500-byte cut
+// (bazel-cache's logLine, which trims a line before it cuts it) ends in a lone carriage return.
+func logLineTexts() []gitHubText {
+	cut := strings.Repeat("a", 499)
+	return append(gitHubTexts(http.StatusMethodNotAllowed), gitHubText{"lone CR at the end of the cut", cut + "\r", cut + "\n"})
+}
+
+// A member whose own failed build ends a staging leaves it with the build's log line from the
+// failed-target file: free text, which EndStaging stores with each lone carriage return a line
+// feed and every other form as given, and which UntoldLeft reads back for R8's comment.
+func TestMergeBotStagingStoresEachLoneCRInAFailedBuildsLogLineAsALineFeed(t *testing.T) {
+	t.Parallel()
+	for _, text := range logLineTexts() {
+		t.Run(text.name, func(t *testing.T) {
+			t.Parallel()
+			var file mergebot.FailedTargetsFile
+			if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &file); err != nil {
+				t.Fatal(err)
+			}
+			file.Targets[0].Status, file.Targets[0].Class, file.Targets[0].Infrastructure, file.Targets[0].Log = "FAILED_TO_BUILD", "spawn.NON_ZERO_EXIT", false, text.text
+			file.Targets[0].FailedInputKeys = nil
+			data, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, d := pushStagingRig(t)
+			// With no teller the step tells nothing, so UntoldLeft reads the departure as the
+			// comment's tell would.
+			r.b.Teller = nil
+			d.ended = map[int64]string{100: "failure"}
+			r.g.jobs[100] = pushRedJobs()
+			r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(data)}
+			r.step(t)
+			var stored string
+			if err := r.p.QueryRow(t.Context(), `select log from merge_bot_staging_left where repo=$1 and number=2 and reason=$2 and test='//pkg:x_test'`,
+				stagingRepo, mergebot.LeftOwnFailure).Scan(&stored); err != nil {
+				t.Fatalf("#2's own-failure departure: %v; %s", err, r.logs.String())
+			}
+			untold, err := r.s.UntoldLeft(t.Context(), stagingRepo, 10)
+			if err != nil || len(untold) != 1 {
+				t.Fatalf("UntoldLeft = %+v, %v; want #2's departure", untold, err)
+			}
+			if stored != text.stored || untold[0].Log != text.stored {
+				t.Errorf("log = %q, UntoldLeft's Log = %q; want %q", stored, untold[0].Log, text.stored)
+			}
+		})
+	}
 }

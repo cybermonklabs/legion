@@ -170,36 +170,27 @@ func departureLog(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebo
 	return stored, left[0].Log
 }
 
+// logLineTexts are the forms of a failed build's log line that a departure can carry, each with the
+// text a store keeps of it: loneCRTexts' forms, and a line whose 500-byte cut (bazel-cache's
+// logLine, which trims a line before it cuts it) ends in a lone carriage return.
+func logLineTexts() []loneCRText {
+	cut := strings.Repeat("a", 499)
+	return append(loneCRTexts(), loneCRText{"lone CR at the end of the cut", cut + "\r", cut + "\n"})
+}
+
 // RecordLandingDeparture stores a departure's log line, a build's free text, with each lone
-// carriage return a line feed, and every other form of the line as given.
+// carriage return a line feed, and every other form of the line as given, as EndStaging stores the
+// log line of a member that leaves a staging on its own failure. The landing's own departure
+// carries no log line, so the test calls the write itself.
 func TestRecordLandingDepartureStoresEachLoneCRInItsLogLineAsALineFeed(t *testing.T) {
 	t.Parallel()
 	s, p := openStore(t)
-	for i, text := range loneCRTexts() {
+	for i, text := range logLineTexts() {
 		t.Run(text.name, func(t *testing.T) {
 			g := landingStaging(t, s, fmt.Sprintf("acme/landing-log-%d", i))
-			left := mergebot.StagingLeft{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: text.text}
+			left := mergebot.StagingLeft{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 100, Test: "//pkg:x_test", Log: text.text}
 			if err := s.RecordLandingDeparture(t.Context(), left); err != nil {
 				t.Fatal(err)
-			}
-			if stored, untold := departureLog(t, s, p, g); stored != text.stored || untold != text.stored {
-				t.Errorf("log = %q, UntoldLeft's Log = %q; want %q", stored, untold, text.stored)
-			}
-		})
-	}
-}
-
-// EndStaging stores each departure's log line, a build's free text, with each lone carriage return
-// a line feed, and every other form of the line as given.
-func TestEndStagingStoresEachLoneCRInALogLineAsALineFeed(t *testing.T) {
-	t.Parallel()
-	s, p := openStore(t)
-	for i, text := range loneCRTexts() {
-		t.Run(text.name, func(t *testing.T) {
-			g := landingStaging(t, s, fmt.Sprintf("acme/staging-log-%d", i))
-			left := []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Test: "//pkg:x_test", Log: text.text}}
-			if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingLeaves, left, nil, mergebot.ModeLand); !ok || err != nil {
-				t.Fatalf("EndStaging = %v, %v", ok, err)
 			}
 			if stored, untold := departureLog(t, s, p, g); stored != text.stored || untold != text.stored {
 				t.Errorf("log = %q, UntoldLeft's Log = %q; want %q", stored, untold, text.stored)
