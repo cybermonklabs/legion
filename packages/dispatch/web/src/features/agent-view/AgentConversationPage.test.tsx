@@ -7233,6 +7233,21 @@ test("one row under the message box holds the delivery picker, the machine, the 
   ).toEqual(["agent-composer", "agent-composer-footer"]);
 });
 
+test("the row under the message box names the machine label its session's launch named", async () => {
+  renderLiveView({
+    agentState: {},
+    agents: [{ ...agent, host: "example-pod-a", machine_label: "example-devpods" }],
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+
+  const machine = await screen.findByTestId("agent-footer-machine");
+  expect(machine.textContent).toBe("example-devpods (example-pod-a)");
+  expect(machine.getAttribute("title")).toBe(
+    "The machine this session runs on: example-devpods (example-pod-a)"
+  );
+});
+
 // The Layout rule (`web/src/AGENTS.md`), point 2: the row's facts give way one whole group at a
 // time. The model and thinking pickers are one group, Session: they sit in one flex item of the
 // facts, so a row too narrow for both moves them to the next line together, never the thinking

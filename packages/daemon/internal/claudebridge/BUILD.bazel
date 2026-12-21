@@ -21,6 +21,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/tlstimeout",
@@ -33,6 +34,7 @@ go_test(
     name = "claudebridge_test",
     srcs = [
         "background_result_test.go",
+        "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
         "claudeout_test.go",
@@ -58,7 +60,9 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
