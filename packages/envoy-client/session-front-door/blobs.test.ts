@@ -393,7 +393,7 @@ describe("front-door blob tier", () => {
     ]);
   });
 
-  test("an image the front door will not read back for its size is skipped with a warning, and the rest are read", async () => {
+  test("an image the front door will not read back for its size is skipped with one warning, and the rest are read", async () => {
     const store = blobStore();
     const { tier, host } = await store.storage();
     const small = [image("first"), image("second")];
@@ -402,12 +402,15 @@ describe("front-door blob tier", () => {
     store.refs.set("/sessions/a.jsonl", new Set([...small, big].map(({ hash }) => hash)));
     store.limitReads(big.data.length - 1);
     const read = new Map<string, Buffer>();
-    await tier.read(
-      [...small, big].map(({ hash }) => hash),
-      async (hash, data) => {
-        read.set(hash, data);
-      }
-    );
+    // A session's open and its later loads each read the session's images again.
+    for (let load = 0; load < 2; load++) {
+      await tier.read(
+        [...small, big].map(({ hash }) => hash),
+        async (hash, data) => {
+          read.set(hash, data);
+        }
+      );
+    }
     expect(read).toEqual(new Map(small.map(({ hash, data }) => [hash, data])));
     expect(host.warned).toEqual([
       `Session image ${big.hash} (${big.data.length} bytes) is larger than the session front door serves, so it is not restored on this machine.`,

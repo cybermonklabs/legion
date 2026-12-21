@@ -83,6 +83,8 @@ export class FrontDoorBlobTier {
   readonly #failed = new Map<string, Error>();
   /** Blobs the front door refused for their size: never sent again, and their user told once. */
   readonly #tooLarge = new Set<string>();
+  /** Stored images the front door would not read back for their size, whose user was told. */
+  readonly #unserved = new Set<string>();
   #tail: Promise<void> = Promise.resolve();
 
   constructor(readonly calls: BlobCalls) {}
@@ -293,6 +295,8 @@ export class FrontDoorBlobTier {
           for (const hash of left) await this.#readSome([hash], sizes, visit);
           return;
         }
+        if (this.#unserved.has(only)) return;
+        this.#unserved.add(only);
         const bytes = sizes.get(only) ?? 0;
         this.calls.logger.warn("The session store refused to read a session image for its size", {
           hash: only,
