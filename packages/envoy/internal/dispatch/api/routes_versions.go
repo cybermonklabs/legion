@@ -469,6 +469,14 @@ type routeRow struct {
 	// IDs is what the path's {id} and {block_id} name, which the prefix layer resolves
 	// (resolveIDPrefixes); every route whose pattern carries one names it, and nil means none.
 	IDs *idRoute
+	// HidesRow is the route's own answer to an id no row has, on a write whose handler answers a
+	// row its caller may not read as such an id (requireCallerReads, hiddenRowRefusal); nil on
+	// every other route. projectScopeRefusal holds a caller whose credential names a project to
+	// what it reads on such a route, so such a row is refused there as a missing id is, before any
+	// later layer can refuse the one and not the other, and the keyed layer asks the handler's
+	// check before every answer from a key that shows the row or reads it again
+	// (keyedRoute.readsRow). A route file states it in its declaration (routeDecl.HidesRow).
+	HidesRow func(id string) error
 	// Read is the read class of a GET route (readEntry), at every version it is served in, and the
 	// one the read-only and as_of gates read: a routeRow states it in its own row file, and v1Route
 	// copies a route file's routeDecl.Read into it. Being a field of the route's own declaration is
@@ -637,7 +645,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
+		VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

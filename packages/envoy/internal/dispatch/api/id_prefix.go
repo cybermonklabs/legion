@@ -122,7 +122,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		return handler
 	}
 	entry := *route.IDs
-	_, hides := rowsHiddenByHandler[route.Method+" "+route.Pattern]
+	hides := route.HidesRow != nil
 	return func(w http.ResponseWriter, r *http.Request) {
 		canonicalizeUUIDPath(r, "id")
 		id, blockID := shortIDs(entry, r)
@@ -146,7 +146,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// projects the request's credential reads (refs.Viewer.Projects), read here once for the
 		// request through requestViewer, which answers every later read of them on the request
 		// from this one, and, on a route whose handler hides a row of no project its caller may
-		// not read (rowsHiddenByHandler), the rule of that row's conversation
+		// not read (routeRow.HidesRow), the rule of that row's conversation
 		// (refs.Viewer.Conversations); and whether a direct message's first line is listed among
 		// the candidates: a person reads any, and a bearer the conversations the session it names
 		// in ?session= is in, the claim the message routes already read. A route the decoder reads
@@ -261,7 +261,7 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller rule
 	if id == "" && blockID == "" {
 		return true, nil
 	}
-	_, hides := rowsHiddenByHandler[route.Method+" "+route.Pattern]
+	hides := route.HidesRow != nil
 	viewer := refs.Viewer{Human: caller.human, Origins: s.deps.Origins, Projects: caller.viewer, Conversations: hides}
 	set := func(name, value string) { resolved[name] = value }
 	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, caller.actor.Recorded(), viewer)

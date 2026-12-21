@@ -556,7 +556,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 // resolveCheck asks a token's list about the check's issue (refuseUncoveredCheck). That token's
 // retraction of the result answers 403 PROJECT_SCOPE, as for a result id that no result holds: the
 // project check holds a retraction to what its caller reads of the result's check's project
-// (rowsHiddenByHandler), the private parent's, which the token's person does not read.
+// (routeRow.HidesRow), the private parent's, which the token's person does not read.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

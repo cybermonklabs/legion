@@ -39,5 +39,6 @@ var _ = declareRoute(routeDecl{
 	Successor:  successorIs(http.MethodPatch, "/asks/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	HidesRow:   missingRowV1,
 	Shape:      routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
 })

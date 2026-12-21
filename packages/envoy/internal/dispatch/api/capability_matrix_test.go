@@ -276,7 +276,7 @@ func matrixBodyBeforeTheTarget(code string) *matrixWant {
 }
 
 // matrixRowsHiddenAtTheGate are the tools whose routes hold a write by a credential that names a
-// project to the rows its caller reads, at the project gate (rowsHiddenByHandler): a row of a
+// project to the rows its caller reads, at the project gate (routeRow.HidesRow): a row of a
 // project the caller may not read is refused there as an id no row holds. dispatch_result's
 // retraction, a case that names no issue, is one too.
 var matrixRowsHiddenAtTheGate = map[string]bool{

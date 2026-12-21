@@ -65,8 +65,8 @@ type run struct {
 	startupTypes   map[string]bool
 	routeTypes     map[string]bool
 	convertedStops map[*node][]string
-	// readFirst is the read check the READ-FIRST rule finds first on each route of
-	// rowsHiddenByHandler and in the keyed layer (checker.readFirst), which Census.Held pins.
+	// readFirst is the read check the READ-FIRST rule finds first on each route that sets
+	// HidesRow and in the keyed layer (checker.readFirst), which Census.Held pins.
 	readFirst map[string]string
 }
 

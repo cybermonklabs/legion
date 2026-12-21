@@ -254,7 +254,7 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 // related-item check's handler answers a project its caller does not read 404 PROJECT_NOT_FOUND,
 // as an unknown project. The edit of a message its own session posted, an ask's resolve, a
 // comment's resolve and the retraction of a result its own session recorded name a row whose
-// handler hides it from a caller who does not read its project (rowsHiddenByHandler): the
+// handler hides it from a caller who does not read its project (routeRow.HidesRow): the
 // project check reads what the caller reads once and refuses each 403 PROJECT_SCOPE before the
 // handler, as it refuses this token an id no row has. That such a token writes the other objects
 // of a project its person does not read is R-33's open gap, which the project check leaves to row

@@ -1,6 +1,6 @@
 // Package api stands in for the server's package api where the READ-FIRST rule reads it: the
-// routes whose handler hides a row its caller may not read (rowsHiddenByHandler), their handlers
-// and workers, the read check and its helpers, and the keyed layer's answer from a held key.
+// routes whose handler hides a row its caller may not read (HidesRow), their handlers and
+// workers, the read check and its helpers, and the keyed layer's answer from a held key.
 package api
 
 import (
@@ -12,24 +12,6 @@ import (
 type server struct{}
 
 var errMissing = errors.New("missing")
-
-// rowsHiddenByHandler are the routes whose handler answers a row its caller may not read as a
-// missing one.
-var rowsHiddenByHandler = map[string]func(id string) error{
-	"PATCH /api/v2/comments/{id}":       missingRow,
-	"DELETE /api/v2/comments/{id}":      missingRow,
-	"PUT /api/v2/asks/{id}/state":       missingRow,
-	"PATCH /api/v1/comments/{id}":       missingRow,
-	"POST /api/v1/comments/{id}/reopen": missingRow,
-	"PATCH /api/v1/messages/{id}":       missingRow,
-	"POST /api/v1/asks/{id}/answer":     missingRow,
-	"POST /api/v1/results/{id}/retract": missingRow,
-	"PATCH /api/v2/asks/{id}":           missingRow,
-	"PATCH /api/v1/asks/{id}":           missingRow,
-	"PUT /api/v1/asks/{id}/asked-of":    missingRow,
-	"POST /api/v1/asks/{id}/decline":    missingRow,
-	"POST /api/v1/checks/{id}/retract":  missingRow,
-}
 
 func missingRow(string) error { return errMissing }
 
@@ -325,7 +307,7 @@ const (
 	keyExpired
 )
 
-// keyedRouteOf is the keyed layer's reading of a route of rowsHiddenByHandler.
+// keyedRouteOf is the keyed layer's reading of a route that sets HidesRow.
 func (s *server) keyedRouteOf() keyedRoute {
 	return keyedRoute{readsRow: func(w http.ResponseWriter, r *http.Request) bool { return s.requireCallerReads(w, r) }}
 }

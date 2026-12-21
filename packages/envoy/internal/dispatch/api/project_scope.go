@@ -81,7 +81,7 @@ package api
 // read the document check behind reuses), gets this refusal too, so it answers as an id no
 // document has, the answer the document check gives every other caller (withinSeenDocument). The
 // other is a write whose handler answers a row its caller does not read as an id no row has
-// (rowsHiddenByHandler). There a row of a project its caller does not read gets this refusal, so
+// (routeRow.HidesRow). There a row of a project its caller does not read gets this refusal, so
 // it answers as an id no row has here, before the body is read and before every later layer: a
 // row of a private project that the credential names and its caller's person does not read, and a
 // row of a public project whose access list does not name the restricted member the credential
@@ -548,9 +548,9 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 // write that does not resolve within its project is refused as the delegation refuses
 // (outsideScopeRefusal). A target that resolves to no project or to nothing is refused, so the
 // check fails closed, and an object of a private project that the credential does not name gets
-// that same refusal. A write whose path names a document by its id, and a write of
-// rowsHiddenByHandler, is held to its caller's own projects too, as the file comment says, the two
-// places it asks viewer for them. A deployment's write is refused such a caller by name.
+// that same refusal. A write whose path names a document by its id, and a write whose route sets
+// HidesRow, is held to its caller's own projects too, as the file comment says, the two places it
+// asks viewer for them. A deployment's write is refused such a caller by name.
 func (s *server) projectScopeRefusal(
 	ctx context.Context,
 	q queryer,
@@ -620,7 +620,7 @@ func (s *server) projectScopeRefusal(
 			return outsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}
-	if _, hides := rowsHiddenByHandler[route.Method+" "+route.Pattern]; hides {
+	if route.HidesRow != nil {
 		// The project whose readers may read the row: a result's is its check's issue's
 		// (requireReadResultV2), every other row's its own. The list cannot tell a restricted
 		// member from a full one, so a public project is read here too. It is the request's one
@@ -639,39 +639,6 @@ func (s *server) projectScopeRefusal(
 		}
 	}
 	return nil
-}
-
-// rowsHiddenByHandler are the writes, by "<METHOD> <pattern>" on both versions, whose handler
-// answers a row its caller may not read as an id no row has (requireCallerReads,
-// hiddenRowRefusal), each with the route's own answer to an id no row has. projectScopeRefusal
-// holds a caller whose credential names a project to what it reads on them, so such a row is
-// refused there as a missing id is, before any later layer can refuse the one and not the other,
-// and the keyed layer asks the handler's check before every answer from a key that shows the row
-// or reads it again (keyedRoute.readsRow).
-var rowsHiddenByHandler = map[string]func(id string) error{
-	"PATCH /api/v1/comments/{id}":        missingRowV1,
-	"DELETE /api/v1/comments/{id}":       missingRowV1,
-	"POST /api/v1/comments/{id}/resolve": missingRowV1,
-	"POST /api/v1/comments/{id}/accept":  missingRowV1,
-	"POST /api/v1/comments/{id}/reject":  missingRowV1,
-	"POST /api/v1/comments/{id}/reopen":  missingRowV1,
-	"PATCH /api/v1/messages/{id}":        missingRowV1,
-	"DELETE /api/v1/messages/{id}":       missingRowV1,
-	"PATCH /api/v1/asks/{id}":            missingRowV1,
-	"POST /api/v1/asks/{id}/resolve":     missingRowV1,
-	"POST /api/v1/asks/{id}/answer":      missingRowV1,
-	"POST /api/v1/asks/{id}/decline":     missingRowV1,
-	"PUT /api/v1/asks/{id}/asked-of":     missingRowV1,
-	"POST /api/v1/results/{id}/retract":  func(string) error { return retractedResultMissing() },
-	"PATCH /api/v2/comments/{id}":        missingCommentV2,
-	"DELETE /api/v2/comments/{id}":       missingCommentV2,
-	"PUT /api/v2/comments/{id}/body":     missingCommentV2,
-	"PUT /api/v2/comments/{id}/state":    missingCommentV2,
-	"PATCH /api/v2/messages/{id}":        missingMessageV2,
-	"DELETE /api/v2/messages/{id}":       missingMessageV2,
-	"PATCH /api/v2/asks/{id}":            func(id string) error { return askNotFoundV2(id) },
-	"PUT /api/v2/asks/{id}/state":        func(id string) error { return askNotFoundV2(id) },
-	"PUT /api/v2/results/{id}/state":     missingResultV2,
 }
 
 // missingRowV1 is /api/v1's answer to an id no comment, message or ask has: the read's own

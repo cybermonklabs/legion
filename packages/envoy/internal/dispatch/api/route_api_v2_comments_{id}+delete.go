@@ -35,8 +35,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadDeletedComment,
+		IDs:      v2CommentIDs(),
+		HidesRow: missingCommentV2,
+		Reread:   (*server).rereadDeletedComment,
 		// A pending suggestion is rejected out of the document and the margin record projected
 		// again (RejectDeletedCommentSuggestion, projectThreadMark); an orphaned mark is recorded,
 		// not refused. A reject's update is checked for any kept text it reinserts when the

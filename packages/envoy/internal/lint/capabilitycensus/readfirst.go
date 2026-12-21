@@ -6,16 +6,14 @@ import (
 	"go/types"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// The READ-FIRST rule: on each route of rowsHiddenByHandler, on both versions, the read check runs
+// The READ-FIRST rule: on each route that sets HidesRow, on both versions, the read check runs
 // before every statement that reads the route's row or refuses by it, on every path, and nothing
 // before it answers but a refusal. The rule proves it by order: in the handler, in each function
 // the handler calls before its check whose own check comes first (a worker), and in answerHeldKey,
@@ -33,10 +31,10 @@ import (
 // holds on every path where the function holds no goto, since every statement after it runs only
 // once the check let the request on.
 const (
-	hiddenRowsName = "rowsHiddenByHandler"
-	readCheckName  = "api.server.requireCallerReads"
-	heldKeyName    = "api.server.answerHeldKey"
-	readFirstKey   = "readfirst "
+	hidesRowField = "HidesRow"
+	readCheckName = "api.server.requireCallerReads"
+	heldKeyName   = "api.server.answerHeldKey"
+	readFirstKey  = "readfirst "
 )
 
 // readOrder reads functions by the READ-FIRST rule, once each.
@@ -55,46 +53,38 @@ type readFirstOf struct {
 	faults []finding
 }
 
-// readFirst is the READ-FIRST rule over each route rowsHiddenByHandler names and over the keyed
+// readFirst is the READ-FIRST rule over each route that sets HidesRow and over the keyed
 // layer's answer from a held key (heldKeyName): the read checks it finds first on each, by the
 // route (and heldKeyName), " or " between two, and the faults.
 func (c *checker) readFirst(independent map[string]string) (map[string]string, []finding) {
-	value := astread.Value(c.files, hiddenRowsName)
-	literal, ok := ast.Unparen(value).(*ast.CompositeLit)
-	if value == nil || !ok {
-		return nil, []finding{{check: checkInput, subject: hiddenRowsName, message: "the census finds no rowsHiddenByHandler literal, " +
-			"whose routes the READ-FIRST rule reads: point it at the routes whose handler hides a row its caller may not read"}}
+	hiding := map[*routes.Declaration]*routes.Declared{}
+	for index := range c.read.Declared {
+		if each := &c.read.Declared[index]; each.Fields[hidesRowField] != nil {
+			hiding[each.Declaration] = each
+		}
+	}
+	if len(hiding) == 0 {
+		return nil, []finding{{check: checkInput, subject: hidesRowField, message: "the census finds no route whose declaration sets HidesRow, " +
+			"whose routes the READ-FIRST rule reads: set it on each route whose handler hides a row its caller may not read"}}
 	}
 	order := &readOrder{c: c, independent: independent, read: map[*node]readFirstOf{}, helpers: map[*node]readFirstOf{}}
 	var findings []finding
-	listed := map[string]token.Pos{}
-	for _, element := range literal.Elts {
-		route, ok := routeKey(element)
-		if !ok {
-			findings = append(findings, finding{at: element.Pos(), check: checkInput, subject: hiddenRowsName,
-				message: "the READ-FIRST rule cannot read this route: write it as a string literal \"<METHOD> <pattern>\""})
-			continue
-		}
-		listed[route] = element.Pos()
-	}
-	byRoute := map[string]*node{}
-	declared := map[*routes.Declaration]*node{}
-	for _, each := range c.read.Declared {
-		if each.Handler != nil {
-			declared[each.Declaration] = c.nodeOf(each.Handler)
-		}
-	}
+	byRoute := map[string]*routes.Declared{}
 	for _, route := range c.read.Table.Routes() {
-		if _, held := listed[route.Name()]; held {
-			byRoute[route.Name()] = declared[route.Declaration]
+		if each, sets := hiding[route.Declaration]; sets {
+			byRoute[route.Name()] = each
 		}
 	}
 	found := map[string]string{}
-	for _, route := range slices.Sorted(maps.Keys(listed)) {
-		handler, mounted := byRoute[route]
-		if !mounted || handler == nil {
-			findings = append(findings, finding{at: listed[route], check: checkRule, subject: hiddenRowsName,
-				message: route + ": the READ-FIRST rule finds no handler the route table mounts at it, so it cannot read its read check"})
+	for _, route := range slices.Sorted(maps.Keys(byRoute)) {
+		each := byRoute[route]
+		var handler *node
+		if each.Handler != nil {
+			handler = c.nodeOf(each.Handler)
+		}
+		if handler == nil {
+			findings = append(findings, finding{at: each.Fields[hidesRowField].Pos(), check: checkRule, subject: hidesRowField,
+				message: route + ": the READ-FIRST rule cannot read the handler that serves it, so it cannot read its read check"})
 			continue
 		}
 		read := order.function(handler)
@@ -124,20 +114,6 @@ func (c *checker) readFirst(independent map[string]string) (map[string]string, [
 		findings = append(findings, order.helpers[helper].faults...)
 	}
 	return found, findings
-}
-
-// routeKey is the route element, an element of rowsHiddenByHandler, keys.
-func routeKey(element ast.Expr) (string, bool) {
-	pair, ok := element.(*ast.KeyValueExpr)
-	if !ok {
-		return "", false
-	}
-	key, ok := ast.Unparen(pair.Key).(*ast.BasicLit)
-	if !ok {
-		return "", false
-	}
-	route, err := strconv.Unquote(key.Value)
-	return route, err == nil
 }
 
 // function reads n by the rule: the read checks that come first on its paths, its own or a

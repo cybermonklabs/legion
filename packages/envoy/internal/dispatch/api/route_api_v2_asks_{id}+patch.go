@@ -29,7 +29,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: askWriteV2{}},
 		Authorities: []authorityRule{askAskedOfAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
-		IDs: v2AskIDs(),
+		IDs:      v2AskIDs(),
+		HidesRow: func(id string) error { return askNotFoundV2(id) },
 		// A reword of a block ask rewrites its block (docs.SetAskBlockText).
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,

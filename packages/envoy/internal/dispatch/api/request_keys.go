@@ -215,7 +215,7 @@ type keyedRoute struct {
 	// rereads no post.
 	reread keyedReread
 	// readsRow is the hidden-row check (requireCallerReads) of a route whose handler answers a row
-	// its caller may not read as an id no row has (rowsHiddenByHandler), which keyedWrites sets:
+	// its caller may not read as an id no row has (routeRow.HidesRow), which keyedWrites sets:
 	// answerHeldKey asks it before every answer from a key that shows the row or reads it again - a
 	// kept answer made after that check passed, a recovery point, a committed write - so a caller
 	// that may no longer read the row gets the answer of an id no row has, never the answer of a
@@ -509,7 +509,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
-	if missing, hides := rowsHiddenByHandler[method+" "+pattern]; hides {
+	if missing := mounted.HidesRow; missing != nil {
 		base.readsRow = func(w http.ResponseWriter, r *http.Request) bool {
 			return s.requireCallerReads(replayedRefusal{w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
 		}

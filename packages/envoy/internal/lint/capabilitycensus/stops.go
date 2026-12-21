@@ -73,8 +73,8 @@ type Census struct {
 	// each origin the census reads as an unread code that a function of a site stop of that code
 	// (Sites[f][""]) hands a writer, by the function whose own body holds it, pinned once under its
 	// kind (Origins) with the number of such site stops it reaches. A read-first line is
-	// "readfirst <route>\t<checks>\t1": the read checks the READ-FIRST rule finds first on a route of
-	// rowsHiddenByHandler ("<function> <check>", " or " between two), and on api.server.answerHeldKey.
+	// "readfirst <route>\t<checks>\t1": the read checks the READ-FIRST rule finds first on a route
+	// that sets HidesRow ("<function> <check>", " or " between two), and on api.server.answerHeldKey.
 	Held string
 	// Origins are the kinds of the unread origins the origin pins hold (originKind), each with why
 	// an origin of the kind carries no error a writer maps, or the refusal the judge reaches for
@@ -97,7 +97,7 @@ type Census struct {
 	// on a type of another module, that write no status the census must read, by site, each with
 	// its reason; any other is a status the census cannot read.
 	ServeHTTP map[SiteKey]string
-	// RowIndependent are the functions a route of rowsHiddenByHandler may call before its read
+	// RowIndependent are the functions a route that sets HidesRow may call before its read
 	// check (readFirst), by the census's name for each, with why it depends on no stored row: it
 	// reads the request's shape, or the caller's class and scopes; one handed the
 	// http.ResponseWriter answers only a refusal. A field ("<package>.<type>.<field>") is a flag
@@ -736,10 +736,10 @@ const unreadOriginsReason = "each of these refusals is an origin the census cann
 const targetReason = "the resolution of a path target, which judgeStep reads through the same core and answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"
 
 // hiddenScopeReason is why the answer a credential that names a project gets for a row it may not
-// read on a route of rowsHiddenByHandler is no rule of that route.
+// read on a route that sets HidesRow is no rule of that route.
 const hiddenScopeReason = "a credential that names a project is answered for a row it may not read what it is answered for an id no row has, " +
-	"the project-scope layer's refusal (outsideScopeRefusal), which that layer (projectScopeRefusal) gives first on every route of " +
-	"rowsHiddenByHandler, and which judgeStep judges by the same check"
+	"the project-scope layer's refusal (outsideScopeRefusal), which that layer (projectScopeRefusal) gives first on every route that sets " +
+	"HidesRow, and which judgeStep judges by the same check"
 
 // unreadOrigins are the kinds of the unread origins the site stops of a code the census cannot
 // read hold (Census.Origins), each with why an origin of the kind carries no mapped error.
@@ -763,7 +763,7 @@ const jsontextReason = "the error of a jsontext.Decoder graphstore reads attribu
 	"jsontext's own syntactic errors and io.ErrUnexpectedEOF, since a bytes.Buffer answers no error but io.EOF and the decoder runs no code of " +
 	"the module, none of which writeHandlerError maps"
 
-// rowIndependent are the functions a route of rowsHiddenByHandler may call before its read check
+// rowIndependent are the functions a route that sets HidesRow may call before its read check
 // (Census.RowIndependent).
 var rowIndependent = map[string]string{
 	"api.requireUUIDPath":             "it refuses a path id that is no UUID, the request's shape",

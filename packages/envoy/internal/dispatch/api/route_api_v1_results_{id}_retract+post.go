@@ -17,6 +17,7 @@ var _ = declareRoute(routeDecl{
 	// recorded on, one hop through check_results (projectOfCheckResult).
 	WriteClass: scopeProject,
 	ID:         &idRoute{Reason: "a check result id"},
+	HidesRow:   func(string) error { return retractedResultMissing() },
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.CheckResultRetraction{},
 		Request: checkResultRetractionInput{},

@@ -277,6 +277,10 @@ type routeDecl struct {
 	// (refs.Reader).
 	ID *idRoute
 
+	// HidesRow is the route's own answer to an id no row has, on a write whose handler answers a
+	// row its caller may not read as such an id; nil on every other route (routeRow.HidesRow).
+	HidesRow func(id string) error
+
 	// OAuthScopes is the set the route needs of the credential that calls it, which
 	// gateRouteScopes enforces; GET /api/v1 and `envoy-dispatch routes` list it.
 	//

@@ -25,8 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: editMessageInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Message{}},
 		Scope: scopeProject, ProjectOf: projectPathMessage,
-		IDs:    v2MessageIDs(),
-		Reread: (*server).rereadMessage,
+		IDs:      v2MessageIDs(),
+		HidesRow: missingMessageV2,
+		Reread:   (*server).rereadMessage,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, notAuthorRefusal, correctionOfDirectRefusal, messageInvalidRefusal,
 			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,

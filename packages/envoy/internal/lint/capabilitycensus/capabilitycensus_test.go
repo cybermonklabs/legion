@@ -368,7 +368,7 @@ var readFirstCensus = Census{RowIndependent: map[string]string{
 	"api.server.replayAnswer under api.heldRequestKey.answeredBeforeReadCheck": "under the flag the kept answer is a refusal that read no row",
 }}
 
-// The READ-FIRST rule reads each route of rowsHiddenByHandler (testdata/readfirst) and the keyed
+// The READ-FIRST rule reads each route that sets HidesRow (testdata/readfirst) and the keyed
 // layer's answer from a held key: a read check that comes first in the handler, or in the worker a
 // handler calls after its request's shape alone, is found, and Census.Held pins it; the handler's
 // statements after a worker that runs on every path (editAsk) come after the check. An existence
@@ -386,19 +386,17 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 	early := "it returns before its read check (api.server.requireCallerReads) where no refusal came first"
 	operand := "an operand of the condition of its read check, "
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "readfirst"), newAnalyzer(held(t, readFirstCensus, "readfirst")), linttest.Unmatched, apiTree),
-		reported(file, 107, checkRule, "api.server.putAskStateV2", "PUT /api/v2/asks/{id}/state: no read check (api.server.requireCallerReads) comes first in its handler"),
-		reported(file, 111, checkRule, "api.server.putAskStateV2", "a call of api.server.loadRow "+first),
-		reported(file, 159, checkRule, "api.server.reopenCommentAs", "a call of api.server.loadRow "+first),
-		reported(file, 164, checkRule, "api.server.reopenCommentAs", "a call of api.reopenRefusal "+first),
-		reported(file, 190, checkRule, "api.server.editMessageAs", "a call of api.server.messageDeleted "+first),
-		reported(file, 235, checkRule, "api.server.handAskOn", "a write to the http.ResponseWriter, w.WriteHeader, "+first),
-		reported(file, 236, checkRule, "api.server.handAskOn", early),
-		reported(file, 245, checkRule, "api.server.declineAsk", operand+"isServiceAccount(r), takes the branch with no refusal of its own"),
-		reported(file, 284, checkRule, "api.server.recordAnswer", "a call of api.server.askClosed "+first),
-		reported(file, 305, checkRule, "api.server.retractCheckResultAs", "a call of api.server.loadRow "+first),
-		reported(file, 346, checkRule, "api.server.answerHeldKey", "a call of api.server.replayAnswer "+first),
-		reported(file, 347, checkRule, "api.server.answerHeldKey", early),
-		reported(file, 377, checkRule, "api.server.editAskV2", operand+"!isServiceAccount(r), skips the check where it is false"),
+		reported(file, 141, checkRule, "api.server.reopenCommentAs", "a call of api.server.loadRow "+first),
+		reported(file, 146, checkRule, "api.server.reopenCommentAs", "a call of api.reopenRefusal "+first),
+		reported(file, 172, checkRule, "api.server.editMessageAs", "a call of api.server.messageDeleted "+first),
+		reported(file, 217, checkRule, "api.server.handAskOn", "a write to the http.ResponseWriter, w.WriteHeader, "+first),
+		reported(file, 218, checkRule, "api.server.handAskOn", early),
+		reported(file, 227, checkRule, "api.server.declineAsk", operand+"isServiceAccount(r), takes the branch with no refusal of its own"),
+		reported(file, 266, checkRule, "api.server.recordAnswer", "a call of api.server.askClosed "+first),
+		reported(file, 287, checkRule, "api.server.retractCheckResultAs", "a call of api.server.loadRow "+first),
+		reported(file, 328, checkRule, "api.server.answerHeldKey", "a call of api.server.replayAnswer "+first),
+		reported(file, 329, checkRule, "api.server.answerHeldKey", early),
+		reported(file, 359, checkRule, "api.server.editAskV2", operand+"!isServiceAccount(r), skips the check where it is false"),
 		reported(file, 4, checkInput, "access.CredentialCovers", ""),
 		reported(file, 4, checkInput, "api.goingToolRoutesV2", ""),
 		reported(file, 4, checkInput, "api.handlerErrorWriters", ""),
@@ -408,7 +406,9 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 		reported(file, 4, checkInput, "api.viewerReads", ""),
 		reported(file, 4, checkInput, "apicode", ""),
 		reported(file, 4, "matrix", "capabilityMatrixStates", ""),
-		reported(file, 85, checkRule, "api.server.requireRowThenReadV2", "a call of api.server.requireRowV2 "+first),
+		reported(file, 67, checkRule, "api.server.requireRowThenReadV2", "a call of api.server.requireRowV2 "+first),
+		reported(file, 89, checkRule, "api.server.putAskStateV2", "PUT /api/v2/asks/{id}/state: no read check (api.server.requireCallerReads) comes first in its handler"),
+		reported(file, 93, checkRule, "api.server.putAskStateV2", "a call of api.server.loadRow "+first),
 	)
 }
 

@@ -45,8 +45,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadComment,
+		IDs:      v2CommentIDs(),
+		HidesRow: missingCommentV2,
+		Reread:   (*server).rereadComment,
 		// A state projects the margin record again, and an accept writes the suggestion's
 		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out.
 		Refusals: documentContentRefusals(

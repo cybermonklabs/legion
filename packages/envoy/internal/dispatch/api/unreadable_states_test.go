@@ -1,5 +1,5 @@
 // unreadable_states_test.go holds the routes that answer a row of a project its caller may not
-// read as an id no row holds (rowsHiddenByHandler), and the capability route's answer about their
+// read as an id no row holds (routeRow.HidesRow), and the capability route's answer about their
 // calls, to that answer in every state the verdict matrix gives a census rule of theirs and in the
 // no-op their descriptions name. The rules and their states are not chosen here: they are the cases
 // each family's capabilityMatrixStates literal lists on those routes, read from the families' files
@@ -267,7 +267,7 @@ func unreadableStateCallAt(ctx context.Context, catalogue GoingCatalogue, routes
 	argument := chosen.path["id"]
 	row, _ := arguments[argument].(string)
 	route, mounted := routes[name]
-	_, hidden := rowsHiddenByHandler[name]
+	hidden := route.HidesRow != nil
 	switch {
 	case len(chosen.path) != 1 || argument == "":
 		return unreadableStateCall{}, "", fmt.Errorf("%s names its row by no {id} alone", name)
@@ -276,7 +276,7 @@ func unreadableStateCallAt(ctx context.Context, catalogue GoingCatalogue, routes
 	case !mounted:
 		return unreadableStateCall{}, "", fmt.Errorf("%s is no route the server mounts", name)
 	case !hidden:
-		return unreadableStateCall{}, "", fmt.Errorf("%s is no route that answers a hidden row as a missing one (rowsHiddenByHandler)", name)
+		return unreadableStateCall{}, "", fmt.Errorf("%s is no route that answers a hidden row as a missing one (routeRow.HidesRow)", name)
 	}
 	absent := maps.Clone(arguments)
 	absent[argument] = missing
@@ -720,7 +720,7 @@ func unreadableStateKeep(t *testing.T, rig *brokerTokenRig, built []unreadableSt
 }
 
 // TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRoute: on each route that
-// answers a row of a project its caller may not read as an id no row holds (rowsHiddenByHandler),
+// answers a row of a project its caller may not read as an id no row holds (routeRow.HidesRow),
 // each census rule, in each state the verdict matrix gives it there, answers such a caller for such a
 // row exactly as for an id no row holds, on /api/v2 and on the route's /api/v1 twin. The states are
 // the cases each family's capabilityMatrixStates literal lists, read from the families' files

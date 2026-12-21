@@ -16,5 +16,6 @@ var _ = declareRoute(routeDecl{
 	Successor:  successorIs(http.MethodPut, "/comments/{id}/state"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	HidesRow:   missingRowV1,
 	Shape:      routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: actorInput{}, OptionalRequest: true},
 })

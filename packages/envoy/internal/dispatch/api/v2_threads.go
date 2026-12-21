@@ -491,7 +491,7 @@ func readsRowOfNoProject(ctx context.Context, q queryer, read, id string, viewer
 
 // hiddenRowViewer is the projects the hidden-row check holds caller to (requireCallerReads): what
 // its credential reads, the request's one read of them (requestViewer), which the project check
-// has already made for a credential that names a project (rowsHiddenByHandler). A credential that
+// has already made for a credential that names a project (routeRow.HidesRow). A credential that
 // readsAsItsPerson is held to what its person reads (access.RecordedViewer) instead.
 func (s *server) hiddenRowViewer(r *http.Request, caller model.Actor) (model.Viewer, error) {
 	if readsAsItsPerson(caller.Credential) {
@@ -523,7 +523,7 @@ func readsAsItsPerson(credential *model.Credential) bool {
 // credential that names no project. For one that names a project it is the route layer's refusal
 // (withinProjectScope, outsideScopeRefusal), which answers such a credential an id no row has
 // before the route reads anything; the project check refuses it such a row there first on every
-// route whose handler asks this (rowsHiddenByHandler), so a route left off that list still gives
+// route whose handler asks this (routeRow.HidesRow), so a route that does not set it still gives
 // it this one answer. The writes that ask it are none a delegation reads (DelegationRead), so a
 // delegated token is refused as the delegation refuses a write.
 func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
