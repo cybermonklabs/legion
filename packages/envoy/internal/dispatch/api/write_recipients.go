@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -412,8 +413,10 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 	if askID == "" {
 		return nil
 	}
+	// The ask's person is a recipient while the ask is open on an open issue (inboxsql.InboxOpenAsk),
+	// whoever reads it: who the write reaches is no viewer's read, so no project test applies.
 	var person *string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
+	err := s.deps.Store.Pool.QueryRow(ctx, `select `+inboxsql.AskedOfPersonExpression+` `+inboxsql.AskReadFrom+` where a.id = $1 and `+inboxsql.InboxOpenAsk, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -638,7 +641,7 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		}
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
-		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
+		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
 		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
 			where `+rootFilter+` and root.target = 'session:' || $2
