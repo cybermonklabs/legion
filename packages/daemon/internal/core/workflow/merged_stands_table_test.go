@@ -106,12 +106,16 @@ func msTesterReport(task, commit string, failed []string) Report {
 		Session: "s-test", FailedTasks: failed}
 }
 
-// msCaseALate: row 8 (a) with c already waiting for attestation, a's failure at c1 kept: the late path.
+// msCaseALate: row 8 (a) with c already waiting for attestation, a's failure at c1 kept: the late
+// path. a went back for that failure and passed again (its Pass counts the one return), so the
+// request still joins c again (returnedFailure).
 func msCaseALate() State {
 	s := msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil)
 	c := msCIntegration()
 	c.Wait = WaitAttestation
-	s.Tasks = []Task{msATask(PullRequestMerged), c}
+	a := msATask(PullRequestMerged)
+	a.Pass = 1
+	s.Tasks = []Task{a, c}
 	s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1",
 		Verdict: VerdictFail}}
 	return s

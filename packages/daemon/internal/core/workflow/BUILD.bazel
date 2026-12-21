@@ -56,6 +56,7 @@ go_test(
         "own_head_read_table_test.go",
         "report_place_table_test.go",
         "report_reviewed_test.go",
+        "request_returned_test.go",
         "resting_root_test.go",
         "retro_busy_agent_test.go",
         "return_while_waiting_test.go",
