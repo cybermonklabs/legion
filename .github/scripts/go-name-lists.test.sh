@@ -48,6 +48,8 @@ root="$work/root"
 dir=packages/daemon/internal/daemon
 pkg="//$dir"
 mkdir -p "$root/.github/scripts" "$root/bazel" "$root/$dir"
+mkdir -p "$root/tests/models"
+printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
 cp "$script_dir/go_name_lists.py" "$script_dir/go_build_tags.py" "$root/.github/scripts/"
 cp "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/"
 printf 'module example.com/daemon\n\ngo 1.21\n' > "$root/packages/daemon/go.mod"
@@ -270,6 +272,33 @@ check "exits 1" "$(is "$status" 1)"
 check "names the skipped test no part runs" \
   "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB, which no other Go test target of $dir runs by its -test.run without skipping it")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: a skipped test run by the model command is covered"
+cat > "$root/tests/models/manifest.json" <<'JSON'
+{"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestB$"}],"depths":{"ci":{"legs":[{"name":"quint","stages":["typecheck"]},{"name":"go-tests","stages":["go-tests"]}]}}}]}
+JSON
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+run_check model_covered
+check "exits 0 when the model's CI leg runs TestB" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+
+echo "case: a model's test list must not name a nonexistent test"
+cat > "$root/tests/models/manifest.json" <<'JSON'
+{"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^(TestB|TestGhost)$"}],"depths":{"ci":{"legs":[{"name":"quint","stages":["typecheck"]},{"name":"go-tests","stages":["go-tests"]}]}}}]}
+JSON
+run_check model_missing
+check "exits 1" "$(is "$status" 1)"
+check "names the nonexistent test and the manifest" "$(contains "$out" "tests/models/manifest.json.*TestGhost")"
+
+echo "case: a model test selected only at deep does not cover a CI skip"
+cat > "$root/tests/models/manifest.json" <<'JSON'
+{"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay","depths":["deep"]}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestB$"}],"depths":{"ci":{},"deep":{}}}]}
+JSON
+run_check model_deep_only
+check "exits 1" "$(is "$status" 1)"
+check "names TestB as uncovered" "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB")"
+printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
 
 echo "case: rule 4 counts a part's run of a name its own -test.skip takes as no run"
 defaults
