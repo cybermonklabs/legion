@@ -9,9 +9,11 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -72,12 +74,18 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				_, _ = w.Write(recorder.Body.Bytes())
 			}))
 			t.Cleanup(server.Close)
-			// The client's window on the listener ends where the row's waits give up
-			// (testwait.GiveUpAt), not at CallWindow's 5 s: the listener answers once its check of
-			// the issuer, armed the same way (newClusterIssuer), is done, in the machine's time.
+			// The client counts its window, and waits out each Retry-After, on a clock that moves to
+			// the end of each wait as the client arms it, so the window holds the same tries however
+			// long the machine takes over one. On the machine's clock a first try that took 4 s on a
+			// loaded runner left the 5 s window no room for the 1 s wait, and the send ended after
+			// that one try (Client.do). No call gets a window of its own (a deadline with no end):
+			// that clock would move to its end and cut the call off. The send's context bounds it.
+			tries := clocktest.New(time.Now())
+			tries.MoveAtEachArm(t)
 			client := dispatchenvoy.New(server.URL,
 				dispatchenvoy.WithAccountTokenFile(accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
-				dispatchenvoy.WithToken(rigSharedToken), dispatchenvoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
+				dispatchenvoy.WithToken(rigSharedToken),
+				dispatchenvoy.WithClock(tries), dispatchenvoy.WithCallDeadline(clock.DeadlineAt(time.Time{}, false)))
 
 			a := rig.register(t, "ses_issuer_a_"+tag, "A")
 			rig.claim(t, a.id, role)

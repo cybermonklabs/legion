@@ -503,15 +503,14 @@ type poolPeer struct {
 	reload  func(t *testing.T, poolSize int)
 }
 
-// startPoolPeer starts a peer from a config file, through startFirstTime as startRoutePeer does, so
-// a port another process took between its reservation and the bind is drawn again. Its reload onto
-// a route pool of another size waits until the peer applied the change (its own "Reloaded:
-// cluster" line, reload.go:470, and its "Reloaded server configuration"). A reload that changes a
-// server's pool size closes every pooled route it holds (nats-server 2.15.1
-// server/reload.go:2711-2715, :2733-2735), those the hub's servers dialed to it among them, and a
-// server whose implicit route it dialed closes dials that route again (client.go:6474, :6529;
-// route.go:2894-2910): so the hub dials the peer anew at a moment the test chooses. Servers of
-// different pool sizes route to each other (route.go:2170-2173).
+// startPoolPeer starts a peer as startPeer does, from a config file, through startFirstTime as
+// startRoutePeer does. Its reload onto a route pool of another size waits until the peer applied
+// the change (its own "Reloaded: cluster" and "Reloaded server configuration" lines). A reload that
+// changes a server's pool size closes every pooled route it holds (nats-server 2.15.4
+// server/reload.go:3544-3549, :3567-3569), those the hub's servers dialed to it among them, and a
+// server whose implicit route it dialed closes dials that route again after a random delay under
+// 100 ms (client.go:6731-6735, :6786-6790; route.go:2921-2937): so the hub dials the peer anew at a
+// moment the test chooses. Servers of different pool sizes route to each other (route.go:2193-2196).
 func startPoolPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) poolPeer {
 	t.Helper()
 	host := testport.LoopbackIP().String()
@@ -525,9 +524,9 @@ func startPoolPeer(t *testing.T, natsServer, name, routeHost string, routeTo []i
 		route int
 		p     *cmdtest.Process
 	)
-	// Every option is in the file: nats-server takes a reload's file over its flags but refuses one
-	// that would change the server's name, which a name given only as a flag does, the file
-	// naming none ("config reload not supported for ServerName"). It reads the ports the attempt
+	// Every option is in the file, the name too: a reload applies the flags over the file again,
+	// but not a name given as a flag (opts.go, MergeOptions), so such a name would read as a change
+	// of the server's name, which nats-server refuses to reload. It writes the ports the attempt
 	// that started the peer drew.
 	write := func(t *testing.T, poolSize int) {
 		t.Helper()
