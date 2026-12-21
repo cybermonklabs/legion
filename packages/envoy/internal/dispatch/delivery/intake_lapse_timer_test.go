@@ -215,6 +215,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	}
 	// Past the loss deadline the hold had before the renewal, which only the renewal moved on. The
 	// move passes the holder's next renewal too, which the row lets land before it reads the hold.
+	time.Sleep(16 * time.Second) // CONTROL ONLY: a loaded machine's 16 s stall before the holder's second renewal
 	if again := renewals.next(t, beforeRenewal, taken.Add((beforeRenewal.Sub(taken)/intakeHoldRenew+1)*intakeHoldRenew),
 		"the holder's renewal on the way to the loss deadline it had before the first"); again.err != nil || again.rows != 1 {
 		t.Fatalf("the holder's second renewal affected %d rows (error %v), want the holder's own row", again.rows, again.err)
