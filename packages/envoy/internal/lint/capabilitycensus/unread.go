@@ -150,8 +150,8 @@ func (w *walk) dispatchedTo(n *node) bool {
 // walk what the call runs itself, the function literals its value names, and what each parameter
 // it runs through is passed at the calls w came through, but nothing for a go statement's call,
 // whose result reaches no caller; on any other walk what run.callees enters, and those
-// parameters' functions besides. A judge's walk and a pin walk enter as well what a variable or a
-// field that a parameter stored can hold (shape.stored).
+// parameters' functions besides. Every walk enters as well what a variable or a field that a
+// parameter stored can hold (shape.stored), so a literal held there is read at that call.
 func (w *walk) callees(n *node, c *call) []*node {
 	r := w.run
 	s := r.shapeOf(n, c)
@@ -187,11 +187,9 @@ func (w *walk) callees(n *node, c *call) []*node {
 			}
 		}
 	}
-	if w.judging || w.pinning {
-		for _, fn := range s.stored {
-			if !slices.Contains(callees, fn) {
-				callees = append(callees, fn)
-			}
+	for _, fn := range s.stored {
+		if !slices.Contains(callees, fn) {
+			callees = append(callees, fn)
 		}
 	}
 	if s.settled {
@@ -219,17 +217,14 @@ type paramUse struct {
 }
 
 // argue keeps e, an edge w took, and, where its call runs its callee itself (by its name or
-// through a parameter, walkArgs.through), follows each call w met through a parameter of the
-// callee to what e's call passes there.
+// through a parameter, walkArgs.through) or through a func value that can hold it (valueCall),
+// follows each call w met through a parameter of the callee to what e's call passes there.
 func (w *walk) argue(e edge) {
 	args := w.arguments()
 	if e.call.called == nil || w.run.c.byObject[e.call.called.Origin()] != e.callee {
 		args.dispatched[e.callee] = true
 	}
-	if !w.run.runs(e.caller, e.call, e.callee) && !args.through[e] {
-		if w.valueCall(e) {
-			w.watchIncoming(e)
-		}
+	if !w.run.runs(e.caller, e.call, e.callee) && !args.through[e] && !w.valueCall(e) {
 		return
 	}
 	args.incoming[e.callee] = append(args.incoming[e.callee], e)
@@ -248,12 +243,14 @@ func (w *walk) argue(e edge) {
 }
 
 // unresolved is a call through a parameter whose function a walk had entered through no call that
-// runs it, where the program's calls of the function pass a value the census cannot follow.
+// runs it, where the program's calls of the function pass a value the census cannot follow; with
+// passed, the parameter of the call's own function (n) that key's function passes key on to.
 type unresolved struct {
-	w   *walk
-	n   *node
-	c   *call
-	key paramKey
+	w      *walk
+	n      *node
+	c      *call
+	key    paramKey
+	passed *paramKey
 }
 
 // paramCallees is what key, a parameter c (a call of n's) runs through, is passed at each call w
@@ -280,7 +277,10 @@ func (w *walk) paramCallees(n *node, c *call, key paramKey) []*node {
 // argumentAt is what e's call, which runs e's callee, passes the callee's parameter index that
 // c, a call of n's, runs through: the functions the argument names, followed up the calls w came
 // through where it is the caller's own parameter, and a report at c where it names none, is a
-// local variable, or is a value the census cannot follow.
+// local variable, or is a value the census cannot follow. Where w came through no call into the
+// caller yet, the caller's parameter is read at every call of the caller the program holds, and
+// argue reads it again at each call into the caller w takes later (paramUse), so that reading's
+// report waits for the run's end (unresolved), as paramCallees' does.
 func (w *walk) argumentAt(n *node, c *call, e edge, index int, seen map[argued]bool) []*node {
 	if seen[argued{e, index}] {
 		return nil
@@ -311,7 +311,14 @@ func (w *walk) argumentAt(n *node, c *call, e edge, index int, seen map[argued]b
 		up := w.arguments().incoming[e.caller]
 		if len(up) == 0 {
 			wide := r.c.paramFuncs(e.caller, param, map[any]bool{})
-			unread, inert = unread || wide.unread || len(wide.seams) > 0, inert || wide.inert
+			pending := paramUse{index: param, in: n, call: c}
+			if uses := w.arguments().uses; !slices.Contains(uses[e.caller], pending) {
+				uses[e.caller] = append(uses[e.caller], pending)
+			}
+			if wide.unread || len(wide.seams) > 0 {
+				r.unread.unresolved = append(r.unread.unresolved, unresolved{w: w, n: n, c: c, key: paramKey{e.caller, param}, passed: &key})
+			}
+			inert = inert || wide.inert
 			fns = append(fns, wide.fns...)
 			continue
 		}
@@ -670,19 +677,23 @@ func (r *reader) holdsType(name string) bool {
 }
 
 // receiverShift is 1 where e's call runs its callee, a method, through a value that takes the
-// receiver as its first argument (a method expression's), and 0 for any other.
+// receiver as its first argument (a method expression's), and 0 for any other: in package api's
+// syntax where the call's function type takes one parameter more than the method, so that a call
+// of a variadic method by its name passing extra arguments is no such call; in any other package
+// where the call passes one argument more than the method takes.
 func (r *reader) receiverShift(e edge) int {
 	if e.callee.object == nil || e.callee.object.Signature().Recv() == nil {
 		return 0
 	}
-	arity := -1
-	switch {
-	case e.call.expr != nil:
-		arity = len(e.call.expr.Args)
-	case e.call.site != nil:
-		arity = e.call.site.Call.Arity
+	if e.call.expr != nil {
+		if t := r.pass.TypesInfo.TypeOf(e.call.expr.Fun); t != nil {
+			if sig, ok := t.Underlying().(*types.Signature); ok && sig.Params().Len() == e.callee.object.Signature().Params().Len()+1 {
+				return 1
+			}
+		}
+		return 0
 	}
-	if arity == len(e.callee.params)+1 {
+	if e.call.site != nil && e.call.site.Call.Arity == len(e.callee.params)+1 {
 		return 1
 	}
 	return 0
@@ -864,10 +875,16 @@ func (r *reader) mapMatches() bool {
 // Census.Implementers that names no interface a call the walks met cannot list.
 func (r *run) unreadFaults() []finding {
 	for _, each := range r.unread.unresolved {
-		if len(each.w.arguments().incoming[each.key.fn]) == 0 {
-			r.unreadAt(each.n, each.c, "it calls its parameter "+paramName(each.key)+", which a call of "+each.key.fn.function()+
-				" passes a value the census cannot follow: "+paramAdvice)
+		if len(each.w.arguments().incoming[each.key.fn]) > 0 {
+			continue
 		}
+		if each.passed != nil {
+			r.unreadAt(each.n, each.c, "it calls its parameter "+paramName(*each.passed)+", which "+each.key.fn.function()+" passes on from its parameter "+
+				paramName(each.key)+", and a call of "+each.key.fn.function()+" passes there a value the census cannot follow: "+paramAdvice)
+			continue
+		}
+		r.unreadAt(each.n, each.c, "it calls its parameter "+paramName(each.key)+", which a call of "+each.key.fn.function()+
+			" passes a value the census cannot follow: "+paramAdvice)
 	}
 	faults := slices.SortedFunc(maps.Keys(r.unread.findings), func(x, y finding) int {
 		return cmp.Or(cmp.Compare(x.at, y.at), strings.Compare(x.site.Path, y.site.Path), cmp.Compare(x.site.Line, y.site.Line),

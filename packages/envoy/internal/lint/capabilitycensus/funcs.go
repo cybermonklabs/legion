@@ -503,9 +503,10 @@ func (r *reader) funcReturnsOf(n *node, index int) []value {
 }
 
 // captured is variable, a capture of n, a function literal of package api, read as a func value
-// in the function of package api that declares it (program.Sink.Captured); unread where no
-// function of package api declares it, or where that function assigns it after n.
-func (r *reader) captured(n *node, variable *types.Var) value {
+// in the function of package api that declares it (program.Sink.Captured), or with elements as
+// the elements it holds (program.Sink.CapturedElements); unread where no function of package api
+// declares it, or where that function assigns it after n.
+func (r *reader) captured(n *node, variable *types.Var, elements bool) value {
 	unread := value{kind: program.ReadUnread, name: "capture " + variable.Name()}
 	if n.lit == nil {
 		return unread
@@ -534,7 +535,11 @@ func (r *reader) captured(n *node, variable *types.Var) value {
 	if frame == nil {
 		return unread
 	}
-	origins, ok := r.sinkOf(frame).Captured(variable, n.lit.Pos())
+	captured := r.sinkOf(frame).Captured
+	if elements {
+		captured = r.sinkOf(frame).CapturedElements
+	}
+	origins, ok := captured(variable, n.lit.Pos())
 	if !ok {
 		return unread
 	}

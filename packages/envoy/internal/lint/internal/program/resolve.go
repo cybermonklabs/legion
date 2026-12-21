@@ -362,14 +362,29 @@ func (p *Program) Func(path, name string) *Func {
 // "(*<path>.server).<name>"); nil where the reader could not read the handler or the closure keeps
 // no such function.
 func (p *Program) Handler(declaration *routes.Declaration) *Func {
-	full := declaration.Handler
-	recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
-	if !ok || !strings.HasPrefix(full, "(") {
+	if !strings.HasPrefix(declaration.Handler, "(") {
 		return nil
 	}
-	recv = strings.TrimPrefix(recv, "*")
-	dot := strings.LastIndex(recv, ".")
-	return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
+	return p.FullFunc(declaration.Handler)
+}
+
+// FullFunc is the function the closure keeps by its full name (types.Func.FullName:
+// "<path>.<name>", or "(*<path>.<type>).<name>" for a method); nil where it keeps none.
+func (p *Program) FullFunc(full string) *Func {
+	if strings.HasPrefix(full, "(") {
+		recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
+		if !ok {
+			return nil
+		}
+		recv = strings.TrimPrefix(recv, "*")
+		dot := strings.LastIndex(recv, ".")
+		return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
+	}
+	dot := strings.LastIndex(full, ".")
+	if dot < 0 {
+		return nil
+	}
+	return p.Func(full[:dot], full[dot+1:])
 }
 
 // Declaration is what a census entry that names a function by its file and its name ("F",

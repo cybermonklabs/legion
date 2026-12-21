@@ -811,10 +811,12 @@ type StoredResult struct {
 // module as types.TypeString writes it: of a value of the type Strings[From], a non-generic named
 // type of the module that declares each method of the interface itself; of a value of the
 // module's interface Strings[From] (Via); or of a value of any other type (Outside), Strings[From]
-// its text.
+// its text. Promoted marks a type one of whose methods of the interface an interface it embeds
+// answers, which runs whatever value the embedded field holds.
 type Conversion struct {
 	Interface, From int
 	Via, Outside    bool
+	Promoted        bool
 }
 
 // Converted is one named type of the module, Strings[Type] ("<package path>.<type name>"), that a

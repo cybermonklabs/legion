@@ -60,3 +60,21 @@ var OnPage func() error
 func init() { OnPage = func() error { return nil } }
 
 func RunOnPage() error { return OnPage() }
+
+// Bell rings; RingAll calls it, which only ringUnwalked calls, a function of package api no walk
+// of the census reaches.
+type Bell interface{ Ring() error }
+
+func RingAll(b Bell) error { return b.Ring() }
+
+// Gong strikes; StrikeOne calls it and OnQuiet, and a judge alone reaches it (judgeTitler).
+type Gong interface{ Strike() error }
+
+func StrikeOne(g Gong) error {
+	OnQuiet()
+	return g.Strike()
+}
+
+// OnQuiet is written here with a function that runs a read, and in package served with one that
+// runs nothing.
+var OnQuiet = func() { Index(context.Background(), nil, "quiet") }

@@ -147,6 +147,11 @@ type Table struct {
 	// declaration at all, each of the two functions the package does not declare, and each field of
 	// routeDecl and routeRow the reader neither reads nor names in Unmodelled.
 	Unreadable []Unread
+	// Judges is the function each call of declareCapabilityJudge names as its judge, by
+	// types.Func.FullName ("(*<path>.server).judgeX"), in source order; JudgeUnread marks a call
+	// whose judge names no function.
+	Judges      []string
+	JudgeUnread bool
 }
 
 func (*Table) AFact() {}
@@ -481,6 +486,7 @@ func (r *reader) table() {
 		}
 		declare[name] = function
 	}
+	judgeDeclare, _ := r.pass.Pkg.Scope().Lookup("declareCapabilityJudge").(*types.Func)
 	for name, value := range astread.Vars(files) {
 		if object, ok := r.pass.TypesInfo.Defs[name].(*types.Var); ok {
 			r.values[object] = value
@@ -511,6 +517,10 @@ func (r *reader) table() {
 				return true
 			}
 			called := r.pass.TypesInfo.Uses[name]
+			if judgeDeclare != nil && called == judgeDeclare {
+				r.judge(call)
+				return true
+			}
 			kind := ""
 			for _, declared := range []string{"declareRoute", "declareRow"} {
 				if function := declare[declared]; function != nil && called == function {
@@ -540,6 +550,28 @@ func (r *reader) table() {
 	for _, name := range []string{"routeDecl", "routeRow"} {
 		r.coverFields(name)
 	}
+}
+
+// judge reads call, a call of declareCapabilityJudge, into Table.Judges: the function its second
+// argument names, a method expression or a function's name; JudgeUnread where it names none.
+func (r *reader) judge(call *ast.CallExpr) {
+	if len(call.Args) != 2 {
+		r.result.Table.JudgeUnread = true
+		return
+	}
+	var named *ast.Ident
+	switch judge := ast.Unparen(call.Args[1]).(type) {
+	case *ast.Ident:
+		named = judge
+	case *ast.SelectorExpr:
+		named = judge.Sel
+	}
+	fn, ok := r.pass.TypesInfo.Uses[named].(*types.Func)
+	if named == nil || !ok {
+		r.result.Table.JudgeUnread = true
+		return
+	}
+	r.result.Table.Judges = append(r.result.Table.Judges, fn.Origin().FullName())
 }
 
 // coverFields lists as unreadable each field of the package's struct name that the reader neither

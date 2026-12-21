@@ -113,7 +113,7 @@ func NewRateLimitedEmbedder(inner Embedder, c clock.Clock) *RateLimitedEmbedder 
 // other failure. ReserveN, by contrast, hands back a delay to wait out ourselves, on the
 // embedder's clock (its Sleep), which gives up only once ctx has genuinely ended.
 func (r *RateLimitedEmbedder) Embed(ctx context.Context, texts []string, inputType InputType) ([][]float32, error) {
-	return r.EmbedAfter(ctx, texts, inputType, r.clock.Sleep)
+	return r.EmbedAfter(ctx, texts, inputType, func(ctx context.Context, d time.Duration) error { return r.clock.Sleep(ctx, d) })
 }
 
 // EmbedAfter is Embed with the pace's wait before the call made by wait, which waits d and answers

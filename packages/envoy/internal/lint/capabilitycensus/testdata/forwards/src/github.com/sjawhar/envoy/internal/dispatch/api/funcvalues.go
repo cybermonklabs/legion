@@ -16,7 +16,7 @@ func (s *server) handleTitler(w http.ResponseWriter, r *http.Request) {
 	s.writeHandlerError(w, r, indexer.NewTitler(rowPool).Title(r.Context(), r.Header.Get("Key")))
 }
 
-func (s *server) judgeTitler(input string) (*ruleAtCall, error) { return nil, nil }
+func (s *server) judgeTitler(input string) (*ruleAtCall, error) { return nil, indexer.StrikeOne(nil) }
 
 func (s *server) handleFlusher(w http.ResponseWriter, r *http.Request) {
 	s.writeHandlerError(w, r, indexer.NewFlusher(rowPool, r.Header.Get("Buffered") != "").Flush())
@@ -82,3 +82,6 @@ func (s *server) handleKindStep(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeKindStep(input string) (*ruleAtCall, error) { return nil, nil }
+
+// ringUnwalked is the one call of indexer.RingAll, and no route, layer or judge reaches it.
+func ringUnwalked() error { return indexer.RingAll(nil) }

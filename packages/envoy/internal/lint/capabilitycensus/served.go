@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // serverPath is the Dispatch server's main package. The packages it links are the served
@@ -51,11 +52,13 @@ func isTestFile(pass *analysis.Pass, file *ast.File) bool {
 // follows a call of an interface's method, and a func value a variable or a field holds, by its
 // own program alone too (outsideInterface, storedFuncs), so no such package converts a value to an
 // interface that pass follows, writes a variable or a field it follows, or calls a function whose
-// parameter is written there or that declares a literal written there (servedFollows). Each
-// package the server links, followed through the imports of the summaries, must load (a summary of
-// it in the program). Each entry of Census.DepsFields pins the functions of main that store its
-// field (mainStores), and each entry of Census.Implementers lists the types of the server's whole
-// program that implement its interface with a method that runs something (servedImplementers).
+// parameter is written there or that declares a literal written there, where a walk of the census
+// meets the interface's call or the variable's read and the value can run something a rule reads
+// (servedFollows). Each package the server links, followed through the imports of the summaries,
+// must load (a summary of it in the program). Each entry of Census.DepsFields pins the functions
+// of main that store its field (mainStores), and each entry of Census.Implementers lists the types
+// of the server's whole program that implement its interface with a method that runs something
+// (servedImplementers).
 func servedPass(pass *analysis.Pass, table Census) error {
 	prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
 	byPath := map[string]*program.Package{}
@@ -114,7 +117,7 @@ func servedPass(pass *analysis.Pass, table Census) error {
 			}
 		}
 	}
-	servedFollows(pass, prog, served, api)
+	servedFollows(pass, prog, served, api, pass.ResultOf[routes.Analyzer].(*routes.Result).Table)
 	mainStores(pass, prog, table)
 	servedImplementers(pass, prog, served, table)
 	if apiContext {
@@ -348,9 +351,11 @@ func funcDeclName(decl *ast.FuncDecl) string {
 // pass follows into the types of its own program, writes a variable or a field that program
 // writes and reads, or calls a function of that program that writes a parameter there or declares
 // a literal written there (servedPass). A call or a read counts where a function of package api's
-// program that a walk can reach makes it (apiReach): each walk starts in package api, and a call
-// no function of package api reaches in the server's whole program no walk meets.
-func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool) {
+// program that a walk of the census reaches makes it (walkRoots, apiReach). A conversion of a type
+// that runs nothing a rule reads through the interface (keptMethods), a write of functions the
+// summary keeps none of, and a setter's call that passes such functions alone (keptValues,
+// keptArgument) do not count: the walk would enter nothing there.
+func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool, table *routes.Table) {
 	others := func(yield func(*program.Package) bool) {
 		for _, pkg := range prog.Packages {
 			if served[pkg.Path] && !api[pkg.Path] && !yield(pkg) {
@@ -365,7 +370,7 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 		}
 	}
 	var walked []*program.Func
-	for fn := range apiReach(prog) {
+	for fn := range apiReach(prog, walkRoots(prog, table)) {
 		if api[fn.Package.Path] {
 			walked = append(walked, fn)
 		}
@@ -394,7 +399,7 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 	for pkg := range others {
 		for _, each := range pkg.Conversions {
 			to, from := pkg.Strings[each.Interface], pkg.Strings[each.From]
-			if !followed[to] || each.Via || !each.Outside && api[packageOf(strings.TrimPrefix(from, "*"))] {
+			if !followed[to] || each.Via || !each.Outside && api[packageOf(strings.TrimPrefix(from, "*"))] || !keptMethods(prog, each, from, to) {
 				continue
 			}
 			report.Absence(pass, 0, "%s: %s: it converts %s to %s, whose calls package api's pass follows into the types of its own program alone: "+
@@ -404,7 +409,11 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 	}
 	read := walkedKeys(prog, walked, api)
 	stores := map[string]bool{}
-	writers := map[*program.Func]string{}
+	type setter struct {
+		key   string
+		param int
+	}
+	writers := map[*program.Func][]setter{}
 	for _, pkg := range apiPackages {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
@@ -414,22 +423,24 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 			stores[key] = true
 			for _, each := range store.Params {
 				if fn := prog.Function(pkg, each.Func); fn != nil {
-					writers[fn] = key
+					writers[fn] = append(writers[fn], setter{key: key, param: each.Param})
 				}
 			}
 			for _, value := range store.Values {
 				if fn := prog.Function(pkg, value.Func); fn != nil && fn.Function.Name == "" && fn.Declaring != nil {
-					writers[fn.Declaring] = key
+					writers[fn.Declaring] = append(writers[fn.Declaring], setter{key: key, param: -1})
 				}
 			}
 		}
 	}
 	for pkg := range others {
 		for _, store := range pkg.Stores {
-			if key := pkg.Strings[store.Var]; stores[key] {
-				report.Absence(pass, 0, "%s: %s: it writes %s, whose func values package api's pass follows through the writes of its own program alone: "+
-					"write it in a package of that program, or leave its calls unread", checkRule, strings.TrimPrefix(pkg.Path, report.ModulePath+"/"), strings.TrimPrefix(key, report.ModulePath+"/"))
+			key := pkg.Strings[store.Var]
+			if !stores[key] || len(store.Params)+len(store.Results)+len(store.Copies) == 0 && !store.Open && !keptValues(prog, pkg, store.Values) {
+				continue
 			}
+			report.Absence(pass, 0, "%s: %s: it writes %s, whose func values package api's pass follows through the writes of its own program alone: "+
+				"write it in a package of that program, or leave its calls unread", checkRule, strings.TrimPrefix(pkg.Path, report.ModulePath+"/"), strings.TrimPrefix(key, report.ModulePath+"/"))
 		}
 	}
 	for _, fn := range prog.Functions {
@@ -438,20 +449,133 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 		}
 		for _, c := range fn.Calls {
 			for callee := range c.Runs() {
-				if key, ok := writers[callee]; ok {
+				for _, each := range writers[callee] {
+					if each.param >= 0 && !keptArgument(prog, fn.Package, c.Call, each.param) {
+						continue
+					}
 					program.Report(pass, c.Site(), "%s: %s: it calls %s, which writes %s, whose func values package api's pass follows at the calls of its own program alone: "+
-						"call it from a package of that program, or leave its calls unread", checkRule, fn.Name, callee.Name, strings.TrimPrefix(key, report.ModulePath+"/"))
+						"call it from a package of that program, or leave its calls unread", checkRule, fn.Name, callee.Name, strings.TrimPrefix(each.key, report.ModulePath+"/"))
 				}
 			}
 		}
 	}
 }
 
-// apiReach is each function of the server's program a function of package api reaches: what each
-// call of a reached function can run (CallSite.Targets and Handed, which in the server's program
-// hold every type and every store it links), and each literal a reached function holds, which only
-// a run of that function makes.
-func apiReach(prog *program.Program) map[*program.Func]bool {
+// walkRoots is where the census's walks start in the server's program: the handler of each route
+// of api's table, routeLayers and judgeStep, whose calls through a layer's fields run the table's
+// rows, and each judge declareCapabilityJudge names; every function of package api where the
+// program holds no table, or the table names a handler or a judge the reader cannot read.
+func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {
+	var roots []*program.Func
+	if table == nil || table.JudgeUnread || slices.ContainsFunc(table.Declarations, func(d routes.Declaration) bool { return d.Handler == "" }) {
+		for _, fn := range prog.Functions {
+			if fn.Package.Path == apiPath {
+				roots = append(roots, fn)
+			}
+		}
+		return roots
+	}
+	add := func(fn *program.Func) {
+		if fn != nil {
+			roots = append(roots, fn)
+		}
+	}
+	for index := range table.Declarations {
+		add(prog.Handler(&table.Declarations[index]))
+	}
+	add(prog.Func(apiPath, strings.TrimPrefix(routeLayersName, "api.")))
+	add(prog.Func(apiPath, strings.TrimPrefix(judgeStepName, "api.")))
+	for _, judge := range table.Judges {
+		add(prog.FullFunc(judge))
+	}
+	return roots
+}
+
+// keptMethods reports whether from, a type a package converts to the interface to (conversion,
+// by its keys), can run something a rule reads through a method of to: a named type of the module
+// one of whose methods of to the summary keeps (runsMethodOf), a generic one, one an embedded
+// interface answers a method of to for (program.Conversion's Promoted), and a value of an
+// interface or of an unnamed type, whose dynamic type the census cannot name. A named type of the
+// module none of whose methods the summary keeps (program.Package's Types holds none of it), and
+// a named type outside the module, run nothing the census reads.
+func keptMethods(prog *program.Program, conversion program.Conversion, from, to string) bool {
+	if conversion.Promoted {
+		return true
+	}
+	named, generic := strings.TrimPrefix(from, "*"), false
+	if index := strings.IndexByte(named, '['); index >= 0 {
+		named, generic = named[:index], true
+	}
+	if strings.ContainsAny(named, "{( ") || !strings.Contains(named, ".") {
+		return true
+	}
+	dot := strings.LastIndex(named, ".")
+	path, name := named[:dot], named[dot+1:]
+	if !report.InModule(path) {
+		return false
+	}
+	pkg := prog.Package(path)
+	methods := interfaceMethodsOf(prog, to)
+	if pkg == nil || methods == nil || generic {
+		return true
+	}
+	for _, each := range pkg.Types {
+		if each.Name == name {
+			return runsMethodOf(pkg, each, methods)
+		}
+	}
+	return false
+}
+
+// interfaceMethodsOf is interfaceMethods by the interface's key ("<package path>.<type>").
+func interfaceMethodsOf(prog *program.Program, key string) map[string]string {
+	for _, pkg := range prog.Packages {
+		for _, each := range pkg.Interfaces {
+			if each.Key == key {
+				methods := map[string]string{}
+				for _, method := range each.Methods {
+					methods[method.ID] = pkg.Strings[method.Sig]
+				}
+				return methods
+			}
+		}
+	}
+	return nil
+}
+
+// keptValues reports whether a function of values, func values pkg writes into a variable or a
+// field (program.Store's Values), is one the summary keeps, or an interface's method: one that
+// can run something a rule reads.
+func keptValues(prog *program.Program, pkg *program.Package, values []program.Value) bool {
+	return slices.ContainsFunc(values, func(value program.Value) bool {
+		return value.Interface > 0 || prog.Function(pkg, value.Func) != nil
+	})
+}
+
+// keptArgument reports whether c, a call of pkg's, can pass its argument param a function that
+// runs something a rule reads: one the summary keeps, or any value but nil, a function the summary
+// keeps none of and the result of a call outside the module (program.Call.Funcs).
+func keptArgument(prog *program.Program, pkg *program.Package, c *program.Call, param int) bool {
+	at := slices.IndexFunc(c.Funcs, func(each program.ArgFrom) bool { return each.Index == param })
+	if at < 0 {
+		return true
+	}
+	return slices.ContainsFunc(c.Funcs[at].From, func(read program.Read) bool {
+		switch read.Kind {
+		case program.ReadNil, program.ReadInert, program.ReadOutside:
+			return false
+		case program.ReadFunc:
+			return prog.Function(pkg, read.Value) != nil
+		}
+		return true
+	})
+}
+
+// apiReach is each function of the server's program the walks reach from roots: what each call of
+// a reached function can run (CallSite.Targets and Handed, which in the server's program hold
+// every type and every store it links), and each literal a reached function holds, which only a
+// run of that function makes.
+func apiReach(prog *program.Program, roots []*program.Func) map[*program.Func]bool {
 	held := map[*program.Func][]*program.Func{}
 	for _, fn := range prog.Functions {
 		if fn.Within != nil {
@@ -466,10 +590,8 @@ func apiReach(prog *program.Program) map[*program.Func]bool {
 			queue = append(queue, fn)
 		}
 	}
-	for _, fn := range prog.Functions {
-		if fn.Package.Path == apiPath {
-			add(fn)
-		}
+	for _, fn := range roots {
+		add(fn)
 	}
 	for len(queue) > 0 {
 		fn := queue[0]

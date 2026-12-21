@@ -262,7 +262,7 @@ func markTimerOn(c clock.Clock) func(time.Duration) (<-chan time.Time, func() bo
 	}
 	return func(d time.Duration) (<-chan time.Time, func() bool) {
 		timer := c.NewTimer(d)
-		return timer.C(), timer.Stop
+		return timer.C(), func() bool { return timer.Stop() }
 	}
 }
 

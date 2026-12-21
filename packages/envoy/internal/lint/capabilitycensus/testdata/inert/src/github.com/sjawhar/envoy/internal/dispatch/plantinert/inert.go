@@ -351,3 +351,44 @@ func (f *Fanout[T]) Subscribe() (<-chan T, func()) {
 		f.waiting = nil
 	}
 }
+
+// Pager runs each page's ask through the retry NewPager stores.
+type Pager struct{ retry func(ask func()) }
+
+func NewPager(retry func(ask func())) *Pager { return &Pager{retry: retry} }
+
+func (p *Pager) Page() { p.retry(func() {}) }
+
+// AllOf answers a literal that runs each function its variadic parameter holds, which the literal
+// captures: each element is read at every call of AllOf.
+func AllOf(fns ...func()) func() {
+	return func() {
+		for _, fn := range fns {
+			fn()
+		}
+	}
+}
+
+// RunSteps runs, from a literal, each step a slice it makes and appends to holds.
+func RunSteps() {
+	steps := make([]func(), 0, 1)
+	steps = append(steps, Step)
+	run := func() {
+		for _, step := range steps {
+			step()
+		}
+	}
+	run()
+}
+
+// RunIndexed runs each step of a slice it writes an element of by its index, which the census
+// reads no element of.
+func RunIndexed() {
+	steps := make([]func(), 1)
+	steps[0] = Step
+	for _, step := range steps {
+		step()
+	}
+}
+
+func Step() {}

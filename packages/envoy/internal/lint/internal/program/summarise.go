@@ -1457,6 +1457,9 @@ func (b *builder) recordConversions() {
 		default:
 			conversion.From, conversion.Outside = b.str(types.TypeString(from, nil)), true
 		}
+		if !types.IsInterface(from) {
+			conversion.Promoted = promotesInterface(to.Underlying().(*types.Interface), from)
+		}
 		if !held[conversion] {
 			held[conversion] = true
 			b.pkg.Conversions = append(b.pkg.Conversions, conversion)
@@ -1498,6 +1501,20 @@ func (b *builder) recordConversions() {
 	slices.SortFunc(b.pkg.Conversions, func(x, y Conversion) int {
 		return cmp.Or(strings.Compare(b.pkg.Strings[x.Interface], b.pkg.Strings[y.Interface]), strings.Compare(b.pkg.Strings[x.From], b.pkg.Strings[y.From]))
 	})
+}
+
+// promotesInterface reports whether an interface that t, a type that is no interface, embeds
+// answers a method of iface on t.
+func promotesInterface(iface *types.Interface, t types.Type) bool {
+	for method := range iface.Methods() {
+		object, _, _ := types.LookupFieldOrMethod(t, true, method.Pkg(), method.Name())
+		if fn, ok := object.(*types.Func); ok {
+			if recv := fn.Signature().Recv(); recv != nil && types.IsInterface(recv.Type()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // recordConverted writes each named type of the module each declaration of the non-test files
@@ -1924,7 +1941,11 @@ func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
 				each.open = true
 				continue
 			}
-			held, ok := declaring.sink.Captured(origin.Var, n.at)
+			captured := declaring.sink.Captured
+			if origin.Elements {
+				captured = declaring.sink.CapturedElements
+			}
+			held, ok := captured(origin.Var, n.at)
 			if !ok {
 				each.open = true
 				continue
