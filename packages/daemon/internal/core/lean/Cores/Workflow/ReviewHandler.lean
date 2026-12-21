@@ -1086,6 +1086,93 @@ theorem handler_approval_off_main :
 /-- info: 'Workflow.ReviewHandler.handler_approval_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handler_approval_off_main
 
+/-! ## A review on GitHub of an attester whose every input is on main (INFRA-6532 t-g1-wom, phase 2)
+
+LEGION's ruling of 2026-12-20 18:41Z: an attester's work is its inputs, so where every input its step attests is on
+main GitHub does not decide its step either, and the report of its agent alone does. Go's
+`TestAnApprovalOfAnAttesterWhoseInputsAreOnMainPassesNothingBeforeItsReport` and
+`TestARequestForChangesOfAnAttesterWhoseInputsAreOnMainIsToldOnceInTheCoresWords` (`workflow/`,
+infra-6532/t-g1-wom-p2-go eb0387c4). -/
+
+/-- `a`, its passed head `a1` on the base of its branch (`passedHeadOnMain`): its work is on main (R7). -/
+def inputAOnBase : Task := { inputA with passedHeadOnMain := true }
+
+/-- `m`'s own work not on main, `a`, the one input its review attests, on main; its reviewer's row not written. -/
+def inputOnBase : State := { approvalOffBase with tasks := [inputAOnBase, reviewerOffBase] }
+
+/-- `inputOnBase` after the reviewer's completion. -/
+def inputOnBaseReported : State := { inputOnBase with rows := [reportedRow] }
+
+/-- `b` implements; it passed at `b1`, and the read of its own head stands. -/
+def inputB : Task :=
+  { inputA with id := "b", passedHead := "b1", joinedHead := "b1", joinedInputs := [{ key := "head:b", head := "b1" }],
+                pullHead := "b1" }
+
+/-- `m` reviewing `a` and `b`, joined at `a1` and `b1` on its head `m1`. -/
+def inputsReviewer : Task :=
+  { reviewer with needs := ["a", "b"], joinedInputs := [{ key := "a", head := "a1" }, { key := "b", head := "b1" }] }
+
+/-- `a` and `b` each on main (the base of each one's branch holds its passed head), `m`'s own work not. -/
+def inputsOnBase : State :=
+  { reviewing with tasks := [inputAOnBase, { inputB with passedHeadOnMain := true }, inputsReviewer] }
+
+/-- The control: `b`'s work off main. -/
+def inputsOffBase : State := { reviewing with tasks := [inputAOnBase, inputB, inputsReviewer] }
+
+/-- A maintainer's request for changes of `m`'s own pull request at `m1`, naming no task: a person's review, not the
+reviewer's answer. -/
+def maintainerRequest : ReviewFact :=
+  { changesRequested with body := "C fails.", byApp := false, byReviewer := false, answered := false }
+
+/-- **The case** (Go `githubDecides`, `attestation.go:538-544` at eb0387c4, and `rejectedAttestation`'s first branch,
+`:576-581`): `m`'s own work not on main, every input its review attests on main. The review App's approval of `m1`
+for `m`'s reviewer, before it completes, attests nothing and moves nothing (item 1's guard, reached for the inputs). A
+maintainer's request for changes of `m1` naming no task, `a` and `b` on main, records nothing and returns nothing, and
+`m`'s reviewer is told once in the core's words naming every input the step attests in the plan's order
+(`inputsRequestOnMainWords`, Go `tellRequestOnMain` `:713-742`) under the core's told record; with that record
+written, a second request tells nothing. A request of `m0`, a head not constructed from `a`'s passed head, is told the
+same way (`a` alone on main). Before, the approval passed the step on GitHub and wrote the pass of `a` by `m`, and
+each request told nothing (the copy's engine left the two inputs, and the head it could not read, to the reviewer's
+naming). The control is `handler_inputs_off_main`. -/
+theorem handler_inputs_on_main :
+    (reviewHandler inputOnBase 200 approves).1.evidence = [] ∧
+    ((reviewHandler inputOnBase 200 approves).1.tasks.getD 1 default) = reviewerOffBase ∧
+    (reviewHandler inputOnBase 200 approves).2 = [] ∧
+    (reviewHandler inputsOnBase 200 maintainerRequest).1.evidence = [] ∧
+    (reviewHandler inputsOnBase 200 maintainerRequest).1.tasks = inputsOnBase.tasks ∧
+    (reviewHandler inputsOnBase 200 maintainerRequest).1.told = [mainFailureTold] ∧
+    (reviewHandler inputsOnBase 200 maintainerRequest).2.map (·.kind) = [EffectRoleMessage] ∧
+    (reviewHandler inputsOnBase 200 maintainerRequest).2.map (·.message.to) = ["LEG-9/reviewer"] ∧
+    (reviewHandler inputsOnBase 200 maintainerRequest).2.map (·.message.body) =
+      [inputsRequestOnMainWords "task m's pull request" "m1" "m" ["a", "b"]] ∧
+    (reviewHandler { inputsOnBase with told := [mainFailureTold] } 200 maintainerRequest).2 = [] ∧
+    (reviewHandler mainFailureReviewing 200 { maintainerRequest with head := "m0" }).1.evidence = [] ∧
+    (reviewHandler mainFailureReviewing 200 { maintainerRequest with head := "m0" }).2.map (·.message.body) =
+      [inputsRequestOnMainWords "task m's pull request" "m0" "m" ["a"]] := by
+  decide +kernel
+
+/-- info: 'Workflow.ReviewHandler.handler_inputs_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms handler_inputs_on_main
+
+/-- **The control and the guard's reading of the completion.** `a` on main and `m`'s reviewer's row completed: the
+approval writes the pass of `a` by `m` and moves `m` on. `b` off main: GitHub decides `m`'s step, and the request,
+naming neither input of the two, records nothing and tells nothing of main (Go asks the reviewer to name the failed
+inputs, `clarifyAttestationFailure`, a prompt of a kind the core does not load, which the copy does not hold). `a` off
+main: the request of `m0` tells nothing. -/
+theorem handler_inputs_off_main :
+    ((reviewHandler inputOnBaseReported 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
+    (evidenceOf (reviewHandler inputOnBaseReported 200 approves).1.evidence "a" "m" 1).1.verdict = VerdictPass ∧
+    (reviewHandler inputsOffBase 200 maintainerRequest).1.evidence = [] ∧
+    (reviewHandler inputsOffBase 200 maintainerRequest).1.tasks = inputsOffBase.tasks ∧
+    (reviewHandler inputsOffBase 200 maintainerRequest).1.told = [] ∧
+    (reviewHandler inputsOffBase 200 maintainerRequest).2 = [] ∧
+    (reviewHandler reviewing 200 { maintainerRequest with head := "m0" }).1.told = [] ∧
+    (reviewHandler reviewing 200 { maintainerRequest with head := "m0" }).2 = [] := by
+  decide +kernel
+
+/-- info: 'Workflow.ReviewHandler.handler_inputs_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms handler_inputs_off_main
+
 end ReviewHandler
 
 end Workflow
