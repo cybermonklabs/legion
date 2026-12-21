@@ -300,6 +300,60 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 	}
 }
 
+func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *testing.T) {
+	t.Parallel()
+	head := githubFixtureBody(t, "recorded/check_run-created.json")
+	merge := bodyVariant(t, head, func(body map[string]any) {
+		run := body["check_run"].(map[string]any)
+		run["head_sha"] = "0123456789abcdef0123456789abcdef01234567"
+		run["pull_requests"] = []any{}
+		run["check_suite"].(map[string]any)["head_branch"] = "refs/pull/2/merge"
+	})
+	const readiness = "notifications.github.scrubbed-login-2.Hello-World.repository"
+	const copy = "notifications.github.scrubbed-login-2.Hello-World.ci.check_run.created"
+	for _, run := range []struct {
+		name     string
+		body     []byte
+		recorded int
+	}{
+		{"pull_request_head", head, 1},
+		{"test_merge_without_pull_request", merge, 0},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			for _, setting := range []struct {
+				name, targetID string
+				copies         bool
+				topics         []string
+			}{
+				{"authorized", ciCopyStatusApp, true, []string{readiness, copy}},
+				{"other_webhook", "5341240", true, []string{copy}},
+				{"copies_off", ciCopyStatusApp, false, nil},
+			} {
+				t.Run(setting.name, func(t *testing.T) {
+					publisher, recorder := &mockPublisher{}, &mockRecorder{}
+					handler := GitHubHandler("s", "@legion", "", publisher, recorder,
+						bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(setting.copies), WithStatusApp(ciCopyStatusApp))
+					rec := serveSigned(handler, "check_run", uuid.NewString(), run.body, "integration", setting.targetID)
+					if rec.Code != http.StatusOK {
+						t.Fatalf("signed check run returned %d, want 200: %s", rec.Code, rec.Body.String())
+					}
+					if got := len(recorder.calls); got != run.recorded {
+						t.Errorf("recorded %d CI observations, want %d", got, run.recorded)
+					}
+					var topics []string
+					for _, item := range publisher.published {
+						topics = append(topics, item.Topic)
+					}
+					if !slices.Equal(topics, setting.topics) {
+						t.Errorf("published %q in order, want %q", topics, setting.topics)
+					}
+				})
+			}
+		})
+	}
+}
+
 // copyFailingPublisher publishes every envelope through mockPublisher, and fails each publish of a
 // CI copy (contracts.IsGithubNamedOnlySubject: every subject under the CI kind) with err.
 type copyFailingPublisher struct {
