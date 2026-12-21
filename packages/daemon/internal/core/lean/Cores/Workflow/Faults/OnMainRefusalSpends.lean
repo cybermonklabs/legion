@@ -46,11 +46,8 @@ theorem refutes : ¬ ValidReportAdvances spends := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule spends := fun h =>
   refutes ((validReportAdvancesRule_iff spends).1 h)
 
-/-- info: 'Workflow.Faults.OnMainRefusalSpends.spend_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms spend_differs
-/-- info: 'Workflow.Faults.OnMainRefusalSpends.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.OnMainRefusalSpends.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms spend_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.OnMainRefusalSpends

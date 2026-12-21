@@ -2,6 +2,7 @@ import Cores.Workflow.StartOneDecider
 import Cores.Workflow.C5Queue
 import Cores.Workflow.Fact
 import Cores.Workflow.HandGroupFacts
+set_option maxErrors 100000
 
 /-!
 # At most one live start per agent, over the loader's snapshot of the running steps
@@ -84,6 +85,7 @@ leaves the task's `step_wait` empty (`waitMember`), and the record lists it as r
 (`core/workflow/group.go:319-322`), but a start held in the queue is no live start (`WaitsAt`). -/
 def LiveTask (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
+    (grouped t = true → tookReport t t.«at» = false) ∧
     ((t.wait = "" ∧ ¬ WaitsAt s t) ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
 
 instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
@@ -95,17 +97,18 @@ def LiveTaskOld (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (LiveTaskOld s t) := by unfold LiveTaskOld; infer_instance
 
-/-- Where no start of `t` is held in the agent queue at its place while `t` waits for nothing, liveness reads as it
-did before groups. -/
-theorem liveTask_iff_old {s : State} {t : Task} (h : t.wait = "" → ¬ WaitsAt s t) : LiveTask s t ↔ LiveTaskOld s t := by
+/-- When an already reported group head and a valid start held at the task's place are excluded, liveness reads as
+it did before groups. -/
+theorem liveTask_iff_old {s : State} {t : Task} (hr : grouped t = true → tookReport t t.«at» = false)
+    (h : t.wait = "" → ¬ WaitsAt s t) : LiveTask s t ↔ LiveTaskOld s t := by
   unfold LiveTask LiveTaskOld
   constructor
-  · rintro ⟨h1, h2, ⟨h3, -⟩ | h3⟩
+  · rintro ⟨h1, h2, -, ⟨h3, -⟩ | h3⟩
     · exact ⟨h1, h2, Or.inl h3⟩
     · exact ⟨h1, h2, Or.inr h3⟩
   · rintro ⟨h1, h2, h3 | h3⟩
-    · exact ⟨h1, h2, Or.inl ⟨h3, h h3⟩⟩
-    · exact ⟨h1, h2, Or.inr h3⟩
+    · exact ⟨h1, h2, hr, Or.inl ⟨h3, h h3⟩⟩
+    · exact ⟨h1, h2, hr, Or.inr h3⟩
 
 /-- Two states hold the same waiters of every task but `x`. -/
 def SameWaitsBut (a b : State) (x : String) : Prop :=
@@ -407,7 +410,7 @@ theorem invalidAgentWait_waits {s : State} {w : AgentWaiter} (h : invalidAgentWa
 superseded or of another generation), so its liveness reads as before groups. -/
 theorem liveTask_iff_old_of_ungrouped {s : State} {t : Task} (hd : C5Frames.DistinctTasks s) (ht : t ∈ s.tasks)
     (hg : grouped t = false) : LiveTask s t ↔ LiveTaskOld s t := by
-  apply liveTask_iff_old
+  apply liveTask_iff_old (by simp [hg])
   rintro hw ⟨w, -, hwt, -, hv⟩
   obtain ⟨n, hn, htn⟩ := List.getElem_of_mem ht
   have hget : s.tasks.getD n default = t := by
@@ -425,6 +428,15 @@ theorem liveTask_iff_old_of_ungrouped {s : State} {t : Task} (hd : C5Frames.Dist
   have hwa := invalidAgentWait_waits hv hm
   rw [hidx, hget, hw] at hwa
   exact absurd hwa (by decide)
+
+theorem liveTask_iff_before_reported_head_of_ungrouped {s : State} {t : Task} (hg : grouped t = false) :
+    LiveTask s t ↔ t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
+      ((t.wait = "" ∧ ¬ WaitsAt s t) ∨
+        ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role) := by
+  simp [LiveTask, hg]
+
+/-- info: 'Workflow.liveTask_iff_before_reported_head_of_ungrouped' depends on axioms: [propext] -/
+#guard_msgs in #print axioms liveTask_iff_before_reported_head_of_ungrouped
 
 /-- For a task in no group, the two readings of the hand-off clause's premise agree: every answer the hand-off emits is
 at the handed start's task and place (`AwaitAgentRepeat.answers_at_of_ungrouped`). CHECK's condition on the
@@ -943,7 +955,7 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     intro u hu hut hlu
     rw [htasks] at hu
     rcases set_cases hd hti hu with rfl | ⟨-, hne⟩
-    · rcases hlu.2.2 with ⟨hne, -⟩ | ⟨o, ho, hot, hop, hor⟩
+    · rcases hlu.2.2.2 with ⟨hne, -⟩ | ⟨o, ho, hot, hop, hor⟩
       · have hw : ({ s.tasks.getD ti default with wait := WaitAgent } : Task).wait = WaitAgent := rfl
         rw [hw] at hne
         exact absurd hne (by decide)
@@ -1200,9 +1212,9 @@ theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     · rw [hs] at h5; exact h5 hm
     · exact hne hut
   have hlive : ∀ u : Task, u.id ≠ t.id → LiveTask S u → LiveTask s u := by
-    rintro u hut ⟨h1, h2, ⟨h3, h4⟩ | ⟨o, ho, hot, hop, hor⟩⟩
-    · exact ⟨h1, h2, Or.inl ⟨h3, fun hw => h4 ((waitsAt_iff hwo hv hut).2 hw)⟩⟩
-    · exact ⟨h1, h2, Or.inr ⟨o, howed o ho (hot ▸ hut), hot, hop, hor⟩⟩
+    rintro u hut ⟨h1, h2, hr, ⟨h3, h4⟩ | ⟨o, ho, hot, hop, hor⟩⟩
+    · exact ⟨h1, h2, hr, Or.inl ⟨h3, fun hw => h4 ((waitsAt_iff hwo hv hut).2 hw)⟩⟩
+    · exact ⟨h1, h2, hr, Or.inr ⟨o, howed o ho (hot ▸ hut), hot, hop, hor⟩⟩
   have hres : ∀ u : Task, Reserves S u ↔ Reserves s u := by
     intro u
     unfold Reserves
@@ -1841,7 +1853,7 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
       exact hquiet fun h => h.2.2.2.2.2.2 hacc
     · -- the agent is busy: the first member's start waits in the agent queue, and nothing owes it
       apply hquiet
-      rintro ⟨⟨hrun, -, ⟨hw, hnw⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
+      rintro ⟨⟨hrun, -, -, ⟨hw, hnw⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
       · obtain ⟨w0, hw0, h0t, h0p, h0v⟩ := HandGroup.enterMember_busy_valid q t t.«at» start.movedBack start.report
           start.reason default true start.failed hidx htdef hrun hw hg hmem hs0 hna hbusy
         obtain ⟨f, hf, hfe⟩ := busy_wait_id q t t.«at» start.movedBack start.report start.reason default start.failed

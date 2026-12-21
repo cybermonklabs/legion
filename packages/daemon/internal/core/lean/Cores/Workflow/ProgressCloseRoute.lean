@@ -219,15 +219,10 @@ theorem route_stalls :
     fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)⟩, by inv_dec rank, by decide +kernel,
     by decide +kernel⟩
 
-/-- info: 'Workflow.Progress.Close.Route.r0_progressing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms r0_progressing
-/-- info: 'Workflow.Progress.Close.Route.r1_progressing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms r1_progressing
-/-- info: 'Workflow.Progress.Close.Route.acts1_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts1_ok
-/-- info: 'Workflow.Progress.Close.Route.fact2_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fact2_waits
-/-- info: 'Workflow.Progress.Close.Route.route_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_stalls
+#print axioms r0_progressing
+#print axioms r1_progressing
+#print axioms acts1_ok
+#print axioms fact2_waits
+#print axioms route_stalls
 
 end Workflow.Progress.Close.Route

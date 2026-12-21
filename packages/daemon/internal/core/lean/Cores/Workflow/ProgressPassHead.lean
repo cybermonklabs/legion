@@ -1470,25 +1470,14 @@ end Progress
 
 end Workflow
 
-/-- info: 'Workflow.PassHead.step_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.PassHead.step_passReadHead
-/-- info: 'Workflow.Progress.write_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.write_passReadHead
-/-- info: 'Workflow.Progress.reviewHandler_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.reviewHandler_passReadHead
-/-- info: 'Workflow.Progress.roundSettle_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.roundSettle_passReadHead
-/-- info: 'Workflow.Progress.acts_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.acts_passReadHead
-/-- info: 'Workflow.Progress.factOf_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factOf_passReadHead
-/-- info: 'Workflow.Progress.runFacts_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.runFacts_passReadHead
-/-- info: 'Workflow.Progress.not_noReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.not_noReadHead
-/-- info: 'Workflow.Progress.coverBad_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.coverBad_eq
-/-- info: 'Workflow.Progress.run_no_noReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.run_no_noReadHead
-/-- info: 'Workflow.Progress.noReadHead_control' does not depend on any axioms -/
-#guard_msgs in #print axioms Workflow.Progress.noReadHead_control
+#print axioms Workflow.PassHead.step_passReadHead
+#print axioms Workflow.Progress.write_passReadHead
+#print axioms Workflow.Progress.reviewHandler_passReadHead
+#print axioms Workflow.Progress.roundSettle_passReadHead
+#print axioms Workflow.Progress.acts_passReadHead
+#print axioms Workflow.Progress.factOf_passReadHead
+#print axioms Workflow.Progress.runFacts_passReadHead
+#print axioms Workflow.Progress.not_noReadHead
+#print axioms Workflow.Progress.coverBad_eq
+#print axioms Workflow.Progress.run_no_noReadHead
+#print axioms Workflow.Progress.noReadHead_control

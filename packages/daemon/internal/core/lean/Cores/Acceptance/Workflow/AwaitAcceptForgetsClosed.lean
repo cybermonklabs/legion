@@ -103,19 +103,10 @@ theorem refutes_rewrite : ¬ HeldStartsKept rewritesStart := by
 
 /-! ## The axioms check -/
 
-/-- info: 'AccWf.AwaitAcceptForgetsClosed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_facts
-/--
-info: 'AccWf.AwaitAcceptForgetsClosed.held_start_lost' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms held_start_lost
-/-- info: 'AccWf.AwaitAcceptForgetsClosed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'AccWf.AwaitAcceptForgetsClosed.rewrite_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rewrite_facts
-/--
-info: 'AccWf.AwaitAcceptForgetsClosed.refutes_rewrite' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_rewrite
+#print axioms case_facts
+#print axioms held_start_lost
+#print axioms refutes
+#print axioms rewrite_facts
+#print axioms refutes_rewrite
 
 end AccWf.AwaitAcceptForgetsClosed

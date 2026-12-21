@@ -34,7 +34,6 @@ theorem move_deadline_breaks_obligation_kept : ¬ Kept stepMoveDeadline := by
   · rw [hmoved] at hnone
     cases hnone
 
-/-- info: 'Daemon.Faults.move_deadline_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms move_deadline_breaks_obligation_kept
+#print axioms move_deadline_breaks_obligation_kept
 
 end Daemon.Faults

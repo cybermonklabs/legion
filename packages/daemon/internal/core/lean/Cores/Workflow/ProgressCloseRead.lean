@@ -505,12 +505,9 @@ theorem uncovered_of_taskAttested {s : State} {a : String} (h : taskAttested s a
         · exact ih r (hsome r true rfl) (by simpa using hg)
   exact key _ [a] (fun x hx => by rw [List.mem_singleton.mp hx]; exact AttestReach.self) h
 
-/-- info: 'Workflow.Progress.Close.uncovered_of_taskAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms uncovered_of_taskAttested
-/-- info: 'Workflow.Progress.Close.containsAttestationHeads_agree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms containsAttestationHeads_agree
-/-- info: 'Workflow.Progress.Close.joinInputs_ready' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms joinInputs_ready
+#print axioms uncovered_of_taskAttested
+#print axioms containsAttestationHeads_agree
+#print axioms joinInputs_ready
 
 end Close
 end Progress

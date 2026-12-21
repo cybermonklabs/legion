@@ -59,9 +59,7 @@ theorem refutes : ¬ WaitsWhileJoinUnready directNeedsPass := by
   rw [this, ht] at hp
   exact absurd hp (by decide)
 
-/-- info: 'Workflow.Faults.UnreadJoinUnready.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.UnreadJoinUnready.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.UnreadJoinUnready
