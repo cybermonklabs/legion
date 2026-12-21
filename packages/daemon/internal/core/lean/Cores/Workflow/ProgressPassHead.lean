@@ -1202,12 +1202,15 @@ theorem Ph.engineSettleByReport {st : Stepping} {ti : Nat} {row : Row} {r : Roun
   · exact Ph.engineByReport h
 
 /-- The engine's settle of a review round writes the evidence only through its rejection, its approval and its keep of
-reads as passes where the report decides. -/
+reads as passes where the report decides. The settle by the report is taken first and by name (`Ph.engineSettleByReport`):
+`opt_ph`'s trial unification of the other writes against it unfolds its decision past the heartbeat bound. -/
 theorem Ph.engineSettleReview {st : Stepping} {ti : Nat} {row : Row} {before : Round} {said : String}
     {answered : Bool} (h : Ph st) : Opt Ph (engineSettleReview st ti row before said answered) := by
   unfold Workflow.engineSettleReview
   dsimp only
-  opt_ph [Ph.engineReturnWork, Ph.engineMoveOn, Ph.engineSettleByReport]
+  split
+  · exact Ph.engineSettleByReport h
+  · opt_ph [Ph.engineReturnWork, Ph.engineMoveOn]
 
 /-- The end of a held completion (`endHold`) enters its task again and ends its run, writing no evidence. -/
 theorem Ph.endHold {st : Stepping} {ti : Nat} {reason : String} {worked : StepRecord} (h : Ph st) :
