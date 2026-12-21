@@ -144,6 +144,19 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
 				head = handoff.Decision.Head
 			}
+			// A review step GitHub does not decide (githubDecides false: the task's own work, or every
+			// input it attests, is on main) passes at the head its report decides at, the workflow
+			// core's passedReviewHead there (reportedReviewHead), and not at an approval's head.
+			if trigger == TriggerReviewApproved {
+				decides, err := e.githubDecides(ctx, tx, s, pr)
+				if err != nil {
+					return err
+				}
+				if !decides {
+					task, _ := s.plan.TaskOf(w.Task)
+					head = reportedReviewHead(s, pr, task, handoff, "")
+				}
+			}
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
