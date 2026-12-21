@@ -251,6 +251,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		body["session_ids"] = []string{actRowEnsureBroadcastSession(t, env.Stack)}
 		actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.BroadcastBody = bcBody })
 		actRowNoteBroadcastBody(env.Stack, bcBody)
+		exchange = actRowHoldBroadcast(t, env, bcBody)
 	case strings.Contains(pattern, "/subscribers/"):
 		var topic string
 		if strings.Contains(pattern, "/issues/") {
@@ -576,7 +577,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 // (unknownSessionTarget, envoy_resolve.go:240-246), so the write appends message.created and the
 // attempt's message.delivery. The broadcast opens its attempt pending for the session
 // actRowEnsureBroadcastSession registered (broadcasts.go:557-583) and appends message.created alone;
-// its delivery runs detached after the answer (:268-269).
+// its detached delivery (:268-269) sends only after the answer (actRowHoldBroadcast).
 func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSeeds {
 	person := identifierSelectActor{Kind: "user", ID: idRefPersonEmail}
 	onIssue := func(kind string) []identifierSelectEvent {
@@ -703,6 +704,59 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 			select {
 			case <-ctx.Done():
 				t.Errorf("%s %s: the rewrite run did not end inside the request's window: %v", at.Stack.Role, mark, cmp.Or(err, ctx.Err()))
+				return nil, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}}
+}
+
+// actRowHoldBroadcast holds the listener's send of the copy the case's broadcast, whose body is body,
+// makes on env's stack until the case has read that request's answer
+// (identifierListenerProxy.HoldSends), so the receipt the write's detached delivery appends
+// (api/broadcasts.go:268-269 at e510ed74) always comes after the answer, which names
+// message.created alone. The exchange hook it returns runs right after the answer is read, inside
+// the request's window (identifierAfterExchange): it fails the case by name where the copy's
+// attempt had already left pending, which only a send the hold let through makes; then it releases
+// the send and waits for the attempt to settle, so the rows the delivery writes are in the window
+// and compare.
+func actRowHoldBroadcast(t *testing.T, env *identifierCaseEnv, body string) identifierExchangeHook {
+	t.Helper()
+	if env.Stack.Probes == nil || env.Stack.Probes.ListenerProxy == nil {
+		t.Fatalf("%s has no listener proxy to hold the broadcast's send", env.Stack.Role)
+	}
+	release := env.Stack.Probes.ListenerProxy.HoldSends(actRowBroadcastTarget)
+	t.Cleanup(func() { release() })
+	state := func(ctx context.Context, s *identifierRoleStack) (string, error) {
+		var state string
+		err := s.Pool.QueryRow(ctx, `
+			select d.state from message_deliveries d join messages m on m.id = d.message_id
+			where m.body = $1 and m.target = $2 order by d.attempt desc limit 1`, body, "session:"+actRowBroadcastTarget).Scan(&state)
+		return state, err
+	}
+	key := fmt.Sprintf("actrow-held-broadcast-%d", env.Seq)
+	return identifierExchangeHook{Key: key, Read: func(ctx context.Context, at identifierExchangePoint) (any, error) {
+		if at.Moment != identifierAfterExchange {
+			return nil, nil
+		}
+		before, err := state(ctx, at.Stack)
+		if err != nil {
+			// A request that made no copy, refused, has no send to hold.
+			release()
+			return nil, nil
+		}
+		if before != "pending" {
+			t.Errorf("%s %s: the broadcast's send reached the listener before the request's answer: its attempt was %s when the case read it", at.Stack.Role, key, before)
+		}
+		release()
+		for {
+			after, err := state(ctx, at.Stack)
+			if err == nil && after != "pending" {
+				return nil, nil
+			}
+			select {
+			case <-ctx.Done():
+				t.Errorf("%s %s: the broadcast's attempt did not settle inside the request's window: %v", at.Stack.Role, key, cmp.Or(err, ctx.Err()))
 				return nil, ctx.Err()
 			case <-time.After(50 * time.Millisecond):
 			}
