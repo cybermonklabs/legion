@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/childwait"
