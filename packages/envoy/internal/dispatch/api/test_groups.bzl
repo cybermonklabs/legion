@@ -36,6 +36,7 @@ NO_DATABASE = [
     "TestAHandOffAfterTheRetryCheckIsNotDropped",
     "TestAHandlerThatHijacksReachesTheConnection",
     "TestAHeldGapsRereadWaitDoublesToItsCapAndAFirstAboveTheCapHoldsIt",
+    "TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison",
     "TestAHookNotificationNamingMorePartsThanAnyCallIsDropped",
     "TestAKeptAnswerHoldsTheObjectsItsOwnIDsName",
     "TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds",
