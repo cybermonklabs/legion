@@ -152,6 +152,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The times fan-out keeps: CheckpointEvery, LivenessEvery and FenceRefreshEvery are the defaults of
@@ -249,16 +251,22 @@ var (
 // absent one (jsMsgGetRequest, server/jetstream_api.go; getDirectRequest, server/stream.go).
 var ErrUndecided = errors.New("store: the read decides nothing yet")
 
-// DamagedError names a record that the stream stores and no read returns: a delivery past it
-// proves it committed, and two reads of it by its own sequence at least DamageRecheck apart answer
-// no message while the stream's deleted list, read at its leader in an answer that reaches past
-// it, does not list it.
+// DamagedError names damage the owner stopped at, by its Kind. DamageRecord is a record that the
+// stream stores and no read returns: a delivery past it proves it committed, and two reads of it by
+// its own sequence at least DamageRecheck apart answer no message while the stream's deleted list,
+// read at its leader in an answer that reaches past it, does not list it. DamageLead is a lead of
+// ENVOY_CONTROL over ENVOY_NOTIFICATIONS the write order makes impossible, at ENVOY_CONTROL's
+// newest copy, Seq.
 type DamagedError struct {
 	Stream string
 	Seq    uint64
+	Kind   DamageKind
 }
 
 func (e *DamagedError) Error() string {
+	if e.Kind == DamageLead {
+		return fmt.Sprintf("store: %s's newest pass copy at %d leads ENVOY_NOTIFICATIONS by more than one pass, or over an empty pass subject, with no restore of ENVOY_NOTIFICATIONS since its newest pass", e.Stream, e.Seq)
+	}
 	return fmt.Sprintf("store: %s stores a record at %d that no read returns and its deleted list does not list", e.Stream, e.Seq)
 }
 
@@ -345,3 +353,11 @@ type Fence struct {
 	Stream, Subject string
 	Seq             uint64
 }
+
+// ControlFenceSubject is partition 0's control fence in ENVOY_CONTROL (topology.ControlStream),
+// which guards its pass copies on ControlPassSubject, the leading copy of each pass record it
+// stores before the pass record itself in ENVOY_NOTIFICATIONS.
+const (
+	ControlFenceSubject = topology.ControlFanoutPrefix + "fence.0"
+	ControlPassSubject  = topology.ControlFanoutPrefix + "pass"
+)

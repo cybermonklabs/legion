@@ -61,11 +61,11 @@ const guardWriter = "fanout"
 
 // RegisterUnreadableSeries exports unreadable's series of each stream fan-out's guard reads, under
 // writer guardWriter, at 0 until its first count (bus.JetStreamAPI.RegisterUnreadableSeries):
-// envoy_fanout's stream, ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES. A replica calls it at its start,
-// before it contends for anything, and each contender again at its own.
+// envoy_fanout's stream, ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and ENVOY_CONTROL. A replica calls it
+// at its start, before it contends for anything, and each contender again at its own.
 func RegisterUnreadableSeries(unreadable *metrics.Counter) {
 	api := bus.JetStreamAPI{Unreadable: unreadable}
-	for _, stream := range []string{stateStream, bus.Stream, native.MailboxStream} {
+	for _, stream := range []string{stateStream, bus.Stream, native.MailboxStream, topology.ControlStream} {
 		api.RegisterUnreadableSeries(stream, guardWriter)
 	}
 }
@@ -148,20 +148,34 @@ func mailboxFenceOf(partition uint32) Fence {
 	return Fence{Stream: native.MailboxStream, Subject: native.MailboxFenceSubject(uint64(partition))}
 }
 
-// fencesOf are the fences partition holds: the copy fence, and a partition's mailbox fence.
+// controlFenceOf is partition's control fence, at no sequence: ControlFenceSubject in
+// ENVOY_CONTROL for partition 0, and a Fence with no subject, which install leaves alone, for every
+// other partition and the router slot, which hold none.
+func controlFenceOf(partition uint32) Fence {
+	if partition != 0 {
+		return Fence{}
+	}
+	return Fence{Stream: topology.ControlStream, Subject: ControlFenceSubject}
+}
+
+// fencesOf are the fences partition holds: the copy fence, a partition's mailbox fence, and
+// partition 0's control fence.
 func fencesOf(partition uint32) []Fence {
-	if partition == RouterSlot {
+	switch partition {
+	case RouterSlot:
 		return []Fence{copyFenceOf(partition)}
+	case 0:
+		return []Fence{copyFenceOf(partition), mailboxFenceOf(partition), controlFenceOf(partition)}
 	}
 	return []Fence{copyFenceOf(partition), mailboxFenceOf(partition)}
 }
 
 // Contender is one replica's acquisition of a partition, in its ordered steps: TakeOwnerKey; then
-// InstallCopyFence and InstallMailboxFence; then Activate, after which the owner's arm recovers the
-// partition's state and checkpoint and processes from the checkpoint. A step that fails leaves the
-// earlier ones as they stand. Each step is judged on its own: a contender a higher term superseded
-// is refused at a fence install that finds that term's version, and at its activation, which finds
-// the owner key moved.
+// InstallCopyFence, InstallMailboxFence and, for partition 0, InstallControlFence; then Activate,
+// after which the owner's arm recovers the partition's state and checkpoint and processes from the
+// checkpoint. A step that fails leaves the earlier ones as they stand. Each step is judged on its
+// own: a contender a higher term superseded is refused at a fence install that finds that term's
+// version, and at its activation, which finds the owner key moved.
 type Contender struct {
 	cfg Config
 	h   handles
@@ -169,11 +183,11 @@ type Contender struct {
 	// revision it was stored at; 0 before step 1.
 	record   listenerwire.FanoutOwner
 	revision uint64
-	// copySeq and mailboxSeq are the sequences of this term's fence versions; 0 before each is
-	// installed. replaced is the mailbox-fence version the install of mailboxSeq replaced, 0 for
-	// none, which the owner deletes after the partition's first copy (Owner.CleanUpFence).
-	copySeq, mailboxSeq, replaced uint64
-	// deletes is the delete budget both installs share.
+	// copySeq, mailboxSeq and controlSeq are the sequences of this term's fence versions; 0 before
+	// each is installed. replaced is the mailbox-fence version the install of mailboxSeq replaced, 0
+	// for none, which the owner deletes after the partition's first copy (Owner.CleanUpFence).
+	copySeq, mailboxSeq, controlSeq, replaced uint64
+	// deletes is the delete budget every install shares.
 	deletes                                deleteBudget
 	stateRead                              *takeoverRead
 	stateIdentity                          string
@@ -197,7 +211,8 @@ func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender,
 }
 
 // Acquire acquires cfg's partition on conn in every step and returns its owner. The router slot
-// takes the same steps but the mailbox fence's, which it does not hold.
+// takes the same steps but the mailbox fence's, which it does not hold, and only partition 0 takes
+// the control fence's.
 func Acquire(ctx context.Context, conn *nats.Conn, cfg Config) (*Owner, error) {
 	return acquire(ctx, conn, cfg, false)
 }
@@ -222,6 +237,11 @@ func acquire(ctx context.Context, conn *nats.Conn, cfg Config, ifFree bool) (*Ow
 	}
 	if cfg.Partition != RouterSlot {
 		if err := c.InstallMailboxFence(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Partition == 0 {
+		if err := c.InstallControlFence(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -420,9 +440,28 @@ func (c *Contender) InstallMailboxFence(ctx context.Context) error {
 	return nil
 }
 
+// InstallControlFence is the third part of step 2, partition 0's alone: it installs this term's
+// control fence, ControlFenceSubject in ENVOY_CONTROL, which guards the owner's pass copies
+// (install), as the copy fence is installed: its first version through the expect-empty guard,
+// each later one by compare-and-set on the subject's last sequence, with no Nats-Msg-Id and no
+// TTL, and no older version deleted, since each leaves ENVOY_CONTROL at the stream's age. So the
+// fence stands before the owner processes anything, and nothing of the term is written to
+// ENVOY_CONTROL before it. A fence that holds a higher term's version refuses it.
+func (c *Contender) InstallControlFence(ctx context.Context) error {
+	if c.cfg.Partition != 0 {
+		return fmt.Errorf("store: %s holds no control fence: partition 0's owner does", slotName(c.cfg.Partition))
+	}
+	seq, _, err := c.install(ctx, controlFenceOf(c.cfg.Partition))
+	if err != nil {
+		return err
+	}
+	c.controlSeq = seq
+	return nil
+}
+
 // install installs this term's version of f (install), and where the stream refuses the store for
 // room (refusedForRoom) reports it and installs again each retryEvery on the contender's clock
-// until a store lands, so the contender activates only once both fences hold its versions.
+// until a store lands, so the contender activates only once every fence holds its versions.
 func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error) {
 	if c.revision == 0 {
 		return 0, 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
@@ -432,7 +471,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error
 		seq, replaced, err := install(ctx, c.h, logger(c.cfg), f, c.openingMailboxes.ID, version, &c.deletes)
 		if refusedForRoom(err) {
 			if !refused {
-				logger(c.cfg).Warn("a fence install was refused for room; the contender stores it again each retry interval and activates once both fences are installed",
+				logger(c.cfg).Warn("a fence install was refused for room; the contender stores it again each retry interval and activates once every fence is installed",
 					"partition", c.cfg.Partition, "term", c.record.Term, "fence", f.Subject, "stream", f.Stream, "error", err)
 			}
 			if err = c.sleep(ctx); err == nil {
@@ -447,15 +486,15 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error
 }
 
 // Activate is step 3: it joins the raw-state branch started after the owner key's CAS, takes its
-// nonce keys, writes the owner key active with both fence sequences, and returns the owner. It
-// therefore cannot admit or settle anything before both fences and the state branch finish.
+// nonce keys, writes the owner key active with every fence's sequence, and returns the owner. It
+// therefore cannot admit or settle anything before every fence and the state branch finish.
 func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	refused := func(err error) (*Owner, error) {
 		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
 	}
-	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != RouterSlot) {
-		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d) and the mailbox fence (at %d) are not all this term's",
-			c.revision, c.copySeq, c.mailboxSeq))
+	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != RouterSlot) || (c.controlSeq == 0 && c.cfg.Partition == 0) {
+		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d), the mailbox fence (at %d) and partition 0's control fence (at %d) are not all this term's",
+			c.revision, c.copySeq, c.mailboxSeq, c.controlSeq))
 	}
 	if c.stateRead == nil {
 		return refused(errors.New("no raw state read started"))
@@ -476,6 +515,9 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	record := c.record
 	record.Phase = listenerwire.FanoutPhaseActive
 	record.CopyFenceSeq, record.MailboxFenceSeq = c.copySeq, c.mailboxSeq
+	if c.controlSeq != 0 {
+		record.ControlFenceSeq = &c.controlSeq
+	}
 	value, err := listenerwire.EncodeFanout(record)
 	if err != nil {
 		return refused(err)

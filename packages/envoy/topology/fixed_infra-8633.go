@@ -89,6 +89,53 @@ func FanoutLivenessFixedSettings() Store {
 	}
 }
 
+// ControlStream is ENVOY_CONTROL, which holds partition 0's control fence and the leading copy of
+// each of its pass records, on ControlFanoutPrefix, and catch-up's witness and visibility records
+// beside them, every subject under ControlSubjects.
+const ControlStream = "ENVOY_CONTROL"
+
+// ControlSubjects is ENVOY_CONTROL's one subject filter, which ENVOY_NOTIFICATIONS' explicit
+// subject list leaves out, and ControlFanoutPrefix the part of it fan-out writes: its control
+// fence, notifications.envoy.control.fanout.fence.0, and its pass copies,
+// notifications.envoy.control.fanout.pass.
+const (
+	ControlSubjects     = "notifications.envoy.control.>"
+	ControlFanoutPrefix = "notifications.envoy.control.fanout."
+)
+
+// controlAge is ENVOY_CONTROL's age: a catch-up confirmation lives at least 24 hours plus its
+// read bounds, and the pass copy it names must outlive it, while it stays below
+// ENVOY_NOTIFICATIONS' 72 hours, so the stream never holds a copy its pass outlived there.
+const controlAge = 48 * time.Hour
+
+// ControlFixedSettings declares ControlStream without capacity: ControlSubjects on file storage at
+// three replicas, ENVOY_NOTIFICATIONS' own, each message kept controlAge, deletes, purges and
+// per-message TTLs refused, so only age takes a message from it, and discard new, so a write
+// refused for room stores nothing and is made again once room returns, as ENVOY_NOTIFICATIONS'
+// are. No write of fan-out's there carries a Nats-Msg-Id, so its duplicate window is nats-server's
+// default. It is not a row of Declared: its byte limit is the provisioning table's row, sized from
+// fan-out's pass copies, validation records and control-fence versions over controlAge and from
+// catch-up's records (FanoutPersistedKinds), so production provisions none of it until that row
+// exists. Each call returns fresh values, which a caller may change.
+func ControlFixedSettings() Store {
+	return Store{
+		Stream: &nats.StreamConfig{
+			Name:       ControlStream,
+			Subjects:   []string{ControlSubjects},
+			Retention:  nats.LimitsPolicy,
+			MaxAge:     controlAge,
+			Duplicates: 2 * time.Minute,
+			Discard:    nats.DiscardNew,
+			DenyDelete: true,
+			DenyPurge:  true,
+			Storage:    nats.FileStorage,
+			Replicas:   3,
+		},
+		Owner:  "INFRA-8633",
+		Source: "dispatch://INFRA-8633/artifact/plan-md, task f-lead (ENVOY_CONTROL: notifications.envoy.control.>, deletes, purges and per-message TTLs refused, discard new, ENVOY_NOTIFICATIONS' replicas and placement, a 48-hour age below ENVOY_NOTIFICATIONS' 72); capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+	}
+}
+
 // fanoutNotificationsStream is ENVOY_NOTIFICATIONS, which holds fan-out's sources, its copy fences
 // and its control records. internal/bus names it, and this package cannot import internal/bus.
 const fanoutNotificationsStream = "ENVOY_NOTIFICATIONS"

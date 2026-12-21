@@ -1,0 +1,27 @@
+Control lead-notifications-first of fanout-v-engine: partition 0's authority writer stores each pass in
+ENVOY_NOTIFICATIONS before its copy in ENVOY_CONTROL, so while a pass record's write is held ENVOY_CONTROL
+holds no copy of it.
+It must fail TestEachPassIsStoredInTheControlStoreBeforeTheNotificationsStream and the cut row,
+TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestEachPassIsStoredInTheControlStoreBeforeTheNotificationsStream|TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -106,10 +106,16 @@
+ // storePass stores rec, a pass whose decided fields are set, first as its copy in ENVOY_CONTROL
+ // (writeCopy) and then in ENVOY_NOTIFICATIONS (writePass), and answers the pass's sequence there.
+ func (a *AuthorityWriter) storePass(ctx context.Context, rec listenerwire.CatchupPassRecord) (uint64, error) {
++	// Control lead-notifications-first: the pass is stored in ENVOY_NOTIFICATIONS before its copy in
++	// ENVOY_CONTROL.
++	seq, err := a.writePass(ctx, rec)
++	if err != nil {
++		return 0, err
++	}
+ 	if err := a.writeCopy(ctx, rec); err != nil {
+ 		return 0, fmt.Errorf("its copy in %s: %w", topology.ControlStream, err)
+ 	}
+-	return a.writePass(ctx, rec)
++	return seq, nil
+ }
+ 
+ // writeCopy stores rec's copy on ControlPassSubject, naming the writer's tip there as its

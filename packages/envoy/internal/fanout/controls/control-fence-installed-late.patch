@@ -1,0 +1,57 @@
+Control control-fence-installed-late of fanout-v-engine: partition 0's acquisition installs no control fence;
+its owner installs it at its first ENVOY_CONTROL write, so the revision that sets partition 0 active names
+no control fence and the fence's version is stored after it.
+It must fail TestPartitionZeroInstallsItsControlFenceBeforeItsFirstControlWrite:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestPartitionZeroInstallsItsControlFenceBeforeItsFirstControlWrite$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -240,11 +240,8 @@
+ 			return nil, err
+ 		}
+ 	}
+-	if cfg.Partition == 0 {
+-		if err := c.InstallControlFence(ctx); err != nil {
+-			return nil, err
+-		}
+-	}
++	// Control control-fence-installed-late: partition 0's control fence is installed at its first
++	// ENVOY_CONTROL write, not in the acquisition.
+ 	return c.Activate(ctx)
+ }
+ 
+@@ -492,7 +489,7 @@
+ 	refused := func(err error) (*Owner, error) {
+ 		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
+ 	}
+-	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != RouterSlot) || (c.controlSeq == 0 && c.cfg.Partition == 0) {
++	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != RouterSlot) {
+ 		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d), the mailbox fence (at %d) and partition 0's control fence (at %d) are not all this term's",
+ 			c.revision, c.copySeq, c.mailboxSeq, c.controlSeq))
+ 	}
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -120,6 +120,23 @@
+ // (ErrFenceRefused), and a write whose outcome is unknown stops it too (ErrUnanswered); any other
+ // definite refusal stores nothing and discards the pass.
+ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
++	if a.owner.ControlFence().Seq == 0 {
++		seq, _, err := install(ctx, a.owner.h, a.owner.log, controlFenceOf(0), a.owner.mailboxes, listenerwire.FanoutFence{Term: a.owner.term, Holder: a.owner.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}, &deleteBudget{})
++		if err != nil {
++			return err
++		}
++		a.owner.mu.Lock()
++		record := a.owner.record
++		record.ControlFenceSeq = &seq
++		err = a.owner.writeRecordLocked(ctx, record)
++		if err == nil {
++			a.owner.record = record
++		}
++		a.owner.mu.Unlock()
++		if err != nil {
++			return err
++		}
++	}
+ 	if !a.controlTipped {
+ 		if _, err := a.validateControl(ctx); err != nil {
+ 			return err

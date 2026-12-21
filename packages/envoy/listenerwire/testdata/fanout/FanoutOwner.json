@@ -6,6 +6,10 @@
       "value": "{\"term\":3,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481}"
     },
     {
+      "name": "partition 0's active owner with its control fence installed beside both",
+      "value": "{\"term\":5,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"control_fence_seq\":17}"
+    },
+    {
       "name": "an owner acquiring, before either fence",
       "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"phase\":\"acquiring\",\"copy_fence_seq\":0,\"mailbox_fence_seq\":0}"
     },
@@ -24,6 +28,14 @@
     {
       "name": "no mailbox fence sequence",
       "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120}"
+    },
+    {
+      "name": "a control fence sequence of 0, which an owner with no control fence leaves out",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"control_fence_seq\":0}"
+    },
+    {
+      "name": "a control fence sequence past the largest whole number JSON holds exactly",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"control_fence_seq\":9007199254740992}"
     },
     {
       "name": "a term of 0",

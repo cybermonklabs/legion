@@ -125,12 +125,19 @@ func LimitNotificationsMessageSize(t testing.TB, ops Operators, size int32) (res
 // the server wrote it.
 func notificationsConfig(t testing.TB, ops Operators) map[string]json.RawMessage {
 	t.Helper()
+	return configOf(t, ops, bus.Stream)
+}
+
+// configOf is the configuration stream's information holds, each field as the server wrote it,
+// read as the operator of its store account.
+func configOf(t testing.TB, ops Operators, stream string) map[string]json.RawMessage {
+	t.Helper()
 	var info struct {
 		Config map[string]json.RawMessage `json:"config"`
 	}
-	apiAnswer(t, ops.Conn(bus.Stream), "$JS.API.STREAM.INFO."+bus.Stream, nil, &info)
+	apiAnswer(t, ops.Conn(stream), "$JS.API.STREAM.INFO."+stream, nil, &info)
 	if info.Config == nil {
-		t.Fatalf("%s's information holds no configuration", bus.Stream)
+		t.Fatalf("%s's information holds no configuration", stream)
 	}
 	return info.Config
 }

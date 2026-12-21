@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Fan-out's control store, ENVOY_CONTROL (`topology.ControlFixedSettings`): it captures
+  `notifications.envoy.control.>`, keeps each message 48 hours, refuses deletes, purges and
+  per-message TTLs and discards new, and sits beside ENVOY_NOTIFICATIONS in the rig's account
+  layout. Partition 0's acquisition installs a control fence there,
+  `notifications.envoy.control.fanout.fence.0`, beside its copy and mailbox fences, records it in
+  the owner key and refreshes and checks it with them. Its authority writer stores each pass first
+  as a leading copy on `notifications.envoy.control.fanout.pass` under that fence and then in
+  ENVOY_NOTIFICATIONS, each pass naming both stores' identities and the covered sequence and time,
+  and a new owner proves ENVOY_CONTROL's tip with a validation record and repairs a lead of one
+  pass before its first pass. A pass write's lost answer stops the owner and is no longer read
+  back.
+time: 2026-12-21T12:00:00Z
+custom:
+    Issue: INFRA-8633

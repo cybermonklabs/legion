@@ -57,7 +57,7 @@ const (
 // FanoutAuthorityStateMaxBytes bounds one project's authority state by its encoding rather than by
 // a count, and the encoder and the decoder refuse a longer one.
 const (
-	FanoutOwnerMaxBytes          = 381
+	FanoutOwnerMaxBytes          = 418
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 1688
@@ -111,12 +111,13 @@ type WakeReport struct {
 }
 
 // FanoutOwner is the value of envoy_fanout's owner key owner.<partition>: the partition's owner,
-// its phase, and the sequences of the two fences it installed, which each of its copies, markers
-// and control records names in its publish condition. An owner writes it by compare-and-set on the
-// key's revision, and its state batches carry that revision as their condition. Compatibility: a
-// field added later is optional; a reader keeps each field it does not know in Unknown and writes
-// it back unchanged after its own fields when it writes the record again, and refuses a record that
-// lacks a required field.
+// its phase, and the sequences of the fences it installed, which each of its copies, markers,
+// control records and pass copies names in its publish condition: the copy fence, the mailbox fence
+// and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's
+// revision, and its state batches carry that revision as their condition. Compatibility: a field
+// added later is optional; a reader keeps each field it does not know in Unknown and writes it back
+// unchanged after its own fields when it writes the record again, and refuses a record that lacks a
+// required field.
 type FanoutOwner struct {
 	// The owner's term: one more than the term it took the partition from.
 	Term uint64 `json:"term"`
@@ -130,6 +131,10 @@ type FanoutOwner struct {
 	// The sequence of the owner's mailbox fence in ENVOY_MAILBOXES,
 	// notifications.envoy.mailbox.fence.<partition>; 0 before it is installed.
 	MailboxFenceSeq uint64 `json:"mailbox_fence_seq"`
+	// The sequence of partition 0's owner's control fence in ENVOY_CONTROL,
+	// notifications.envoy.control.fanout.fence.0, which guards its leading pass copies; absent before
+	// it is installed, and for every other partition and the router slot, which hold none.
+	ControlFenceSeq *uint64 `json:"control_fence_seq,omitempty"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -368,6 +373,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "phase"},
 		{json: "copy_fence_seq", goName: "CopyFenceSeq", kind: fanoutSeq, min: 0},
 		{json: "mailbox_fence_seq", goName: "MailboxFenceSeq", kind: fanoutSeq, min: 0},
+		{json: "control_fence_seq", goName: "ControlFenceSeq", kind: fanoutSeq, min: 1, optional: true},
 	}},
 	"FanoutFence": {fields: []fanoutField{
 		{json: "term", goName: "Term", kind: fanoutSeq, min: 1},

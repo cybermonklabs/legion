@@ -137,7 +137,7 @@ func requireFanoutRefused[T listenerwire.FanoutWireType](t *testing.T, what stri
 	}
 }
 
-// The owner key's value with every field at its longest, a term and two fence sequences of
+// The owner key's value with every field at its longest, a term and three fence sequences of
 // JSONSequenceMax, a holder of FanoutHolderMaxBytes and the phase acquiring, encodes to exactly
 // FanoutOwnerMaxBytes, and a holder one byte longer is refused.
 func TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes(t *testing.T) {
@@ -148,6 +148,7 @@ func TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes(t *testing.T) {
 		Phase:           listenerwire.FanoutPhaseAcquiring,
 		CopyFenceSeq:    maximalSeq,
 		MailboxFenceSeq: maximalSeq,
+		ControlFenceSeq: &maximalSeq,
 	}
 	if size := fanoutEncodedSize(t, owner); size != listenerwire.FanoutOwnerMaxBytes {
 		t.Errorf("the largest owner encodes to %d bytes, want FanoutOwnerMaxBytes = %d", size, listenerwire.FanoutOwnerMaxBytes)

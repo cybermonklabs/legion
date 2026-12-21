@@ -111,7 +111,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * is at most JSON_SEQUENCE_MAX, 16 digits; a time has nine fraction digits, 32 bytes with its
  * quotes; a holder is FANOUT_LIMITS.holder_bytes bytes; a phase is `acquiring`.
  *
- * - FanoutOwner: a term, a holder, a phase and two fence sequences, every one at its longest.
+ * - FanoutOwner: a term, a holder, a phase and three fence sequences, every one at its longest.
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
  * - FanoutCheckpoint: nine stream identities of STREAM_ID_MAX_BYTES each (the source, the
@@ -125,7 +125,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   holds digests, never a topic's text or the authority's bytes, which an owner reads again from
  *   `envoy_context_records`.
  */
-export const FANOUT_OWNER_MAX_BYTES = 381;
+export const FANOUT_OWNER_MAX_BYTES = 418;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 1688;
@@ -242,7 +242,7 @@ const phase: FanoutField = {
 export const FANOUT_SHAPES = {
   FanoutOwner: {
     kind: "record",
-    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the two fences it installed, which each of its copies, markers and control records names in its publish condition. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition.",
+    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the fences it installed, which each of its copies, markers, control records and pass copies names in its publish condition: the copy fence, the mailbox fence and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition.",
     fields: [
       term,
       holder,
@@ -258,6 +258,13 @@ export const FANOUT_SHAPES = {
         go: "MailboxFenceSeq",
         type: seq(0),
         doc: "The sequence of the owner's mailbox fence in ENVOY_MAILBOXES, notifications.envoy.mailbox.fence.<partition>; 0 before it is installed.",
+      },
+      {
+        name: "control_fence_seq",
+        go: "ControlFenceSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The sequence of partition 0's owner's control fence in ENVOY_CONTROL, notifications.envoy.control.fanout.fence.0, which guards its leading pass copies; absent before it is installed, and for every other partition and the router slot, which hold none.",
       },
     ],
   },
@@ -610,6 +617,7 @@ export interface FanoutOwner extends Kept {
   readonly phase: FanoutPhase;
   readonly copy_fence_seq: number;
   readonly mailbox_fence_seq: number;
+  readonly control_fence_seq?: number;
 }
 
 export interface FanoutFence extends Kept {

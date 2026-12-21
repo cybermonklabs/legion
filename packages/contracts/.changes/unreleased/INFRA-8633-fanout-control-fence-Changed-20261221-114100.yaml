@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Fan-out's owner key (`FanoutOwner`) takes an optional `control_fence_seq`, the sequence of
+  partition 0's owner's control fence in ENVOY_CONTROL, absent before it is installed and for
+  every other partition and the router slot. `FANOUT_OWNER_MAX_BYTES` is 418.
+time: 2026-12-21T11:41:00Z
+custom:
+    Issue: INFRA-8633
