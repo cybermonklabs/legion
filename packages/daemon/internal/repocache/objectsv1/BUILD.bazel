@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # The generated Go is checked in (doc.go), so the build needs no protoc.
 # gazelle:proto disable
@@ -19,4 +19,11 @@ go_library(
         "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_google_protobuf//runtime/protoimpl",
     ],
+)
+
+go_test(
+    name = "objectsv1_test",
+    srcs = ["objects_proto_test.go"],
+    embed = [":objectsv1"],
+    embedsrcs = ["objects.proto"],
 )

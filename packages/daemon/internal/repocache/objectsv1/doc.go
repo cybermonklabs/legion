@@ -2,10 +2,12 @@
 // (repocache's Objects), as protoc-gen-go and protoc-gen-go-grpc generate it from objects.proto.
 //
 // objects.proto is a byte copy of lattice's proto/lattice/objects/v1/objects.proto, which owns the
-// service: copy that file here unchanged after lattice changes it, never edit this copy. It names
-// no Go package, so the generator is told the import path. To regenerate, run from this directory,
-// with protoc 29.5, protoc-gen-go v1.36.12 (the google.golang.org/protobuf version go.mod
-// requires) and protoc-gen-go-grpc v1.5.1 on PATH:
+// service: copy that file here unchanged after lattice changes it, never edit this copy.
+// objects_proto_test.go records the lattice commit the copy is read at and that file's sha256
+// there, and fails when the copy's bytes are not that file's: a new copy moves both with it.
+// The copy names no Go package, so the generator is told the import path. To regenerate, run from
+// this directory, with protoc 29.5, protoc-gen-go v1.36.12 (the google.golang.org/protobuf version
+// go.mod requires) and protoc-gen-go-grpc v1.5.1 on PATH:
 //
 //	protoc --proto_path=. \
 //	  --go_out=. --go_opt=paths=source_relative \
