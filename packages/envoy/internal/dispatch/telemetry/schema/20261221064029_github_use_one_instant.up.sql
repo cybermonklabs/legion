@@ -10,8 +10,10 @@
 -- reads the clock and the tables' newest hour once, and gives the instant and the window's first
 -- hour to it: events.github_use_hourly gives its rows; events.github_refused_hourly takes its hours
 -- and their state from it, and its refused calls from the same first hour. The two views write the
--- same window, so a change of the window changes both. legion_dispatch_reader reads
--- events.github_use_hourly_at as it reads every view; legion_reader reads it through the two views.
+-- same window, so a change of the window changes both. The window ends at the newest hour of a
+-- report legion_reader may read (20261221052310_github_use_visible_window), so private activity
+-- does not move it. legion_dispatch_reader reads events.github_use_hourly_at as it reads every
+-- view; legion_reader reads it through the two views.
 
 CREATE VIEW IF NOT EXISTS events.github_use_hourly_at
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -173,7 +175,8 @@ CREATE OR REPLACE VIEW events.github_use_hourly
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     now64(9, 'UTC') AS instant,
-    least(toStartOfHour(toDateTime(instant, 'UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers)) - INTERVAL 35 DAY AS first_hour
+    least(toStartOfHour(toDateTime(instant, 'UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers
+        WHERE project = '' OR project IN (SELECT project_key FROM events.public_projects))) - INTERVAL 35 DAY AS first_hour
 SELECT hour, scope_kind, scope_id, program, caller, resource, status_class, calls, state
 FROM events.github_use_hourly_at(at = instant, first_hour = first_hour);
 
@@ -181,7 +184,8 @@ CREATE OR REPLACE VIEW events.github_refused_hourly
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     now64(9, 'UTC') AS instant,
-    least(toStartOfHour(toDateTime(instant, 'UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers)) - INTERVAL 35 DAY AS first_hour,
+    least(toStartOfHour(toDateTime(instant, 'UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers
+        WHERE project = '' OR project IN (SELECT project_key FROM events.public_projects))) - INTERVAL 35 DAY AS first_hour,
     refused_cells AS (
         SELECT hour, scope_kind, scope_id, program, caller, resource, sum(by_process) AS attempts, toUInt8(1) AS has_counts
         FROM (
