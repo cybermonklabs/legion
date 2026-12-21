@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -72,8 +73,8 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // A missing issue, invalid head or failed plan, step, carry or check read returns an error,
 // which the bot takes as facts not read.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
-	if !resultCommitSHA.MatchString(head) {
-		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of 40 lowercase hex characters")
+	if !commitid.Valid(head) {
+		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of "+commitid.Words)
 	}
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
@@ -96,7 +97,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
-	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
+	if slices.ContainsFunc(atHead, namesBranches) {
 		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil)
 		if err == nil {
 			err = g.faults["ordinary read"]
@@ -140,15 +141,17 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 // acceptanceAt answers whether issueKey's plan requires the owner's acceptance and whether it
 // stands at head: each acceptance step passed at head, or at a commit from which head adds only
 // merges of base, whatever tree each records. A worker built before base_merges_only was added
-// sends ForwardMergeOnly alone, so a clean merge of the base still carries through it.
+// sends ForwardMergeOnly alone, so a clean merge of the base still carries through it. Only a run
+// the issue's project's Legion daemon made counts (legionDaemonSessionOf): an acceptance the
+// issue's assignee recorded is a record of its own and satisfies no gate.
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string) (bool, bool, error) {
-	steps, err := workflowstore.AcceptanceSteps(ctx, g.s.deps.Store.Pool, issueKey)
+	steps, err := workflowstore.AcceptanceSteps(ctx, g.s.deps.Store.Pool, issueKey, legionDaemonSessionOf(issueKey))
 	if err != nil || len(steps) == 0 {
 		return false, false, err
 	}
 	var pairs []conflicts.ForwardMergePair
 	for _, step := range steps {
-		if step.Result != workflowstore.ResultPassed || !resultCommitSHA.MatchString(step.EndCommit) {
+		if step.Result != workflowstore.ResultPassed || !commitid.Valid(step.EndCommit) {
 			return true, false, nil
 		}
 		if pair := (conflicts.ForwardMergePair{From: step.EndCommit, To: head}); step.EndCommit != head && !slices.Contains(pairs, pair) {
@@ -158,7 +161,7 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	if len(pairs) == 0 {
 		return true, true, nil
 	}
-	if g.worker == nil || !resultCommitSHA.MatchString(base) {
+	if g.worker == nil || !commitid.Valid(base) {
 		return true, false, fmt.Errorf("read acceptance carry of %s: worker or base head is not known", issueKey)
 	}
 	owner, name, ok := strings.Cut(repo, "/")
@@ -248,8 +251,20 @@ type gateHead struct {
 // A check the window's snapshot could not decide at head (snapshot_undecided,
 // passStandsReasonSnapshotUndecided) is unknown and fails, but no read failed, so the results stay
 // read.
+//
+// While no check of the issue names branches, NoBranchNoResult names each failing check whose
+// answer at head is no result (no, no_result) and that has no CI side there (no `ci`) or whose
+// `ci` case is absent, which the gate's read gives only for a ci-ok run that proves no check
+// (ciOKProvesNothing), since the snapshot answers a name it holds no run of as snapshot_undecided:
+// the owner's interim keeps no pull request out for such a check while the repository's switch is
+// off, as Ready reads it (dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
+// Failing still names it, as the results route still answers it. A fail, a pass and a fail at one
+// commit, a read that failed, a run the window's snapshot cannot decide, a run that has not
+// finished (not_completed) and a head the gate read no run at (not_derived_at, no_head) are no
+// part of it.
 func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
+	interim := !slices.ContainsFunc(atHead, namesBranches)
 	byID := make(map[string]displaymodel.CheckBlock, len(live))
 	for _, check := range live {
 		byID[check.BlockID] = check
@@ -292,9 +307,18 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
+			if interim && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
+				(check.CI == nil || check.CI.Case == ciCaseAbsent) {
+				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
+			}
 		}
 	}
 	return results
+}
+
+// namesBranches is whether check names branches (INFRA-6538's R3, `branches`).
+func namesBranches(check displaymodel.CheckBlock) bool {
+	return len(check.Branches) > 0
 }
 
 // gateCIRepoScope is the repository check's ci_repo scopes it to at the gate, ciRepoScope's form,

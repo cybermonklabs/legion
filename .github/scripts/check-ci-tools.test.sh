@@ -14,8 +14,8 @@
 # image-publish.yaml's ci-images job and is the only judge of a copy's state.
 #
 # No case runs the gate over this repository's own tree: the Bazel test
-# //.github/scripts:check_ci_tools does, on every change, so a case here would only reach that
-# same verdict a second time in the same CI run.
+# //.github/scripts:check_ci_tools does, on every change to a file it reads, so a case here would
+# only reach that same verdict a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.test.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_tools_test.
@@ -316,6 +316,27 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the row and the six words the helper serves" \
   "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases.")"
+
+echo "case: ar-remote is not a manifest source"
+root=$(fixture shape-ar-remote)
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: remote
+    version: 1.0.0
+    digest: $BUN
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ar-remote
+    max_time: 60
+YAML
+run_gate "$root"
+check "refuses ar-remote as a row source" "$(is "$status" 1)"
+check "names the rejected source" \
+  "$(contains "$out" "the remote row's second_source is ar-remote")"
 
 echo "case: rule 1 — a primary that does not hold the row's version"
 root=$(fixture shape-primary-version)
@@ -660,6 +681,85 @@ check "names both digests and both files" \
   "$(contains "$out" "the uv row's primary_digest is $UV_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG UV_SHA256=$BUN")"
 check "and says one admits what the other refuses" \
   "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+GH=8293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b
+GH_ARCHIVE=93a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607182
+
+# gh_row <root> <version>: appends a gh row at that version in the shape of the manifest's own,
+# its binary taken out of the release tarball, whose digest is $GH_ARCHIVE.
+gh_row() {
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: gh
+    version: $2
+    digest: $GH
+    digest_of: the binary inside the release tarball
+    primary_source: github-release
+    primary: https://github.com/example/gh/releases/download/v$2/gh_$2_linux_amd64.tar.gz
+    primary_digest: $GH_ARCHIVE
+    primary_digest_of: the release tarball, whole
+    primary_member: gh_$2_linux_amd64/bin/gh
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/gh/releases/download/v$2/gh_$2_linux_amd64.tar.gz
+    mirror_member: gh_$2_linux_amd64/bin/gh
+YAML
+}
+
+# gh_pins <root> <ARG GH_TOOL> <ARG GH_SHA256>: adds the two gh ARGs to the fixture's Dockerfile,
+# an empty one written as a bare `ARG <name>`, which declares the argument with no value.
+gh_pins() {
+  local tool=${2:+=$2} sha=${3:+=$3}
+  printf 'ARG GH_TOOL%s\nARG GH_SHA256%s\n' "$tool" "$sha" >> "$1/packages/daemon/docker/worker.Dockerfile"
+}
+
+echo "case: rule 2 — the gh row agrees with ARG GH_TOOL and ARG GH_SHA256"
+root=$(fixture pin-gh-agrees)
+gh_row "$root" 7.7.7
+gh_pins "$root" gh@7.7.7 "$GH_ARCHIVE"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 2 — the gh row and ARG GH_TOOL disagree"
+root=$(fixture pin-gh-version)
+gh_row "$root" 7.7.7
+gh_pins "$root" gh@7.7.8 "$GH_ARCHIVE"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the gh row's version is 7.7.7 and packages/daemon/docker/worker.Dockerfile pins ARG GH_TOOL=gh@7.7.8, whose version is 7.7.8.")"
+check "and says which of the two to move" \
+  "$(contains "$out" 'move this row to the ARG.s version, or the ARG to the row.s.')"
+
+echo "case: rule 2 — the gh row's primary_digest and ARG GH_SHA256 disagree"
+# The row's own `digest` is of the binary inside the tarball, so the literal that answers to the
+# ARG is `primary_digest`: both are the digest of the release tarball the binary comes out of.
+root=$(fixture pin-gh-digest)
+gh_row "$root" 7.7.7
+gh_pins "$root" gh@7.7.7 "$GH"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "the gh row's primary_digest is $GH_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG GH_SHA256=$GH")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+echo "case: rule 2 — a gh row, and a Dockerfile that gives ARG GH_TOOL and ARG GH_SHA256 no value"
+root=$(fixture pin-gh-missing)
+gh_row "$root" 7.7.7
+gh_pins "$root" "" ""
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the ARG GH_TOOL it lacks" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG GH_TOOL=<value>, and the gh row of .github/ci-tools.yaml carries what it pins")"
+check "and the ARG GH_SHA256" \
+  "$(contains "$out" "this file declares no ARG GH_SHA256=<value>")"
+
+echo "case: rule 2 — no gh row, and a Dockerfile with no gh ARG"
+# Every other fixture: the gh ARGs are read only where a gh row exists.
+root=$(fixture pin-gh-absent)
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
 
 echo "case: rule 2 — the pulumi-docker row and const DockerPluginVersion disagree"
 root=$(fixture pin-docker-plugin)

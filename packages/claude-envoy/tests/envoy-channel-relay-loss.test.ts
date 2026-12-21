@@ -15,10 +15,11 @@
 //   and be reported, rather than move the identity and end with the new id's registration refused;
 // - the relay subscription ends as the session shuts down, with a registration still queued for
 //   it: the leaving session is told no outage, and nothing registers behind the DELETE.
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { startChannelSession } from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -37,6 +38,9 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 /** nats.js's error for a server's refusal, as it reaches a subscription or the closed connection. */
 function serverRefusal(code: string, text: string): Error {
@@ -217,6 +221,9 @@ for (const lost of [
 
 test("a connection closed for good between a /clear's deregistration and its registration tells the outage once, and the /clear completes on the new connection", async () => {
   useRowGuard(30_000)
+  // The heartbeats and the registry's waits run on the fake clock, which the row moves a
+  // millisecond a turn; the listener, the connections and the handoff file are this process's own.
+  jest.useFakeTimers()
   const SESSION = "ses_clear_closed"
   const NEXT = "ses_clear_closed_next"
   const directory = scratchState()
@@ -262,30 +269,39 @@ test("a connection closed for good between a /clear's deregistration and its reg
   )
   try {
     await writeSessionHandoff(handoff, NEXT)
-    await waitFor(
-      async () => notices(notifier, "Envoy inbound unavailable").length === 1,
+    await turnsUntil(
       "the outage told",
-      () => JSON.stringify({ moves, registered }),
+      () => notices(notifier, "Envoy inbound unavailable").length === 1,
+      {
+        each: () => jest.advanceTimersByTime(1),
+        state: () => JSON.stringify({ moves, registered }),
+      },
     )
     expect(notices(notifier, "Envoy inbound unavailable")[0]).toContain(
       "because its relay subject could not be opened: Authorization Violation",
     )
     // Several heartbeats pass with no connection, and none moves the credential on the closed one
-    // or flushes or subscribes on it. An absence needs the time to pass: eight 25 ms heartbeats.
+    // or flushes or subscribes on it: eight 25 ms heartbeats on the fake clock, each given its turn.
     const callsBefore = first.flushes + first.subscribes
-    await Bun.sleep(200)
+    for (let ms = 0; ms < 200; ms += 1) {
+      jest.advanceTimersByTime(1)
+      await turn()
+    }
     expect(moves).toEqual([])
     expect(first.flushes + first.subscribes).toBe(callsBefore)
     expect(registered).not.toContain(NEXT)
 
     reopened.resolve()
-    await waitFor(
-      async () =>
+    await turnsUntil(
+      "the /clear completed on the new connection, and the end told",
+      () =>
         registered.includes(NEXT) &&
         second.subscriptions.has(deliverSubject(NEXT)) &&
         notices(notifier, "Envoy inbound restored").length === 1,
-      "the /clear completed on the new connection, and the end told",
-      () => JSON.stringify({ moves, registered }),
+      {
+        each: () => jest.advanceTimersByTime(1),
+        state: () => JSON.stringify({ moves, registered }),
+      },
     )
     expect(moves).toEqual(["second"])
     expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
@@ -583,10 +599,11 @@ test("a registration queued behind a held listener call as the session shuts dow
     const deregisteredAt = calls.indexOf(`unregister ${SESSION}`)
     expect(deregisteredAt).toBeGreaterThan(-1)
 
-    // The held registration is answered now, after the DELETE, and the queued one runs behind it.
-    // Its absence needs the time to pass: a few turns are ample for a chain with no wait left.
+    // The held registration is answered now, after the DELETE, and the queued one runs behind it:
+    // a chain with no timer left, so turns of the event loop let it run to its end, and nothing it
+    // did shows below.
     held.resolve()
-    await Bun.sleep(200)
+    for (let turns = 0; turns < 5; turns += 1) await turn()
     expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
     expect(notices(notifier, "Envoy inbound restored")).toEqual([])
     expect(calls.slice(deregisteredAt + 1).filter((call) => call.startsWith("subscribe "))).toEqual(

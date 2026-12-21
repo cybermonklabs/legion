@@ -2,7 +2,7 @@
 # roles-line-tree.sh NAME COMMIT CHECKOUT makes NAME, the label tree of owner-cases' arm r
 # (owner-cases.ts ARMS): COMMIT with exactly one line taken out, the line of its daemon's non-test
 # Go that calls DeploymentRolesFragment( and so puts the deployment's roles into the owner's launch
-# (not the function's declaration). scored-job.sh's owner_cases_tree runs it for ctl-r.
+# (not the function's declaration), which `rig.sh profile ctl-r <tree>` then packs.
 #
 # CHECKOUT is a checkout of COMMIT, the head's label tree, whose calls label-features.go
 # -roles-calls reads with go/ast, so a declaration, a comment or a string that names the function
@@ -14,12 +14,11 @@
 # record. It then fails unless the tree differs from COMMIT in that line alone (its diff.numstat
 # `0 1 <file>`), and prints the line it took out.
 #
-# SKILL_SCENARIOS_WORK, required, is the rig's work directory (rig.sh's header), which
-# scored-job.sh always sets: the script refuses by that name where it is unset, rather than repeat
-# rig.sh's default, which would agree only while both defaults agree. SKILL_SCENARIOS_RIG, when
-# set, is the rig.sh it runs in place of this directory's: a test's, whose label tree is made of
-# another repository. Exit 0 with the tree made, 1 with the reason, 3 for a COMMIT the checkout
-# lacks (rig.sh label-tree's UNKNOWN).
+# SKILL_SCENARIOS_WORK, required, is the rig's work directory (rig.sh's header): the script refuses
+# by that name where it is unset, rather than repeat rig.sh's default, which would agree only while
+# both defaults agree. SKILL_SCENARIOS_RIG, when set, is the rig.sh it runs in place of this
+# directory's: a test's, whose label tree is made of another repository. Exit 0 with the tree made,
+# 1 with the reason, 3 for a COMMIT the checkout lacks (rig.sh label-tree's UNKNOWN).
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 rig=${SKILL_SCENARIOS_RIG:-$here/rig.sh}
@@ -30,7 +29,7 @@ fail() {
 }
 
 [ -n "${SKILL_SCENARIOS_WORK:-}" ] ||
-  fail "SKILL_SCENARIOS_WORK is unset; it names the rig's work directory, which scored-job.sh sets"
+  fail "SKILL_SCENARIOS_WORK is unset; set it to the rig's work directory"
 work=$(realpath -m -- "$SKILL_SCENARIOS_WORK")
 
 [ $# = 3 ] || fail "usage: roles-line-tree.sh <name> <commit> <checkout>"

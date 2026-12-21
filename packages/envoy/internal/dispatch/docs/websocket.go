@@ -599,9 +599,9 @@ func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte)
 // - on a history one client wrote, which is every document the server seeded, 65 ms and 36 MB of
 // each cold settlement of an 8,000-item document (sjawhar/legion#2519), and on a history of many
 // writers, the costliest decode there is, all of it again. A history of several clients declares
-// no single count (UpdateItems), so the room's decode alone judges it.
+// no single count (updateItems), so the room's decode alone judges it.
 func loadableHistory(update []byte) error {
-	if items, named := UpdateItems(update); named && items > maxUpdateItems {
+	if items, named := updateItems(update); named && items > maxUpdateItems {
 		return itemCapRefusal(items, maxUpdateItems)
 	}
 	return nil
@@ -987,7 +987,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	})
 	// Judging starts after the trusted load and with every observer above in place. A guarded part
 	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
-	s.installPageUpdateCheck(room, doc)
+	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.
