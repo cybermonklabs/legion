@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -487,6 +490,81 @@ func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
 	if cancelled.Seq < input.Seq {
 		t.Fatalf("the cancel committed at seq %d, before the prompt's input at seq %d: it cancels no turn", cancelled.Seq, input.Seq)
 	}
+}
+
+// A client that opted in reads a turn's _dev.theorem.legion/turn_ended before the answer to the
+// prompt the turn took, so the answer is the turn's last message on the connection, and a client
+// that closes as soon as its prompt is answered has the notification. Several turns run, since
+// the order is a race between the pump and the prompt's handler.
+func TestTurnEndedComesBeforeThePromptsAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sid, err := r.log.Create(r.ctx, sessionlog.SessionSpec{Agent: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentEnd, clientEnd := net.Pipe()
+	go func() { _ = r.g.ServeStdio(r.ctx, agentEnd, agentEnd) }()
+	t.Cleanup(func() { _ = clientEnd.Close(); _ = agentEnd.Close() })
+	lines := make(chan []byte, 64)
+	go func() {
+		defer close(lines)
+		scan := bufio.NewScanner(clientEnd)
+		scan.Buffer(make([]byte, 0, 64<<10), maxLine)
+		for scan.Scan() {
+			lines <- bytes.Clone(scan.Bytes())
+		}
+	}()
+	write := func(line string) {
+		t.Helper()
+		if _, err := clientEnd.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// next reads messages until the response to id, and answers whether a turn_ended for turn
+	// came before it.
+	next := func(id, turn int) bool {
+		t.Helper()
+		notified := false
+		for {
+			select {
+			case line, ok := <-lines:
+				if !ok {
+					t.Fatalf("the connection closed before the answer to request %d", id)
+				}
+				var msg struct {
+					ID     *int                `json:"id"`
+					Method string              `json:"method"`
+					Params legionacp.TurnEnded `json:"params"`
+				}
+				if err := json.Unmarshal(line, &msg); err != nil {
+					t.Fatalf("the gateway wrote %q: %v", line, err)
+				}
+				if msg.Method == legionacp.MethodTurnEnded && msg.Params.Turn == turn {
+					notified = true
+				}
+				if msg.Method == "" && msg.ID != nil && *msg.ID == id {
+					return notified
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("no answer to request %d", id)
+			}
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"_meta":{"` + legionacp.KeyExtensions + `":{"version":1}}}}}`)
+	next(1, 0)
+	const turns = 20
+	for turn := 1; turn <= turns; turn++ {
+		id, delivery := turn+1, fmt.Sprintf("d-%d", turn)
+		write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"session/prompt","params":{"sessionId":%q,"prompt":[{"type":"text","text":"go"}],"_meta":{%q:%q}}}`, id, sid.String(), legionacp.KeyDeliveryID, delivery))
+		seq := r.waitInput(sid, delivery)
+		r.startTurn(sid, turn, seq)
+		r.endTurn(sid, turn, event.CodeDone, seq)
+		if !next(id, turn) {
+			t.Fatalf("turn %d: the prompt's answer came before its turn_ended; a client that closes on the answer loses the notification", turn)
+		}
+	}
+	_ = clientEnd.Close()
 }
 
 // A session/cancel after a prompt line the SDK refuses before its handler runs (its prompt is no
