@@ -27,7 +27,7 @@ import { holdsWord, type SurfaceRead } from "./judge";
 /** A block of the fixture that a surface lacks. `at` is the block's place in the fixture: the
  *  index of each node on the way to it among its parent's children, from the document's, joined
  *  with dots. */
-export interface MissingBlock {
+interface MissingBlock {
   readonly block: string;
   readonly at: string;
   readonly words: readonly string[];
