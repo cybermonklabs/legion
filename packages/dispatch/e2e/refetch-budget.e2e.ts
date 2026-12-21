@@ -467,7 +467,7 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
       targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
     );
     for (const path of [
-      `/api/v1/issues/${source.key}/asks?state=open`,
+      `/api/v1/issues/${source.key}/asks?state=all`,
       `/api/v1/me/replies?issue=${source.key}&state=unread`,
       `/api/v1/issues/${source.key}/decisions`,
       `/api/v1/issues/${source.key}/coverage`,

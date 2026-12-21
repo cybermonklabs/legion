@@ -82,7 +82,7 @@ export interface WaitingReads {
    *  resolved. */
   readonly viewer: string | undefined;
   readonly issue: WaitingIssue | undefined;
-  /** The issue's open asks (`asks?state=open`). */
+  /** The shared issue ask list (`asks?state=all`); the waiting rule selects open asks from it. */
   readonly asks: readonly IssueAskRow[] | undefined;
   readonly decisions: IssueDecisions | undefined;
   /** The comments of each document a decision a Change can be asked of stands in
