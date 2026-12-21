@@ -1965,9 +1965,15 @@ func wtobWB45Refused(body []byte) (field, value string, ok bool) {
 	return field, value, field != "" && field == bField
 }
 
-// wtobWB45Text is the refusal of field's value, quoted, under a side's rule words.
+// wtobWB45StepInput is what each build's refusal of a commit-set value writes before its own words:
+// refusal's "%w: %s" (workflowstore/write.go:613-614 at W, :791-792 at B) of ErrStepInput, "step
+// input" (workflowstore.go:155 at W, :175 at B).
+const wtobWB45StepInput = "step input: "
+
+// wtobWB45Text is the refusal of field's value, quoted, under a side's rule words, as each build
+// writes it (refusal(ErrStepInput, "%s %q is not a commit: %s"), write.go:441 at W, :591 at B).
 func wtobWB45Text(field, quoted, words string) string {
-	return field + " " + quoted + " is not a commit: " + words
+	return wtobWB45StepInput + field + " " + quoted + " is not a commit: " + words
 }
 
 // wtobWB45Swapped is right, B's refusal text of field, with B's rule words written as W's, where
