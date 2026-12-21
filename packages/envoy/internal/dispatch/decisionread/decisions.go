@@ -892,7 +892,8 @@ func ownWords(block *pmdoc.Node) (string, error) {
 		}
 		own.Attrs.Block[name] = value
 	}
-	return refs.DecisionWords(&own)
+	words, err := refs.DecisionWords(&own)
+	return strings.ReplaceAll(words, "\ufeff", "&#xFEFF;"), err
 }
 
 // plainText is the text node holds, its children's included, with its lines joined by a space.
