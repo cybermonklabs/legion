@@ -19,7 +19,8 @@ import (
 // the body of each do block and of each function of language plpgsql through go-pgquery's
 // ParsePlPgSqlToJSON and the SQL of each execute it can read, as ReadStatements reads them. Its own
 // tables say which node is which kind; it shares with the reader only the lexer, with which it
-// finds an assignment's target, and formatTemplate, which writes a template's placeholders.
+// finds an assignment's target, and formatTemplate, which writes a template's placeholders and
+// integers.
 type libpgQueryWalk struct {
 	statements []Statement
 	// sqlBodies holds the index in statements of each CreateFunction whose body libpg_query holds
@@ -31,6 +32,8 @@ type libpgQueryWalk struct {
 	// placeholder, while the walk reads that template.
 	placeholders map[string]string
 	replaced     int
+	// datums is the PL/pgSQL function's datumTypes, while the walk reads its body.
+	datums map[string][]string
 }
 
 // libpgQueryRead walks sql (libpgQueryWalk).
@@ -720,14 +723,57 @@ func (w *libpgQueryWalk) plpgsql(text string) error {
 	}
 	for _, function := range functions {
 		f := function["PLpgSQL_function"]
-		if err := w.plExpressionsIn(f["datums"]); err != nil {
-			return err
+		outer := w.datums
+		w.datums = datumTypes(f["datums"])
+		err := w.plExpressionsIn(f["datums"])
+		if err == nil {
+			err = w.plStatement(f["action"])
 		}
-		if err := w.plStatement(f["action"]); err != nil {
+		w.datums = outer
+		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// datumTypes is the type name of each datum of a PL/pgSQL function by its refname, empty for a
+// datum that has none (a record). The tree holds no block's scope: a name that two blocks, or a
+// block and a for loop, declare has a datum of each.
+func datumTypes(v any) map[string][]string {
+	types := map[string][]string{}
+	list, _ := v.([]any)
+	for _, item := range list {
+		datum, _ := item.(map[string]any)
+		for _, value := range datum {
+			d, _ := value.(map[string]any)
+			refname, ok := d["refname"].(string)
+			if !ok {
+				continue
+			}
+			datatype, _ := d["datatype"].(map[string]any)
+			typ, _ := datatype["PLpgSQL_type"].(map[string]any)
+			typname, _ := typ["typname"].(string)
+			types[refname] = append(types[refname], typname)
+		}
+	}
+	return types
+}
+
+// integerTypeNames are the type names, trimmed and lower case, the walk reads a datum as an
+// integer by: the tree writes a declaration's type as written (a parameter's and a for loop's as
+// pg_catalog's), so int[], integer array and pg_catalog.int4 are none of them.
+var integerTypeNames = map[string]bool{"smallint": true, "integer": true, "int": true, "int2": true, "int4": true, "int8": true, "bigint": true}
+
+// integerVariable says whether argument, one of format's, is one name that exactly one datum of
+// the function has, of an integer type.
+func (w *libpgQueryWalk) integerVariable(argument *pg_query.Node) bool {
+	fields := argument.GetColumnRef().GetFields()
+	if len(fields) != 1 || fields[0].GetString_() == nil {
+		return false
+	}
+	types := w.datums[fields[0].GetString_().GetSval()]
+	return len(types) == 1 && integerTypeNames[strings.ToLower(strings.TrimSpace(types[0]))]
 }
 
 // plExpressionsIn reads the calls of each PL/pgSQL expression of v, a declaration's default or a
@@ -1018,7 +1064,7 @@ func (w *libpgQueryWalk) plDynamic(v any) error {
 		call := value.FuncCall
 		if len(call.Funcname) == 1 && call.Funcname[0].GetString_().GetSval() == "format" && len(call.Args) != 0 {
 			if sval := call.Args[0].GetAConst().GetSval(); sval != nil {
-				return w.template(sval.Sval)
+				return w.template(sval.Sval, func(k int) bool { return k+1 < len(call.Args) && w.integerVariable(call.Args[k+1]) })
 			}
 		}
 	}
@@ -1026,14 +1072,16 @@ func (w *libpgQueryWalk) plDynamic(v any) error {
 	return nil
 }
 
-func (w *libpgQueryWalk) template(format string) error {
+// template reads format's literal template; integer says whether format's argument after the
+// template at an index is an integer variable.
+func (w *libpgQueryWalk) template(format string, integer func(argument int) bool) error {
 	added := map[string]string{}
 	text, ok := formatTemplate(format, func(placeholder string) string {
 		w.replaced++
 		name := fmt.Sprintf("ib_ph_%d", w.replaced)
 		added[name] = placeholder
 		return name
-	})
+	}, integer)
 	if !ok {
 		w.emit(DynamicSQL{}, nil)
 		return nil

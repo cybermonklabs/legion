@@ -218,11 +218,16 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 	}
 	nested := "begin do $i$ begin create index x on t (c); end $i$; end"
 	trigger := "begin if tg_op = 'INSERT' then new.n := case when new.a is null then coalesce(new.b, 0) else 1 end; elsif true then null; end if; return new; end"
+	const check = "alter table t add constraint k check (version < %s) not valid"
+	checked := []Statement{TableStatement{Kind: TableSafeAlter, Table: tbl, Constraint: "k"}}
+	attached := []Statement{AttachPartition{Table: RelationName{Name: "p"}, Partition: RelationName{Name: "c"}}}
+	integerBody := "declare h integer; begin execute format('" + check + "', h); end"
 	rows := []struct {
 		sql  string
 		want []Statement
 		// readerOnly marks a row whose literal the reader refuses to decode on purpose (an E'…'
-		// holding a backslash, a U&'…'), which libpg_query decodes.
+		// holding a backslash, a U&'…'), which libpg_query decodes, or whose reading needs the scopes
+		// of PL/pgSQL's blocks, which libpg_query's tree does not hold.
 		readerOnly bool
 	}{
 		{sql: inDo("begin execute format('%s', 'create index x on big (c)'); end"), want: dynamic},
@@ -278,6 +283,31 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: "do 'begin execute ''create index x on t (c)''; end'", want: []Statement{build}},
 		{sql: `do E'begin \x63reate index x on t (c); end'`, want: dynamic, readerOnly: true},
 		{sql: "do U&'begin create index x on t (c); end'", want: dynamic, readerOnly: true},
+		{sql: inDo(integerBody), want: checked},
+		{sql: function(integerBody), want: append([]Statement{f(integerBody)}, checked...)},
+		{sql: inDo("declare h integer; begin execute format('alter table p attach partition c for values from (minvalue) to (%s)', h); end"), want: attached},
+		{sql: inDo("declare c constant bigint := 1; begin execute format('" + check + "', c); end"), want: checked},
+		{sql: inDo(`declare h integer; begin execute format('` + check + `', "h"); end`), want: checked},
+		{sql: inDo("declare h int8 not null := 0; begin execute format('select 1 +\t%s', h); end"), want: []Statement{DML{}}},
+		{sql: inDo("declare h integer; begin execute format('alter table %I add constraint k check (version < %s) not valid', 't', h); end"), want: []Statement{
+			TableStatement{Kind: TableSafeAlter, Table: RelationName{Placeholder: "%I"}, Constraint: "k"}}},
+		{sql: inDo("declare h text; begin execute format('" + check + "', h); end"), want: dynamic},
+		{sql: inDo("declare h int[]; begin execute format('" + check + "', h); end"), want: dynamic},
+		{sql: inDo("begin execute format('" + check + "', h); end"), want: dynamic},
+		{sql: inDo("declare h integer; begin execute format('" + check + "', h + 1); end"), want: dynamic},
+		{sql: inDo("declare h integer; begin execute format('alter table t add constraint k check (version < -%s) not valid', h); end"), want: dynamic},
+		{sql: inDo("declare h integer; begin execute format('alter table t add constraint k check (version < x%s) not valid', h); end"), want: dynamic},
+		{sql: inDo("declare h integer; begin execute format('" + check + "'); end"), want: dynamic},
+		{sql: inDo("declare h integer; begin execute format('alter table %I add constraint k check (version < %s) not valid', h); end"), want: dynamic},
+		{sql: inDo("declare h integer; begin execute format('alter table %I add constraint k check (version < %s) not valid', h, 't'); end"), want: dynamic},
+		{sql: inDo("declare h integer; t text; begin execute format('alter table p attach partition c for values from (%s) to (%s)', h, t); end"), want: dynamic},
+		{sql: inDo(`declare h integer; begin execute format('create index "x (%s)" on t (c)', h); end`), want: dynamic},
+		{sql: inDo("declare h integer; c cursor for select 1; begin for h in c loop execute format('" + check + "', h); end loop; end"), want: dynamic},
+		{sql: inDo("declare h integer; begin for h in 1..2 loop execute format('" + check + "', h); end loop; end"), want: dynamic},
+		{sql: inDo("begin null; exception when others then execute format('" + check + "', sqlstate); end"), want: dynamic},
+		{sql: inDo("declare h integer; begin declare h text; begin execute format('" + check + "', h); end; end"), want: dynamic, readerOnly: true},
+		{sql: inDo("declare h text; begin declare h integer; begin execute format('" + check + "', h); end; end"), want: checked, readerOnly: true},
+		{sql: inDo("begin declare h integer; begin null; end; execute format('" + check + "', h); end"), want: dynamic, readerOnly: true},
 	}
 	for _, row := range rows {
 		t.Run(row.sql, func(t *testing.T) {

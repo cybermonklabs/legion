@@ -179,7 +179,7 @@ type AlterDomain struct{ Domain RelationName }
 type RenameSchema struct{ Schema, To string }
 
 // DynamicSQL is EXECUTE in a do body or a function body of SQL the reader cannot read: neither a
-// string literal nor format's literal template.
+// string literal nor a format template it reads (formatTemplate).
 type DynamicSQL struct{}
 
 // CreateFunction is CREATE [OR REPLACE] FUNCTION or PROCEDURE: read so that a later migration's
@@ -573,13 +573,16 @@ func Touches(st Statement) []Touch {
 // backslash and a U&'…' give DynamicSQL, since the reader does not decode their escapes), and the
 // SQL of each execute in such a body that it can read: a string literal, or format's literal
 // template, whose bare %I and %L placeholders read as names it does not know (RelationName's
-// Placeholder). A placeholder of a statement of a judged kind (any kind but DML, TableStatement,
-// Truncate, NoTable and CreateType) anywhere but its own table's name or a build's, a reindex's or a
-// drop's index name makes that statement DynamicSQL, and so does any other execute: the reader
-// fails closed on a place it does not know. It runs on this package's own scanner, not
-// libpg_query; TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds it to libpg_query's
-// reading. A text the lexer refuses, and a PL/pgSQL body whose structure it cannot follow, is an
-// error.
+// Placeholder), and whose bare %s reads as the number 0 where its argument is one name that the
+// innermost enclosing block or for loop declaring it declares in its declare section as smallint,
+// integer, int, int2, int4, int8 or bigint, sqlstate and sqlerrm never, at a place only a number
+// can stand (formatTemplate). A placeholder of a statement of a judged kind (any kind but DML,
+// TableStatement, Truncate, NoTable and CreateType) anywhere but its own table's name or a
+// build's, a reindex's or a drop's index name makes that statement DynamicSQL, and so does any
+// other execute: the reader fails closed on a place it does not know. It runs on this package's
+// own scanner, not libpg_query; TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds it to
+// libpg_query's reading. A text the lexer refuses, and a PL/pgSQL body whose structure it cannot
+// follow, is an error.
 func ReadStatements(sql string) ([]Statement, error) {
 	statements, _, err := ReadStatementsAndCalls(sql)
 	return statements, err
@@ -831,8 +834,9 @@ func (r *statementReader) readDynamicText(text string, template bool) error {
 }
 
 // dynamic reads the SQL expression of an execute, whose tokens are tokens: a string literal as SQL,
-// format of a string literal as a template, anything else as DynamicSQL.
-func (r *statementReader) dynamic(sql string, tokens []sqlToken) error {
+// format of a string literal as a template, anything else as DynamicSQL. integer says whether a
+// name is an integer variable where the execute stands (plBody.integer).
+func (r *statementReader) dynamic(sql string, tokens []sqlToken, integer func(name string) bool) error {
 	switch {
 	case len(tokens) == 1:
 		if value, ok := literalValue(sql, tokens[0]); ok {
@@ -841,7 +845,15 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken) error {
 	case len(tokens) >= 4 && wordAt(sql, tokens, 0) == "format" && punctAt(sql, tokens, 1, "(") &&
 		closingIndex(sql, tokens, 1) == len(tokens)-1 && (punctAt(sql, tokens, 3, ",") || len(tokens) == 4):
 		if value, ok := literalValue(sql, tokens[2]); ok {
-			if text, ok := formatTemplate(value, templatePlaceholder); ok {
+			arguments := (&stmt{sql: sql, toks: tokens}).items(4, len(tokens)-1)
+			integerArgument := func(k int) bool {
+				if k >= len(arguments) {
+					return false
+				}
+				a := arguments[k]
+				return a.to == a.from+1 && isNamePart(tokens[a.from].kind) && integer(identifierAt(sql, tokens, a.from))
+			}
+			if text, ok := formatTemplate(value, templatePlaceholder, integerArgument); ok {
 				return r.readDynamicText(text, true)
 			}
 		}
@@ -851,12 +863,20 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken) error {
 }
 
 // formatTemplate is format, the literal template of a format call, with each bare %I or %L
-// replaced by name(placeholder) and each %% a %. ok is false for any other format form (%s, %1$I,
-// %-10s, %*s, a lone %), which can stand for any SQL, and for a placeholder beside a byte of an
-// identifier or a quoted name, whose argument would join that word.
-func formatTemplate(format string, name func(placeholder string) string) (string, bool) {
+// replaced by name(placeholder), each bare %s whose argument integer says is an integer variable
+// replaced by the number 0, and each %% a %. integer is asked with the index of the %s's argument
+// after the template, each %I, %L and %s taking the next one. ok is false for any other format
+// form (%1$I, %-10s, %*s, a lone %), which can stand for any SQL; for a placeholder beside a byte
+// of an identifier or a quoted name, whose argument would join that word; and for a %s of any
+// other argument, or one not between a space, tab, line break, ( or , and a space, tab, line
+// break, ), , or the template's end, or that lands in a string, a quoted name or a comment of the
+// SQL written: an integer's text is digits with an optional minus sign, so it can stand only for
+// a number there, where -%s would open a -- comment and x%s would join a word.
+func formatTemplate(format string, name func(placeholder string) string, integer func(argument int) bool) (string, bool) {
 	var b strings.Builder
+	var numbers []int
 	joins := func(c byte) bool { return isIdentCont(c) || c == '"' }
+	argument := 0
 	for i := 0; i < len(format); i++ {
 		if format[i] != '%' {
 			b.WriteByte(format[i])
@@ -874,12 +894,31 @@ func formatTemplate(format string, name func(placeholder string) string) (string
 				return "", false
 			}
 			b.WriteString(name(format[i : i+2]))
+			argument++
+		case 's':
+			if i == 0 || strings.IndexByte(" \t\n\r(,", format[i-1]) < 0 ||
+				i+2 < len(format) && strings.IndexByte(" \t\n\r),", format[i+2]) < 0 || !integer(argument) {
+				return "", false
+			}
+			numbers = append(numbers, b.Len())
+			b.WriteByte('0')
+			argument++
 		default:
 			return "", false
 		}
 		i++
 	}
-	return b.String(), true
+	text := b.String()
+	if len(numbers) > 0 {
+		for _, token := range readingOf(text, true).tokens {
+			for _, at := range numbers {
+				if token.start <= at && at < token.end && (token.kind != sqlNumber || token.start != at || token.end != at+1) {
+					return "", false
+				}
+			}
+		}
+	}
+	return text, true
 }
 
 // templatePlaceholder is the quoted name the reader writes for a placeholder: a byte no migration's
@@ -1185,14 +1224,17 @@ func (s *stmt) words(from, to int) string {
 func (s *stmt) head() string { return s.words(0, min(2, len(s.toks))) }
 
 // single is the one identifier at i, as Postgres reads it, or "".
-func (s *stmt) single(i int) string {
-	if i >= len(s.toks) || !isNamePart(s.toks[i].kind) {
+func (s *stmt) single(i int) string { return identifierAt(s.sql, s.toks, i) }
+
+// identifierAt is the one identifier tokens[i] is, as Postgres reads it, or "".
+func identifierAt(sql string, tokens []sqlToken, i int) string {
+	if i >= len(tokens) || !isNamePart(tokens[i].kind) {
 		return ""
 	}
-	if s.toks[i].kind == sqlQuotedIdentifier {
-		return truncateIdentifier(s.toks[i].identifier)
+	if tokens[i].kind == sqlQuotedIdentifier {
+		return truncateIdentifier(tokens[i].identifier)
 	}
-	return truncateIdentifier(downcaseIdentifier(s.sql[s.toks[i].start:s.toks[i].end]))
+	return truncateIdentifier(downcaseIdentifier(sql[tokens[i].start:tokens[i].end]))
 }
 
 // judged says whether a placeholder of st's statement decides what the guard or CI judges, so
@@ -2474,6 +2516,9 @@ type plBody struct {
 	// executes holds each execute keyword the reader read: one that runs dynamic SQL, a trigger's
 	// execute function and a grant's execute privilege.
 	executes map[int]bool
+	// scopes holds the names each enclosing block or for loop declares, innermost last, each true
+	// where its declaration names an integer type (integerTypes).
+	scopes []map[string]bool
 }
 
 // plTerminators are the words that end a list of statements where a statement's head would go.
@@ -2485,6 +2530,9 @@ var plSimple = map[string]bool{
 	"exit": true, "continue": true, "raise": true, "assert": true, "get": true, "fetch": true, "move": true,
 	"close": true, "null": true, "commit": true, "rollback": true,
 }
+
+// integerTypes are the type names, each one word, a declaration names an integer by.
+var integerTypes = map[string]bool{"smallint": true, "integer": true, "int": true, "int2": true, "int4": true, "int8": true, "bigint": true}
 
 func (r *statementReader) readPlpgsql(body string) error {
 	tokens, err := significantTokens(body)
@@ -2598,10 +2646,9 @@ func (p *plBody) statement() error {
 		}
 		p.at++
 	case head == "declare":
-		p.declarations()
-		return p.block()
+		return p.block(p.declarations())
 	case head == "begin":
-		return p.block()
+		return p.block(nil)
 	case head == "if":
 		return p.ifStatement()
 	case head == "case":
@@ -2646,8 +2693,12 @@ func (p *plBody) statement() error {
 	return nil
 }
 
-// declarations reads a declare section up to its begin, keeping each cursor variable's name.
-func (p *plBody) declarations() {
+// declarations reads a declare section up to its begin, keeping each cursor variable's name, and
+// gives each name it declares, true where its declaration names an integer type: one of
+// integerTypes after an optional constant, followed by ;, :=, =, default or not, which leaves out
+// an array, a %type and a qualified type name.
+func (p *plBody) declarations() map[string]bool {
+	declared := map[string]bool{}
 	for p.at < len(p.toks) && !p.is(p.at, "begin") {
 		switch {
 		case p.is(p.at, "declare"), p.punct(p.at, ";"):
@@ -2666,15 +2717,26 @@ func (p *plBody) declarations() {
 				p.cursors[p.r.nameAt(p.sql, p.toks, p.at).name.Name] = true
 			}
 		}
+		if name := identifierAt(p.sql, p.toks, p.at); name != "" {
+			i := p.at + 1
+			if p.is(i, "constant") {
+				i++
+			}
+			declared[name] = integerTypes[p.word(i)] &&
+				(p.punct(i+1, ";") || p.punct(i+1, ":=") || p.punct(i+1, "=") || p.is(i+1, "default") || p.is(i+1, "not"))
+		}
 		p.at = end + 1
 	}
+	return declared
 }
 
-// block reads a begin … [exception when … then …] end [label];
-func (p *plBody) block() error {
+// block reads a begin … [exception when … then …] end [label]; with the names its declare section
+// declared in scope.
+func (p *plBody) block(declared map[string]bool) error {
 	if err := p.expect("begin"); err != nil {
 		return err
 	}
+	defer p.enter(declared)()
 	if err := p.statements(); err != nil {
 		return err
 	}
@@ -2692,6 +2754,27 @@ func (p *plBody) block() error {
 		}
 	}
 	return p.end()
+}
+
+// enter makes declared the innermost scope until the func it returns runs.
+func (p *plBody) enter(declared map[string]bool) (leave func()) {
+	p.scopes = append(p.scopes, declared)
+	return func() { p.scopes = p.scopes[:len(p.scopes)-1] }
+}
+
+// integer says whether name is an integer variable where the reader is: whether the innermost
+// enclosing block or for loop that declares name declares it with an integer type. sqlstate and
+// sqlerrm never are, since an exception handler declares them as text.
+func (p *plBody) integer(name string) bool {
+	if name == "sqlstate" || name == "sqlerrm" {
+		return false
+	}
+	for k := len(p.scopes) - 1; k >= 0; k-- {
+		if integer, ok := p.scopes[k][name]; ok {
+			return integer
+		}
+	}
+	return false
 }
 
 // end reads an end, then the words after it, an optional label and the semicolon, which the body's
@@ -2764,9 +2847,12 @@ func (p *plBody) loopBody() error {
 }
 
 // forStatement reads a for loop: over execute's SQL, over an integer range (reverse, or ..), which
-// reads no query, over a cursor variable, or over a static query, which is DML.
+// reads no query, over a cursor variable, or over a static query, which is DML. A loop over a range
+// or a cursor declares its variable for its body, and the reader reads that variable as no integer
+// variable: it reads an integer type only in a declare section.
 func (p *plBody) forStatement() error {
 	p.at++
+	target := p.at
 	if err := p.until("in"); err != nil {
 		return err
 	}
@@ -2780,8 +2866,9 @@ func (p *plBody) forStatement() error {
 	if err := p.until("loop"); err != nil {
 		return err
 	}
-	if !p.is(start, "execute") && !p.is(start, "reverse") && !p.cursorLoop(start, p.at) {
-		integer := false
+	dynamic := p.is(start, "execute")
+	declares := !dynamic && (p.is(start, "reverse") || p.cursorLoop(start, p.at))
+	if !dynamic && !declares {
 		for i, depth := start, 0; i < p.at; i++ {
 			switch {
 			case p.punct(i, "("), p.punct(i, "["):
@@ -2789,13 +2876,18 @@ func (p *plBody) forStatement() error {
 			case p.punct(i, ")"), p.punct(i, "]"):
 				depth--
 			case depth == 0 && p.punct(i, ".."):
-				integer = true
+				declares = true
 			}
 		}
-		if !integer {
+		if !declares {
 			p.r.statements = append(p.r.statements, DML{})
 		}
 	}
+	var declared map[string]bool
+	if declares {
+		declared = map[string]bool{identifierAt(p.sql, p.toks, target): false}
+	}
+	defer p.enter(declared)()
 	p.at++
 	return p.loopBody()
 }
@@ -2815,7 +2907,7 @@ func (p *plBody) execute(stops ...string) error {
 	p.executes[p.at] = true
 	p.at++
 	end := p.endOf(p.at, stops...)
-	if err := p.r.dynamic(p.sql, p.toks[p.at:end]); err != nil {
+	if err := p.r.dynamic(p.sql, p.toks[p.at:end], p.integer); err != nil {
 		return err
 	}
 	p.at = end
