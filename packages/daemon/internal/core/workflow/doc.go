@@ -163,7 +163,8 @@
 //     for a linked pull request, Decision, the round's decision it holds of its own. Times are the
 //     runner's milliseconds since the Unix epoch.
 //   - Each LineStep's Type, the plan step's type ("" for the retro and the merge), and Owner,
-//     whether the owner works the step.
+//     whether the owner works the step. Together says the step runs with the preceding step in
+//     the stored plan. A serial review does not advance the lead of a joined group.
 //   - Each run's Reviewed: the head its ended run is proven to have reviewed (the run ended at that
 //     end commit, and its kept step record, of its own task, step, generation, role and claim, is of
 //     the type review with a session, that end commit, an end and a passed or failed result), else
@@ -412,10 +413,12 @@
 // agent and FIFO snapshot: if it can start, Close (started) ends its wait and owe_task opens its
 // step wait; otherwise it emits nothing, so the composed step tells the owner of the still-open
 // wait. A technical_read work point ends its matching deferred read and tells the reviewer-stuck
-// notice of that task unless a merge forward is owed. A decisive answer to that pull request and
-// head ends its wait even during a hold. Without an answer, a hold, ongoing serial testing or a
-// lingering tree can leave the wait open for another point of the same episode. No owner check,
-// alert or outage point stands for this kind. An unknown or already ended point changes nothing.
+// notice of that task unless a merge forward is owed. An undecided notice records the head and
+// cause, so a later answer that leaves the same finding does not repeat it. A decisive answer to
+// that pull request and head ends its wait even during a hold. Without an answer, a hold,
+// ongoing serial testing or a lingering tree can leave the wait open for another point of the
+// same episode. This kind has no owner check, alert or outage point. An unknown or already
+// ended point changes nothing.
 //
 // AgentAvailable reconciles retained starts: a removed, superseded or changed-claim task moots its
 // old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible

@@ -314,6 +314,7 @@ go_test(
         "late_report_test.go",
         "late_synchronize_test.go",
         "left_tree_stops_test.go",
+        "legacy_technical_read_delivery_test.go",
         "line_test.go",
         "linger_member_pod_test.go",
         "link_read_before_the_run_test.go",

@@ -11,6 +11,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -131,19 +135,48 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	})
 	t.Run("technical review point", func(t *testing.T) {
 		pool := migratedPool(t)
-		stepRootOf(t, pool, key, phase.Reviewing)
+		issue := stepRootOf(t, pool, key, phase.Admitted)
+		// Keep a legacy issue with no plan rows. seedAt would insert a plan and
+		// change the taskless wait's subject.
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			ctx, records := t.Context(), record.NewStore()
+			stored, err := records.Issue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if stored == nil {
+				return fmt.Errorf("read issue %s before seeding its standing: no row", key)
+			}
+			return records.PutStanding(ctx, tx, *stored, record.PhaseCopy{Phase: phase.Reviewing})
+		})
+		pr := record.PullRequest{Issue: key, Repo: issue.Repo, Number: 42,
+			Branch: claim.IssueBranch(key), Base: issue.DefaultBranch, State: record.PullRequestOpen,
+			HeadSHA: "head", ConflictingHead: "head"}
+		seedPR(t, pool, pr)
+		due := engine.Now()
+		completed := due.Add(-30 * time.Minute)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
-			CompletedAt: engine.now().Add(-30 * time.Minute), HandoffRecord: "review", HandoffVersion: 1,
+			CompletedAt: completed, HandoffCommit: pr.HeadSHA, HandoffRecord: "review", HandoffVersion: 1,
 			Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{
-				Repo: "sjawhar/legion", Number: 42, Head: "head", HandoffRecord: "review", HandoffVersion: 1,
+				Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, HandoffRecord: "review", HandoffVersion: 1,
 			}}})
 		migrateLegacyTechnicalReads(t, pool)
-		if applied := heldReleaseDuePoints(t, pool, engine, key); len(applied) != 1 {
-			t.Fatalf("points applied = %q, want one technical review point", applied)
+		const reviewPlace = 4
+		const subject = key + "//4/technical-read"
+		point := checkClaimlessReviewPoint(t, pool, engine, issue, pr, reviewPlace, subject, completed, due)
+		if notices := reviewStuckNotices(t, pool); len(notices) != 0 {
+			t.Errorf("review notices before delivery = %+v, want none", notices)
+		}
+		if applied := heldReleaseDuePoints(t, pool, engine, key); len(applied) != 1 ||
+			applied[0] != "technical_read "+subject+" work" {
+			t.Fatalf("points applied = %q, want the work point of %s", applied, subject)
 		}
 		if notices := reviewStuckNotices(t, pool); len(notices) != 1 ||
 			notices[0].Summary != "the wait for a merge-state answer expired" || notices[0].Topic != "" {
-			t.Fatalf("review notices = %+v, want one expiry notice with no topic", notices)
+			var effects []byte
+			err := pool.QueryRow(t.Context(), `select effects from core_events where core = $1 and subject = $2 and key = $3`,
+				point.Core, key, fmt.Sprintf("point:%s:%d", point.Project, point.ID)).Scan(&effects)
+			t.Fatalf("review notices = %+v, want one expiry notice with no topic; committed point effects = %s (read error: %v)", notices, effects, err)
 		}
 	})
 	t.Run("stepMovedRefusal", func(t *testing.T) {
@@ -162,4 +195,91 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			return err
 		})
 	})
+}
+
+func checkClaimlessReviewPoint(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, pr record.PullRequest,
+	reviewPlace int64, subject string, completed, due time.Time,
+) record.CorePoint {
+	t.Helper()
+	rows := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindCorePoint))
+	if len(rows) != 1 {
+		t.Fatalf("queued point rows = %d, want one for %s", len(rows), subject)
+	}
+	payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: rows[0].id, Kind: record.OutboxKindCorePoint, Issue: issue.Key, Payload: rows[0].payload})
+	if err != nil {
+		t.Fatalf("decode queued review point: %v", err)
+	}
+	point := payload.(record.CorePoint)
+	if point.Core != workflowcore.Name || point.Project != issue.Project || point.Point != "work" ||
+		point.Obligation.Kind != "technical_read" || point.Obligation.Subject != subject || point.Obligation.Episode <= 0 ||
+		point.Due != due.UnixMilli() || !rows[0].nextAt.Equal(due) {
+		t.Errorf("queued review point = %+v, next_at = %s; want %s's technical work point due at %s", point, rows[0].nextAt, subject, due)
+	}
+
+	var loaded coreworkflow.State
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		kinds := []record.OutboxKind{record.OutboxKindCorePoint}
+		early, err := records.DueRows(ctx, tx, issue.Project, issue.Key, kinds, due.Add(-time.Millisecond))
+		if err != nil {
+			return err
+		}
+		ready, err := records.DueRows(ctx, tx, issue.Project, issue.Key, kinds, due)
+		if err != nil {
+			return err
+		}
+		if len(early) != 0 || len(ready) != 1 || ready[0].ID != rows[0].id {
+			t.Errorf("point rows before due = %+v, at due = %+v; want none before and only row %d at due", early, ready, rows[0].id)
+		}
+
+		var body []byte
+		if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`,
+			workflowcore.Name, issue.Project).Scan(&body); err != nil {
+			return fmt.Errorf("read durable work point: %w", err)
+		}
+		var project composed.WorkflowState
+		if err := json.Unmarshal(body, &project); err != nil {
+			return fmt.Errorf("decode durable work point: %w", err)
+		}
+		want := composed.Entry{ID: composed.ID{Kind: "technical_read", Subject: subject, Episode: point.Obligation.Episode},
+			Created: workflowcore.TimeOf(completed), WorkPoint: workflowcore.TimeOf(due)}
+		if entries := project.Table.Entries; len(entries) != 1 || entries[0] != want {
+			t.Errorf("durable obligation entries = %+v, want one work-only entry %+v", entries, want)
+		}
+
+		var kept corerun.Kept[coreworkflow.Effect]
+		if err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`,
+			workflowcore.Name, issue.Key).Scan(&kept.Now, &kept.Minted); err != nil {
+			return fmt.Errorf("read review point runner state: %w", err)
+		}
+		event := coreworkflow.NewWorkPoint(workflowcore.TimeOf(time.UnixMilli(point.Due)),
+			point.Obligation.Kind, point.Obligation.Subject, point.Obligation.Episode)
+		loaded, err = workflowcore.New(adapterStore(engine), engine).Load(ctx, tx, issue.Key, event, kept)
+		return err
+	})
+
+	if loaded.OutOfWorkflow || loaded.Lingers || loaded.Owner != "" || loaded.OwnArchitect != "" {
+		t.Errorf("loaded mode: out of workflow=%t, lingers=%t, owner=%q, own architect=%q; want active, not lingering, no claims",
+			loaded.OutOfWorkflow, loaded.Lingers, loaded.Owner, loaded.OwnArchitect)
+	}
+	if tasks := loaded.Tasks; len(tasks) != 1 || tasks[0].ID != "" || tasks[0].State != coreworkflow.TaskRunning ||
+		tasks[0].At != reviewPlace || int64(len(tasks[0].Line)) < reviewPlace ||
+		tasks[0].Line[reviewPlace-1].Phase != coreworkflow.Reviewing || tasks[0].Line[reviewPlace-1].Role != coreworkflow.Reviewer ||
+		tasks[0].Line[reviewPlace-1].Claim != "" {
+		t.Errorf("loaded tasks = %+v, want the legacy task running at reviewer place %d with no worker claim", tasks, reviewPlace)
+	}
+	wait := coreworkflow.DeferredStuck{Repo: pr.Repo, Number: int64(pr.Number), Head: pr.HeadSHA,
+		Record: "review", Version: 1, Episode: point.Obligation.Episode}
+	if rows := loaded.Rows; len(rows) != 1 || rows[0].Task != "" || rows[0].Role != coreworkflow.Reviewer || rows[0].Place != reviewPlace ||
+		rows[0].Record != wait.Record || rows[0].Version != wait.Version || rows[0].Commit != pr.HeadSHA ||
+		rows[0].Completed != workflowcore.TimeOf(completed) || rows[0].Decision.Deferred != wait {
+		t.Errorf("loaded reviewer rows = %+v, want the completed handoff at place %d with deferred read %+v", rows, reviewPlace, wait)
+	}
+	if pull := loaded.TechnicalReadPull; pull.Repo != pr.Repo || pull.Number != int64(pr.Number) || pull.Head != pr.HeadSHA ||
+		pull.State != coreworkflow.PullRequestOpen || pull.Task != "" || pull.Branch != pr.Branch || pull.Base != pr.Base ||
+		pull.ConflictingHead != pr.ConflictingHead || pull.MergeForward.Head != "" || pull.CommentReviews {
+		t.Errorf("loaded awaited pull request = %+v; want open %s#%d at %s, branch %s onto %s, conflict at %s, no merge forward, decisive review mode",
+			pull, pr.Repo, pr.Number, pr.HeadSHA, pr.Branch, pr.Base, pr.ConflictingHead)
+	}
+	return point
 }

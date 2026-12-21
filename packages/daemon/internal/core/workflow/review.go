@@ -522,7 +522,7 @@ func (st *stepping) tellStuckRound(t Task, row Row, r round, by string) {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-		Summary: by, Why: r.reason, Topic: stuckReviewerTopic(st.s, t, rolePlace(t, Reviewer))}})
+		Summary: by, Why: r.reason, Topic: stuckReviewerTopic(st.s, t, row.Place)}})
 }
 
 func stuckReviewerTopic(s State, t Task, place int64) string {
