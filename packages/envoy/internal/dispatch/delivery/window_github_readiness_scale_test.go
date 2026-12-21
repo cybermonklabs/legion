@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,6 +103,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		on conflict (repo, number) do update set base_ref=excluded.base_ref`, repo, bases); err != nil {
 		t.Fatal(err)
 	}
+	var rollupReads atomic.Int32
 	fake.readinessQueryTime = func(_, query string) {
 		switch {
 		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "latestOpinionatedReviews") && !strings.Contains(query, "statusCheckRollup"):
@@ -116,6 +118,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			if n == 0 {
 				n = 20
 			}
+			rollupReads.Add(int32(n))
 			clock.Advance(time.Duration(n) * 110 * time.Millisecond)
 		case strings.Contains(query, "pullRequests(states:OPEN"):
 			// 27 seconds of observed GitHub time over 11 independent subject-list pages.
@@ -164,7 +167,13 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		t.Errorf("sweep read rules %d times, %d on refs used only by rejected subjects; want one read of main",
 			totalReads, unnecessary)
 	}
-	t.Logf("readiness census of %d subjects, %d candidates and %d rules lookups took %v with pacing", pulls, candidates, totalReads, elapsed)
+	expanded := int(rollupReads.Load())
+	wantExpanded := candidates - (candidateRefs - 1) + (candidateRefs-1)/4
+	if expanded != wantExpanded {
+		t.Errorf("sweep expanded %d rollups, want %d candidates whose trunk is main", expanded, wantExpanded)
+	}
+	t.Logf("readiness census of %d subjects (%d plausible before checking the trunk), %d expanded candidates and %d rules lookups took %v with pacing",
+		pulls, candidates, expanded, totalReads, elapsed)
 	var count int
 	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
 		where repo = $1 and github_readiness is not null`, repo).Scan(&count); err != nil || count != pulls {

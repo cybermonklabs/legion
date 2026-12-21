@@ -244,7 +244,9 @@ type windowPassCost struct {
 	missingPullAliases                        int
 	points                                    int64
 	// openPages counts answered pages of GitHub's list of open pull requests.
-	openPages int
+	openPages                                                  int
+	readinessSubjects, readinessCandidates, readinessRuleReads int
+	readinessRuleTime                                          time.Duration
 	// headsWritten is the head rows read for a pull request that had none, headsRepaired the open
 	// rows read again because the window's read of the pull request disagreed with them or found
 	// it closed or merged, and linkedHeadsRead the rows read for an issue link (readLinkedHeads).
