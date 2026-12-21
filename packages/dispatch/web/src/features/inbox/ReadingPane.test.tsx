@@ -6826,7 +6826,7 @@ test("a decision whose readiness stays out past the open's target is built on th
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [ask]);
       // The press sends the registry's read of the asker (`startInboxRowRead`).
-      startInboxRowRead(client, { ask, kind: "ask" }, undefined);
+      startInboxRowRead(client, { ask, kind: "ask" }, undefined, { current: ask.id });
     },
   });
   const inBlock = () =>

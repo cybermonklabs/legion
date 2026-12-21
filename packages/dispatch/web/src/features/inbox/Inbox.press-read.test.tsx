@@ -200,9 +200,11 @@ function timedVisit() {
   return { begin, lastPress: () => latest, mark: rum.mark, paint: visibility.emit };
 }
 
-function press(row: HTMLElement) {
+/** A click on `row`; one that is not `trusted`, as a script's, opens the row untimed
+ *  (`beginNamedPress`). */
+function press(row: HTMLElement, trusted = true) {
   const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
-  Object.defineProperty(event, "isTrusted", { value: true });
+  if (trusted) Object.defineProperty(event, "isTrusted", { value: true });
   act(() => row.dispatchEvent(event));
 }
 
@@ -716,6 +718,39 @@ test("a pressed decision block's Reply row sends its document's issue and readin
   }
 });
 
+test("a pressed decision block's Reply row whose tab goes hidden before its ask answers sends its document's issue and readiness reads while it is selected", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const decision = serveDecision();
+  timedVisit();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+  try {
+    const id = `reply:${decisionRoot}`;
+    await waitFor(() => expect(rowIds()).toContain(id));
+    press(shortRow(id));
+    await waitFor(() => expect(selectedIds()).toEqual([id]));
+    act(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    // No observer hears the ask's answer while TanStack holds its notifications, so the column
+    // has not drawn the ask: whatever reads go out now went out from the answer itself.
+    const held = holdNotifications();
+    restores.push(held.tell);
+    await decision.answer();
+    expect(selectedIds()).toEqual([id]);
+    expect(decision.issueReads()).toBe(1);
+    expect(
+      decision.reads.readiness.mock.calls.map(([artifact, block]) => [artifact, block])
+    ).toEqual([["artifact-7", "ship_it"]]);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
 test("a pressed decision question sends its document's issue and readiness reads before the selection commits, and the column reads each once", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const asked = issueAsk({
@@ -762,38 +797,40 @@ test("a pressed decision question sends its document's issue and readiness reads
   }
 });
 
-test("a reader who leaves a pressed decision block's Reply row before its ask answers sends no read of its document", async () => {
-  restores.push(movableReadingPaneWidth(1440).restore);
-  const decision = serveDecision();
-  timedVisit();
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
-  });
-  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
-  try {
-    await waitFor(() => expect(rowIds()).toContain(`reply:${decisionRoot}`));
-    jest.useFakeTimers();
+for (const timed of [true, false]) {
+  test(`a reader who leaves ${timed ? "a timed" : "an untimed"} press of a decision block's Reply row before its ask answers sends no read of its document`, async () => {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    const decision = serveDecision();
+    timedVisit();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
     try {
-      press(shortRow(`reply:${decisionRoot}`));
-      press(shortRow("reply:also-not-opened"));
-      await onRealTurns(
-        () => selectedIds().join() === "reply:also-not-opened",
-        "the row after it selected"
-      );
-      await decision.answer();
-      // Past the settle, after which a column still showing the row would read its document.
-      await tick(DOCUMENT_SETTLE_MS * 2);
-      expect(decision.issueReads()).toBe(0);
-      expect(decision.reads.readiness).not.toHaveBeenCalled();
-      expect(decision.reads.artifact).not.toHaveBeenCalled();
+      await waitFor(() => expect(rowIds()).toContain(`reply:${decisionRoot}`));
+      jest.useFakeTimers();
+      try {
+        press(shortRow(`reply:${decisionRoot}`), timed);
+        press(shortRow("reply:also-not-opened"), timed);
+        await onRealTurns(
+          () => selectedIds().join() === "reply:also-not-opened",
+          "the row after it selected"
+        );
+        await decision.answer();
+        // Past the settle, after which a column still showing the row would read its document.
+        await tick(DOCUMENT_SETTLE_MS * 2);
+        expect(decision.issueReads()).toBe(0);
+        expect(decision.reads.readiness).not.toHaveBeenCalled();
+        expect(decision.reads.artifact).not.toHaveBeenCalled();
+      } finally {
+        realClock();
+      }
     } finally {
-      realClock();
+      unmount();
+      client.clear();
     }
-  } finally {
-    unmount();
-    client.clear();
-  }
-});
+  });
+}
 
 /** A decision block's footer in a document: it reads its ask's thread (`useAskThreadRead`). */
 function DecisionFooter({ id }: { id: string }): ReactNode {

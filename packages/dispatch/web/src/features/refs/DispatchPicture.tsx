@@ -156,12 +156,15 @@ export function DispatchPicture({
       </InboxOpenTextBox>
     );
   }
+  // Chromium times an element's first paint only, so in an Inbox open's scope each version is a
+  // new element; elsewhere the element shown keeps its picture while the new version loads.
+  const version = inboxOpenTiming === undefined ? undefined : src;
   return variant === "inline" ? (
     <>
       <img
         alt=""
         className={pictureThumbnailClassName}
-        key={src}
+        key={version}
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
@@ -172,7 +175,7 @@ export function DispatchPicture({
   ) : (
     <BlockPicture
       caption={caption}
-      key={src}
+      key={version}
       onError={() => setFailedSrc(src)}
       src={src}
       tag={inboxOpenTiming}
