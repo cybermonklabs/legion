@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "longtxtest",
+    srcs = ["longtxtest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/longtx/longtxtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/longtx"],
+)
+
+go_test(
+    name = "longtxtest_test",
+    srcs = ["longtxtest_test.go"],
+    embed = [":longtxtest"],
+    deps = ["//packages/envoy/internal/dispatch/longtx"],
+)
