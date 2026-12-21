@@ -44,7 +44,9 @@ instance : Wire Attestation where
     let (returnedKnown, bs) ← Wire.get (α := Bool) bs
     pure (⟨task, attester, position, entry, attempt, sourceHead, readHead, verdict, report,
       if returnedKnown then some returnedFor else none⟩, bs)
-  get_put x rest := by cases h : x.returnedFor <;> simp [bind, Option.bind, h]
+  get_put x rest := by
+    obtain ⟨-, -, -, -, -, -, -, -, -, v⟩ := x
+    cases v <;> simp [bind, Option.bind]
 
 instance : Wire Told where
   put x rest := Wire.put x.kind <| Wire.put x.key rest
