@@ -645,13 +645,25 @@ func (p *pass) tracking() string { return "merge-bot-runner_" + p.r.id + "_" + p
 // end ends every process the run started but the warm Bazel servers, and the run's home and
 // temporary directory.
 func (p *pass) end() error {
-	var keep []int
+	servers := map[string]string{}
 	for _, c := range clients {
-		if pid, err := strconv.Atoi(p.r.serverPID(c)); err == nil {
-			keep = append(keep, pid)
+		ob := p.r.archDir("ob", string(c))
+		servers[ob] = filepath.Join(ob, "server", "server.pid.txt")
+	}
+	uid := -1
+	if p.r.user.other() {
+		uid = p.r.user.uid
+	}
+	var other string
+	p.r.mu.Lock()
+	for _, active := range []*record{p.r.activeStaging, p.r.activeRecord} {
+		if active != nil && active.Request.Run != p.req.Run {
+			other = "RUNNER_TRACKING_ID=" + (&pass{r: p.r, req: active.Request}).tracking()
 		}
 	}
-	return errors.Join(endRun("RUNNER_TRACKING_ID="+p.tracking(), keep), os.RemoveAll(p.home()), os.RemoveAll(p.tmp()))
+	p.r.mu.Unlock()
+	return errors.Join(endRun("RUNNER_TRACKING_ID="+p.tracking(), other, servers, p.r.archDir("bazel", "output_user_root"), uid),
+		os.RemoveAll(p.home()), os.RemoveAll(p.tmp()))
 }
 
 // record keeps a check's outcome where the run records it as a script or a step of its own; the

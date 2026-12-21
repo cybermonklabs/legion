@@ -18,6 +18,8 @@ type stagingUser struct {
 	// credential is the one each of its commands starts with, nil where the user is the server's
 	// own, as in the package's tests.
 	credential *syscall.Credential
+	// chown is os.Lchown, a field so that a test without root sees each change of owner.
+	chown func(path string, uid, gid int) error
 }
 
 // lookupStagingUser is the staging user of that name.
@@ -34,7 +36,7 @@ func lookupStagingUser(name string) (stagingUser, error) {
 	if err != nil {
 		return stagingUser{}, fmt.Errorf("the staging user %q has the group id %q: %w", name, u.Gid, err)
 	}
-	s := stagingUser{uid: uid, gid: gid}
+	s := stagingUser{uid: uid, gid: gid, chown: os.Lchown}
 	if uid == os.Getuid() {
 		return s, nil
 	}
@@ -101,6 +103,9 @@ func writeRunFile(path string, data []byte) error {
 }
 
 // ownTree makes every file and directory under root the staging user's, without following a link.
+// It changes the owner only of an entry whose owner or group is not the staging user's already: a
+// change of owner changes the entry's ctime, which Bazel's warm server and git's index read as a
+// change of the file.
 func (u stagingUser) ownTree(root string, skip string) error {
 	if !u.other() {
 		return nil
@@ -115,6 +120,13 @@ func (u stagingUser) ownTree(root string, skip string) error {
 		if path == root {
 			return nil
 		}
-		return os.Lchown(path, u.uid, u.gid)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if owner := info.Sys().(*syscall.Stat_t); int(owner.Uid) == u.uid && int(owner.Gid) == u.gid {
+			return nil
+		}
+		return u.chown(path, u.uid, u.gid)
 	})
 }

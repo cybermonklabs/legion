@@ -18,6 +18,6 @@ type childGuard struct{}
 func (childGuard) run(cmd *exec.Cmd) error { return cmd.Run() }
 
 // endRun needs /proc to find a run's processes, which only Linux has.
-func endRun(string, []int) error {
+func endRun(string, string, map[string]string, string, int) error {
 	return errors.New("the runner ends a run's processes through /proc, which only Linux has")
 }

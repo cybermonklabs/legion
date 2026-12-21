@@ -904,7 +904,10 @@ func TestTheClientsEnvironmentIsAGroupLegs(t *testing.T) {
 
 // Each run starts from the staging commit with no file git does not track or ignores, in a home
 // and temporary directory of its own that end with it, and ends every process it started but the
-// warm Bazel servers, which keep running from one run to the next.
+// warm Bazel servers, which keep running from one run to the next. The staging user writes the
+// clients' server.pid.txt, so a process one names is kept only as that client's Bazel server: the
+// pid its client's file names, an executable of the install base, with that client's output base
+// on its command line.
 func TestEachRunStartsCleanAndEndsEveryProcessItLeft(t *testing.T) {
 	f := newRunFixture(t)
 	for _, name := range []string{"orphan", "litter"} {
@@ -914,7 +917,11 @@ func TestEachRunStartsCleanAndEndsEveryProcessItLeft(t *testing.T) {
 	}
 	r := f.runner(t, "arm64")
 	main := f.origin.tip(t, "main")
-	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	record := filepath.Join(r.archDir("ob", "record"), "server", "server.pid.txt")
+	// A sleep of the server's own, as the system's is root's, outside the install directory, named
+	// in the record client's file with that client's output base on its command line.
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n",
+		".github/scripts/leg-evidence.sh": evidenceThatLeaves(f, leaveProcess(copyOfSleep(t, filepath.Join(f.rec, "sleep")), r.archDir("ob", "record"), record))})
 	if result := start(t, r, testRequest("left", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != runner.Green {
 		t.Fatalf("the run is %s %q: %+v", result.Verdict, result.Reason, result.Checks)
 	}
@@ -927,6 +934,7 @@ func TestEachRunStartsCleanAndEndsEveryProcessItLeft(t *testing.T) {
 			t.Errorf("process %s the run left is still there after the run (%v)", pid, err)
 		}
 	}
+	endedPlanted(t, f, 2)
 	server := filepath.Join(r.archDir("ob", "staging"), "server", "server.pid.txt")
 	pid, err := os.ReadFile(server)
 	if err != nil || syscall.Kill(atoi(t, strings.TrimSpace(string(pid))), 0) != nil {
@@ -941,10 +949,18 @@ func TestEachRunStartsCleanAndEndsEveryProcessItLeft(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.rec, "litter")); err != nil {
 		t.Fatal(err)
 	}
-	next := f.origin.commit(t, "automation/merge-bot-run/"+stagingC+"/1", main, map[string]string{"c.txt": "c\n"})
+	java, err := os.Readlink(filepath.Join("/proc", strings.TrimSpace(string(pid)), "exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server's own executable, once with another client's output base and named in the record
+	// client's file, and once in the record client's server's form and named in no file.
+	next := f.origin.commit(t, "automation/merge-bot-run/"+stagingC+"/1", main, map[string]string{"c.txt": "c\n",
+		".github/scripts/leg-evidence.sh": evidenceThatLeaves(f, leaveProcess(java, r.archDir("ob", "staging"), record), leaveProcess(java, r.archDir("ob", "record"), ""))})
 	if result := start(t, r, testRequest("next", "automation/merge-bot-run", stagingC, 1, next, main)); result.Verdict != runner.Green {
 		t.Fatalf("the next run is %s %q: %+v", result.Verdict, result.Reason, result.Checks)
 	}
+	endedPlanted(t, f, 6)
 	for _, left := range []string{"untracked.txt", "ignored/file.txt", "a.txt"} {
 		if _, err := os.Stat(filepath.Join(r.checkoutDir(), left)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the next run's checkout holds %s (%v), which the run before it left", left, err)
@@ -1109,5 +1125,54 @@ func TestACachedResultCarriesTheKeyOfTheRunThatLoggedIt(t *testing.T) {
 	}
 	if _, err := os.Stat(r.keyStorePath(clientStaging)); err != nil {
 		t.Errorf("the staging client's key store is not at %s: %v", r.keyStorePath(clientStaging), err)
+	}
+}
+
+// evidenceThatLeaves is the fixture's leg-evidence.sh, as a staging commit's own, with lines after
+// it, which the staging's bash runs at each of the script's runs.
+func evidenceThatLeaves(f runFixture, lines ...string) string {
+	return strings.NewReplacer("@REC@", f.rec, "@NAME@", "leg-evidence").Replace(fakeEvidence) + strings.Join(lines, "")
+}
+
+// leaveProcess is a script line that leaves exe running with outputBase on its command line, as
+// Bazel's server has its own, records its pid in planted, and writes the pid into pidFile where one
+// is given. GNU sleep refuses any argument but its interval, so the output base is its argv[0].
+func leaveProcess(exe, outputBase, pidFile string) string {
+	line := "(exec -a '--output_base=" + outputBase + "' '" + exe + "' 600) </dev/null >/dev/null 2>&1 &\necho $! >> \"$rec/planted\"\n"
+	if pidFile != "" {
+		line += "mkdir -p '" + filepath.Dir(pidFile) + "' && echo $! > '" + pidFile + "'\n"
+	}
+	return line
+}
+
+// copyOfSleep writes a copy of sleep at path, a file of the test's user's, and answers path.
+func copyOfSleep(t *testing.T, path string) string {
+	t.Helper()
+	found, err := lookPath("sleep", os.Getenv("PATH"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := testexec.WriteFile(path, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// endedPlanted fails the test unless the scripts planted n processes, each of which has ended.
+func endedPlanted(t *testing.T, f runFixture, n int) {
+	t.Helper()
+	planted := f.read(t, "planted")
+	if len(planted) != n {
+		t.Fatalf("the scripts planted the processes %q, want %d", planted, n)
+	}
+	for _, pid := range planted {
+		if err := syscall.Kill(atoi(t, pid), 0); !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("process %s, which the staging's code planted, is still there after the run (%v)", pid, err)
+			_ = syscall.Kill(atoi(t, pid), syscall.SIGKILL)
+		}
 	}
 }
