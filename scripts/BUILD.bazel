@@ -160,8 +160,8 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the guides' semantic line breaks (`bun test
-# scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
+# Job test-arm64: checks the guides' semantic line breaks.
+# To run it by hand: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
@@ -202,6 +202,7 @@ bun_test(
 # Job test-arm64: the typecheck for the guide layout and link tests.
 bun_script_test(
     name = "typecheck_guide_layout",
+    # Keep the data below in sync with the include list in scripts/tsconfig.guide-layout.json.
     command = [
         "bun",
         "x",

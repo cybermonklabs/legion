@@ -613,7 +613,7 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 #     probe their commit;
 #   * release naming and deployment pinning still require attestation verification:
 #     .github/workflows/release.yaml's worker_image_release before it tags or names a digest,
-#     and the hand-pin verification in docs/kubernetes.md, "Pin by digest, never by tag".
+#     and the hand-pin verification in docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag".
 # No other entry may claim this exception; a second exception requires a reviewed edit of
 # this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
@@ -697,7 +697,7 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "attestation. A release keeps only an image main attested for this commit with the "
         "release's version label, and worker_image_release verifies the digest again before "
         "naming it. Deployment hand-pins still require the attestation verification in "
-        "docs/kubernetes.md, \"Pin by digest, never by tag\". "
+        "docs/kubernetes/pin-by-digest-never-by-tag.md, \"Pin by digest, never by tag\". "
         "The attestation's signer, source ref and source digest come from the signing "
         "run's OIDC token, which no edit of the workflow can change. A changed input still "
         "builds and probes in its merge group; a non-release run keeps an existing tag without "
