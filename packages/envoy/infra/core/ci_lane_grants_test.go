@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -176,8 +177,15 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	requirePublishRefused(t, hostRefusals, update)
 	require.NoError(t, hostConn.Publish(keys+"host", []byte("written-by-host")))
 	require.NoError(t, hostConn.Flush())
-	_, err = admin.GetLastMsg(interests, keys+"host")
-	require.NoError(t, err, "%s holds no write of the host's, so a republish would have carried nothing", interests)
+	// Flush only confirms the connection processed the publish, not that JetStream stored it.
+	testwait.Eventually(t, "the interest stream to store the host's write", func() bool {
+		_, err := admin.GetLastMsg(interests, keys+"host")
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			return false
+		}
+		require.NoError(t, err)
+		return true
+	})
 
 	listenerConn, listenerJS, _ := connectGranted(t, uri, listenerSeed, 10*time.Second)
 	_, err = listenerJS.UpdateStream(&republishing)
