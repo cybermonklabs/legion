@@ -107,6 +107,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/dispatch-freeze-test:all_files",
         "//packages/envoy/cmd/dispatch-grant:all_files",
+        "//packages/envoy/cmd/dispatch-migrate:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
@@ -661,6 +662,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:context_files",
         "//packages/envoy/cmd/dispatch-freeze-test:context_files",
         "//packages/envoy/cmd/dispatch-grant:context_files",
+        "//packages/envoy/cmd/dispatch-migrate:context_files",
         "//packages/envoy/cmd/dispatch-modules:context_files",
         "//packages/envoy/cmd/dispatch-readme-guard:context_files",
         "//packages/envoy/cmd/dispatch-route-adopt:context_files",
@@ -1384,7 +1386,9 @@ harness_test(
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
 # Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
-# the root .dockerignore, and each COPY source, a directory by its tree.
+# the root .dockerignore, and each COPY source, a directory by its tree, or by its context_tree
+# where that dockerignore drops every file CONTEXT_EXCLUDED matches (bazel/go/defs.bzl): its Go
+# test files and testdata, so a change to those builds no image.
 # keep
 step_test(
     name = "smoke_image",
@@ -1404,9 +1408,10 @@ step_test(
     data = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
-        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
+        # packages/envoy whole (COPY packages/envoy ./), less its Go test files and testdata, which
+        # the dockerignore drops; docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
-        ":tree",
+        ":context_tree",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
@@ -2082,6 +2087,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch:dispatch_test_rank_cutover",
         "//packages/envoy/cmd/dispatch-freeze-test",
         "//packages/envoy/cmd/dispatch-grant",
+        "//packages/envoy/cmd/dispatch-migrate",
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-readme-guard",
         "//packages/envoy/cmd/dispatch-route-adopt",
@@ -2614,6 +2620,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:go_files",
         "//packages/envoy/cmd/dispatch-freeze-test:go_files",
         "//packages/envoy/cmd/dispatch-grant:go_files",
+        "//packages/envoy/cmd/dispatch-migrate:go_files",
         "//packages/envoy/cmd/dispatch-modules:go_files",
         "//packages/envoy/cmd/dispatch-readme-guard:go_files",
         "//packages/envoy/cmd/dispatch-route-adopt:go_files",

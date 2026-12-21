@@ -384,6 +384,49 @@ var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 	return set, nil
 })
 
+// MigrateVersions applies unrecorded migrations in version order. It reads the files at the
+// root of fsys, or the embedded set if fsys is nil. Nil versions selects all migrations.
+// An empty, non-nil list selects none. If the set cannot be loaded or lacks a listed version,
+// no migration is applied.
+// A database copy needs exactly the versions its source recorded because migrations merge out
+// of version order. The next boot's Migrate applies every version the copy has not recorded.
+func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
+	load := embeddedMigrations
+	if fsys != nil {
+		load = func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(fsys, ".") }
+	}
+	migrations, err := s.loadSet(load)
+	if err != nil {
+		return err
+	}
+	if versions == nil {
+		return s.applyPending(ctx, migrations, func(int) bool { return true })
+	}
+	requested := make(map[int]bool, len(versions))
+	for _, version := range versions {
+		requested[version] = false
+	}
+	for _, migration := range migrations {
+		if _, ok := requested[migration.Version]; ok {
+			requested[migration.Version] = true
+		}
+	}
+	var unknown []int
+	for version, found := range requested {
+		if !found {
+			unknown = append(unknown, version)
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		if fsys == nil {
+			return fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
+		}
+		return fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
+	}
+	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
+}
+
 // EmbeddedMigrations is a copy of the embedded set as Migrate applies it (embeddedMigrations), for
 // a test that reads what the runner records of a file (pgmigrate.Migration.AppliedChecksum).
 func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
@@ -496,27 +539,43 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 }
 
 // migrateSet applies the set load answers through version, or the whole set where version is
-// math.MaxInt. It refuses a store without a pool before it calls load, whatever the set, and a set
-// load refuses before it touches the database.
+// math.MaxInt.
 func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
-	if s == nil || s.Pool == nil {
-		return fmt.Errorf("migrate: store pool required")
-	}
-	migrations, err := load()
+	migrations, err := s.loadSet(load)
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
+		return err
 	}
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
+	return s.applyPending(ctx, migrations, func(v int) bool { return v <= version })
+}
+
+// loadSet answers the set load reads. It refuses a store without a pool before it calls load,
+// whatever the set, and a set load refuses before it touches the database.
+func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate.Migration, error) {
+	if s == nil || s.Pool == nil {
+		return nil, fmt.Errorf("migrate: store pool required")
+	}
+	migrations, err := load()
+	if err != nil {
+		return nil, fmt.Errorf("migrations refused, none applied: %w", err)
+	}
+	return migrations, nil
+}
+
+// applyPending applies, in version order, each migration of the loaded set that selected admits
+// and the version table does not record. The table is judged against the whole set, not only the
+// versions selected.
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
-		if migration.Version > version {
-			break
+		if !selected(migration.Version) {
+			continue
 		}
 		// The prepare read these as recorded under the key, in the transaction that judged every
 		// row of the table against this whole set, so this runner applies them no second time and

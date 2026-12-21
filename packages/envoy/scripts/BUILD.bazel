@@ -138,8 +138,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
-# Docker commands.
+# Job test-x86_64: the restore source and migration tests for corpus-copy.sh, the copy run's restore
+# of the evaluation export (fakes curl, gunzip and psql; no network or Postgres).
 harness_test(
     name = "corpus_copy_test",
     src = "corpus-copy.test.sh",
@@ -302,16 +302,6 @@ harness_test(
 harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: the password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no
-# real Postgres).
-harness_test(
-    name = "restore_dispatch_dump_test",
-    src = "restore-dispatch-dump.test.sh",
     data = [":files"],
     deadline = 900,
     tags = ["x86_64"],
