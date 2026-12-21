@@ -556,8 +556,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // retro (workflow's tellRetroHeld).
 //
 // `plan-not-taken` tells the architect which plans the first step passed over and which plan it
-// chose. If passing over a plan would discard work, the notice instead explains why Legion kept
-// it. For a default-step group, the notice identifies the experiment.
+// chose (workflow's tellPassedOver and tellNotTaken). If passing over a plan would discard work,
+// the notice instead explains why Legion kept it (applyFirstPlan). For a default-step group,
+// the notice explains either why the default steps ran or why Legion kept the owner plan.
 //
 // `session-forgotten` is the worker whose claim forgot its recorded session while a store may still
 // hold it, for one of two causes (workflow's sessionLost): the pod's launcher, older than the
