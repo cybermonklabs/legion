@@ -191,11 +191,11 @@ theorem fires :
     OneLiveStartPerAgent (Workflow.step waiting (NewReport 200 late)).1 := by
   decide +kernel
 
-/-- CLOSED: `StepKeepsOneLiveStart` refuses the plant: `waiting` meets the invariant, and the plant's answer to the
-late report leaves two live starts of one agent. -/
+/-- CLOSED: `StepKeepsOneLiveStart` refuses the plant: `waiting` meets the invariant, the plant's step there emits ids
+above 0 from a last id at or above 0, and its answer to the late report leaves two live starts of one agent. -/
 theorem refutes : ¬ StepKeepsOneLiveStart step := by
   intro h
-  exact fires.2.1 (h waiting (NewReport 200 late) waitingInv)
+  exact fires.2.1 (h waiting (NewReport 200 late) waitingInv (by unfold IdsPositive; decide +kernel) (by decide))
 
 /-- The control: on a task that runs with no wait the plant is the copy. -/
 theorem control : step running (NewReport 200 late) = Workflow.step running (NewReport 200 late) := by

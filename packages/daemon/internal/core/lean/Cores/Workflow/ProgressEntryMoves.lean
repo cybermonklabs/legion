@@ -70,17 +70,72 @@ theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
     | exact grows_holdRetro _ _ _ _ _
     | exact grows_awaitChildren _ _ _ _ _ _ _
 
+/-- A withdrawal of waits (`mootAgentWaits`) only adds effects. -/
+theorem grows_mootAgentWaits (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Grows st (mootAgentWaits st of by_) := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => Grows st p.1) (Grows.refl st) ?_
+  intro _ b hb
+  split
+  · exact hb
+  · split
+    · exact hb.trans (grows_removeAgentWait _ _)
+    · exact hb.trans (grows_mootAgentWait _ _ _)
+
+/-- A member's wait (`waitMember`) only adds effects: its withdrawal, its `await_agent` and its open. -/
+theorem grows_waitMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) : Grows st (waitMember st t place step start since) := by
+  unfold waitMember
+  simp only [Id.run_bind, Id.run_pure]
+  refine Grows.trans ?_ (grows_emit _ _)
+  refine Grows.trans ?_ (grows_of_eq rfl rfl)
+  exact (grows_mootAgentWaits st _ Core.EntrySuperseded).trans (grows_emit _ _)
+
+/-- A member's entry, as `enterMembers` calls it, only adds effects. -/
+theorem grows_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) : Grows st (enterMember st t p mb c reason told false default) := by
+  unfold enterMember
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact (grows_putRun _ _).trans (grows_tellEnded _ _)
+  · split
+    · repeat' split
+      all_goals exact (((grows_of_eq rfl rfl).trans (grows_mootOwed _ _ _)).trans
+        (grows_waitMember _ _ _ _ _ _)).trans (grows_tellEnded _ _)
+    · exact grows_enterReady _ _ _ _ _ _ _ _
+
+theorem grows_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), Grows st (enterMembers st t mb c reason ps told)
+  | [], st, _ => Grows.refl st
+  | p :: ps, st, told => by
+    simp only [enterMembers]
+    exact (grows_enterMember st t p mb c reason told).trans (grows_enterMembers t mb c reason ps _ default)
+
+/-- A group's entry only adds effects: the put of its task, its withdrawals, and its members' entries. -/
+theorem grows_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    Grows st (enterGroup st t mb c reason n) := by
+  unfold enterGroup
+  exact ((grows_putTask st _ _).trans (grows_mootAgentTask _ _ _)).trans (grows_enterMembers _ mb c reason _ _ _)
+
 theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Grows st (enterRest st t mb c reason n) := by
-  cases ha : ((stepAt t t.«at»).1.phase == Accepting)
-  · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
-    · rw [enterRest_ready st t mb c reason n ha hb]
-      exact grows_enterReady _ _ _ _ _ _ _ _
-    · rw [enterRest_busy st t mb c reason n ha hb]
-      exact ((grows_entered st t (stepAt t t.«at»).1 st.s.agentWaiters _ st.effects st.s.lastEffect
-        (grows_of_eq rfl rfl)).trans (grows_waitAgent _ _ _ _ _)).trans (grows_tellEnded _ _)
-  · rw [enterRest_accepting st t mb c reason n ha]
-    exact (grows_putRun _ _).trans (grows_tellEnded _ _)
+  cases hg : (grouped t && isStepPlace t t.«at»)
+  · cases ha : ((stepAt t t.«at»).1.phase == Accepting)
+    · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
+      · rw [enterRest_ready st t mb c reason n ha hb hg]
+        exact grows_enterReady _ _ _ _ _ _ _ _
+      · rw [enterRest_busy st t mb c reason n ha hb hg]
+        refine Grows.trans ?_ (grows_tellEnded _ _)
+        refine Grows.trans ?_ (grows_waitAgent _ _ _ _ _)
+        have h := grows_mootOwed st (fun o : Owed => o.task == t.id && o.place == t.«at» &&
+          o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
+        rw [mootOwed_eq] at h
+        exact h.trans (grows_of_eq rfl rfl)
+    · rw [enterRest_accepting st t mb c reason n ha hg]
+      exact (grows_putRun _ _).trans (grows_tellEnded _ _)
+  · rw [enterRest_group st t mb c reason n hg]
+    exact grows_enterGroup _ _ _ _ _ _
 
 /-- `enter` only adds effects, on every branch, holds included. -/
 theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
@@ -111,26 +166,30 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   · exact Or.inl (hb.grows (grows_enterRest st t mb c reason n))
   have h : Keeps P st := Or.inr hI
   have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
-  cases ha : ((stepAt t t.«at»).1.phase == Accepting)
-  · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
-    · rw [enterRest_ready st t mb c reason n ha hb]
-      exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) hPQ _ mb c reason n
-    · rw [enterRest_busy st t mb c reason n ha hb]
-      dsimp only
-      have hE := keeps_entered h (fun _ => htm) hw hP (stepAt t t.«at»).1 st.s.agentWaiters (Or.inl rfl)
-        (if (enteredRow st.s t (stepAt t t.«at»).1).2 = true then
-          putRow st.s.rows (enteredRow st.s t (stepAt t t.«at»).1).1 else st.s.rows)
-        st.effects st.s.lastEffect (grows_of_eq rfl rfl)
-      exact tellEnded_keeps (waitAgent_keeps hE hi ht hrun hstep rfl rfl (by rw [hw]; decide) (fun _ => hocc hI) hPQ
-        st.«at» (agentBusyUnder_merging hb)) n
-  · rw [enterRest_accepting st t mb c reason n ha]
-    refine tellEnded_keeps ?_ n
-    have hR := putRun_keeps h { (default : Run) with
-        task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role, claim := claimOf st.s t t.«at» }
-      (fun r _ _ _ he hp => by rw [he] at hp; exact absurd hp (by dsimp only; decide))
-    have hacc : phaseAt t = Accepting := beq_iff_eq.mp ha
-    refine hR.discharge htm (fun _ => carried_idle hrun hw hstep (fun hm => ?_) (Or.inr (Or.inr (Or.inl hacc)))) hPQ
-    exact absurd (hacc.symm.trans hm) (by decide)
+  cases hg : (grouped t && isStepPlace t t.«at»)
+  · cases ha : ((stepAt t t.«at»).1.phase == Accepting)
+    · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
+      · rw [enterRest_ready st t mb c reason n ha hb hg]
+        exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) hPQ _ mb c reason n
+      · rw [enterRest_busy st t mb c reason n ha hb hg]
+        dsimp only
+        have hE := keeps_entered h (fun _ => htm) hw hP (stepAt t t.«at»).1 st.s.agentWaiters (Or.inl rfl)
+          (if (enteredRow st.s t (stepAt t t.«at»).1).2 = true then
+            putRow st.s.rows (enteredRow st.s t (stepAt t t.«at»).1).1 else st.s.rows)
+          st.effects st.s.lastEffect (grows_of_eq rfl rfl)
+        exact tellEnded_keeps (waitAgent_keeps hE hi ht hrun hstep rfl rfl (by rw [hw]; decide) (fun _ => hocc hI)
+          hPQ st.«at» (agentBusyUnder_merging hb)) n
+    · rw [enterRest_accepting st t mb c reason n ha hg]
+      refine tellEnded_keeps ?_ n
+      have hR := putRun_keeps h { (default : Run) with
+          task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role, claim := claimOf st.s t t.«at» }
+        (fun r _ _ _ he hp => by rw [he] at hp; exact absurd hp (by dsimp only; decide))
+      have hacc : phaseAt t = Accepting := beq_iff_eq.mp ha
+      refine hR.discharge htm (fun _ => carried_idle hrun hw hstep (fun hm => ?_) (Or.inr (Or.inr (Or.inl hacc))))
+        hPQ
+      exact absurd (hacc.symm.trans hm) (by decide)
+  · -- The group's entry (`enterGroup`): JoinsSmall's, the progress side (LeanRowsReturn, 2026-12-21).
+    rw [enterRest_group st t mb c reason n hg]
 
 /-- `enter` keeps the invariant: under `NoHolds` no hold is taken, the task is re-read with its view, and
 `enterRest` enters it; its exemption leaves the list. -/
