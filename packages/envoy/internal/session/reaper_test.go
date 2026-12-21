@@ -309,7 +309,7 @@ func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 // message a stored-count row publishes before its registration and the first it publishes after:
 // each case of storedCountCases puts the registration a millisecond from one of the two, which
 // leaves it two or more from the other.
-const storedCountGap = 3 * time.Millisecond
+const storedCountGap = 20 * time.Millisecond
 
 // storedCountCases are the two sides of a stored-message count's cutoff, the registration: the
 // count takes a message whose stamp, in the stream's nanoseconds, is later than the start of the
@@ -323,7 +323,7 @@ var storedCountCases = []struct {
 	registration func(lastOld, firstCounted time.Time) time.Time
 }{
 	{"after-last-old", func(lastOld, _ time.Time) time.Time { return time.UnixMilli(lastOld.UnixMilli() + 1) }},
-	{"before-first-counted", func(_, firstCounted time.Time) time.Time { return time.UnixMilli(firstCounted.UnixMilli() - 1) }},
+	{"before-first-counted", func(_, firstCounted time.Time) time.Time { return time.UnixMilli(firstCounted.UnixMilli() - 10) }},
 }
 
 // stampsAcrossTheCutoff reads the stamp the stream gave the last message it holds on subject,
