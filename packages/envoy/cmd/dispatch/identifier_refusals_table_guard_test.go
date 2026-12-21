@@ -25,6 +25,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -125,12 +127,14 @@ var identifierKeylessComparedTables = map[string]bool{"legion_reads": true}
 const compareBeforeAfter identifierComparisonMode = "before-after"
 
 // identifierTableFingerprint is how a snapshot holds a table outside its compared set: the rows the
-// table held, and the MD5 of every row version's ctid and xmin in ctid order. An insert, a delete
-// and an update each change it, an update that writes every value as it was among them, since an
-// update writes a row version of its own ctid and xmin. Nothing else a case runs moves a live row
-// version: VACUUM keeps its ctid and freezing keeps the xmin it reads; only VACUUM FULL and CLUSTER
-// rewrite a table. Images is, for a table of identifierJudgedTables alone, its rows by their key
-// and what its rule reads beside them (identifierTableImage), read in the same statement.
+// table held, and the MD5 of every row version's ctid and xmin in ctid order, for a partitioned
+// table every partition's under the root's name, each also by the partition that holds it. An
+// insert, a delete and an update each change it, an update that writes every value as it was among
+// them, since an update writes a row version of its own ctid and xmin. Nothing else a case runs
+// moves a live row version: VACUUM keeps its ctid and freezing keeps the xmin it reads; only VACUUM
+// FULL and CLUSTER rewrite a table. Images is, for a table of identifierJudgedTables alone, its rows
+// by their key and what its rule reads beside them (identifierTableImage), read in the same
+// statement.
 type identifierTableFingerprint struct {
 	Rows     int64
 	Versions string
@@ -141,12 +145,13 @@ type identifierTableFingerprint struct {
 // defaultSnapshotTables and of extraTables, the case's compared set, with its xmin (XMin), the
 // render stamp witness of each artifact_versions row it reads (RenderStamps), the last_seq of each
 // owner its events rows name whose table it reads no rows of (identifierReadOwnerSeqs), the
-// fingerprint of every other table of schema public, which identifierTableGuard holds unchanged
-// between two snapshots, the rows a document compaction writes (readIdentifierDocRows), by which it
-// names one, and, after those, each project's meaning vector partition (readProjectPartitions).
-// Each table of readTables outside the compared set it reads alike into ReadRows, for the W-to-B
-// list's builders, with no digest or render stamp, and fingerprints as every other table; a table
-// the schema does not have is in neither.
+// fingerprint of every other table of schema public (identifierGuardedTable), which
+// identifierTableGuard holds unchanged between two snapshots, each partition with its root and
+// bound (readIdentifierPartitionBounds), the rows a document compaction writes
+// (readIdentifierDocRows), by which it names one, and, after those, each project's meaning vector
+// partition (readProjectPartitions). Each table of readTables outside the compared set it reads
+// alike into ReadRows, for the W-to-B list's builders, with no digest or render stamp, and
+// fingerprints as every other table; a table the schema does not have is in neither.
 func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables, readTables []string) (identifierEffectSnapshot, error) {
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
@@ -316,6 +321,9 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables, r
 		return identifierEffectSnapshot{}, err
 	}
 	snap.Unlisted = unlisted
+	if snap.PartitionBounds, err = readIdentifierPartitionBounds(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
 	if snap.DocRows, err = readIdentifierDocRows(ctx, pool); err != nil {
 		return identifierEffectSnapshot{}, err
 	}
@@ -444,44 +452,66 @@ func identifierReadDecisionBlocks(ctx context.Context, pool *pgxpool.Pool, snap 
 	return out, nil
 }
 
+// identifierGuardedTable is the catalog's condition, over pg_class c, for a table as every guard
+// names it: an ordinary or a partitioned table that is no partition. A guard reads a partitioned
+// table's rows through it, so each row a partition holds reads under the name of the table at the
+// root of its tree (pg_partition_root), never under the partition's own name, and the partitions
+// themselves are schema, read apart with their bounds and compared by name
+// (readIdentifierPartitionBounds, identifierPartitionChanges). An ordinary table that only looks
+// like a partition by its name is a table of its own.
+const identifierGuardedTable = `c.relkind IN ('r', 'p') AND NOT c.relispartition`
+
 // readUnlistedTableFingerprints fingerprints every table of schema public that compared does not
-// name in two statements: the catalog's list of the tables, and one statement that scans each of
-// them once and reads only the ctid and xmin of its row versions, and for each table of
-// identifierJudgedTables its rows and what its rule reads beside them (Images), so every image
-// holds the database as of one moment. A partitioned table's rows are its partitions', each a
-// table of its own.
+// name in two statements: the catalog's list of the tables (identifierGuardedTable), and one
+// statement that scans each of them once and reads only the ctid and xmin of its row versions, and
+// for each table of identifierJudgedTables its rows and what its rule reads beside them (Images), so
+// every image holds the database as of one moment. A partitioned table is scanned through itself,
+// its row versions also by the partition that holds each, since a ctid names a place in one
+// partition alone.
 func readUnlistedTableFingerprints(ctx context.Context, pool *pgxpool.Pool, compared map[string]struct{}) (map[string]identifierTableFingerprint, error) {
 	listed, err := pool.Query(ctx, `
-		SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY c.relname`)
+		SELECT c.relname::text, c.relkind = 'p' FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND `+identifierGuardedTable+` ORDER BY c.relname`)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables of schema public: %w", err)
 	}
-	all, err := pgx.CollectRows(listed, pgx.RowTo[string])
+	type table struct {
+		name        string
+		partitioned bool
+	}
+	all, err := pgx.CollectRows(listed, func(row pgx.CollectableRow) (table, error) {
+		var tbl table
+		err := row.Scan(&tbl.name, &tbl.partitioned)
+		return tbl, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list the tables of schema public: %w", err)
 	}
-	var names []string
-	for _, name := range all {
-		if _, ok := compared[name]; !ok {
-			names = append(names, name)
+	var tables []table
+	for _, tbl := range all {
+		if _, ok := compared[tbl.name]; !ok {
+			tables = append(tables, tbl)
 		}
 	}
-	out := make(map[string]identifierTableFingerprint, len(names))
-	if len(names) == 0 {
+	out := make(map[string]identifierTableFingerprint, len(tables))
+	if len(tables) == 0 {
 		return out, nil
 	}
 	var query strings.Builder
-	for i, name := range names {
+	for i, tbl := range tables {
 		if i > 0 {
 			query.WriteString("\nUNION ALL ")
 		}
 		images := "NULL::text"
-		if key, judged := identifierJudgedTables[name]; judged {
-			images = identifierImageSQL(name, key)
+		if key, judged := identifierJudgedTables[tbl.name]; judged {
+			images = identifierImageSQL(tbl.name, key)
 		}
-		fmt.Fprintf(&query, `SELECT %d, count(*), coalesce(md5(string_agg(r.ctid::text || ' ' || r.xmin::text, ',' ORDER BY r.ctid)), ''), %s FROM %s r`,
-			i, images, pgx.Identifier{"public", name}.Sanitize())
+		versions, order := `r.ctid::text || ' ' || r.xmin::text`, `r.ctid`
+		if tbl.partitioned {
+			versions, order = `r.tableoid::text || ' ' || `+versions, `r.tableoid, r.ctid`
+		}
+		fmt.Fprintf(&query, `SELECT %d, count(*), coalesce(md5(string_agg(%s, ',' ORDER BY %s)), ''), %s FROM %s r`,
+			i, versions, order, images, pgx.Identifier{"public", tbl.name}.Sanitize())
 	}
 	fingerprints, err := pool.Query(ctx, query.String())
 	if err != nil {
@@ -496,13 +526,13 @@ func readUnlistedTableFingerprints(ctx context.Context, pool *pgxpool.Pool, comp
 			return nil, fmt.Errorf("scan a table fingerprint: %w", err)
 		}
 		if images != nil {
-			image, err := identifierCompleteImage(pool.Config().ConnString(), names[at], *images)
+			image, err := identifierCompleteImage(pool.Config().ConnString(), tables[at].name, *images)
 			if err != nil {
 				return nil, err
 			}
 			fingerprint.Images = image
 		}
-		out[names[at]] = fingerprint
+		out[tables[at].name] = fingerprint
 	}
 	if err := fingerprints.Err(); err != nil {
 		return nil, fmt.Errorf("read the table fingerprints: %w", err)
@@ -510,20 +540,120 @@ func readUnlistedTableFingerprints(ctx context.Context, pool *pgxpool.Pool, comp
 	return out, nil
 }
 
+// identifierPartitionSchema is one partition of a partitioned table of schema public as the catalog
+// holds it: the table at the root of its tree (pg_partition_root), under whose name the guards read
+// its rows, its bound as pg_get_expr writes it, and whether a detach of it is pending.
+type identifierPartitionSchema struct {
+	Root, Bound string
+	Pending     bool
+}
+
+// String is the partition's schema as a guard's finding names it.
+func (p identifierPartitionSchema) String() string {
+	if p.Pending {
+		return fmt.Sprintf("of %s %s, detach pending", p.Root, p.Bound)
+	}
+	return fmt.Sprintf("of %s %s", p.Root, p.Bound)
+}
+
+// readIdentifierPartitionBounds reads, by name, every partition of schema public that is a table,
+// ordinary or partitioned, with the table at the root of its tree and its bound
+// (identifierPartitionSchema): none, an empty map, on a database with no partitioned table, as W's.
+// A partitioned table's index has partitions too, which have no bound. It writes each bound with
+// pg_get_expr(relpartbound, 0), as store.TextTreePartitions does, so it opens no partition and
+// waits behind no lock on one.
+func readIdentifierPartitionBounds(ctx context.Context, pool *pgxpool.Pool) (map[string]identifierPartitionSchema, error) {
+	rows, err := pool.Query(ctx, `
+		SELECT c.relname::text, r.relname::text, pg_get_expr(c.relpartbound, 0), i.inhdetachpending
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_class r ON r.oid = pg_partition_root(c.oid)
+		JOIN pg_inherits i ON i.inhrelid = c.oid
+		WHERE n.nspname = 'public' AND c.relispartition AND c.relkind IN ('r', 'p')`)
+	if err != nil {
+		return nil, fmt.Errorf("read the partitions of schema public: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]identifierPartitionSchema{}
+	for rows.Next() {
+		var name string
+		var partition identifierPartitionSchema
+		if err := rows.Scan(&name, &partition.Root, &partition.Bound, &partition.Pending); err != nil {
+			return nil, fmt.Errorf("scan a partition of schema public: %w", err)
+		}
+		out[name] = partition
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the partitions of schema public: %w", err)
+	}
+	return out, nil
+}
+
+// identifierPartitionChange is a partition two snapshots' catalogs hold apart: created or attached
+// between them (Before nil), detached or dropped (After nil), or held under another root, with
+// another bound, or into or out of a pending detach.
+type identifierPartitionChange struct {
+	Before, After *identifierPartitionSchema
+}
+
+func (p identifierPartitionChange) detail() string {
+	switch {
+	case p.Before == nil:
+		return "a partition was created or attached between its two snapshots, " + p.After.String()
+	case p.After == nil:
+		return "a partition was detached or dropped between its two snapshots, " + p.Before.String()
+	}
+	return fmt.Sprintf("a partition moved between its two snapshots, %s before and %s after", p.Before, p.After)
+}
+
+// identifierPartitionChanges is each partition before's and after's catalogs hold apart
+// (identifierPartitionChange), by its name, in name order, but for the partition of the one project
+// the window created (identifierProjectWindowPartition): the guards fold a partition's rows into its
+// root's name, but a partition one side has and the other lacks, or has with another bound, is a
+// difference of its own, whether or not its root is compared and whatever rows it holds. None where
+// either snapshot read no catalog.
+func identifierPartitionChanges(before, after identifierEffectSnapshot) []identifierTableChange {
+	if before.PartitionBounds == nil || after.PartitionBounds == nil {
+		return nil
+	}
+	own := identifierProjectWindowPartition(before, after)
+	var changes []identifierTableChange
+	for _, name := range sortedMapKeys(before.PartitionBounds, after.PartitionBounds) {
+		old, had := before.PartitionBounds[name]
+		next, has := after.PartitionBounds[name]
+		if (had == has && old == next) || (!had && name == own) {
+			continue
+		}
+		change := identifierPartitionChange{}
+		if had {
+			change.Before = &old
+		}
+		if has {
+			change.After = &next
+		}
+		changes = append(changes, identifierTableChange{Table: name, Partition: &change})
+	}
+	return changes
+}
+
 // identifierTableChange is a table outside a pair of snapshots' compared set that changed between
 // them, with its fingerprint in each, nil where the table was absent, and for a table of
 // identifierJudgedTables the writes its rule refused (identifierJudgedViolations). Landed names each
 // document compaction that wrote the table between them (identifierCompactionLandings); such a
 // change of a compared table, or one the snapshots hold no fingerprint of, has no fingerprint.
+// Partition is set where Table names a partition their catalogs hold apart
+// (identifierPartitionChanges), which has no fingerprint either.
 type identifierTableChange struct {
 	Table         string
 	Before, After *identifierTableFingerprint
+	Partition     *identifierPartitionChange
 	Violations    []string
 	Landed        []string
 }
 
 func (c identifierTableChange) detail() string {
 	switch {
+	case c.Partition != nil:
+		return c.Partition.detail()
 	case len(c.Landed) > 0:
 		return "a document compaction landed between its two snapshots: " + strings.Join(c.Landed, "; ")
 	case c.Before == nil:
@@ -537,6 +667,9 @@ func (c identifierTableChange) detail() string {
 }
 
 func (c identifierTableChange) message() string {
+	if c.Partition != nil {
+		return fmt.Sprintf("partition %s: %s", c.Table, c.detail())
+	}
 	if c.Before == nil && c.After == nil {
 		return fmt.Sprintf("table %s: %s", c.Table, c.detail())
 	}
@@ -671,40 +804,37 @@ func identifierCompactionChanges(changes []identifierTableChange, landings []ide
 
 // identifierUnlistedTableChanges is each table outside before's and after's compared set whose
 // fingerprint differs between them, and each that one of them holds and the other holds nowhere,
-// created or dropped between them, but for the partition of the one project the window created
-// (identifierProjectWindowPartition). A table that one of them compares is left to the compared
+// created or dropped between them, and then each partition their catalogs hold apart, compared set
+// or not (identifierPartitionChanges). A table that one of them compares is left to the compared
 // tables' diff, which names it (identifierSnapshotTableDiffs).
 func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []identifierTableChange {
-	if before.Unlisted == nil || after.Unlisted == nil {
-		return nil
-	}
-	partition := identifierProjectWindowPartition(before, after)
 	var changes []identifierTableChange
-	for _, table := range sortedMapKeys(before.Unlisted, after.Unlisted) {
-		old, had := before.Unlisted[table]
-		next, has := after.Unlisted[table]
-		_, comparedBefore := before.Tables[table]
-		_, comparedAfter := after.Tables[table]
-		switch {
-		case had && has:
-			if violations, judged := identifierJudgedViolations(table, before, after); judged {
-				if len(violations) > 0 {
-					changes = append(changes, identifierTableChange{Table: table, Before: &old, After: &next, Violations: violations})
+	if before.Unlisted != nil && after.Unlisted != nil {
+		for _, table := range sortedMapKeys(before.Unlisted, after.Unlisted) {
+			old, had := before.Unlisted[table]
+			next, has := after.Unlisted[table]
+			_, comparedBefore := before.Tables[table]
+			_, comparedAfter := after.Tables[table]
+			switch {
+			case had && has:
+				if violations, judged := identifierJudgedViolations(table, before, after); judged {
+					if len(violations) > 0 {
+						changes = append(changes, identifierTableChange{Table: table, Before: &old, After: &next, Violations: violations})
+					}
+					continue
 				}
-				continue
+				if old != next {
+					changes = append(changes, identifierTableChange{Table: table, Before: &old, After: &next})
+				}
+			case comparedBefore || comparedAfter:
+			case had:
+				changes = append(changes, identifierTableChange{Table: table, Before: &old})
+			default:
+				changes = append(changes, identifierTableChange{Table: table, After: &next})
 			}
-			if old != next {
-				changes = append(changes, identifierTableChange{Table: table, Before: &old, After: &next})
-			}
-		case comparedBefore || comparedAfter:
-		case had:
-			changes = append(changes, identifierTableChange{Table: table, Before: &old})
-		case table == partition:
-		default:
-			changes = append(changes, identifierTableChange{Table: table, After: &next})
 		}
 	}
-	return changes
+	return append(changes, identifierPartitionChanges(before, after)...)
 }
 
 // identifierProjectPartition is one project's meaning vector partition as a snapshot reads it: the
@@ -842,14 +972,16 @@ func identifierAwaitPartitions(ctx context.Context, read func(context.Context) (
 	}
 }
 
-// identifierProjectWindowPartition is the one table a window may create outside its compared set:
-// the attached meaning vector partition of the one project the window created on its side. The
-// settle before the window leaves no other project without one (identifierAwaitPartitions), but the
-// index build loop's pass creates and attaches that project's in one transaction at whatever moment
-// its minute brings (store/meaning_vectors_partitions.go:65-120 at B e8e1d26b and H), the window's
-// own included. It is "" where either snapshot read no partitions, the window created no project or
-// more than one, the partition is not attached, or the window created any table but that one: each
-// table such a window created then fails as every other created table does.
+// identifierProjectWindowPartition is the one partition a window may create: the attached meaning
+// vector partition of the one project the window created on its side. The settle before the
+// window leaves no other project without one (identifierAwaitPartitions), but the index build
+// loop's pass creates and attaches that project's in one transaction at whatever moment its minute
+// brings (store/meaning_vectors_partitions.go:65-120 at B e8e1d26b and H), the window's own
+// included. It is "" where either snapshot read no project partitions, the window created no
+// project or more than one, the partition is not attached to meaning_vectors, or the window
+// created any table or partition but that one: each such window's new partitions then fail as every
+// other partition change does (identifierPartitionChanges), and its new tables as every other new
+// table.
 func identifierProjectWindowPartition(before, after identifierEffectSnapshot) string {
 	if before.Partitions == nil || after.Partitions == nil {
 		return ""
@@ -864,23 +996,21 @@ func identifierProjectWindowPartition(before, after identifierEffectSnapshot) st
 		return ""
 	}
 	partition := after.Partitions[created[0]]
-	var tables []string
-	isNew := func(table string) bool {
-		_, unlisted := before.Unlisted[table]
-		_, compared := before.Tables[table]
-		return !unlisted && !compared
+	held := func(snap identifierEffectSnapshot, name string) bool {
+		_, unlisted := snap.Unlisted[name]
+		_, compared := snap.Tables[name]
+		_, read := snap.Rows[name]
+		_, partitioned := snap.PartitionBounds[name]
+		return unlisted || compared || read || partitioned
 	}
-	for table := range after.Unlisted {
-		if isNew(table) {
-			tables = append(tables, table)
+	var names []string
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(after.Unlisted)), slices.Collect(maps.Keys(after.Tables)),
+		slices.Collect(maps.Keys(after.Rows)), slices.Collect(maps.Keys(after.PartitionBounds))) {
+		if !held(before, name) && !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
-	for table := range after.Tables {
-		if _, unlisted := after.Unlisted[table]; !unlisted && isNew(table) {
-			tables = append(tables, table)
-		}
-	}
-	if !partition.Attached || len(tables) != 1 || tables[0] != partition.Table {
+	if !partition.Attached || len(names) != 1 || names[0] != partition.Table || after.PartitionBounds[partition.Table].Root != "meaning_vectors" {
 		return ""
 	}
 	return partition.Table
@@ -2909,6 +3039,36 @@ func identifierProcessChangeRows(changes []string) []r4TableRow {
 	return rows
 }
 
+// identifierPartitionChangesTable begins the name of the table under which an R4 window's delta
+// carries each partition the window created, dropped or moved (identifierPartitionChanges): one
+// table for each such partition, named for it, of one row keyed by its name, whose images are its
+// schema before and after. The comparison of two sides' deltas then names a partition one side
+// changed and the other did not by the presence of its table, and one both changed apart by its
+// schema; a window judged on its own names each (identifierJudgeOwnRows).
+const identifierPartitionChangesTable = "partition:"
+
+// identifierPartitionChangeTables is changes, each a partition's (identifierPartitionChanges), as
+// tables of identifierPartitionChangesTable, by name.
+func identifierPartitionChangeTables(changes []identifierTableChange) map[string][]r4TableRow {
+	tables := make(map[string][]r4TableRow, len(changes))
+	for _, change := range changes {
+		columns := map[string]any{"operation": "changed"}
+		for image, partition := range map[string]*identifierPartitionSchema{"before": change.Partition.Before, "after": change.Partition.After} {
+			if partition != nil {
+				columns[image] = map[string]any{"schema": partition.String()}
+			}
+		}
+		switch {
+		case change.Partition.Before == nil:
+			columns["operation"] = "added"
+		case change.Partition.After == nil:
+			columns["operation"] = "deleted"
+		}
+		tables[identifierPartitionChangesTable+change.Table] = []r4TableRow{{Key: change.Table, Columns: columns}}
+	}
+	return tables
+}
+
 // identifierLaunchOutput is a launched process's output: the whole of it so far, and its length,
 // which marks a place in it (identifierAccessOffsetsLocked).
 type identifierLaunchOutput interface {
@@ -3000,8 +3160,8 @@ func identifierTableGuard(before, after identifierEffectSnapshot) []string {
 
 // recordTableGuard records each change the table guard found as an unexplained difference of c, as
 // recordComparison records a comparison's: located at the table (storage:<table>), with the
-// table's rows before and after as its two sides, and numbered comparison 0, since it compares no
-// two builds.
+// table's rows before and after as its two sides, or for a partition its schema before and after
+// (identifierPartitionSchema), and numbered comparison 0, since it compares no two builds.
 func (inv *identifierDifferenceInventory) recordTableGuard(c *identifierInventoryCase, changes []identifierTableChange) {
 	side := func(fingerprint *identifierTableFingerprint) identifierFactSide {
 		if fingerprint == nil {
@@ -3009,23 +3169,33 @@ func (inv *identifierDifferenceInventory) recordTableGuard(c *identifierInventor
 		}
 		return identifierFactOf(fingerprint.Rows)
 	}
+	schema := func(partition *identifierPartitionSchema) identifierFactSide {
+		if partition == nil {
+			return identifierFactPresence(false, nil)
+		}
+		return identifierFactOf(partition.String())
+	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
 	for _, change := range changes {
 		location := "storage:" + change.Table
 		loc, group := inv.locationLocked(location)
+		kind, left, right := "unlisted-table", side(change.Before), side(change.After)
+		if change.Partition != nil {
+			kind, left, right = "partition", schema(change.Partition.Before), schema(change.Partition.After)
+		}
 		rec := identifierDifferenceRecord{
 			Record:        "difference",
 			Mode:          compareBeforeAfter,
 			CaseID:        c.id,
 			Comparator:    "table-guard",
 			Area:          identifierInventoryArea(location),
-			Kind:          "unlisted-table",
+			Kind:          kind,
 			Location:      loc,
 			LocationGroup: group,
 			Detail:        change.detail(),
-			Left:          inv.sideLocked("before", side(change.Before), location),
-			Right:         inv.sideLocked("after", side(change.After), location),
+			Left:          inv.sideLocked("before", left, location),
+			Right:         inv.sideLocked("after", right, location),
 			MessageSHA256: sha256HexString(change.message())[:16],
 		}
 		inv.writeLineLocked(inv.diffs, rec)
@@ -3211,14 +3381,149 @@ func TestIdentifierTableGuardNamesEachUnlistedTableThatChanged(t *testing.T) {
 	})
 }
 
+// TestIdentifierTableGuardNamesAPartitionedTableByItsRoot holds the guards' partition rule
+// (identifierGuardedTable, identifierPartitionChanges) to a database that carries every migration,
+// whose text_trees is partitioned by display tree version, with this version's partition made as a
+// B or H boot makes it (store.EnsureTextTreePartition), through the snapshot and the diff every
+// case's assertion runs (captureEffectTables, identifierSnapshotTableDiffs). (a) A display tree
+// stored in a window whose compared set holds text_trees is that table's diff alone, and no snapshot
+// holds a partition's rows under the partition's name. (b) A write into a partition of a
+// partitioned table outside the compared set, through its root or into the partition itself, fails
+// naming the root, and meaning_vectors, partitioned by project, is fingerprinted under its root's
+// name alone. (c) An ordinary table named like a partition and not attached is a table of its own:
+// its creation and a write into it fail naming it, though text_trees is compared. (d) A partition
+// created, attached again with another bound, detached, attached again and dropped in a window
+// fails naming the partition and its bound, though its root is compared.
+func TestIdentifierTableGuardNamesAPartitionedTableByItsRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersion
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+		t.Fatalf("make the display tree partition of version %d: %v", version, err)
+	}
+	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the guard's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	leaf := fmt.Sprintf("text_trees_v%d", version)
+	tree := func(table string, sum int) string {
+		return fmt.Sprintf(`INSERT INTO %s (sum, mode, version, tree) VALUES ('\x%04x', 0, %d, '\x00')`, table, sum, version)
+	}
+	window := func(t *testing.T, compared []string, writes ...string) (identifierEffectSnapshot, identifierEffectSnapshot) {
+		t.Helper()
+		before, err := captureEffectTables(ctx, pool, compared, nil)
+		if err != nil {
+			t.Fatalf("before snapshot: %v", err)
+		}
+		for _, write := range writes {
+			if _, err := pool.Exec(ctx, write); err != nil {
+				t.Fatalf("%s: %v", write, err)
+			}
+		}
+		after, err := captureEffectTables(ctx, pool, compared, nil)
+		if err != nil {
+			t.Fatalf("after snapshot: %v", err)
+		}
+		for _, snap := range []identifierEffectSnapshot{before, after} {
+			for _, name := range slices.Concat(slices.Collect(maps.Keys(snap.Unlisted)), slices.Collect(maps.Keys(snap.Rows))) {
+				if _, partition := snap.PartitionBounds[name]; partition {
+					t.Errorf("the snapshot holds the rows of partition %s under the partition's name", name)
+				}
+			}
+		}
+		return before, after
+	}
+	trees := []string{"text_trees"}
+
+	t.Run("a-display-tree-stored-where-text-trees-is-compared-is-its-diff-alone", func(t *testing.T) {
+		before, after := window(t, trees, tree("text_trees", 1))
+		if got, want := after.PartitionBounds[leaf], (identifierPartitionSchema{Root: "text_trees", Bound: fmt.Sprintf("FOR VALUES FROM (%d) TO (%d)", version, version+1)}); got != want {
+			t.Fatalf("the catalog holds %s as %+v, want %+v", leaf, got, want)
+		}
+		if guard := identifierTableGuard(before, after); len(guard) != 0 {
+			t.Fatalf("a display tree stored where text_trees is compared must leave the guard silent: %v", guard)
+		}
+		diffs := identifierSnapshotTableDiffs(before, after, nil)
+		if len(diffs) == 0 || slices.ContainsFunc(diffs, func(diff string) bool { return !strings.HasPrefix(diff, "table text_trees ") }) {
+			t.Fatalf("the diff must name text_trees and no other table: %v", diffs)
+		}
+		if before.Counts["text_trees"]+1 != after.Counts["text_trees"] {
+			t.Fatalf("text_trees must read the stored tree under its own name: %d rows before, %d after", before.Counts["text_trees"], after.Counts["text_trees"])
+		}
+	})
+
+	t.Run("a-write-into-a-partition-outside-the-compared-set-fails-naming-its-root", func(t *testing.T) {
+		for _, write := range []string{tree("text_trees", 2), tree(leaf, 3)} {
+			before, after := window(t, nil, write)
+			guard := identifierTableGuard(before, after)
+			rows := before.Unlisted["text_trees"].Rows
+			want := fmt.Sprintf("table text_trees outside the compared set changed: a row of a table outside the case's compared set was inserted, updated or deleted between its two snapshots (rows before=%d after=%d)", rows, rows+1)
+			if !slices.Equal(guard, []string{want}) {
+				t.Errorf("%s: the guard found %q, want only %q", write, guard, want)
+			}
+		}
+		before, _ := window(t, nil)
+		_, root := before.Unlisted["meaning_vectors"]
+		_, partition := before.Unlisted["meaning_vectors_default"]
+		if !root || partition {
+			t.Errorf("meaning_vectors must be fingerprinted under its own name alone: root %t, meaning_vectors_default %t", root, partition)
+		}
+	})
+
+	t.Run("an-ordinary-table-named-like-a-partition-is-a-table-of-its-own", func(t *testing.T) {
+		const plain = "text_trees_v99"
+		before, after := window(t, trees, `CREATE TABLE `+plain+` (LIKE text_trees INCLUDING ALL)`)
+		created := "table " + plain + " outside the compared set changed: a table outside the case's compared set was created between its two snapshots (rows before=absent after=0)"
+		if guard := identifierTableGuard(before, after); !slices.Equal(guard, []string{created}) {
+			t.Fatalf("the guard found %q, want only %q", guard, created)
+		}
+		before, after = window(t, trees, fmt.Sprintf(`INSERT INTO %s (sum, mode, version, tree) VALUES ('\x0004', 0, 99, '\x00')`, plain))
+		written := "table " + plain + " outside the compared set changed: a row of a table outside the case's compared set was inserted, updated or deleted between its two snapshots (rows before=0 after=1)"
+		if diffs := identifierSnapshotTableDiffs(before, after, nil); !slices.Equal(diffs, []string{written}) {
+			t.Fatalf("a row of %s must be named by that table and never read as text_trees': %q", plain, diffs)
+		}
+	})
+
+	t.Run("a-partition-changed-in-the-window-fails-naming-it-and-its-bound", func(t *testing.T) {
+		const part = "text_trees_v90"
+		of := func(to int) string { return fmt.Sprintf("of text_trees FOR VALUES FROM (90) TO (%d)", to) }
+		table := func(detail, rows string) string {
+			return "table " + part + " outside the compared set changed: a table outside the case's compared set was " + detail + " between its two snapshots (" + rows + ")"
+		}
+		for _, step := range []struct {
+			name   string
+			writes []string
+			want   []string
+		}{
+			{"created", []string{`CREATE TABLE ` + part + ` PARTITION OF text_trees FOR VALUES FROM (90) TO (91)`},
+				[]string{"partition " + part + ": a partition was created or attached between its two snapshots, " + of(91)}},
+			{"attached-again-with-another-bound", []string{`ALTER TABLE text_trees DETACH PARTITION ` + part, `ALTER TABLE text_trees ATTACH PARTITION ` + part + ` FOR VALUES FROM (90) TO (92)`},
+				[]string{"partition " + part + ": a partition moved between its two snapshots, " + of(91) + " before and " + of(92) + " after"}},
+			{"detached", []string{`ALTER TABLE text_trees DETACH PARTITION ` + part},
+				[]string{table("created", "rows before=absent after=0"), "partition " + part + ": a partition was detached or dropped between its two snapshots, " + of(92)}},
+			{"attached-again", []string{`ALTER TABLE text_trees ATTACH PARTITION ` + part + ` FOR VALUES FROM (90) TO (92)`},
+				[]string{table("dropped", "rows before=0 after=absent"), "partition " + part + ": a partition was created or attached between its two snapshots, " + of(92)}},
+			{"dropped", []string{`DROP TABLE ` + part},
+				[]string{"partition " + part + ": a partition was detached or dropped between its two snapshots, " + of(92)}},
+		} {
+			before, after := window(t, trees, step.writes...)
+			if guard := identifierTableGuard(before, after); !slices.Equal(guard, step.want) {
+				t.Errorf("a partition %s in the window: the guard found %q, want %q", step.name, guard, step.want)
+			}
+		}
+	})
+}
+
 // TestIdentifierProjectWindowAdmitsOnlyItsOwnPartition holds the table guard's one exception to its
-// rule that a table created in a window fails the case (identifierProjectWindowPartition, through
-// identifierUnlistedTableChanges): a window that created project NEWP may create NEWP's attached
-// partition and no other table, and the guard stays silent, as it does where the loop has not yet
-// attached it. Another key's partition, a second new table beside NEWP's, a partition of a project
-// that stood before the window, an unattached table of the partition's name, a window that created
-// two projects, and a database with no meaning_vectors, as W's, each fail naming every table the
-// window created.
+// rule that a partition created in a window fails the case (identifierProjectWindowPartition,
+// through identifierUnlistedTableChanges): a window that created project NEWP may create NEWP's
+// attached partition of meaning_vectors and nothing else, and the guard stays silent, as it does
+// where the loop has not yet attached it. Another key's partition, a second new table beside NEWP's
+// partition, a partition of a project that stood before the window, an unattached table of the
+// partition's name, a window that created two projects, and a database with no meaning_vectors, as
+// W's, each fail naming every table and partition the window created.
 func TestIdentifierProjectWindowAdmitsOnlyItsOwnPartition(t *testing.T) {
 	t.Parallel()
 	const own, second = "meaning_vectors_p_newp", "meaning_vectors_p_twop"
@@ -3230,33 +3535,49 @@ func TestIdentifierProjectWindowAdmitsOnlyItsOwnPartition(t *testing.T) {
 	}
 	attached := map[string]identifierProjectPartition{"NEWP": {Table: own, Attached: true}}
 	detached := map[string]identifierProjectPartition{"NEWP": {Table: own}}
-	snapshot := func(partitions map[string]identifierProjectPartition, created ...string) identifierEffectSnapshot {
-		unlisted := map[string]identifierTableFingerprint{"meaning_vectors_default": {}, "meaning_vectors_p_oldp": {}}
-		for _, table := range created {
-			unlisted[table] = identifierTableFingerprint{}
+	of := func(key string) identifierPartitionSchema {
+		return identifierPartitionSchema{Root: "meaning_vectors", Bound: "FOR VALUES IN ('" + key + "')"}
+	}
+	type made struct{ tables, partitions []string }
+	// A database with no meaning_vectors, as W's, has no partition at all: partitions nil.
+	snapshot := func(partitions map[string]identifierProjectPartition, created made) identifierEffectSnapshot {
+		snap := identifierEffectSnapshot{Tables: map[string]string{"projects": ""}, Unlisted: map[string]identifierTableFingerprint{},
+			PartitionBounds: map[string]identifierPartitionSchema{}, Partitions: partitions}
+		if partitions != nil {
+			snap.Unlisted["meaning_vectors"] = identifierTableFingerprint{}
+			snap.PartitionBounds["meaning_vectors_default"] = identifierPartitionSchema{Root: "meaning_vectors", Bound: "DEFAULT"}
+			snap.PartitionBounds["meaning_vectors_p_oldp"] = of("OLDP")
 		}
-		return identifierEffectSnapshot{Tables: map[string]string{"projects": ""}, Unlisted: unlisted, Partitions: partitions}
+		for _, table := range created.tables {
+			snap.Unlisted[table] = identifierTableFingerprint{}
+		}
+		for _, partition := range created.partitions {
+			snap.PartitionBounds[partition] = of(strings.ToUpper(strings.TrimPrefix(partition, "meaning_vectors_p_")))
+		}
+		return snap
 	}
 	for _, c := range []struct {
 		name          string
 		before, after identifierEffectSnapshot
 		reported      []string
 	}{
-		{"the-window's-own-project's-partition-passes", snapshot(stood), snapshot(with(attached), own), nil},
-		{"the-window's-project-still-without-its-partition-passes", snapshot(stood), snapshot(with(detached)), nil},
-		{"another-key's-partition-fails", snapshot(stood), snapshot(with(attached), "meaning_vectors_p_other"), []string{"meaning_vectors_p_other"}},
-		{"a-second-new-table-fails-with-the-partition", snapshot(stood), snapshot(with(attached), own, "guard_created"), []string{"guard_created", own}},
-		{"a-partition-of-a-project-that-stood-before-the-window-fails", snapshot(with(detached)), snapshot(with(attached), own), []string{own}},
-		{"an-unattached-table-of-the-partition's-name-fails", snapshot(stood), snapshot(with(detached), own), []string{own}},
-		{"a-window-that-created-two-projects-fails-each-partition", snapshot(stood),
-			snapshot(with(map[string]identifierProjectPartition{"NEWP": attached["NEWP"], "TWOP": {Table: second, Attached: true}}), own, second), []string{own, second}},
-		{"a-database-with-no-meaning-vectors-fails-the-table", snapshot(nil), snapshot(nil, own), []string{own}},
+		{"the-window's-own-project's-partition-passes", snapshot(stood, made{}), snapshot(with(attached), made{partitions: []string{own}}), nil},
+		{"the-window's-project-still-without-its-partition-passes", snapshot(stood, made{}), snapshot(with(detached), made{}), nil},
+		{"another-key's-partition-fails", snapshot(stood, made{}), snapshot(with(attached), made{partitions: []string{"meaning_vectors_p_other"}}), []string{"meaning_vectors_p_other"}},
+		{"a-second-new-table-fails-with-the-partition", snapshot(stood, made{}), snapshot(with(attached), made{tables: []string{"guard_created"}, partitions: []string{own}}), []string{"guard_created", own}},
+		{"a-partition-of-a-project-that-stood-before-the-window-fails", snapshot(with(detached), made{}), snapshot(with(attached), made{partitions: []string{own}}), []string{own}},
+		{"an-unattached-table-of-the-partition's-name-fails", snapshot(stood, made{}), snapshot(with(detached), made{tables: []string{own}}), []string{own}},
+		{"a-window-that-created-two-projects-fails-each-partition", snapshot(stood, made{}),
+			snapshot(with(map[string]identifierProjectPartition{"NEWP": attached["NEWP"], "TWOP": {Table: second, Attached: true}}), made{partitions: []string{own, second}}), []string{own, second}},
+		{"a-database-with-no-meaning-vectors-fails-the-table", snapshot(nil, made{}), snapshot(nil, made{tables: []string{own}}), []string{own}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var reported []string
 			for _, change := range identifierUnlistedTableChanges(c.before, c.after) {
-				if change.Before != nil || change.After == nil {
-					t.Errorf("want only tables created in the window, got %s", change.message())
+				createdTable := change.Partition == nil && change.Before == nil && change.After != nil
+				createdPartition := change.Partition != nil && change.Partition.Before == nil && change.Partition.After != nil
+				if !createdTable && !createdPartition {
+					t.Errorf("want only tables and partitions created in the window, got %s", change.message())
 				}
 				reported = append(reported, change.Table)
 			}
