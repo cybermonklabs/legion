@@ -800,16 +800,27 @@ func (c roleCache) BeginRead(read kvwatch.Read) {
 	r.roleRepair.begin(read)
 }
 
+// EndScan says the read's scan has delivered the bucket's whole snapshot (kvwatch.ScanEnd): a
+// record delivered after it, while the read waits for its consumer to deliver the newest record of
+// the bucket, is a claim written during the read, not drift the read repairs, so it is counted
+// as nothing (roleClaimRepair.endScan).
+func (c roleCache) EndScan(kvwatch.Read) {
+	r := c.r
+	r.holdersMu.Lock()
+	defer r.holdersMu.Unlock()
+	r.roleRepair.endScan()
+}
+
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a claim it could
 // not read, which gave its role to nobody, as the interest watcher logs a value it cannot decode.
 // What the record did to the role's entry is handed to the repair while a read that repairs is
-// under way (roleClaimRepair.delivered); a record delivered while the copy follows its bucket
-// costs no look at the entry beside its own write.
+// scanning (roleClaimRepair.counting); a record delivered while the copy follows its bucket, or
+// after the read's scan ended, costs no look at the entry beside its own write.
 func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	r := c.r
 	r.holdersMu.Lock()
 	var malformed error
-	if r.roleRepair.repairing {
+	if r.roleRepair.counting() {
 		before, held := r.roleHolders.Get(entry.Key)
 		malformed = r.roleHolders.Delivered(entry)
 		after, holds := r.roleHolders.Get(entry.Key)
