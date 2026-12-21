@@ -293,7 +293,7 @@ func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedCla
 	t.Helper()
 	titleReaches := kind == "issue-claimed" || (kind == "contended" && source == "origin-fallback")
 	for name := range base.Answers {
-		if !strings.HasPrefix(name, v.name+"|") {
+		if !strings.HasPrefix(name, v.name+"|") || name == v.name+"|listener" {
 			continue
 		}
 		switch {
@@ -489,7 +489,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 					t.Fatalf("%s %s %s %s: status=%d code=%s, want %d %s", role.Name, kind, variant.name, route.name, ans.status, ans.code(), wantStatus, wantCode)
 				}
 				claimRows := r4PreparedObserveRows(t, obs, prefix+"|claim_row", []string{"key"}, stack, `
-					select row_to_json(r)::text from (select key, claimed_by, claimed_at from issues where key = $1) r`, issueKey)
+					select row_to_json(i)::text from issues i where key = $1`, issueKey)
 				if len(claimRows) != 1 {
 					t.Fatalf("%s %s: read %d stored claim rows, want 1", role.Name, prefix, len(claimRows))
 				}
@@ -561,16 +561,14 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				release()
 			}
 			if kind != "unreachable-listener" && !variant.idWords {
-				table := variant.name + "|listener"
-				r4PreparedObserveListenerTitle(t, obs, table, stack, variant.holderID)
-				got, _ := obs.Tables[table][0].Columns["title"].(string)
-				if got != variant.liveTitle {
+				record := r4PreparedObserveListenerRecord(t, obs, variant.name+"|listener", stack, variant.holderID)
+				if got, _ := r4PreparedDecodeMember(record.body, "title").(string); got != variant.liveTitle {
 					t.Errorf("%s %s: claim refusal changed the native listener title (got %s want %s)",
 						role.Name, variant.name, r4PreparedShape(got), r4PreparedShape(variant.liveTitle))
 				}
 			}
 			r4PreparedObserveRows(t, obs, variant.name+"|issues", []string{"title"}, stack, `
-				select row_to_json(r)::text from (select title, claimed_by, claimed_at from issues where key = $1) r`, issueKey)
+				select row_to_json(i)::text from issues i where key = $1`, issueKey)
 			expected := seeded[seedIndex]
 			if kind == "contended" {
 				expected = seeded[seedIndex+1]
