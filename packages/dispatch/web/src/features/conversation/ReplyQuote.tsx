@@ -4,19 +4,16 @@ import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, secondaryButtonBorder } from "../../theme/shell-classes";
-import { AgentName } from "../refs/AgentName";
 import {
   BYLINE_TAIL_ATTRIBUTE,
-  CUT_LINE_HOST,
   CUT_LINE_INK_MUTED,
   CUT_LINE_INK_PAGE_MUTED,
-  CUT_LINE_WORDS,
 } from "../refs/byline-classes";
+import { CutByline } from "../refs/CutByline";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { BylineCutsLine } from "../refs/SessionName";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { type AgentNames, CachedAuthor } from "./CachedAuthor";
@@ -145,39 +142,44 @@ export function ReplyQuote({
       />
     ) : null;
   // Inside an Inbox result a session's name is a box the line's ellipsis cannot cut, so the line
-  // is a row whose name cuts itself (`CUT_LINE_HOST`), its ellipsis in the quote's own ink.
+  // is a row whose name cuts itself (`CutByline`), its ellipsis in the quote's own ink.
   const scoped = useInboxOpenElementTiming() !== undefined;
-  const cutLine = (ink: string): ReactNode =>
-    author === undefined ? null : (
-      <span className={`min-w-0 truncate ${CUT_LINE_HOST} ${ink}`}>
-        <span className={CUT_LINE_WORDS}>{"Replying to "}</span>
-        <BylineCutsLine value>
-          <AgentName actor={author} inline />
-        </BylineCutsLine>
-        <span {...{ [BYLINE_TAIL_ATTRIBUTE]: "" }}>
-          {passage ? "'s passage" : ""}
-          <EditedMark at={edited} deleted={deleted} />
-        </span>
-        {quoted === null ? "" : " "}
-      </span>
-    );
   const cutsName = scoped && author?.kind === "session" && agentNames === "live";
+  const byline = (ink: string): ReactNode =>
+    author === undefined ? null : (
+      <CutByline
+        actor={author}
+        className="min-w-0 truncate"
+        cuts={cutsName}
+        ink={ink}
+        keepsName={false}
+        words="Replying to "
+      >
+        {cutsName ? (
+          <span {...{ [BYLINE_TAIL_ATTRIBUTE]: "" }}>
+            {passage ? "'s passage" : ""}
+            <EditedMark at={edited} deleted={deleted} />
+          </span>
+        ) : (
+          <>
+            {passage ? "'s passage" : ""}
+            <EditedMark at={edited} deleted={deleted} />
+          </>
+        )}
+        {quoted === null ? "" : " "}
+      </CutByline>
+    );
   // A quote that names its author from the cache, or draws in the new page's palette, is drawn
   // here, so the return below stays `main`'s, which every surface of today's pages draws.
   if (agentNames === "cache" || palette === "page") {
     const tones = TONES[palette];
     return (
       <span className={`${tones.quote} gap-1 ${className}`}>
-        {cutsName ? (
-          cutLine(tones.cutInk)
+        {agentNames === "live" ? (
+          byline(tones.cutInk)
         ) : author === undefined ? null : (
           <span className="min-w-0 truncate">
-            Replying to{" "}
-            {agentNames === "cache" ? (
-              <CachedAuthor actor={author} />
-            ) : (
-              <AgentName actor={author} inline />
-            )}
+            Replying to <CachedAuthor actor={author} />
             {passage ? "'s passage" : ""}
             <EditedMark at={edited} deleted={deleted} />
             {quoted === null ? "" : " "}
@@ -197,16 +199,7 @@ export function ReplyQuote({
   }
   return (
     <span className={`${quoteClasses} gap-1 ${className}`}>
-      {cutsName ? (
-        cutLine(TONES.main.cutInk)
-      ) : author === undefined ? null : (
-        <span className="min-w-0 truncate">
-          Replying to <AgentName actor={author} inline />
-          {passage ? "'s passage" : ""}
-          <EditedMark at={edited} deleted={deleted} />
-          {quoted === null ? "" : " "}
-        </span>
-      )}
+      {byline(TONES.main.cutInk)}
       {quoted === null ? null : to === undefined ? (
         <span className="min-w-0 flex-1">{quoted}</span>
       ) : (

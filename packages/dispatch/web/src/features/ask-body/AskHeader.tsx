@@ -2,7 +2,6 @@ import { type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Dot } from "../../components/RowMarks";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
@@ -29,10 +28,10 @@ import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
-import { CUT_LINE_HOST, CUT_LINE_INK_MUTED_STRONG, CUT_LINE_WORDS } from "../refs/byline-classes";
+import { CLAMPED_SESSION_NAME, CUT_LINE_INK_MUTED_STRONG } from "../refs/byline-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import { CutByline } from "../refs/CutByline";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { BylineCutsLine } from "../refs/SessionName";
 import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
@@ -414,7 +413,7 @@ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefi
 function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: PlaceProps): ReactNode {
   const author = ask?.author;
   // Inside an Inbox result a session's name is a box the line's ellipsis cannot cut, so the line
-  // is a row whose name cuts itself (`CUT_LINE_HOST`).
+  // is a row whose name cuts itself (`CutByline`).
   const cutsName = useInboxOpenElementTiming() !== undefined && author?.kind === "session";
   // A failed copy's words take the header's last row, under "Answered by" too.
   const { copy, failureLine } = useCopyControl(
@@ -450,21 +449,15 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
                 <span className="shrink-0">{ASK_RECORD_WORDS.asked}</span>
               ) : (
                 <>
-                  <TruncatedText
-                    className={
-                      cutsName ? `min-w-0 ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED_STRONG}` : "min-w-0"
-                    }
+                  <CutByline
+                    actor={author}
+                    className="truncate min-w-0"
+                    cuts={cutsName}
+                    ink={CUT_LINE_INK_MUTED_STRONG}
+                    keepsName
                     title={asker.title}
-                  >
-                    {cutsName ? (
-                      <span className={CUT_LINE_WORDS}>{`${ASK_LINE_WORDS.asked_by} `}</span>
-                    ) : (
-                      `${ASK_LINE_WORDS.asked_by} `
-                    )}
-                    <BylineCutsLine value={cutsName}>
-                      <AgentName actor={author} inline />
-                    </BylineCutsLine>
-                  </TruncatedText>
+                    words={`${ASK_LINE_WORDS.asked_by} `}
+                  />
                   <Dot />
                 </>
               )}
@@ -532,12 +525,6 @@ const SEPARATOR = "-ml-2 mr-1 w-1 shrink-0 text-center";
 /** Words on one line of their own text's height, centred on the copy control's height
  *  (`--copy-box`). */
 const LINE_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
-
-/** The asker's clamped name (`askerName`) around a session's name box in an Inbox result, where
- *  the box is all the clamp holds, as in a host's control: the box, as wide as the clamp, wraps
- *  and clamps its own words at one line as the name did. */
-const CLAMPED_SESSION_NAME =
-  "[&>[data-inbox-open-text]]:block [&>[data-inbox-open-text]]:line-clamp-1";
 
 /** The kind's first text line, centred on the copy control's height. */
 const LEADING_WORDS = "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)]";
