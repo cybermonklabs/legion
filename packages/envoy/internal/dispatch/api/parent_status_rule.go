@@ -545,7 +545,8 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 // seenConflictIssues is issues without each issue of a private project that caller, the one
 // project the request's credential names, does not name (seenBy). The rule already judged every
 // issue, so a conflict refuses the write even if its answer lists none.
-// Every builder of a conflict answers through here (parentStatusConflictOf, createParentConflict).
+// parentStatusConflictOf answers through here. createParentConflict names only the parent, which
+// the create's readCreateParent has already refused as not found where the caller cannot see it.
 func seenConflictIssues(issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
 	return seenBy(caller, issues, func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private })
 }
