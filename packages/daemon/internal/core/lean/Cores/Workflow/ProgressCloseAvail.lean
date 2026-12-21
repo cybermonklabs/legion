@@ -967,14 +967,14 @@ theorem frame_held_control :
     freedHeld.openChildren ≠ [] ∧
       ¬ ((agentAvailable freedHeld 300 3 none).1.tasks.getD 0 default = freedHeld.tasks.getD 0 default ∨
         Released (freedHeld.tasks.getD 0 default) ((agentAvailable freedHeld 300 3 none).1.tasks.getD 0 default)) := by
-  have hs : ((agentAvailable freedHeld 300 3 none).1.tasks.getD 0 default).state = TaskHeldForChildren := by
+  have hs : ((agentAvailable freedHeld 300 3 none).1.tasks.getD 0 default).state = TaskAwaitingChildren := by
     decide +kernel
   have hx : (freedHeld.tasks.getD 0 default).state = TaskRunning := by decide +kernel
   refine ⟨by decide, ?_⟩
   rintro (h | ⟨-, -, ⟨r, h⟩ | ⟨r, h, -⟩⟩) <;> rw [h] at hs
   · exact absurd (hx.symm.trans hs) (by decide)
   · exact absurd (hx.symm.trans hs) (by decide)
-  · have : TaskVerifying = TaskHeldForChildren := hs
+  · have : TaskVerifying = TaskAwaitingChildren := hs
     exact absurd this (by decide)
 
 /--

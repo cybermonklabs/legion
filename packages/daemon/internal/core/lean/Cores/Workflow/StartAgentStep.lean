@@ -426,13 +426,17 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
   -- the hold of a retro
   by_cases hh : (retroHoldOf B.s T').snd = true
   · obtain ⟨hs, -⟩ := hHold hh
-    subst hs
-    refine entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl)) ?_ hsnap hap
-      (notRunning _ heldForChildren_ne_running)
-    show EntryAgents B.s.runningAgents (heldRetroAgents _ _) T'.id
-    rcases heldRetroAgents_cases _ _ with h | ⟨v, hv, h⟩
-    · rw [h]; exact Or.inl hleft
-    · rw [h]; exact Or.inr ⟨v, hv, by rw [hleft]⟩
+    split at hs
+    · subst hs
+      refine entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl)) ?_ hsnap hap
+        (notRunning _ heldForChildren_ne_running)
+      show EntryAgents B.s.runningAgents (heldRetroAgents _ _) T'.id
+      rcases heldRetroAgents_cases _ _ with h | ⟨v, hv, h⟩
+      · rw [h]; exact Or.inl hleft
+      · rw [h]; exact Or.inr ⟨v, hv, by rw [hleft]⟩
+    · subst hs
+      exact entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl))
+        (Or.inl hleft) hsnap hap (notRunning _ awaitingChildren_ne_running)
   have hh' : (retroHoldOf B.s T').snd = false := by simpa using hh
   -- a wait for the children
   by_cases hc : childrenHold B T' ended.phase = true
