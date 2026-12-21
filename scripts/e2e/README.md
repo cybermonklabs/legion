@@ -205,16 +205,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
 
-## [stale-plugin-background.sh](docs/stale-plugin-background.md)
-
-## [stale-plugin-background-controls.sh](docs/stale-plugin-background-controls.md)
-
-## [stale-plugin-background-limit-controls.sh](docs/stale-plugin-background-limit-controls.md)
-
-## [stale-plugin-no-install-kind.sh](docs/stale-plugin-no-install-kind.md)
-
-The older commit's own daemon launches its Claude Code worker; HEAD then serves its genuine ready and activity calls, delivers an operator task, and keeps the older pod.
-
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
 ## [first-message-receipt.sh](docs/first-message-receipt.md)
@@ -442,10 +432,6 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 ## [lib/live-daemon-proof.sh](docs/lib/live-daemon-proof.md)
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
-
-## [lib/stale-plugin-baseline.sh](docs/lib/stale-plugin-baseline.md)
-
-## [lib/stale-plugin-control-patch.sh](docs/lib/stale-plugin-control-patch.md)
 
 ## [lib/pane-rig.sh](docs/lib/pane-rig.md)
 

@@ -1,9 +1,9 @@
 diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
-index 86aebcac92..6414587724 100644
+index 82db50f4a4..b5378f533c 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
-@@ -74,6 +74,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
- 		s.refuseReportClaim(w, r, req.ClaimToken)
+@@ -80,6 +80,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+ 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
  		return
  	}
 +	// Control arm d-activity: the stale refusal of before the drain.

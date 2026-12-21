@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
-index 86aebca..ff76ae2 100644
+index 82db50f4a4..042eb75074 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
-@@ -70,6 +70,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+@@ -75,6 +75,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
@@ -11,10 +11,10 @@ index 86aebca..ff76ae2 100644
 +		m, held, ok = s.authenticatedEarlier(req.ClaimToken, req.Secret)
 +	}
  	if !ok {
- 		s.refuseReportClaim(w, r, req.ClaimToken)
- 		return
+ 		reason := s.refuseReportClaim(w, r, req.ClaimToken)
+ 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 diff --git a/packages/daemon/internal/api/claims.go b/packages/daemon/internal/api/claims.go
-index 0a610e9..5ee94c2 100644
+index 10fbf009c0..27f004b3a6 100644
 --- a/packages/daemon/internal/api/claims.go
 +++ b/packages/daemon/internal/api/claims.go
 @@ -14,6 +14,7 @@ import (
@@ -25,7 +25,7 @@ index 0a610e9..5ee94c2 100644
  	"time"
  
  	"github.com/sjawhar/legion/daemon/internal/capabilities"
-@@ -144,6 +145,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
+@@ -143,6 +144,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
  		s.claimFailure(w, r, "register", launch.Claim, err)
  		return
  	}
