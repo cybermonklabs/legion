@@ -21,7 +21,6 @@
     "scripts/skill-scenarios/dispatch-proxy.test.ts": 595,
     "scripts/skill-scenarios/fetch-spec-sources.test.ts": 87,
     "scripts/skill-scenarios/gh-standin.test.ts": 400,
-    "scripts/skill-scenarios/judge.test.ts": 293,
     "scripts/skill-scenarios/label-comments.test.ts": 79,
     "scripts/skill-scenarios/label-texts.test.ts": 446,
     "scripts/skill-scenarios/pod-standin.test.ts": 615,

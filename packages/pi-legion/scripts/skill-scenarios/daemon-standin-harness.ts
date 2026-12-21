@@ -35,15 +35,15 @@ export function refused(
 }
 
 /** A label checkout with the parts the rig reads: its plugin's `package.json`, which states its
- *  contract as the number `contract`, and a stub of the entry at the path the rig calls it by,
- *  which answers the feature reader (label-features.test.ts) from `planted-feature-answers.json`
- *  beside it and logs each request to `feature-requests.jsonl`: a `plan-check` with the planted
- *  answer of the identical request, and a `launch` with the planted prompt, refusing a request
- *  field `roles` as an unknown field unless the file's `roles` is true; a `launch` of a
- *  sub-owner's claim it refuses as an unknown field `task` unless the file's `subOwners` maps
- *  roles to prompts, and then answers the prompt of the role its task's block names as its owner,
- *  the agent `sub-owner-<task>`, and the start text `Write the parts of task <task>.`, and fails
- *  naming the role where the map holds no prompt of it. Any other call is a usage error, exit 2. */
+ *  contract as the number `contract`, and a stub of the entry at the path the rig calls it by.
+ *  With `planted-feature-answers.json` beside it, the stub logs each request to
+ *  `feature-requests.jsonl` and answers the feature reader (label-features.test.ts): a
+ *  `plan-check` with the planted answer of the identical request, and a `launch` with the planted
+ *  prompt, refusing a request field `roles` as an unknown field unless the file's `roles` is true;
+ *  a `launch` of a sub-owner's claim it refuses as an unknown field `task` unless the file's
+ *  `subOwners` maps roles to prompts, and then answers the prompt of the role its task's block
+ *  names as its owner, the agent `sub-owner-<task>`, and the start text `Write the parts of task
+ *  <task>.`, and fails naming the role where the map holds no prompt of it. */
 export function plantLabel(dir: string, contract: number): { label: string; entryDir: string } {
   const label = path.join(dir, "label");
   const plugin = path.join(label, "packages", "pi-legion");
@@ -60,30 +60,31 @@ export function plantLabel(dir: string, contract: number): { label: string; entr
       "set -euo pipefail",
       'here=$(cd "$(dirname "$0")" && pwd)',
       'features="$here/planted-feature-answers.json"',
-      'if [ "$#" -ne 3 ]; then',
-      '  echo "usage: label-texts.sh plan-check|launch <request> <answer>" >&2',
-      "  exit 2",
-      "fi",
-      'jq -c . "$2" >>"$here/feature-requests.jsonl"',
-      'if [ "$1" = plan-check ]; then',
-      '  jq -e --slurpfile request "$2" \'first(.plans[] | select(.request == $request[0])).answer\' "$features" >"$3"',
-      'elif [ "$1" = launch ]; then',
-      '  if jq -e \'.claim.role == "sub-owner"\' "$2" >/dev/null; then',
-      '    if ! jq -e .subOwners "$features" >/dev/null; then',
-      "      echo 'rig_launch_test.go:56: the launch request: json: unknown field \"task\"' >&2",
+      'if [ "$#" -eq 3 ] && [ -f "$features" ]; then',
+      '  jq -c . "$2" >>"$here/feature-requests.jsonl"',
+      '  if [ "$1" = plan-check ]; then',
+      '    jq -e --slurpfile request "$2" \'first(.plans[] | select(.request == $request[0])).answer\' "$features" >"$3"',
+      '  elif [ "$1" = launch ]; then',
+      '    if jq -e \'.claim.role == "sub-owner"\' "$2" >/dev/null; then',
+      '      if ! jq -e .subOwners "$features" >/dev/null; then',
+      "        echo 'rig_launch_test.go:56: the launch request: json: unknown field \"task\"' >&2",
+      "        exit 1",
+      "      fi",
+      '      jq -r --slurpfile request "$2" \'($request[0] | .claim.task as $task | .plan.blocks[] | select(.id == $task) | .attributes.owner) as $role | .subOwners[$role] // error("rig_launch_test.go:90: no sub-owner prompt of \\($role)")\' "$features" >"$here/prompt.txt"',
+      '      jq -n --arg prompt "$here/prompt.txt" --slurpfile request "$2" \'{systemPromptFile: $prompt, env: {}, published: [], agent: "sub-owner-\\($request[0].claim.task)", task: "Write the parts of task \\($request[0].claim.task)."}\' >"$3"',
+      "      exit 0",
+      "    fi",
+      '    if jq -e \'has("roles")\' "$2" >/dev/null && ! jq -e .roles "$features" >/dev/null; then',
+      "      echo 'rig_launch_test.go:58: json: unknown field \"roles\"' >&2",
       "      exit 1",
       "    fi",
-      '    jq -r --slurpfile request "$2" \'($request[0] | .claim.task as $task | .plan.blocks[] | select(.id == $task) | .attributes.owner) as $role | .subOwners[$role] // error("rig_launch_test.go:90: no sub-owner prompt of \\($role)")\' "$features" >"$here/prompt.txt"',
-      '    jq -n --arg prompt "$here/prompt.txt" --slurpfile request "$2" \'{systemPromptFile: $prompt, env: {}, published: [], agent: "sub-owner-\\($request[0].claim.task)", task: "Write the parts of task \\($request[0].claim.task)."}\' >"$3"',
-      "    exit 0",
-      "  fi",
-      '  if jq -e \'has("roles")\' "$2" >/dev/null && ! jq -e .roles "$features" >/dev/null; then',
-      "    echo 'rig_launch_test.go:58: json: unknown field \"roles\"' >&2",
-      "    exit 1",
-      "  fi",
-      '  jq -r .prompt "$features" >"$here/prompt.txt"',
-      '  jq -n --arg prompt "$here/prompt.txt" \'{systemPromptFile: $prompt, env: {}, published: []}\' >"$3"',
-      "else exit 2; fi",
+      '    jq -r .prompt "$features" >"$here/prompt.txt"',
+      '    jq -n --arg prompt "$here/prompt.txt" \'{systemPromptFile: $prompt, env: {}, published: []}\' >"$3"',
+      "  else exit 2; fi",
+      "  exit 0",
+      "fi",
+      'echo "label-texts.sh stub: answers only with planted-feature-answers.json beside it" >&2',
+      "exit 2",
       "",
     ].join("\n"),
     { mode: 0o755 }
