@@ -49,13 +49,13 @@ func seedInForce(t *testing.T, pool *pgxpool.Pool, words ...string) {
 // that attests its work, in the three cases compareVersion sorts a give into. New input is refused,
 // unspent, writing nothing, with one Info line, event plan_refused_unattested, naming the version,
 // each refused task and its reason: a first plan with such a task, and a later version that adds
-// one, changes the steps of one or only its text, or takes off the step that attested it. Stored
-// input is taken with one Warn line, event plan_would_refuse, naming each such task and its reason:
-// the version in force given again, and a later version that leaves such a task as the plan in
-// force held it, its steps and its text. The controls are a later version that attests the task,
-// and a first plan that attests it, each taken with no line of either. LEGION-208 stands admitted,
-// before its work, and the plan in force, where a row has one, is version 1, which the architect of
-// LEGION-208 gave before this check.
+// one, changes one (its steps, only its text or only its needs), or takes off the step that
+// attested it. Stored input is taken with one Warn line, event plan_would_refuse, naming each such
+// task and its reason: the version in force given again, and a later version that leaves such a
+// task as the plan in force held it (plan.ChangedTasks does not list it). The controls are a later
+// version that attests the task, and a first plan that attests it, each taken with no line of
+// either. LEGION-208 stands admitted, before its work, and the plan in force, where a row has one,
+// is version 1, which the architect of LEGION-208 gave before this check.
 func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing.T) {
 	t.Parallel()
 	task := func(t *testing.T, id string, words ...string) plan.Task {
@@ -96,12 +96,19 @@ func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing
 		{name: "a later version that leaves one such task as it was and adds another", inForce: []string{"implementer"}, version: 2,
 			tasks: func(t *testing.T) []plan.Task {
 				a, b := task(t, "a", "implementer"), task(t, "b", "implementer")
-				a.Needs = []string{"b"}
+				b.Needs = []string{"a"}
 				return []plan.Task{a, b}
 			},
 			refused: []plan.Refusal{unattestedReason("b")}, rows: [3]int{1, 1, 1}},
 		{name: "a later version that changes the steps of the task", inForce: []string{"implementer"}, version: 2,
 			tasks:   func(t *testing.T) []plan.Task { return []plan.Task{task(t, "a", "implementer", "planner")} },
+			refused: []plan.Refusal{unattestedReason("a")}, rows: [3]int{1, 1, 1}},
+		{name: "a later version that changes only the needs of the task", inForce: []string{"implementer"}, version: 2,
+			tasks: func(t *testing.T) []plan.Task {
+				a, b := task(t, "a", "implementer"), task(t, "b", "implementer", "reviewer")
+				a.Needs = []string{"b"}
+				return []plan.Task{a, b}
+			},
 			refused: []plan.Refusal{unattestedReason("a")}, rows: [3]int{1, 1, 1}},
 		{name: "a later version that changes only the text of the task", inForce: []string{"implementer"}, version: 2,
 			tasks: func(t *testing.T) []plan.Task {

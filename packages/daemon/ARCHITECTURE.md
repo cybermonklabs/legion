@@ -89,9 +89,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
+  A task with no implementer must need other tasks and have no step of the type implementation.
   Legion opens the pull request of an integration task, whose testing and review steps attest the implementation tasks selected by `attests`, or the implementation inputs from `needs` when the selection is absent.
+  Acceptance never attests.
+  The engine moves a task to done once every step that attests it passed.
+  Where no step attests the task, that condition holds at once.
   The workflow refuses a new or newly unattested implementation task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
-  The workflow checks the steps a version may change and carries the other steps as registered. It refuses an attester that shares an implementation key with work it attests, or a step that now attests a done task it did not attest before. These refusals leave the plan in force and start no steps. They do not apply to Legion's generated plan in the owner-alone experiment group.
+  Under the fact lock, the workflow refuses an attester that shares an implementation key with work it attests, unless the version can change neither task and the attester already attested that work.
+  A version also cannot give an existing attester a done input it did not attest before.
+  These refusals leave the plan in force and start no steps.
+  They do not apply to Legion's generated plan in the owner-alone experiment group.
   Configuration loading applies the key refusal to `default_steps` before any plan can run those steps.
   The engine and these checks judge which step attests by one rule, `plan.StepAttests`.
 

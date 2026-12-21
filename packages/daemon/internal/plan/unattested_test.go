@@ -178,15 +178,17 @@ func TestAnImplementerAndAReviewerAsDefaultStepsAttestTheImplementersWork(t *tes
 }
 
 // The workflow judges a later version against the plan in force (UnattestedSince): it refuses a task
-// no step attests where it is new or newly so, and warns of one the plan in force holds unchanged,
-// the same id, the same steps word for word, the same text, and no step attesting the task in the
-// plan in force either. So a give again of the version in force, and a later version that leaves
-// such a task as it was, warn of it; a later version that adds one, changes its steps or only its
-// text, takes off its own tester, or deletes the task whose tester attested it, refuses it. The
-// faults are a split that warns of a task by its id alone, one that compares the steps and not the
-// text, one that reads attestation in the given plan only, and one that refuses every such task;
-// the controls are the warned rows, which the last fault refuses, and the rows of a changed task or
-// a removed attester, which the first three warn of.
+// no step attests where it is new or newly so, and warns of one the plan in force holds unchanged:
+// a task the version does not change (ChangedTasks: the same steps word for word, the same text,
+// needs and merges, and the same block of each role its steps name), with no step attesting it in
+// the plan in force either. So a give again of the version in force, and a later version that
+// leaves such a task as it was, warn of it; a later version that adds one, changes its steps, only
+// its text or only its needs, takes off its own tester, or deletes the task whose tester attested
+// it, refuses it. The faults are a split that warns of a task by its id alone, one that compares
+// the steps and not the text, one that compares the steps and text and not the rest of the block,
+// one that reads attestation in the given plan only, and one that refuses every such task; the
+// controls are the warned rows, which the last fault refuses, and the rows of a changed task or a
+// removed attester, which the first four warn of.
 func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *testing.T) {
 	t.Parallel()
 	plans := func(idsAndSteps ...string) Plan {
@@ -230,8 +232,13 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 			given:   needing(plans("a", "implementer", "b", "implementer reviewer"), "b", "a"),
 			inForce: plans("a", "implementer"), warned: []Refusal{named("a", "implementer", 1)}},
 		{name: "a later version that adds a task no step attests",
-			given:   needing(plans("a", "implementer", "b", "implementer"), "a", "b"),
+			given:   needing(plans("a", "implementer", "b", "implementer"), "b", "a"),
 			inForce: plans("a", "implementer"), refused: []Refusal{named("b", "implementer", 1)}, warned: []Refusal{named("a", "implementer", 1)}},
+		// The rest of the block is compared too: a version that gives the task only a new need
+		// changes the task.
+		{name: "a later version that changes only the task's needs",
+			given:   needing(plans("a", "implementer", "b", "implementer reviewer"), "a", "b"),
+			inForce: plans("a", "implementer", "b", "implementer reviewer"), refused: []Refusal{named("a", "implementer", 1)}},
 		{name: "a later version that changes the steps of the task", given: plans("a", "implementer planner"),
 			inForce: plans("a", "implementer"), refused: []Refusal{named("a", "implementer", 1)}},
 		{name: "a later version that takes off the task's tester", given: plans("a", "implementer"),

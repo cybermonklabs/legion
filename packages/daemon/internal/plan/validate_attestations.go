@@ -153,21 +153,21 @@ type attestationCheck struct {
 }
 
 type attestationMasks struct {
-	edges       [][]int
+	attestationGraph
 	component   []int
 	first, next []int
 	reached     []uint64
 }
 
-func newAttestationMasks(edges [][]int) attestationMasks {
-	component, count := components(edges)
+func newAttestationMasks(g attestationGraph) attestationMasks {
+	component, count := components(g.edges)
 	// Link each component's tasks using one-based indices so zero means the end of the list.
-	first, next := make([]int, count), make([]int, len(edges))
+	first, next := make([]int, count), make([]int, len(g.edges))
 	for i, c := range component {
 		next[i], first[c] = first[c], i+1
 	}
 	return attestationMasks{
-		edges: edges, component: component, first: first, next: next, reached: make([]uint64, count),
+		attestationGraph: g, component: component, first: first, next: next, reached: make([]uint64, count),
 	}
 }
 
@@ -176,7 +176,7 @@ func (m attestationMasks) seed(task, bit int) {
 }
 
 func (m attestationMasks) at(task int) uint64 {
-	return m.reached[m.component[task]]
+	return m.reached[m.component[m.origin(task)]]
 }
 
 func (m attestationMasks) spread() {
@@ -195,8 +195,7 @@ func (m attestationMasks) spread() {
 
 // findSharedKeys propagates one word of implementation keys per pass, so even when all keyed
 // attesters depend on the same chain, a pass visits each edge only once.
-func findSharedKeys(g attestationGraph, makers, byKey map[string][]int, checks []attestationCheck) {
-	masks := newAttestationMasks(g.edges)
+func findSharedKeys(masks attestationMasks, makers, byKey map[string][]int, checks []attestationCheck) {
 	keys := make([]string, 0, len(byKey))
 	for key := range byKey {
 		keys = append(keys, key)
@@ -212,13 +211,69 @@ func findSharedKeys(g attestationGraph, makers, byKey map[string][]int, checks [
 		masks.spread()
 		for bit, key := range batch {
 			for _, i := range byKey[key] {
-				checks[i].sharedKey = masks.at(g.origin(checks[i].task))&(uint64(1)<<bit) != 0
+				checks[i].sharedKey = masks.at(checks[i].task)&(uint64(1)<<bit) != 0
 			}
 		}
 	}
 }
 
-func findNewDoneInputs(walk *attestationWalk, tasks []Task, held AttestationStanding, roots, checkIDs []int, checks []attestationCheck) {
+// heldAttestationGraph reads the plan in force as attestationEdges reads a version.
+type heldAttestationGraph struct {
+	at         map[string]int
+	implements []bool
+	masks      attestationMasks
+}
+
+func newHeldAttestationGraph(held AttestationStanding) *heldAttestationGraph {
+	g := &heldAttestationGraph{at: attestationTaskIndex(held.Tasks), implements: make([]bool, len(held.Tasks))}
+	for i, task := range held.Tasks {
+		g.implements[i] = lastImplementation(held.Steps[task.ID]) != -1
+	}
+	g.masks = newAttestationMasks(attestationEdges(held.Tasks, g.implements, g.at, towardAttesters))
+	return g
+}
+
+// findNewlyReached compares the roots each compared check's task reaches in the version with the
+// roots the same task reached in the plan in force, which must hold that task. found receives the
+// last root in roots order that the check newly reaches among the roots of each batch that allowed,
+// when not nil, returns for it.
+func findNewlyReached(current attestationMasks, previous *heldAttestationGraph, tasks []Task, roots, compare []int, checks []attestationCheck, allowed func(batch []int) func(check int) uint64, found func(check, root int)) {
+	allowAll := func(int) uint64 { return ^uint64(0) }
+	// A bit names the same root in both versions. Compare newest witnesses first so a refusal
+	// names the last reachable target in plan order, as the walk would.
+	const batchSize = 64
+	for end := len(roots); end > 0 && len(compare) != 0; {
+		start := max(end-batchSize, 0)
+		batch := roots[start:end]
+		end = start
+		clear(current.reached)
+		clear(previous.masks.reached)
+		for bit, root := range batch {
+			current.seed(root, bit)
+			if old, ok := previous.at[tasks[root].ID]; ok && previous.implements[old] {
+				previous.masks.seed(old, bit)
+			}
+		}
+		current.spread()
+		previous.masks.spread()
+		allow := allowAll
+		if allowed != nil {
+			allow = allowed(batch)
+		}
+		remaining := compare[:0]
+		for _, i := range compare {
+			task := checks[i].task
+			if added := (current.at(task) &^ previous.masks.at(previous.at[tasks[task].ID])) & allow(i); added != 0 {
+				found(i, batch[bits.Len64(added)-1])
+			} else {
+				remaining = append(remaining, i)
+			}
+		}
+		compare = remaining
+	}
+}
+
+func findNewDoneInputs(walk *attestationWalk, tasks []Task, previous func() *heldAttestationGraph, roots, checkIDs []int, checks []attestationCheck) {
 	walk.from(roots)
 	compare := checkIDs[:0]
 	for _, i := range checkIDs {
@@ -233,45 +288,9 @@ func findNewDoneInputs(walk *attestationWalk, tasks []Task, held AttestationStan
 	if len(compare) == 0 {
 		return
 	}
-
-	heldAt := make(map[string]int, len(held.Tasks))
-	heldImplements := make([]bool, len(held.Tasks))
-	for i, task := range held.Tasks {
-		heldAt[task.ID] = i
-		heldImplements[i] = lastImplementation(held.Steps[task.ID]) != -1
-	}
-	heldGraph := attestationEdges(held.Tasks, heldImplements, heldAt, towardAttesters)
-	previous := newAttestationMasks(heldGraph.edges)
-	current := newAttestationMasks(walk.edges)
-	// A bit names the same done task in both versions. Compare newest witnesses first so a
-	// refusal names the last reachable target in plan order, as the walk would.
-	const batchSize = 64
-	for end := len(roots); end > 0 && len(compare) != 0; {
-		start := max(end-batchSize, 0)
-		batch := roots[start:end]
-		end = start
-		clear(current.reached)
-		clear(previous.reached)
-		for bit, root := range batch {
-			current.seed(root, bit)
-			if old, ok := heldAt[tasks[root].ID]; ok && heldImplements[old] {
-				previous.seed(old, bit)
-			}
-		}
-		current.spread()
-		previous.spread()
-		remaining := compare[:0]
-		for _, i := range compare {
-			check := &checks[i]
-			old := heldAt[tasks[check.task].ID]
-			if added := current.at(walk.origin(check.task)) &^ previous.at(heldGraph.origin(old)); added != 0 {
-				check.doneTarget = tasks[batch[bits.Len64(added)-1]].ID
-			} else {
-				remaining = append(remaining, i)
-			}
-		}
-		compare = remaining
-	}
+	findNewlyReached(newAttestationMasks(walk.attestationGraph), previous(), tasks, roots, compare, checks, nil, func(i, root int) {
+		checks[i].doneTarget = tasks[root].ID
+	})
 }
 
 func lastImplementation(steps []AttestationStep) int {
@@ -290,8 +309,9 @@ type AttestationStep struct {
 	Type Type
 }
 
-// AttestationStanding is the effective plan in force. The next version cannot change the steps
-// of Unchangeable tasks. Those steps are not checked again, but their work remains an input.
+// AttestationStanding is the effective plan in force. A step of an Unchangeable task keeps each
+// shared key and done input it attested there, but cannot gain one or share a key with a task the
+// version can change.
 type AttestationStanding struct {
 	Tasks        []Task
 	Steps        map[string][]AttestationStep
@@ -337,8 +357,17 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 	}
 
 	var checks []attestationCheck
-	byKey := map[string][]int{}
-	var doneChecks, keyedTasks []int
+	byKey, carriedByKey := map[string][]int{}, map[string][]int{}
+	changeableMakers := map[string][]int{}
+	var doneChecks, keyedTasks, carriedKeyChecks, heldMakers []int
+	heldKeysOf := map[int][]string{}
+	var previous *heldAttestationGraph
+	heldGraph := func() *heldAttestationGraph {
+		if previous == nil {
+			previous = newHeldAttestationGraph(held)
+		}
+		return previous
+	}
 	type occurrence struct {
 		role string
 		at   int
@@ -346,9 +375,7 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 	heldAttesters := map[occurrence]bool{}
 	occurrences := map[string]int{}
 	for i, task := range tasks {
-		if held.Unchangeable[task.ID] {
-			continue
-		}
+		carried := held.Unchangeable[task.ID]
 		if len(doneRoots) != 0 {
 			clear(heldAttesters)
 			clear(occurrences)
@@ -369,7 +396,22 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 			if n <= last[i] || !StepAttests(step.Step, step.Type) {
 				continue
 			}
-			checkKey := len(makers[step.Key]) != 0
+			// A carried task's own attesters read only its own unchanged work.
+			checkKey := len(makers[step.Key]) != 0 && !(carried && implements[i])
+			if checkKey && carried {
+				if _, read := changeableMakers[step.Key]; !read {
+					var changeable []int
+					for _, j := range makers[step.Key] {
+						if held.Unchangeable[tasks[j].ID] {
+							heldMakers = append(heldMakers, j)
+							heldKeysOf[j] = append(heldKeysOf[j], step.Key)
+						} else {
+							changeable = append(changeable, j)
+						}
+					}
+					changeableMakers[step.Key] = changeable
+				}
+			}
 			checkDone := len(doneRoots) != 0
 			if !checkKey && !checkDone {
 				continue
@@ -382,13 +424,20 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 			}
 			checks = append(checks, a)
 			if implements[i] {
-				if _, sameKey := slices.BinarySearch(makers[step.Key], i); sameKey {
-					checks[check].keyTarget = task.ID
+				if checkKey {
+					if _, sameKey := slices.BinarySearch(makers[step.Key], i); sameKey {
+						checks[check].keyTarget = task.ID
+					}
 				}
 				continue
 			}
 			if checkKey {
-				byKey[step.Key] = append(byKey[step.Key], check)
+				if carried {
+					carriedByKey[step.Key] = append(carriedByKey[step.Key], check)
+					carriedKeyChecks = append(carriedKeyChecks, check)
+				} else {
+					byKey[step.Key] = append(byKey[step.Key], check)
+				}
 				if len(keyedTasks) == 0 || keyedTasks[len(keyedTasks)-1] != i {
 					keyedTasks = append(keyedTasks, i)
 				}
@@ -401,11 +450,11 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 
 	// Walking separately from each integration task would repeatedly read the same chain.
 	var walk attestationWalk
-	if len(doneChecks) != 0 || len(byKey) != 0 {
+	if len(doneChecks) != 0 || len(keyedTasks) != 0 {
 		walk = newAttestationWalk(attestationEdges(tasks, implements, at, towardAttesters))
 	}
 	if len(doneChecks) != 0 {
-		findNewDoneInputs(&walk, tasks, held, doneRoots, doneChecks, checks)
+		findNewDoneInputs(&walk, tasks, heldGraph, doneRoots, doneChecks, checks)
 	}
 	if len(keyedTasks) != 0 {
 		// Every path that can name a witness for a keyed attester stays inside this set.
@@ -415,7 +464,30 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 		}
 		reachable.from(keyedTasks)
 		walk.keepReached(&reachable)
-		findSharedKeys(walk.attestationGraph, makers, byKey, checks)
+		masks := newAttestationMasks(walk.attestationGraph)
+		findSharedKeys(masks, makers, byKey, checks)
+		findSharedKeys(masks, changeableMakers, carriedByKey, checks)
+		if len(heldMakers) != 0 {
+			slices.Sort(heldMakers)
+			heldMakers = slices.Compact(heldMakers)
+			compare := slices.DeleteFunc(carriedKeyChecks, func(i int) bool { return checks[i].sharedKey })
+			keyOf := make([]string, len(checks))
+			for _, i := range compare {
+				keyOf[i] = effective[tasks[checks[i].task].ID][checks[i].place].Key
+			}
+			// Each tester tests a batch's new inputs against its key with one mask, not one
+			// lookup per input.
+			rootsOfKey := map[string]uint64{}
+			findNewlyReached(masks, heldGraph(), tasks, heldMakers, compare, checks, func(batch []int) func(int) uint64 {
+				clear(rootsOfKey)
+				for bit, root := range batch {
+					for _, key := range heldKeysOf[root] {
+						rootsOfKey[key] |= uint64(1) << bit
+					}
+				}
+				return func(i int) uint64 { return rootsOfKey[keyOf[i]] }
+			}, func(i, root int) { checks[i].keyTarget = tasks[root].ID })
+		}
 	}
 	for i := range checks {
 		a := &checks[i]
@@ -423,16 +495,29 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 		step := effective[task][a.place]
 		if a.keyTarget != "" || a.sharedKey {
 			found.add(attesterKey, task, func() string {
+				carried := held.Unchangeable[task]
 				// Only the named reasons need a witness. Retain the traversal's choice of
 				// target when more than one implementation uses the same key.
 				if a.keyTarget == "" {
-					walk.from(makers[step.Key])
-					for _, j := range byKey[step.Key] {
-						checks[j].keyTarget = walk.target(walk.origin(checks[j].task), tasks)
+					roots, matches := makers[step.Key], byKey[step.Key]
+					if carried {
+						roots, matches = changeableMakers[step.Key], carriedByKey[step.Key]
+					}
+					walk.from(roots)
+					for _, j := range matches {
+						if checks[j].sharedKey {
+							checks[j].keyTarget = walk.target(walk.origin(checks[j].task), tasks)
+						}
 					}
 				}
-				return fmt.Sprintf("step %d of task %s (%s) attests task %s and uses the same key %s as an implementation step of that task. Use a different key or leave the key empty.",
-					a.place+1, task, quoted(step.String()), a.keyTarget, quoted(step.Key))
+				remedy := "Use a different key or leave the key empty."
+				if carried && held.Unchangeable[a.keyTarget] {
+					remedy = "The version cannot change either step, so change the plan so that this step does not attest that task."
+				} else if carried {
+					remedy = "Use a different key on the implementation step or leave its key empty."
+				}
+				return fmt.Sprintf("step %d of task %s (%s) attests task %s and uses the same key %s as an implementation step of that task. %s",
+					a.place+1, task, quoted(step.String()), a.keyTarget, quoted(step.Key), remedy)
 			})
 		}
 		if a.doneTarget != "" {
