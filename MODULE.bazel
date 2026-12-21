@@ -754,8 +754,10 @@ deb_package(
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
 # clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
-# apply-order test pairs the head's, and the rows of .github/ci-images.yaml whose base digest
-# //.github/scripts:check_ci_images_package admits for a row only main builds.
+# apply-order test pairs the head's, the rows of .github/ci-images.yaml whose base digest
+# //.github/scripts:check_ci_images_package admits for a row only main builds, and the envoy
+# module files from which //packages/envoy/internal/dispatch/pmdoc/gen:differential builds
+# pmdoc's test binary at the base (pmdoc_base and pmdoc_base_modules, below).
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -771,6 +773,50 @@ change_base(
 change_base(
     name = "ci_images_base",
     paths = [".github/ci-images.yaml"],
+)
+
+# The envoy module's go.mod and go.sum and the packages pmdoc's test imports, at the change base:
+# //packages/envoy/internal/dispatch/pmdoc/gen:differential builds pmdoc's test binary from them
+# (packages/envoy/internal/dispatch/pmdoc/gen/differential.bzl) and holds the head's reading to it.
+# A directory takes each file below it, its subpackages among them; each holds a BUILD file, so the
+# repository holds them as one archive. The head's build fails where its test imports a package
+# below none of these paths, so the base it becomes holds each; a path stays while the base still
+# imports its package. pmdoc_base_modules holds the same go.mod and go.sum as files, from which the
+# base's module tree is downloaded.
+change_base(
+    name = "pmdoc_base",
+    archive = True,
+    paths = [
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+        "packages/envoy/httpoutage/",
+        "packages/envoy/internal/alonetest/",
+        "packages/envoy/internal/cipher/oauthwire/",
+        "packages/envoy/internal/contracts/",
+        "packages/envoy/internal/cputest/",
+        "packages/envoy/internal/dispatch/bytelru/",
+        "packages/envoy/internal/dispatch/memorybudget/",
+        "packages/envoy/internal/dispatch/model/",
+        "packages/envoy/internal/dispatch/pmdoc/",
+        "packages/envoy/internal/dispatch/text/",
+        "packages/envoy/internal/fold/",
+        "packages/envoy/internal/id/",
+        "packages/envoy/internal/logtest/",
+        "packages/envoy/internal/stacktest/",
+        "packages/envoy/internal/testwait/",
+        "packages/envoy/internal/weborigin/",
+        "packages/envoy/listenerwire/",
+        "packages/envoy/testcheckout/",
+        "packages/envoy/testwait/",
+    ],
+)
+
+change_base(
+    name = "pmdoc_base_modules",
+    paths = [
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+    ],
 )
 
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
