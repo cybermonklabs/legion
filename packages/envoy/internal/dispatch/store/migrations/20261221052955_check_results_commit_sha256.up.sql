@@ -1,4 +1,4 @@
--- 20261220163605_check_results_commit_sha256.up.sql
+-- 20261221052955_check_results_commit_sha256.up.sql
 --
 -- check_results.commit_sha, the commit a check's result ran at, admits a SHA-256 repository's
 -- commit, 64 lowercase hex digits, beside a SHA-1 repository's 40 (commitid.Valid): GitHub, git
@@ -13,7 +13,7 @@
 -- One table to a migration: the runner applies each migration in a transaction of its own, which
 -- holds the ACCESS EXCLUSIVE lock it takes until it commits. Two tables in one transaction would
 -- hold the first table's lock through the wait for the second's, and a writer that takes the two in
--- the other order would deadlock against it. Its siblings 20261220163606 to 20261220163608 widen
+-- the other order would deadlock against it. Its siblings 20261221052956 to 20261221052958 widen
 -- the other three commit columns the same way, each alone.
 alter table check_results
     -- squawk-ignore ban-drop-constraint

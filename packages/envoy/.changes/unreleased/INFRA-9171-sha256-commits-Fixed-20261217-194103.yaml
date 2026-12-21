@@ -8,7 +8,7 @@ body: |-
   `ci-report` in a SHA-256 checkout and the merge bot's merge group refs. A `synchronize` push of
   a SHA-256 repository records the head it replaced, and a
   push deleting a branch there, whose zero commit is 64 zeros, is read as a deletion. Migrations
-  `20261220163605` to `20261220163608` widen the checks of `check_results`, `spec_check_results`,
+  `20261221052955` to `20261221052958` widen the checks of `check_results`, `spec_check_results`,
   `deploys` and `spec_check_run_reads` to 40 or 64 digits, one table each; the one rule is the
   package `commitid`. The merge window's conflict worker makes its clone of a repository in the
   object format its commits are named in, so it answers a SHA-256 repository's questions, and

@@ -1,11 +1,11 @@
--- 20261220163608_spec_check_run_reads_head_sha256.up.sql
+-- 20261221052958_spec_check_run_reads_head_sha256.up.sql
 --
 -- spec_check_run_reads.head_sha, the head of a read of a CI-results run, admits a SHA-256
 -- repository's commit, 64 lowercase hex digits, beside a SHA-1 repository's 40
--- (commitid.Valid), as 20261220163605 widens check_results.commit_sha, and for the same reason.
+-- (commitid.Valid), as 20261221052955 widens check_results.commit_sha, and for the same reason.
 --
 -- A widening the release before this one rolls beside; one statement, the add not valid, so it
--- scans no stored row. One table to a migration, as 20261220163605 says why.
+-- scans no stored row. One table to a migration, as 20261221052955 says why.
 alter table spec_check_run_reads
     -- squawk-ignore ban-drop-constraint
     drop constraint spec_check_run_reads_head_sha_check,

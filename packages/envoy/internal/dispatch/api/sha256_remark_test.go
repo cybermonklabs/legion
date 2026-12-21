@@ -6,10 +6,10 @@ import (
 )
 
 // commitsSHA256LastVersion is the last migration ahead of the SHA-256 re-mark
-// (20261220163609_check_states_sha256_remark), which marks owed, once, every issue the settler
+// (20261221052959_check_states_sha256_remark), which marks owed, once, every issue the settler
 // reads an open pull request for whose head or a former head is 64 digits: the last of the four
-// that widen the commit checks (20261220163608_spec_check_run_reads_head_sha256).
-const commitsSHA256LastVersion = 20261220163608
+// that widen the commit checks (20261221052958_spec_check_run_reads_head_sha256).
+const commitsSHA256LastVersion = 20261221052958
 
 // TestTheSHA256RemarkMarksEachIssueWithAnOpenSHA256Head: a release before this one could drop an
 // issue's marks for good where Postgres refused its SHA-256 head (the release that refused a
