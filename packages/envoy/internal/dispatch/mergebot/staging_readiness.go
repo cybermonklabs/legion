@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -107,32 +108,38 @@ func readinessFact(r Readiness) string {
 // of its base branch. In stage, drain and land mode it reads the issue's design gate first while
 // required, the base ruleset's required checks, does not name Legion verification: that check
 // carries the gate once the ruleset requires it, and the bot then holds no gate of its own. Print
-// mode reads no design gate.
+// mode reads no design gate. A gate read that fails answers its error, as a failed results read
+// does.
 func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string, required []string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, LegionVerificationCheck) &&
-		!b.designGateReady(ctx, repo, pr.Rank.IssueKey) {
-		return IssueResults{DesignGateNotOpen: true}, nil
+	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, LegionVerificationCheck) {
+		open, err := b.designGateReady(ctx, pr.Rank.IssueKey)
+		if err != nil {
+			return IssueResults{}, err
+		}
+		if !open {
+			return IssueResults{DesignGateNotOpen: true}, nil
+		}
 	}
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number)
+	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number, SnapshotChecksOf(pr))
 }
 
 // designGateReady is whether issue's design gate reads open in the verdict its Legion daemon
-// published. An unreadable gate fact is not open: a failed read, no publication, a publication
-// from a daemon older than the verdict, and an unknown verdict.
-func (b *Bot) designGateReady(ctx context.Context, repo, issue string) bool {
+// published. No publication, a publication from a daemon older than the verdict, and an unknown
+// verdict are not open. A read that fails answers its error and no verdict: a gate not read is no
+// closed gate, and the window must not take it for the bot's refusal of the pull request.
+func (b *Bot) designGateReady(ctx context.Context, issue string) (bool, error) {
 	if issue == "" {
-		return false
+		return false, nil
 	}
 	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
 	if err != nil {
-		b.log().Warn("dispatch: merge bot: read design gate", "repo", repo, "issue", issue, "error", err)
-		return false
+		return false, fmt.Errorf("read the design gate of %s: %w", issue, err)
 	}
-	return published && openPresent && open != nil && *open
+	return published && openPresent && open != nil && *open, nil
 }

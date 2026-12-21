@@ -12,6 +12,7 @@ go_library(
         "clusteredhub_route.go",
         "clusteredhub_tailnet.go",
         "dispatch.go",
+        "dispatch_broker.go",
         "dispatch_cloud.go",
         "dispatch_credentials.go",
         "dispatch_frontdoor.go",
@@ -35,6 +36,7 @@ go_library(
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -102,6 +104,7 @@ go_test(
         "consumer_names_test.go",
         "data_disk_test.go",
         "dispatch_admission_test.go",
+        "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
@@ -214,8 +217,9 @@ go_test(
 # The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
 # listener with the host go from its sources (listener_go_srcs), and the config reloader from its
 # pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
-# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool). helm is the declared tool
-# (bazel/tools/defs.bzl), first on PATH, which the tests run where it answers their pinned version.
+# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
+# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
+# tests run it where it answers their pinned version.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
@@ -233,7 +237,10 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["helm"],
+    tools = [
+        "helm",
+        "pyyaml",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -34,9 +34,10 @@ of deps(label)), the same of the tools ci.yaml executes, ci.yaml's executed file
 (ci-executed.json), the failed targets' own rules (their tags and local attribute, from bazel
 query --output=streamed_jsonproto) and the checkout. A file it cannot show complete says so
 (complete false, reason), and the run then cannot land on it: a failed test that can read a state
-no input shows (outside the sandbox, on the network, or on a server the job's tests share) makes
-it so. Only a target whose outcome is FAIL with a failed status goes in, and only when its files
-all read; every other target is left out, as a reason. The file is compact JSON within
+no input shows (outside the sandbox, on the network, on a server the job's tests share, or tagged
+external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
+with a failed status goes in, and only when its files all read; every other target is left out,
+as a reason. The file is compact JSON within
 the reader's FailedTargetsLimit; past it the targets whose entries are largest are left out.
 Exit status: 0 the file is written, 1 it could not be written, 2 invalid arguments.`
 
@@ -164,7 +165,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			reason("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
 		}
 		if t.Outcome != "FAIL" || !failedStatus {
-			// A test that never ran (a build failure stops the leg's other tests) or a pass the
+			// A test that never ran (a run cut or crashed before it) or a pass the
 			// verdict could not show whole failed nothing a member could have broken: kept, it
 			// would name a member alone whose change caused nothing.
 			reason("%s is left out, as it did not fail", t.Label)
@@ -224,14 +225,16 @@ type failedRule struct {
 // show that a group whose members reach none of its inputs is not at fault: the tags no-sandbox and
 // local, and local = True, run it outside Bazel's sandbox; requires-network lets it reach the
 // network (bazel/go/services.bzl's SANDBOX_EXITS); job-service=<service> gives it a server the
-// job's tests share (its JOB_SERVICE_TAG).
+// job's tests share (its JOB_SERVICE_TAG); external marks a test whose result its inputs do not
+// decide, as service_test_tags keeps it on a service owner whose sandbox exits it takes away, since
+// its tests still read the checkout and the host's tools.
 func (r failedRule) undeclaredState() []string {
 	var found []string
 	if r.local {
 		found = append(found, "local = True")
 	}
 	for _, tag := range r.tags {
-		if tag == "no-sandbox" || tag == "local" || tag == "requires-network" || strings.HasPrefix(tag, "job-service=") {
+		if tag == "no-sandbox" || tag == "local" || tag == "requires-network" || tag == "external" || strings.HasPrefix(tag, "job-service=") {
 			found = append(found, tag)
 		}
 	}

@@ -302,8 +302,8 @@ func reconnectingPods(t *testing.T, pods int) ([]k8sruntime.Object, []shimwire.L
 // After a daemon restart every live role's launcher says hello again while the launches the
 // previous daemon left unfinished run again (LEGION-723), and both wait on the client's one rate
 // limiter: each hello reads its role's launcher Secret, each launch makes its requests. Here 150
-// launchers reconnect, each again a second after every refusal (launcher.reconnectDelay), behind a
-// limiter whose 30 s hold 60 requests — client-go's default 5 a second with a burst of 10 held 160,
+// stand-in launchers retry one second after every refusal, faster than a real launcher's backoff,
+// behind a limiter whose 30 s hold 60 requests — client-go's default 5 a second with a burst of 10 held 160,
 // which production's 154 hellos and its launches' own requests overran. Each launcher's Secret is
 // read once, however often its launcher says hello, every launcher is accepted, and the three
 // launches in flight, two roles of one issue and one of another, wait their turn on the limiter and
@@ -579,18 +579,22 @@ func TestTheRuntimesClientsShareOneLimiterAtTheDaemonsRate(t *testing.T) {
 }
 
 // The informers list and watch on the informers' clients, and every other request goes through the
-// requests' clients: here a launch's read and create of its Sandbox (ensureSandbox). Swapped, every
-// watch would end at the requests' timeout and no other request would have one. start waits for
-// each informer's first list alone (synced), and each reflector sends its watch after that list,
-// so the test waits until the three watches are sent, to whichever client, before it reads what
-// each client was sent: a watch sent to the wrong client then fails the comparison, naming both.
+// requests' clients: here a launch's read and create of its Sandbox (ensureSandbox), the create
+// sent through the mark client, which New builds over the requests' configuration (markClient), so
+// it stands here over the requests' dynamic fake. Swapped, every watch would end at the requests'
+// timeout and no other request would have one. start waits for each informer's first list alone
+// (synced), and each reflector sends its watch after that list, so the test waits until the three
+// watches are sent, to whichever client, before it reads what each client was sent: a watch sent
+// to the wrong client then fails the comparison, naming both.
 func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	informerDyn, informerKube := newDynamic(t), kubefake.NewClientset()
 	requestDyn, requestKube := newDynamic(t), kubefake.NewClientset()
-	r, err := configure(testOptions())
+	opts := testOptions()
+	opts.MarkClient = markClientOver(t, newMarkTransport(requestDyn))
+	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

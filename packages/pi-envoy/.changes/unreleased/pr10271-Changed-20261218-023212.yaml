@@ -1,0 +1,5 @@
+kind: Changed
+body: using-dispatch attaches every other file the work cites (code and scripts stay on the branch) to its Dispatch record, within the limits `dispatch artifact --help` gives, puts text that a reader should find by search in a Markdown document (search reads no other file), and sends only a file larger than 25 MiB, the most Dispatch takes for any file, to storage the deployment names, linked from the record; it no longer sends every log and evidence file out of Dispatch.
+time: 2026-12-18T02:32:12.115802413Z
+custom:
+    Issue: pr10271

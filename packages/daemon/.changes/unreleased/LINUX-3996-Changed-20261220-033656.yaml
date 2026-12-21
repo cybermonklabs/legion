@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public leak check at `leak-check-v54`, replacing
+    `leak-check-v53`. `legion gh`'s read rule is proven against the new tag.
+    When both of the check's gh reads of a theorem-labs push target's visibility fail, as they do
+    in a pod whose role token lists only its tree's repositories and so cannot see a new private
+    or internal repository, the check now reads the visibility once through the secrets broker
+    with a `GITHUB_READ` token narrowed to that repository. A private or internal answer lets the
+    push proceed, where `leak-check-v53` refused every push to such a repository; a public answer
+    is scanned as before; and a broker 404 refuses the push even over a stale cached answer. The
+    refusal names the cause: gh's or `legion gh`'s 404 or rate limit, or the broker's failure.
+    Without the held fuzz target list, the check's gh guard also finds the destination of GraphQL
+    `mergePullRequest`, `markPullRequestReadyForReview`, `convertPullRequestToDraft` and
+    `updateRefs` writes, as `leak-check-v53` did for the merge-queue writes.
+    The `gh` read classification, the visibility and fork-parent lookups' gh calls, and the install
+    command forms are unchanged.
+
+    A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v54`'s
+    manifest digest, `2e4ae871991901f9a696edcc30fb16e5e70f71a35986e6480bc8d4d5214fa903`, in the
+    same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-20T03:36:56Z
+custom:
+    Issue: LINUX-3996

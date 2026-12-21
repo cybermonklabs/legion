@@ -144,7 +144,8 @@ type goingRunState struct {
 // The insert is made in a transaction of the shared pool rather than as bare statements, because
 // the POST that calls it is a keyed write: the commit step marks the request's Idempotency-Key
 // committed with the write itself, which is what answers a repeat after a crash KEY_COMMITTED
-// rather than recording the question a second time (keyed_write_guard_test.go).
+// rather than recording the question a second time (the code-rule analyzer keyedwrite,
+// internal/lint/keyedwrite, holds a keyed route to that).
 func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, project, words string) (goingRequest, error) {
 	run := graphstore.Interaction{Author: author.Recorded(), Project: project, Words: words}
 	stored, err := json.Marshal(run.Author)

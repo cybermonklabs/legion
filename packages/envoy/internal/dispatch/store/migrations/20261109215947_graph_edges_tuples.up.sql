@@ -1,4 +1,7 @@
 -- 20261109215947_graph_edges_tuples.up.sql
+-- replaces: 20261109215947_graph_edges_tuples.up.sql sha256:cd4e8feb49b4ceff428b2ebf44dbf82ed234c9cd7d5284fd9114622f11c97443
+-- replaces: 20261109215947_graph_edges_tuples.up.sql sha256:478c7fb6f739b7b07a43587a048fb284c5792ec80baafbaf6ce07b8b893f8ddc
+-- replaces: 20261109215947_graph_edges_tuples.up.sql sha256:cdf626dbfffe3c6f06ea9f2daa85e44ffb7778c79433485f7cb688d3dfd53ef9
 --
 -- The view reads the store. `graph_edges` gains one arm over the current tuples, and each row of
 -- the four arms whose relations the node and tuple store now writes decides which arm answers it.
@@ -17,12 +20,12 @@
 -- It renders a stated list and nothing else: a block's `in_document`, rendered as the `part_of`
 -- to its document the view has always answered; a block's `mentions` and its pointer kinds, the
 -- two kinds `block_refs` holds; and a comment's `anchored_to` and `owned_by`. That is what the
--- four arms it joins carry, and it is the list `refs.TupleKinds` holds in Go, which the announcer
--- writes into `server_build_announcements.tuple_kinds` (migration 20261115051200) so that the
--- release which deletes an old arm can read whether the release a rollback would reach writes
--- that arm's kinds as tuples too. Every other kind the store writes - `authored_by`,
+-- four arms it joins carry, and was at this release the list `refs.TupleKinds` held in Go, which
+-- the announcer writes into `server_build_announcements.tuple_kinds` (migration 20261115051200)
+-- so that the release which deletes an old arm can read whether the release a rollback would
+-- reach writes that arm's kinds as tuples too. Every other kind the store writes - `authored_by`,
 -- `delivered_to`, `held_by`, the alias tuples, `attribute_of`, and a session's or a page's
--- `part_of` - is no arm of this view today, and adding one would add edges and backlink counts
+-- `part_of` - was no arm of this view yet, and adding one would add edges and backlink counts
 -- to every reader of a comment; the child that owns each of those kinds decides when it joins
 -- the view. A `part_of` whose `from_kind` is `block` is left out for the same reason: the view
 -- has no block-to-block row today, and a top-level block, whose parent is the document itself,
@@ -100,6 +103,22 @@
 -- transaction, so a reference read waits behind it. The arm list re-stated is
 -- `20261105014808`'s, with the four `node_kind is null` tests and the tuple arm added, and it
 -- is the arm list a later migration re-states from. Nothing here refuses or rewrites a row.
+--
+-- The tuple's `at` becomes `created_at`, and its `legacy_source_seq` becomes `source_seq`.
+--
+-- `refs.BacklinkCounts` uses the same split for the four arms this migration moved: it reads
+-- rows without a node from their tables and counts current tuples only when the matching row
+-- names its node. Counts and lists use the same tests for those relations and for visibility.
+--
+-- `refs.Edges` for a document's links out and `refs.BlockLinks` use the same pointer target test
+-- through `refs.blockRefListed`. A row that names no node uses the `to_types` its index copied.
+--
+-- `TestGraphEdgesLosesEveryArmOverAMovedKind` reads the arm list with `pg_get_viewdef` and
+-- compares the whole view with the previous release's view over the same rows. It also reads
+-- the four moved arms and the tuple arm before and after backfill, alongside rows written as the
+-- previous release wrote them, and after simulated rollback deletes and rewrites rows. For each
+-- stage it checks backlink counts for the test's node kinds and targets. After rollback it
+-- checks that the store census reports the deleted rows.
 
 -- What a block's pointer may point at, read from the schema rather than from the row: the
 -- `targets` of the attribute node the link's kind names, or null where the attribute declares

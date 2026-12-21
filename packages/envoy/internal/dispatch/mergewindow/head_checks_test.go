@@ -14,6 +14,7 @@ func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 	}{
 		{"ruleset", []string{"pr-title", "merge-bot", "ci-ok", "merge-window", "pr-title"}, []string{"ci-ok", "pr-title"}},
 		{"no ci-ok", []string{"custom", "merge-window"}, []string{"custom"}},
+		{"the window's check by its other name", []string{"Legion merge order", "ci-ok"}, []string{"ci-ok"}},
 		{"none", nil, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
