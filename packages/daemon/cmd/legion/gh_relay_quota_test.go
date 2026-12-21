@@ -335,6 +335,70 @@ func TestLegionGhQuotaStreamsHTTPRefusalsWithoutReadingAhead(t *testing.T) {
 	}
 }
 
+func TestLegionGhQuotaInspectsConcatenatedGzipRefusal(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_http_quota_gzip_fixture"
+	const path = "/repos/acme/widgets/pulls/7"
+	for _, row := range []struct {
+		name, tail, class string
+		truncated         bool
+	}{
+		{"rate refusal", `You have exceeded a secondary rate limit."}`, "secondary", false},
+		{"permission only", `Resource not accessible by integration"}`, "", false},
+		{"truncated refusal", `You have exceeded a secondary rate limit."}`, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env, proxy := ghRelayRig(t)
+			writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
+			var encoded bytes.Buffer
+			for _, member := range []string{`{"message":"`, row.tail} {
+				gz := gzip.NewWriter(&encoded)
+				if _, err := io.WriteString(gz, member); err != nil {
+					t.Fatal(err)
+				}
+				if err := gz.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reset := time.Now().Add(time.Hour).Unix()
+			headers := quotaFixtureHeaders(86, 14, reset)
+			headers.Set("Content-Encoding", "gzip")
+			headers.Set("Content-Type", "application/json")
+			body := encoded.String()
+			if row.truncated {
+				body = body[:len(body)-5]
+			}
+			proxy.relayReplies("api.github.com", "GET", path, ghRelayReply{
+				Status: http.StatusForbidden, Headers: headers, Body: body,
+			})
+			ghRelaySetRequests(t, env, ghRelayRequest{URI: path})
+			run := ghRelayRun(t, env, "api", "--include", path[1:])
+			if run.code != 1 || !strings.HasSuffix(run.stdout, body) {
+				t.Fatalf("relay changed the concatenated gzip reply: exit=%d stdout=%q", run.code, run.stdout)
+			}
+			receipts := ghQuotaFixtureLines(t, run)
+			wantCount := 1
+			if row.truncated {
+				wantCount++
+			}
+			if len(receipts) != wantCount {
+				t.Fatalf("got %d receipts, want %d: %v", len(receipts), wantCount, receipts)
+			}
+			want := ghQuotaFixtureSample("101", http.StatusForbidden, 86, 14, reset)
+			if row.class != "" {
+				want["msg"], want["class"] = "github_quota_refusal", row.class
+			}
+			wantQuotaReceipt(t, receipts[0], want)
+			if row.truncated {
+				gap := map[string]any{"msg": "legion_gh_quota_gap", "source": "response", "uninspected": float64(1)}
+				if !reflect.DeepEqual(receipts[1], gap) {
+					t.Errorf("truncated HTTP refusal gap = %v, want %v", receipts[1], gap)
+				}
+			}
+		})
+	}
+}
+
 func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_quota_fixture_bundle"

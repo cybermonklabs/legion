@@ -162,18 +162,7 @@ func ObserveHTTPQuotaResponse(installation, path string, response *http.Response
 		return
 	}
 	observeQuotaBody(response, func(reader io.Reader) quotaBodyResult {
-		body, err := io.ReadAll(io.LimitReader(reader, limitPeek))
-		if err != nil {
-			return quotaBodyResult{kind, false}
-		}
-		if compressed {
-			var decoded bool
-			body, decoded = decodedRefusalPrefix(body)
-			if !decoded {
-				return quotaBodyResult{kind, false}
-			}
-		}
-		return quotaBodyResult{limitWithRefusalWording(status, kind, body), true}
+		return readHTTPQuota(reader, compressed, status, kind)
 	}, func(result quotaBodyResult) {
 		observed := answer
 		if result.kind != NoLimit {
@@ -181,6 +170,28 @@ func ObserveHTTPQuotaResponse(installation, path string, response *http.Response
 		}
 		observe(observed, result.inspected)
 	})
+}
+
+func readHTTPQuota(reader io.Reader, compressed bool, status int, kind LimitKind) quotaBodyResult {
+	wire := &io.LimitedReader{R: reader, N: limitPeek + 1}
+	reader = wire
+	if compressed {
+		gz, err := gzip.NewReader(wire)
+		if err != nil {
+			return quotaBodyResult{kind, false}
+		}
+		defer gz.Close()
+		// GitHub's message may span members. Bound both input and decoded bytes.
+		reader = gz
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, limitPeek+1))
+	if err != nil && (wire.N != 0 || err != io.ErrUnexpectedEOF) {
+		return quotaBodyResult{kind, false}
+	}
+	return quotaBodyResult{
+		limitWithRefusalWording(status, kind, body[:min(len(body), limitPeek)]),
+		wire.N != 0 && len(body) <= limitPeek,
+	}
 }
 
 func quotaResponseHeaders(installation, path string, response *http.Response, at time.Time) QuotaResponse {
