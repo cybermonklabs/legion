@@ -461,24 +461,30 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 		t.Fatalf("start %s: %v", name, err)
 	}
 	t.Cleanup(func() {
-		kill := func() {
+		// kill reports whether it also killed the process group the process leads.
+		kill := func() (group bool) {
 			mu.Lock()
 			if !released {
 				procgroup.Kill(cmd.Process.Pid)
+				group = true
 			}
 			mu.Unlock()
 			_ = cmd.Process.Kill()
+			return group
 		}
 		kill()
 		if exitedWithin(exited, stopWait) {
 			return
 		}
-		kill()
+		secondKill := "a second kill of it"
+		if kill() {
+			secondKill += " and of the process group it leads"
+		}
 		if exitedWithin(exited, secondKillWait) {
 			return
 		}
-		t.Errorf("%s (pid %d, %s) was still not reported exited %s after the test's end killed it and %s after a second kill of it and of the process group it leads: a child it left may hold its output, which its wait reads to the end, or afterExit has not returned; every goroutine:\n%s",
-			name, cmd.Process.Pid, cmd, stopWait, secondKillWait, strings.Join(goroutinetest.Traces(), "\n\n"))
+		t.Errorf("%s (pid %d, %s) was still not reported exited %s after the test's end killed it and %s after %s: a child it left may hold its output, which its wait reads to the end, or afterExit has not returned; every goroutine:\n%s",
+			name, cmd.Process.Pid, cmd, stopWait, secondKillWait, secondKill, strings.Join(goroutinetest.Traces(), "\n\n"))
 	})
 	return process
 }

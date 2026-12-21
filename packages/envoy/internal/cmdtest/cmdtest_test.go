@@ -299,6 +299,9 @@ func TestATestsEndThatSeesNoExitFailsNamingTheProcess(t *testing.T) {
 			t.Errorf("the failure does not say %q:\n%s", want, failure)
 		}
 	}
+	if said, _, _ := strings.Cut(failure, "every goroutine:"); strings.Contains(said, "process group") {
+		t.Errorf("the failure says a process group was killed, but the shell leads none: %s", said)
+	}
 	select {
 	case <-process.Exited:
 		t.Fatal("Exited closed while the sleep still held the shell's output")
