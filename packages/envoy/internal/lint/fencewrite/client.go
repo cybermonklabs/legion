@@ -116,10 +116,10 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 // requestKeyed, call or callKeyed), on any receiver, whose X is not Get, but in the bodies of those
 // four, which forward their callers' method and path; its pattern built from the path's string
 // literals, each other operand of the path standing for one wildcard, a query dropped. A path may
-// be a call of a function of the package (pathHelpers) that returns one such expression. A transport
-// call whose method is no http.Method* name or whose path it cannot read is a problem, named by its
-// file and line. It reads no route: a caller matches each call to the route whose Shape is the
-// call's method and pattern.
+// be a call of a function of the package (pathHelpers) that returns one such expression. A
+// transport call whose method is no http.Method* name or whose path it cannot read is a problem,
+// named by its file and line. It reads no route: a caller matches each call to the route whose
+// Shape is the call's method and pattern.
 func ReadClient(root string) ([]ClientCall, []string, error) {
 	dir := filepath.Join(root, filepath.FromSlash(ClientDir))
 	entries, err := os.ReadDir(dir)
@@ -206,7 +206,7 @@ func readClientFile(fset *token.FileSet, file *ast.File, source string, helpers 
 		}
 		expression, ok := pathExpression(file, call.Args[2])
 		if !ok {
-			problems = append(problems, fmt.Sprintf("%s's %s path is a variable that is not declared once by := and never assigned again", where, method))
+			problems = append(problems, fmt.Sprintf("%s's %s path is a variable that no := gives one value of its own (one value for each name), or that is assigned again", where, method))
 			return true
 		}
 		if helper, ok := ast.Unparen(expression).(*ast.CallExpr); ok {

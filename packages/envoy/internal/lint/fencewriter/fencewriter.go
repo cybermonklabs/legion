@@ -10,16 +10,17 @@
 // the new leader saw its raise return.
 //
 // The rule reads each statement as package sqltext folds it, in every non-test file of the module.
-// It matches a write verb (insert into, merge into, copy, update, delete from, or truncate with the
-// names of its list before the table), whitespace, then the table bare, qualified by schema public
-// or quoted (sqltext.TablePattern); and each pgx.Identifier composite literal whose element is the
-// string literal "legion_fences" (fenceTableIdentifiers), which a CopyFrom takes. Any other
-// spelling is beyond it, such as a table name built at run time, an SQL comment between the verb
-// and the table, a quoted name right after the verb with no space, a schema name written apart from
-// the table, a database-qualified name, a U&"..." name, the table after a truncate list's entry
-// that is not a plain name (truncate "audit log", legion_fences), or an Identifier element that is
-// a constant. A test writes the fence directly on purpose, to seed a state, so test files are
-// outside it, as are the migrations, which no Go analyzer reads.
+// It matches a write verb (insert into, copy, merge into, update or delete from, the last three
+// each with an optional only; or truncate, with an optional table and then the names of its list
+// before the table, each with an optional only and *), whitespace, then the table bare, qualified
+// by schema public or quoted (sqltext.TablePattern); and each pgx.Identifier composite literal
+// whose element is the string literal "legion_fences" (fenceTableIdentifiers), which a CopyFrom
+// takes. Any other spelling is beyond it, such as a table name built at run time, an SQL comment
+// between the verb and the table, a quoted name right after the verb with no space, a schema name
+// written apart from the table, a database-qualified name, a U&"..." name, the table after a
+// truncate list's entry that is not a plain name (truncate "audit log", legion_fences), or an
+// Identifier element that is a constant. A test writes the fence directly on purpose, to seed a
+// state, so test files are outside it, as are the migrations, which no Go analyzer reads.
 package fencewriter
 
 import (

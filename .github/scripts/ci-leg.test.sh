@@ -56,7 +56,7 @@
 #   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
 #     wrapper whose data holds a ci-inner go_test, never a shell harness, the inner or a model's
 #     leg (tests/models/matrix-leg.sh, whose test.log is the models command's report), and for a
-#     part that holds one the Go SDK's test2json, built by Bazel, copied and recorded in
+#     part that holds a Go test the Go SDK's test2json, built by Bazel, copied and recorded in
 #     leg/test2json, with no go run, a second prepare replacing the read-only copy, and a failed
 #     build a warning that leaves no record and prepare passing; for a part with none no
 #     test2json built;
