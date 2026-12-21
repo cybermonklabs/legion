@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The daemon accepts a `check.state_changed` event whose `ci_case` is one of the four target cases
+  (`target_pass`, `target_fail`, `target_no_result`, `target_not_selected`). Deploy this daemon
+  release before the Dispatch release that publishes them.
+time: 2026-12-20T16:56:16Z
+custom:
+  Issue: pr11212

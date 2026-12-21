@@ -35,3 +35,29 @@ func TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown(t *testing.T) {
 		}
 	}
 }
+
+// The four cases of a check CI proves through a Bazel target: CI's reports of the target at the
+// head passed or failed, so its job ended there, or CI has reported no result of the target, or
+// the pull request's run did not select it, so it has not. Each is a case the event's schema
+// accepts, so the daemon's intake takes it rather than refusing the event.
+func TestTargetCasesAreKnown(t *testing.T) {
+	for _, tc := range []struct {
+		ciCase string
+		ended  bool
+	}{
+		{"target_pass", true},
+		{"target_fail", true},
+		{"target_no_result", false},
+		{"target_not_selected", false},
+	} {
+		if !Known(tc.ciCase) {
+			t.Errorf("Known(%q) = false, want true", tc.ciCase)
+		}
+		if got := Ended(tc.ciCase); got != tc.ended {
+			t.Errorf("Ended(%q) = %t, want %t", tc.ciCase, got, tc.ended)
+		}
+		if got := NotEnded(tc.ciCase); got != !tc.ended {
+			t.Errorf("NotEnded(%q) = %t, want %t", tc.ciCase, got, !tc.ended)
+		}
+	}
+}

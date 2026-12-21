@@ -400,6 +400,10 @@ agents using it stop working at once.
   commit, the reading its role recorded, whether that commit is one of the compared commits, and
   whether the check's words moved after the result was recorded. A retracted result shows as
   retracted with its reason, and counts as no evidence.
+  A check CI proves names its **CI check**, the run that proves it, or its **Bazel target**, with
+  the test case, the configuration, the execution kinds and the job that reported its result. At a
+  head whose pull request's run did not select that target, the check reads **Not due at this head**,
+  never that a pass stands, since the merge group's run decides it.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
 - **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's

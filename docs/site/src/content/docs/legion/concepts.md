@@ -1086,7 +1086,7 @@ It resolves the reasons for the change through independent results, not through 
    The change stays open if such a check has no result, or its answer is unread or unknown.
    An invalidated sole pass, an unresolved conflict or a failing carried check also keeps the change open.
    Defects and requests keep their existing withdrawal requirements.
-   A production check's reason resolves only where a fresh read of the change's own generation passes every `after_merge` and `default_branch` check that names no `ci_check`.
+   A production check's reason resolves only where a fresh read of the change's own generation passes every `after_merge` and `default_branch` check that names neither `ci_check` nor `ci_target`.
    A read belongs to the generation the issue stands at when the read begins, whenever it was queued.
    Where the read names no such check, only the merge of the change's own pull request ends the change.
 6. Once every carried reason resolves, Legion ends every task of the change and returns the issue to `verifying`.
@@ -1110,7 +1110,7 @@ A parked change stays parked: neither a withdrawal nor an already-queued read re
 A production failure needs a fresh production assessment at the merge the change retained, not just a new read of verification results.
 Recovery also requires a fresh read in the change's generation in which every check the production look runs passes.
 That set must be nonempty; a pass outside it cannot replace those passes or the bound assessment.
-Recording a result for an `after_merge` or `default_branch` Verification check with no `ci_check` requests that assessment while the change remains open.
+Recording a result for an `after_merge` or `default_branch` Verification check with neither `ci_check` nor `ci_target` requests that assessment while the change remains open.
 The daemon delivers its task to the checking role, using the production-check opening, look ID, pending wake and whole-check bound.
 The task names the carried production failures it assesses.
 Its delivery, retry after a failed checking claim, daemon recovery and fresh-session replacement keep the same change generation and retained merge.
@@ -1231,7 +1231,7 @@ The loader refuses any other value, naming the key and the value it read. The ch
 carries the role, written when the check opened, so changing the setting leaves an open check with
 the role it started under, and only that role may report on it.
 The look's task names each check of the issue whose `when` is `after_merge` or `default_branch`
-and that names no `ci_check`, and the checking role runs each of them at each look.
+and that names neither `ci_check` nor `ci_target`, and the checking role runs each of them at each look.
 The production check keeps the recorded merge's identity, even when a read counts at a later containing merge.
 Only the look's production target and its `after_merge` result basis use that accepted later merge.
 The task lists the recorded pull request and its merge separately from that production target.

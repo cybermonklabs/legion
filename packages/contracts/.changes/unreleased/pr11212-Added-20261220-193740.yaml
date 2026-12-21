@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The package exports `ciTargetSource`, the words of a check a Bazel target proves: its target and
+  case, its configuration as Go's `strings.TrimSpace` trims it, the execution kinds of the reports,
+  and the job that reported the result, with that job's page apart from the words (`jobUrl`).
+  `subjectStateWords` says that a head whose target the pull request's run did not select is
+  `not due` there and that the merge group's run decides it, where it said `yes.`. The
+  `dispatch_results` tool's description says that a check that names `ci_target` reads the reports
+  CI stored at each head, and that a target the pull request's run did not select is not due at
+  that head.
+time: 2026-12-20T19:37:40Z
+custom:
+  Issue: pr11212

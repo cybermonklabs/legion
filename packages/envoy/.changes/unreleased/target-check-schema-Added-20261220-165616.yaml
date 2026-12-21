@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Block schema 20 reads three attributes of a `check`: `ci_target`, the Bazel test target whose CI
+  reports prove the check; `ci_test`, one test case of it; and `ci_config`, the set of `--config`
+  names whose result counts. A document may hold them from version 20, and a write may create them
+  only from version 21. A write that breaks a rule of such a check (no `ci_test` or `ci_config`
+  without `ci_target`, `ci_target` and `ci_check` together, a target pattern, a `run`, an
+  `after_merge` check, no negative control) is refused with `INVALID_CI_CHECK`, and a manual result
+  against a target check is refused with `CHECK_PROVED_BY_CI`.
+time: 2026-12-20T16:56:16Z
+custom:
+  Issue: pr11212

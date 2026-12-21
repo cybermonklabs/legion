@@ -1,4 +1,4 @@
-import type { CheckResult } from "../../api/types";
+import type { CheckBlock, CheckResult } from "../../api/types";
 
 /**
  * The check and result words that the new issue page and today's Verification tab share
@@ -12,6 +12,23 @@ import type { CheckResult } from "../../api/types";
 
 /** The standing pill in today's Verification tab and the check state on the new issue page. */
 export const NOT_YET_DUE_LABEL = "Not yet due";
+
+/** The standing pill in today's Verification tab and the check state on the new issue page for a
+ *  Bazel target the pull request's run did not select: the merge group's run decides it. */
+export const NOT_DUE_LABEL = "Not due at this head";
+
+/** Whether a check reads `NOT_DUE_LABEL`: its pass stands only because the pull request's run did
+ *  not select its Bazel target at each head the server read, so no run tested it there. A head
+ *  with no result, or with a pass, decides the standing instead. */
+export function notDueAtEveryHead(check: {
+  readonly ci?: CheckBlock["ci"];
+  readonly pass_stands?: CheckBlock["pass_stands"];
+}): boolean {
+  if (check.pass_stands?.answer !== "yes") return false;
+  const subjects = check.pass_stands.subjects ?? [];
+  if (subjects.length === 0) return check.ci?.case === "target_not_selected";
+  return subjects.every((subject) => subject.ci?.case === "target_not_selected");
+}
 
 /** Why nothing was compared in today's Verification tab and the new issue page's check body. */
 export const NO_PULL_REQUEST_ON_BRANCHES_REASON =

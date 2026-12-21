@@ -18,7 +18,7 @@ var _ = declareRoute(routeDecl{
 	Pattern: "/api/v1/issues/{key}/results",
 	Auth:    authAny,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
-		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
+		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_target, ci_test, ci_config, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
@@ -60,7 +60,7 @@ var _ = declareRoute(routeDecl{
 		"A change in how Dispatch renders the text can change its digest without changing the version. The result carries its own check_version. " +
 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
 		"With no ?at=, results also carry legacy currency (current or older) where applicable, for clients older than pi-envoy " + resultsCurrencyClientVersion + ". Use commit_stands, check_words_moved and retracted instead. " +
-		"A check CI proves is a before_merge check whose ci_check names a GitHub check run other than merge-bot or merge-window, with no run, a negative_control, and no recorded result. " +
+		"A check CI proves is a before_merge check whose ci_check names a GitHub check run other than merge-bot or merge-window, or whose ci_target names a Bazel test target, with no run, a negative_control, and no recorded result. " +
 		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. A not-yet-due check on that read has no CI or pull-request line. " +
 		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository alone, compared without case, narrowed by branches without ?at=: the head of each open one in scope, or with none open in scope the final head of the one that merged last in scope. " +
 		"Those heads alone are what it is compared with and its subjects, and Dispatch reads no check run of another repository for it. " +
@@ -307,6 +307,7 @@ var _ = declareRoute(routeDecl{
 		"recorded and derived results.\n\n" +
 		"A check with ci_check that does not meet the CI rules, or already has a recorded result, reads as an " +
 		"ordinary check.\n\n" +
+		ciTargetResultsDescription + "\n\n" +
 		"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a " +
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
 		"result. The old head ceases to be its basis when the pull request advances, unless another eligible " +

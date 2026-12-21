@@ -575,6 +575,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
 	},
+	"ci_report_overflow": {
+		meets: "ci_report_overflow_kind_check and ci_report_overflow_check: a target's mark, which names its target, and a commit's selection mark, which names none",
+		rows:  []map[string]string{{"kind": "'target'", "target": "'//seed:target'"}, {"kind": "'selection'", "target": "''"}},
+	},
 	"comment_blocks": {
 		meets: "comment_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},

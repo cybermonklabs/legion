@@ -213,3 +213,36 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		})
 	}
 }
+
+// A check CI proves through a Bazel target names one of four cases at a pull request's head, each
+// with the state and reason Dispatch gives it there: the target passed (yes), failed (no for a
+// fail), has no result (no for no result), or the run did not select it (yes). Each decodes, from
+// the live consumer's decoder and from DecodeDispatchEvent alike, to the state with that case,
+// state and reason, where an intake that did not know the case would terminate the event as poison.
+func TestCheckStateEventTakesEachTargetCase(t *testing.T) {
+	t.Parallel()
+	fixture := readCheckStateChangedFixture(t)
+	for _, tc := range []struct {
+		ciCase, state, reason string
+	}{
+		{"target_pass", "yes", ""},
+		{"target_fail", "no", "fail"},
+		{"target_no_result", "no", "no_result"},
+		{"target_not_selected", "yes", ""},
+	} {
+		t.Run(tc.ciCase, func(t *testing.T) {
+			payload := withPayloadField(t, withPayloadField(t, withPayloadField(t, fixture.CheckForm,
+				"state", tc.state), "reason", tc.reason), "ci_case", tc.ciCase)
+			event := checkStateEvent(t, fixture, "ACME-1", 47, payload)
+			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil, nil,
+				envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+			if state, ok := live.Fact.(DispatchCheckState); err != nil || !ok || state.CICase != tc.ciCase || state.State != tc.state || state.Reason != tc.reason {
+				t.Fatalf("the live consumer decoded ci_case %q to %#v, %v; want the state %q, reason %q with that case", tc.ciCase, live.Fact, err, tc.state, tc.reason)
+			}
+			fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event)
+			if state, ok := fact.(DispatchCheckState); err != nil || !ok || state.CICase != tc.ciCase || state.State != tc.state || state.Reason != tc.reason {
+				t.Fatalf("DecodeDispatchEvent decoded ci_case %q to %#v, %v; want the state %q, reason %q with that case", tc.ciCase, fact, err, tc.state, tc.reason)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -719,7 +720,7 @@ type checkStateSubject struct {
 // GitHub: the `before_merge` checks of its Verification document with their results and
 // retractions, its pull request heads as stored (open ones are subjects, merged ones a basis a
 // result is placed at), the former heads of its open pull requests, the repository it resolves
-// to, and the CI record of each subject.
+// to, and the CI record of each subject and the reports CI stored at it.
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
 	var computed checkStatesComputed
 	artifact, held, err := verificationOf(ctx, c.pool, issue)
@@ -746,7 +747,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
 
-	// Each subject's CI is read once, for the checks CI proves there. The result a run derived at
+	// Each subject's CI is read once, for the checks CI proves there: a CI job's from the
+	// listener's record, a Bazel target's from the reports CI stored. The result a run derived at
 	// a commit counts there in whatever repository it was read, when the results there are asked
 	// whether a pass and a fail meet (passAndFailCommits), as the results route counts it; a
 	// subject's own state takes its own run alone, so another repository's pass at the commit
@@ -760,10 +762,19 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	for index, subject := range subjects {
 		scoped := placement.checksAt(subject.repo, checks)
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		at := checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests}
+		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, at)
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
+		targets, err := checkStatesTargetsAt(ctx, c.pool, at)
+		if err != nil {
+			computed.retry = true
+		}
+		if len(targets) > 0 && cis == nil {
+			cis = make(map[string]checkStateCI, len(targets))
+		}
+		maps.Copy(cis, targets)
 		reads[index].cis = cis
 		if len(expiry.byPR) > 0 {
 			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})

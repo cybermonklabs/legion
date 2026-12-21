@@ -12,15 +12,17 @@ import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
-// The reset accounts for every table of the schema in one of five groups: it empties each table
+// The reset accounts for every table of the schema in one of six groups: it empties each table
 // on the list below and each table the closure below reaches from one on it through a foreign
 // key (`truncated`); it empties each partitioned table of `rowLocked` with every partition it
-// holds, under a lock that lets the server's index builds run on; it deletes the rows a scenario
-// wrote from the store's own two tables (`storeDeletes`); it writes back the rows of `rewrites`;
-// and it leaves each table of `kept`, for the reason written beside the table's name. A table in
-// none of the five, a partition of a table the reset empties aside, is one whose rows a scenario
-// would leave to the next, whether or not it holds any now: e2e/reset.e2e.ts reads the schema the
-// server migrated and fails naming each such table (`tablesTheResetMisses`).
+// holds, under a lock that lets the server's index builds run on; it truncates the append-only
+// report tables, which refuse the delete that empties the others (`appendOnlyTables`); it deletes
+// the rows a scenario wrote from the store's own two tables (`storeDeletes`); it writes back the
+// rows of `rewrites`; and it leaves each table of `kept`, for the reason written beside the
+// table's name. A table in none of the six, a partition of a table the reset empties aside, is one
+// whose rows a scenario would leave to the next, whether or not it holds any now:
+// e2e/reset.e2e.ts reads the schema the server migrated and fails naming each such table
+// (`tablesTheResetMisses`).
 const tables = [
   "agent_tokens",
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
@@ -408,6 +410,25 @@ const storeDeletes = [
 // holding it waits for the reset rather than meeting it in a cycle.
 const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
 
+// The append-only CI report tables (migration 20261221021155): a target report's header and its
+// rows, a selection report's header and its rows, and the overflow marks a report refused at a
+// stored bound leaves. A row trigger on each (`ci_report_is_immutable`) refuses the UPDATE or
+// DELETE of any row, so the delete that empties the closure would fail on them; and left, a report
+// one scenario wrote would decide the check of a later scenario that names the same target at the
+// same repository and commit. A TRUNCATE fires no row trigger, and the migration declares no
+// TRUNCATE trigger, so the reset empties the five in one TRUNCATE (`resetDatabaseOnce`) and the
+// production triggers stay as they are. It names no CASCADE: a table whose foreign key reached
+// one of the five would fail the reset, naming that table, rather than be emptied unseen. Each is
+// read through its migration (`recordedTables`), so an older server's schema, which lacks them,
+// still resets.
+const appendOnlyTables = [
+  "ci_target_rows",
+  "ci_target_reports",
+  "ci_selection_rows",
+  "ci_selection_reports",
+  "ci_report_overflow",
+];
+
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered
 // (`tablesTheResetMisses`).
@@ -591,6 +612,8 @@ async function resetDatabaseOnce(): Promise<void> {
       DECLARE
         targets regclass[];
         locked regclass[];
+        reports regclass[];
+        reports_held boolean := false;
         target regclass;
         logging regclass[];
         refilled boolean;
@@ -656,13 +679,16 @@ async function resetDatabaseOnce(): Promise<void> {
         -- The closure the deletes below reach (truncated, above this function).
         ${truncated()}
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
-        -- Every table this block empties, which is the closure plus the store's own two, and every
-        -- row it writes back: the locks cover what the scoped deletes and the write-backs below
-        -- touch as well, so nothing writes a node or a tuple between the projection's delete and
-        -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
-        -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
-        -- (rowLocked, above this function, says why).
-        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
+        -- The append-only report tables the schema holds (appendOnlyTables, above this function).
+        reports := ${recordedTables(appendOnlyTables)};
+        -- Every table this block empties, which is the closure, the store's own two and the
+        -- append-only report tables, and every row it writes back: the locks cover what the scoped
+        -- deletes, the TRUNCATE and the write-backs below touch as well, so nothing writes a node or
+        -- a tuple between the projection's delete and theirs, no report is appended while the reset
+        -- empties the others, and no pass reads a cursor between the log's delete and its
+        -- write-back. The tables of rowLocked, which the deletes below empty too, take ROW
+        -- EXCLUSIVE instead (rowLocked, above this function, says why).
+        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[] || reports;
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -742,6 +768,13 @@ ${storeDeletes
       `            SELECT count(*) INTO held FROM ${entry.rows};\n            counts := counts || format('%s=%s', ${sqlLiteral(entry.table)}, held);`
   )
   .join("\n")}
+            FOREACH target IN ARRAY reports LOOP
+              EXECUTE format('SELECT count(*) FROM %s', target) INTO held;
+              IF held > 0 THEN
+                counts := counts || format('%s=%s', target, held);
+                reports_held := true;
+              END IF;
+            END LOOP;
             RAISE LOG 'reset: probe % ms; rows at the start: %', ${elapsedMs},
               coalesce(nullif(array_to_string(counts, ' '), ''), 'none');
             phase_start := clock_timestamp();
@@ -762,6 +795,14 @@ ${storeDeletes
             RAISE EXCEPTION 'tables still held rows after % delete passes: %', passes, deletes;
           END IF;
         END LOOP;
+        -- The append-only report tables, which refuse the deletes above: one TRUNCATE of them,
+        -- under the locks the block took, and only where the probe counted a row in one, as the
+        -- deletes empty only the tables holding rows.
+        IF reports_held THEN
+          EXECUTE 'TRUNCATE ' || array_to_string(reports, ', ');
+          RAISE LOG 'reset: append-only reports % ms', ${elapsedMs};
+          phase_start := clock_timestamp();
+        END IF;
         -- The store, after the projections it holds: a node may go only once the rows whose
         -- foreign key names it are gone, which the loop above did. Each delete keeps the rows
         -- the schema migration seeded and takes every row a scenario wrote.
@@ -873,17 +914,18 @@ export async function resetDatabase(): Promise<void> {
 }
 
 /**
- * The tables of the schema the server migrated that are in none of the reset's five groups (the
+ * The tables of the schema the server migrated that are in none of the reset's six groups (the
  * comment above `tables`), sorted by name: each base or partitioned table of `public` that is not
  * in the closure the reset empties (`truncated`, walked from `tables` and the `tablesIfPresent`
  * entries the schema holds, as the reset walks it), not a partitioned table it empties under ROW
- * EXCLUSIVE (`rowLocked`), not a store table it deletes a scenario's rows from (`storeDeletes`),
- * not written back (`rewrites`), not kept with its reason (`kept`), and not a partition of a table
- * the reset empties, the closure's or rowLocked's: a DELETE of a partitioned table empties each of
- * its partitions, which the server attaches under names it makes at run time
- * (meaning_vectors_p_<project>), so no list can name them. Whether a table holds rows now does not
- * matter: an empty table is one the next scenario can write. Direct store and write-back targets
- * stay mandatory even on an older server, since the reset touches them without a migration guard.
+ * EXCLUSIVE (`rowLocked`), not an append-only report table it truncates (`appendOnlyTables`), not
+ * a store table it deletes a scenario's rows from (`storeDeletes`), not written back (`rewrites`),
+ * not kept with its reason (`kept`), and not a partition of a table the reset empties, the
+ * closure's or rowLocked's: a DELETE of a partitioned table empties each of its partitions, which
+ * the server attaches under names it makes at run time (meaning_vectors_p_<project>), so no list
+ * can name them. Whether a table holds rows now does not matter: an empty table is one the next
+ * scenario can write. Direct store and write-back targets stay mandatory even on an older server,
+ * since the reset touches them without a migration guard.
  * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
@@ -894,7 +936,7 @@ export async function tablesTheResetMisses(): Promise<string[]> {
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
             AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
-              || ${emptiedParents} || ${recordedTables(Object.keys(kept))})::oid[])
+              || ${emptiedParents} || ${recordedTables(appendOnlyTables)} || ${recordedTables(Object.keys(kept))})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
                 AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})))

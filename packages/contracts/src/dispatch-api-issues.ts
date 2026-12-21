@@ -481,6 +481,16 @@ export const CHECK_CI_CASES_NOT_ENDED = [
   "not_started",
 ] as const;
 
+/** The cases of a check CI proves through a Bazel target where its job ended at the head: CI's
+ *  reports of the target there passed (`target_pass`) or failed (`target_fail`). Generated into
+ *  Go as `contracts.CheckCICasesTargetEnded`. */
+export const CHECK_CI_CASES_TARGET_ENDED = ["target_pass", "target_fail"] as const;
+
+/** The cases of such a check whose job has not ended at the head: CI has reported no result of
+ *  the target there (`target_no_result`), or the pull request's run did not select it
+ *  (`target_not_selected`). Generated into Go as `contracts.CheckCICasesTargetNotEnded`. */
+export const CHECK_CI_CASES_TARGET_NOT_ENDED = ["target_no_result", "target_not_selected"] as const;
+
 /** `check.state_changed`: the state of one `before_merge` check at one head, appended on the
  *  **check's** issue by the system actor `dispatch-check-states` each time that state changes. The
  *  head is open, or one an open pull request has left (a former head, which keeps its states while
@@ -492,8 +502,9 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  with no check, a check removed). `check_artifact_id` is null where the issue has no
  *  Verification document. `reason` is why a state is not yes, and empty for yes; `roles` the
  *  roles whose pass counts there; `results` the ids of the results that decide the state;
- *  `ci_case` the `ci.case` of a check CI proves, one of `CHECK_CI_CASES_ENDED` and
- *  `CHECK_CI_CASES_NOT_ENDED`, and empty for every other check; `serial` counts the issue's
+ *  `ci_case` the `ci.case` of a check CI proves, one of `CHECK_CI_CASES_ENDED`,
+ *  `CHECK_CI_CASES_NOT_ENDED`, `CHECK_CI_CASES_TARGET_ENDED` and
+ *  `CHECK_CI_CASES_TARGET_NOT_ENDED`, and empty for every other check; `serial` counts the issue's
  *  `check.state_changed` events from 1, one counter across all its heads; and `quiet`, present
  *  and true only then, marks an event that tells a follower of no change it can act on, which
  *  reaches no follower of the issue as a card: a state a release that withheld the event stored
@@ -516,7 +527,13 @@ export const CheckStateChangedEventPayloadSchema = z
     reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
     roles: z.array(z.string()),
     results: z.array(z.string()),
-    ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
+    ci_case: z.enum([
+      "",
+      ...CHECK_CI_CASES_ENDED,
+      ...CHECK_CI_CASES_NOT_ENDED,
+      ...CHECK_CI_CASES_TARGET_ENDED,
+      ...CHECK_CI_CASES_TARGET_NOT_ENDED,
+    ]),
     serial: z.number().int(),
     quiet: z.literal(true).optional(),
   })

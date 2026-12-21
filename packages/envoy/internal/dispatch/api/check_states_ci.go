@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -19,11 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// check_states_ci.go is the check states settler's one read of CI evidence (checkStatesCIAt): the
-// listener's record of each head in its CI bucket, read through delivery.CIRecords, a
-// cistore.Reader opened WithSettlerLookup, and never GitHub. It is the one file of the settler
-// that names cistore's types, so the read can move to another copy of the record by a change of
-// this file alone.
+// check_states_ci.go is the check states settler's reads of CI evidence, and never GitHub: the
+// listener's record of each head in its CI bucket for a check a CI job proves (checkStatesCIAt),
+// read through delivery.CIRecords, a cistore.Reader opened WithSettlerLookup; and the reports CI
+// stored at the head for a check a Bazel target proves (checkStatesTargetsAt). It is the one file
+// of the settler that names cistore's types, so the record's read can move to another copy of the
+// record by a change of this file alone.
 
 // checkStateHead is one subject the settler reads CI at: a commit (sha) of one repository (repo,
 // `owner/name`), the checks to read there, each with the results recorded against it (validCICheck
@@ -73,13 +75,14 @@ type prExpiry struct {
 	multiKey, isFormer bool
 }
 
-// checkStatesCIAt reads the CI of head's checks CI proves from the listener's record of head, and
-// answers each one's read by block id, the bucket's expiry of the records it read (ciExpiry), and
-// the read's error. A check CI proves is one validCICheck takes (it carries `ci_check`, keeps the
-// rules of such a check and holds no recorded result); every other check is an ordinary one,
-// whatever its `ci_check` says, and has no entry. Its run is the one its `ci_check` names, trimmed
-// (docs.CheckAttributesOfBlock), looked up in the record under the key the listener writes that
-// name under (contracts.CheckNameKey).
+// checkStatesCIAt reads the CI of head's checks a CI job proves from the listener's record of
+// head, and answers each one's read by block id, the bucket's expiry of the records it read
+// (ciExpiry), and the read's error. Such a check is one validCICheck takes (it carries `ci_check`,
+// keeps the rules of such a check and holds no recorded result) that names a job; a check that
+// names a Bazel target is read from the reports CI stored instead (checkStatesTargetsAt), and
+// every other check is an ordinary one and has no entry. Its run is the one its `ci_check` names,
+// trimmed (docs.CheckAttributesOfBlock), looked up in the record under the key the listener writes
+// that name under (contracts.CheckNameKey).
 //
 // It reads each pull request's record of head once (delivery.CIRecords.Head), in head's own
 // repository, and writes nothing. The records of every pull request at the commit are folded into
@@ -114,8 +117,11 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	}
 	var proved []provedCheck
 	for _, check := range head.checks {
-		if validCICheck(check, len(check.Results) > 0) {
-			proved = append(proved, provedCheck{check: check, name: docs.CheckAttributesOfBlock(check).CICheck})
+		if !validCICheck(check, len(check.Results) > 0) {
+			continue
+		}
+		if name := docs.CheckAttributesOfBlock(check).CICheck; name != "" {
+			proved = append(proved, provedCheck{check: check, name: name})
 		}
 	}
 	if len(proved) == 0 {
@@ -125,12 +131,9 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	// words kept (lineWords{} keeps no word that holds punctuation), and the database is not read
 	// for them.
 	words := lineWords{}
-	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
+	at := head.newest()
 	numbers := make([]string, 0, len(head.pullRequests))
-	for index, pr := range head.pullRequests {
-		if index == 0 || pr.number < at.Number {
-			at.Number = pr.number
-		}
+	for _, pr := range head.pullRequests {
 		numbers = append(numbers, "#"+strconv.Itoa(pr.number))
 	}
 	subject := head.repo
@@ -217,6 +220,48 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
 	}
 	return answers, expiry, nil
+}
+
+// checkStatesTargetsAt derives each of head's checks that names a Bazel target (validCICheck
+// takes it and it carries `ci_target`) from the reports CI stored at head's commit, read through
+// q, as the results route does (targetCheckCI), and answers each by block id. It reads no CI
+// record. A read that failed makes its check unread for read_failed, and the first such error is
+// answered, so the settle tries again.
+func checkStatesTargetsAt(ctx context.Context, q cireports.Querier, head checkStateHead) (map[string]checkStateCI, error) {
+	var answers map[string]checkStateCI
+	var failed error
+	at := head.newest()
+	for _, check := range head.checks {
+		label := docs.CheckAttributesOfBlock(check).CITarget
+		if label == "" || !validCICheck(check, len(check.Results) > 0) {
+			continue
+		}
+		if answers == nil {
+			answers = map[string]checkStateCI{}
+		}
+		ci, result, err := targetCheckCI(ctx, q, check, at, lineWords{})
+		if err != nil {
+			if failed == nil {
+				failed = err
+			}
+			detail := fmt.Sprintf("Dispatch could not read CI's reports of %s at %s: %v.", label, head.sha, err)
+			ci, result = ciUnconcluded(check, label, &at, model.CIStateUnread, ciCaseReadFailed, text.HeadRunes(detail, ciUnreadDetailRunes), lineWords{}), nil
+		}
+		answers[check.BlockID] = checkStateCI{ci: ci, result: result}
+	}
+	return answers, failed
+}
+
+// newest is head as the reads of its CI name it: its repository and commit, with the lowest
+// number of its pull requests.
+func (head checkStateHead) newest() delivery.NewestHead {
+	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
+	for index, pr := range head.pullRequests {
+		if index == 0 || pr.number < at.Number {
+			at.Number = pr.number
+		}
+	}
+	return at
 }
 
 // ciCaseFailure is the case of a run that failed with a conclusion the event's cases do not list,

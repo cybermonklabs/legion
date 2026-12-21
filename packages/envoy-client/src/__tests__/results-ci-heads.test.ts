@@ -300,3 +300,134 @@ test("a read at a commit no head is at prints why it has no result there, not an
     })
   ).toBe(`- gone (before_merge): no result: ${notDerivedAt.detail} The unit tests pass.`);
 });
+
+// A check a Bazel target proves (ci_target): Dispatch's `ci` names the target in `run` and
+// `target`, never a job, and reads the head's state from the reports CI stored at that commit. A
+// job check's words on these lines would name the target as if it were a CI run, and a target the
+// run did not select would read as a check with no result.
+
+const target = "//example:checks_test";
+const targetCase = "TestA/sub";
+const targetResultID = `ci-run:target:9:verification:gone:${repo}:${newer}`;
+const jobURL = `https://github.com/${repo}/actions/runs/1/job/9`;
+const targetCheck: Partial<CheckBlock> = { ci_check: undefined, ci_target: target };
+
+test("a target's derived result names the Bazel target and its evidence in place of a CI run", () => {
+  const job = { job_name: run, job_url: jobURL };
+  const rows = [
+    { name: "bare", source: target },
+    {
+      name: "executed",
+      ci: { execution: ["executed"], ...job },
+      source: `${target}; executed; job ${run}; ${jobURL}`,
+    },
+    {
+      name: "local reuse with case and configuration",
+      ci: { test: targetCase, execution: ["reused-local"], ...job },
+      check: { ci_test: targetCase, ci_config: "race" },
+      source: `${target} case "TestA/sub"; configuration race; reused-local; job ${run}; ${jobURL}`,
+    },
+    {
+      name: "remote reuse with an exact configuration set",
+      ci: { test: targetCase, execution: ["reused-remote"], ...job },
+      check: { ci_test: targetCase, ci_config: "natslive race" },
+      source: `${target} case "TestA/sub"; configuration natslive race; reused-remote; job ${run}; ${jobURL}`,
+    },
+    {
+      name: "mixed execution",
+      ci: { execution: ["executed", "reused-remote"], ...job },
+      source: `${target}; executed, reused-remote; job ${run}; ${jobURL}`,
+    },
+  ];
+  const lines = rows.map((row) => {
+    const rendered = render({
+      ...targetCheck,
+      ...row.check,
+      ci: {
+        run: target,
+        target,
+        state: "pass",
+        case: "target_pass",
+        detail: `Bazel target ${target} passed at ${newer}.`,
+        line: `- Check gone (before_merge): pass at ${newer}, from Bazel target ${target}.`,
+        commit: newer,
+        repo,
+        result: targetResultID,
+        ...row.ci,
+      },
+      pass_stands: { answer: "yes", roles: ["ci"] },
+      results: [
+        { ...derivedPass, id: `${targetResultID}:older` },
+        {
+          ...derivedPass,
+          id: targetResultID,
+          commit_sha: newer,
+          commit_stands: { answer: "at_basis", basis: newerHead },
+        },
+      ],
+    });
+    return [row.name, block(rendered)[0]];
+  });
+  expect(lines).toEqual(
+    rows.map((row) => [
+      row.name,
+      `- gone (before_merge): pass at ${newer} by ci (Bazel target ${row.source}), that commit is the head of pull request #8. The unit tests pass.`,
+    ])
+  );
+});
+
+const notSelected: CheckCI = {
+  run: target,
+  target,
+  state: "not_selected",
+  case: "target_not_selected",
+  detail: `the run at ${newer} did not select ${target}; the merge group's run decides it.`,
+  line: `- Check gone (before_merge): not due at ${newer}: the pull request's run did not select Bazel target ${target}; the merge group's run decides it.`,
+  commit: newer,
+  repo,
+};
+
+// The server answers yes at such a head, with no result, so the gate passes it.
+const notSelectedAtNewer: Partial<CheckBlock> = {
+  ...targetCheck,
+  ci: notSelected,
+  pass_stands: { answer: "yes", subjects: [{ basis: newerHead, answer: "yes", ci: notSelected }] },
+  results: [{ ...derivedPass, id: `${targetResultID}:older` }],
+};
+
+test("a target the pull request's run did not select is not due at that head, never a pass or no result", () => {
+  expect(block(render(notSelectedAtNewer))[0]).toBe(
+    `- gone (before_merge): not due at ${newer}: the pull request's run did not select Bazel target ${target}; the merge group's run decides it.`
+  );
+});
+
+test("a head whose target the pull request's run did not select reads not due, never yes", () => {
+  expect(block(render(notSelectedAtNewer)).slice(2, 4)).toEqual([
+    `  - #8 at ${newer} ${learned}: not due: the pull request's run did not select Bazel target ${target}; the merge group's run decides it.`,
+    `    Pull request line: ${notSelected.line}`,
+  ]);
+});
+
+test("a target with no result names its target before the reason, not another head's pass", () => {
+  const detail = `target ${target} has no unique terminal pass of case "TestA/sub" in every configured run.`;
+  const rendered = render({
+    ...targetCheck,
+    ci_test: targetCase,
+    ci_config: "race",
+    ci: {
+      run: target,
+      target,
+      test: targetCase,
+      state: "no_result",
+      case: "target_no_result",
+      detail,
+      line: `- Check gone (before_merge): no_result at ${newer}, from Bazel target ${target} case "TestA/sub"; configuration race. ${detail}`,
+      commit: newer,
+      repo,
+    },
+    results: [{ ...derivedPass, id: `${targetResultID}:older` }],
+  });
+  expect(block(rendered)[0]).toBe(
+    `- gone (before_merge): no result: Bazel target ${target} case "TestA/sub"; configuration race; target ${target} has no unique terminal pass of case "TestA/sub" in every configured run. The unit tests pass.`
+  );
+});

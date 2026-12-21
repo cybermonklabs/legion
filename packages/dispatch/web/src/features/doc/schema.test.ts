@@ -57,9 +57,10 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 
 // R is the newest `since` among elements this page may create, not the manifest's version. At 19
 // it is 18, check's branches; the task's issue, size, plan_role and ci_repo, read from earlier
-// versions, are created from 19 too. Removing the newest element the page creates drops R to the
-// next one's `since`.
-test("the compiled manifest creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
+// versions, are created from 19 too. The manifest, at 20, reads check's target selectors and
+// creates nothing that 19 does not, so its R is 19's; 21 creates them, and its R is 20. Removing
+// the newest element the page creates drops R to the next one's `since`.
+test("the compiled manifest creates the task's size and issue, plan_role, ci_repo and branches from 19, and reads check's target selectors from 20 before creating them from 21", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -72,7 +73,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(19);
+  expect(version).toBe(20);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -122,20 +123,30 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   expect(versionsOf(planRole)).toEqual({ creatable: 19, since: 13 });
   expect(versionsOf(ciRepo)).toEqual({ creatable: 19, since: 14 });
   expect(versionsOf(branches)).toEqual({ creatable: 19, since: 18 });
-  // The manifest stages nothing: no node, mark, type, attribute or choice is created only after
-  // this version.
-  const creatableVersions = [
-    ...(compiledBlockSchema.nodes ?? []),
-    ...(compiledBlockSchema.marks ?? []),
-    ...compiledBlockSchema.types.flatMap((type) => [
-      type,
-      ...Object.values(type.attributes).flatMap((attribute) => [
-        attribute,
-        ...Object.values(attribute.choice_versions ?? {}),
+  const targetSelectors = ["ci_target", "ci_test", "ci_config"];
+  for (const name of targetSelectors) {
+    expect(check.attributes[name]).toEqual({ kind: "string", since: 20, creatable_since: 21 });
+  }
+  const withoutTargetSelectors = (schema: BlockSchema): BlockSchema =>
+    withoutAttributes(schema, "check", targetSelectors);
+  // The manifest stages check's target selectors alone: each is created from 21, and every other
+  // node, mark, type, attribute and choice is created by 19.
+  const creatableVersions = (schema: BlockSchema): number[] =>
+    [
+      ...(schema.nodes ?? []),
+      ...(schema.marks ?? []),
+      ...schema.types.flatMap((type) => [
+        type,
+        ...Object.values(type.attributes).flatMap((attribute) => [
+          attribute,
+          ...Object.values(attribute.choice_versions ?? {}),
+        ]),
       ]),
-    ]),
-  ].map((element) => versionsOf(element).creatable);
-  expect(Math.max(...creatableVersions)).toBe(version);
+    ].map((element) => versionsOf(element).creatable);
+  expect(creatableVersions(compiledBlockSchema).filter((creatable) => creatable > version)).toEqual(
+    [21, 21, 21]
+  );
+  expect(Math.max(...creatableVersions(withoutTargetSelectors(compiledBlockSchema)))).toBe(19);
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -183,7 +194,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   // At 19, size becomes creatable. Without the newer branches and issue it raises R to 16;
   // removing size too exposes ci_repo at 14.
   const withoutBranchesAndTaskFields = withoutAttributes(
-    withoutBranches(compiledBlockSchema),
+    withoutBranches({ ...compiledBlockSchema, version: 19 }),
     "plan_task",
     ["skills", "docs", "issue"]
   );
@@ -239,23 +250,37 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
 
   // At 19, `branches` sets R to 18, with or without task metadata; without `branches`, the task's
   // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
-  // then plan_role, then the decision group, in their reader order. A version above, which
-  // creates nothing more, keeps that R.
-  expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(version - 1);
-  expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(version - 1);
-  expect(schemaCreatable(withoutBranches(compiledBlockSchema))).toBe(17);
-  expect(schemaCreatable(withoutTaskIssue(withoutBranches(compiledBlockSchema)))).toBe(16);
-  expect(
-    schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(compiledBlockSchema))))
-  ).toBe(14);
-  expect(
-    schemaCreatable(
-      withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(compiledBlockSchema))))
-    )
-  ).toBe(13);
-  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(compiledBlockSchema)))).toBe(12);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(
+  // then plan_role, then the decision group, in their reader order. The manifest's 20 keeps each
+  // of those, and the target selectors it reads count for nothing at either version.
+  for (const schema of [{ ...compiledBlockSchema, version: 19 }, compiledBlockSchema]) {
+    expect(schemaCreatable(schema)).toBe(versionsOf(branches).since);
+    expect(schemaCreatable(schema)).toBe(18);
+    expect(schemaCreatable(withoutTargetSelectors(schema))).toBe(18);
+    expect(schemaCreatable(withoutTaskMetadata(schema))).toBe(18);
+    expect(schemaCreatable(withoutBranches(schema))).toBe(17);
+    expect(schemaCreatable(withoutTaskIssue(withoutBranches(schema)))).toBe(16);
+    expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(schema))))).toBe(
+      14
+    );
+    expect(
+      schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(schema)))))
+    ).toBe(13);
+    expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(schema)))).toBe(12);
+  }
+
+  // At 21, which creates the target selectors, each one alone sets R at 20; without them,
+  // `branches` holds R at 18, and the task's issue at 17 below it, as at 20. A version above 21,
+  // and one above 20 without the target selectors, creates nothing more and keeps R.
+  const next = raisedByOne(compiledBlockSchema);
+  expect(schemaCreatable(next)).toBe(20);
+  for (const name of targetSelectors) {
+    const others = targetSelectors.filter((other) => other !== name);
+    expect(schemaCreatable(withoutAttributes(next, "check", others))).toBe(20);
+  }
+  expect(schemaCreatable(withoutTargetSelectors(next))).toBe(18);
+  expect(schemaCreatable(withoutBranches(withoutTargetSelectors(next)))).toBe(17);
+  expect(schemaCreatable(raisedByOne(next))).toBe(schemaCreatable(next));
+  expect(schemaCreatable(raisedByOne(withoutTargetSelectors(compiledBlockSchema)))).toBe(
     schemaCreatable(compiledBlockSchema)
   );
 });

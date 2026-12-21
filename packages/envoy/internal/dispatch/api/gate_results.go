@@ -50,18 +50,21 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // check's words moved does not stand. Where a check names branches, the gate also uses the
 // ordinary read to place checks and fails a branch check if the requested head is not known
 // (gateResultsOf).
-// A check CI proves is answered at head from checks, the window snapshot's checks of that pull
-// request that the bot judged ready before it asked (mergebot.SnapshotChecks), and no check run is
-// listed at GitHub for it (ciSnapshotReads): a name the snapshot holds failed or running fails, a
-// strict success passes, and any other answer fails closed, as for a run that proves nothing. Three
-// cases the snapshot cannot stand in for fail closed too: a commit status that shares the check
+// A check CI proves by a CI job is answered at head from checks, the window snapshot's checks of
+// that pull request that the bot judged ready before it asked (mergebot.SnapshotChecks), and no
+// check run is listed at GitHub for it (ciSnapshotReads): a name the snapshot holds failed or
+// running fails, a strict success passes, and any other answer fails closed, as for a run that
+// proves nothing. Three cases the snapshot cannot stand in for fail closed too: a commit status
+// that shares the check
 // run's name, which the snapshot's lists merge with it; head heading a pull request of the issue in
 // another repository, of which the snapshot holds no view; and checks of another head than head.
 // The ordinary read, which names no commit, lists as the routes do, and where it holds the pull
 // request as a subject of a check, its answer there decides the check (gateResultsOf).
-// CIHeads is the number of heads the read at head selected for the checks CI proves, each of which
-// a listing read lists once. A read that fails after the read at head answers them alone with its
-// error, since a listing read had listed them by then.
+// A check that names a Bazel target reads neither GitHub nor the snapshot: it is derived at head
+// from the reports CI stored there (targetCheckCI).
+// CIHeads is the number of heads the read at head selected for the checks that name a CI job,
+// each of which a listing read lists once. A read that fails after the read at head answers them
+// alone with its error, since a listing read had listed them by then.
 // Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
 // the steps route prints. Every applicable step must have passed with its full EndCommit at head
 // or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { CheckBlock } from "../../api/types";
+import type { CheckBlock, CheckResult } from "../../api/types";
 import { type CheckState, NODE_STATE_WORDS, VERIFICATION_WORDS } from "./page-words";
 import {
   type CheckStateReads,
@@ -206,6 +206,96 @@ test("a check that is not yet due is neutral with or without recorded results", 
     expect(deferred).toEqual({ state: "not-yet-due" });
     expect(checkStanding(due).state).toBe(control);
   }
+});
+
+/** The label of the Bazel target the rows below select. */
+const TARGET = "//example:checks_test";
+
+/** A check a Bazel target proves, read at the head `COMMIT`: the server's answer there is yes
+ *  whether its target passed or the pull request's run did not select it, so only `ci` tells the
+ *  two apart. */
+function targetCheck(
+  ci: Pick<NonNullable<CheckBlock["ci"]>, "case" | "result" | "state">,
+  results: CheckResult[]
+): CheckBlock {
+  return check({
+    block_id: "c-target",
+    ci: {
+      commit: COMMIT,
+      detail: `the run at ${COMMIT} did not select ${TARGET}; the merge group's run decides it.`,
+      line: `- Check c-target (before_merge): not due at ${COMMIT}: the pull request's run did not select Bazel target ${TARGET}; the merge group's run decides it.`,
+      run: TARGET,
+      target: TARGET,
+      ...ci,
+    },
+    ci_target: TARGET,
+    pass_stands: { answer: "yes" },
+    results,
+    run: "",
+  });
+}
+
+// A Bazel target the pull request's run did not select is not due at that head: the server answers
+// yes there with no result, and the merge group's run decides the check. Catches: a row that reads
+// that yes as Passed, so a target no run tested reads as proved, and its statement as Met, most of
+// all beside a pass an older head derived. The control: the same check whose target passed at that
+// head reads Passed on the pass derived there.
+test("a target the pull request's run did not select reads Not due at this head, never Passed", () => {
+  const notSelected = { case: "target_not_selected", state: "not_selected" } as const;
+  const olderHead = result({
+    check_block_id: "c-target",
+    commit_sha: OTHER_COMMIT,
+    commit_stands: { answer: "other_commit" },
+    id: "ci-run:target:70",
+    role: "ci",
+  });
+  for (const block of [targetCheck(notSelected, []), targetCheck(notSelected, [olderHead])]) {
+    expect(rowReading(block)).toEqual({ state: "not-due", word: "Not due at this head" });
+    expect(checkStanding(block).stands).toBeUndefined();
+    expect(statementState(atNamedCommit([block]))).toBe("unknown");
+  }
+
+  const derived = result({ check_block_id: "c-target", id: "ci-run:target:77", role: "ci" });
+  const passed = targetCheck({ case: "target_pass", result: derived.id, state: "pass" }, [
+    derived,
+    olderHead,
+  ]);
+  expect(rowReading(passed)).toEqual({ state: "passed", word: "Passed" });
+  expect(statementState(atNamedCommit([passed]))).toBe("met");
+});
+
+// Not due holds only where every head the server read is not due: a head of another pull request
+// with no result, a failure or an unknown answer keeps its standing. Catches: a row that reads the
+// newest head's not-selected case alone and hides that other head. The control: two heads that are
+// both not due read Not due at this head.
+test("a not-due head does not hide another head with no result, a failure or an unknown answer", () => {
+  const notSelected = { case: "target_not_selected", state: "not_selected" } as const;
+  const notDueHead = (block: CheckBlock, pullRequest: number, commit: string) => ({
+    answer: "yes" as const,
+    basis: { kind: "pull_request" as const, pull_request: pullRequest, commit },
+    ci: block.ci,
+  });
+  const other = { kind: "pull_request" as const, pull_request: 8, commit: OTHER_COMMIT };
+  for (const [answer, reason] of [
+    ["no", "no_result"],
+    ["no", "fail"],
+    ["unknown", "read_failed"],
+  ] as const) {
+    const block = targetCheck(notSelected, []);
+    block.pass_stands = {
+      answer,
+      subjects: [notDueHead(block, 7, COMMIT), { answer, reason, basis: other }],
+    };
+    expect(checkStanding(block).state).not.toBe("not-due");
+    expect(rowReading(block).state).not.toBe("not-due");
+  }
+
+  const both = targetCheck(notSelected, []);
+  both.pass_stands = {
+    answer: "yes",
+    subjects: [notDueHead(both, 7, COMMIT), notDueHead(both, 8, OTHER_COMMIT)],
+  };
+  expect(rowReading(both)).toEqual({ state: "not-due", word: "Not due at this head" });
 });
 
 // ---------------------------------------------------------------------------------------------
