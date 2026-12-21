@@ -249,9 +249,7 @@ function HandoffFields({
       </span>
     );
   }
-  // Each text is drawn from the reading the server sent beside the body (`field_trees`); an
-  // answer whose first entry alone passes the bodies' limit carries no trees, and the renderer
-  // reads that one body itself.
+  // Each text is drawn from the reading the server sent beside the body (`field_trees`).
   const trees = body.field_trees;
   if (fields === undefined) {
     return (

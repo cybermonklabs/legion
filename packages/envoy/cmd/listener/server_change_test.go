@@ -16,7 +16,7 @@
 // Its own build tag, and its own Bazel target, listener_serverchange_test (BUILD.bazel), a plain
 // build with a 900 s deadline, because one run sends for a minute and then waits out each server's
 // restart and the JetStream catch-up after it, time the package's other targets should not carry:
-// listener_test and listener_group1_test run cmd/listener's untagged tests under -race and a
+// listener_test and its parts run cmd/listener's untagged tests under -race and a
 // deadline of 1800 s, and listener_natslive_test runs only the package's natslive tests.
 
 package main
