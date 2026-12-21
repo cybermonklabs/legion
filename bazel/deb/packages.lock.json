@@ -1,5 +1,5 @@
 {
-  "comment": "Debian packages unpacked without installation or maintainer scripts, for Ubuntu 24.04 on both CI architectures: the PostgreSQL 18 clients with their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links; and Ubuntu's own tar and patch, the declared tools a cacheable test runs in place of the runner image's (whose bytes no key holds). Each fallback must serve the same SHA-256; an Ubuntu package's second URL is Launchpad's copy, which outlives the archive pool's. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "comment": "Debian packages unpacked without installation or maintainer scripts, for Ubuntu 24.04 on both CI architectures: the PostgreSQL 18 clients with their matching libpq; and Ubuntu's own tar and patch, the declared tools a cacheable test runs in place of the runner image's (whose bytes no key holds). Each fallback must serve the same SHA-256; an Ubuntu package's second URL is Launchpad's copy, which outlives the archive pool's. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
   "packages": {
     "postgresql": {
       "amd64": [
