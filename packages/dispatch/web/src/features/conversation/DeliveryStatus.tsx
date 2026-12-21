@@ -6,13 +6,11 @@ import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
+import { attemptLines, attemptOutcome, failureGuidance } from "./attempt-outcome";
 import {
-  attemptLines,
-  attemptOutcome,
   type DeliveryOutcome,
   duplicateText,
   endedByDeleteText,
-  failureGuidance,
   MODE_LABELS,
   queuedAttemptParts,
   withGuidance,
@@ -119,8 +117,8 @@ function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart):
  *  conversation as the person's own turn, ended by the post's delete, failed, queued for a
  *  session that is not running or kept for a role's next session, asking (BTW), or sent - then
  *  the earlier attempts, oldest first. Shared by the card, by a delivered reply in its thread and
- *  by the Inbox's agent thread, which draws it eagerly: so it is a module of its own, and the
- *  card's retry row and the Conversation tab's roster stay in the lazy pages' chunks.
+ *  by the Inbox's agent thread (`inbox/agent-thread-turns.tsx`): so it is a module of its own,
+ *  and the card's retry row and the Conversation tab's roster stay out of that thread's chunk.
  *  `retryRow` is whether the surface shows `DeliveryRetry` beneath it, whose buttons the failure's
  *  guidance names. */
 export function DeliveryStatus({

@@ -64,6 +64,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
+import { failureGuidance, isSafeRetry } from "./attempt-outcome";
 import type { ReplyTarget } from "./composer-model";
 import {
   type CommentDeliveryAttempt,
@@ -75,8 +76,6 @@ import {
   deliveryMode,
   duplicateText,
   endedByDeleteText,
-  failureGuidance,
-  isSafeRetry,
   keptForRole,
   MODE_LABELS,
   queuedAttemptParts,

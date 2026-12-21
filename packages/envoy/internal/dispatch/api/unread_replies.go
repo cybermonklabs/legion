@@ -91,7 +91,7 @@ const unreadDirectRepliesCTE = `
 		  -- A session's moved-Send reply that its own cannot-tell reply replaced (replacesMovedReply)
 		  -- is no answer any more: no attempt of the message it answers names it, and an attempt of
 		  -- that session holds the cannot-tell reason and no reply. The web app draws no such reply
-		  -- (shownReplies, packages/dispatch/web/src/features/conversation/delivery.ts), so it is
+		  -- (shownReplies, packages/dispatch/web/src/features/conversation/attempt-outcome.ts), so it is
 		  -- counted unread nowhere either, or the badge would count a reply no page shows.
 		  and not (
 			direct_thread.body = '` + contracts.MovedAcceptedSendReply + `'

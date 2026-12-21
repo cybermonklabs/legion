@@ -16,7 +16,8 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { attemptOutcome, type DeliveryOutcome, deliveryOutcome } from "../conversation/delivery";
+import { attemptOutcome, deliveryOutcome } from "../conversation/attempt-outcome";
+import type { DeliveryOutcome } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";

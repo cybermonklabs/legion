@@ -11,8 +11,9 @@ import {
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
+import { acceptedAsUserTurn, isSafeRetry } from "./attempt-outcome";
 import { DeliveryStatus, type TargetedMessageAttempt } from "./DeliveryStatus";
-import { acceptedAsUserTurn, isSafeRetry, MODE_LABELS, resendable } from "./delivery";
+import { MODE_LABELS, resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { useTabAgents } from "./tab-values";
 

@@ -38,6 +38,8 @@ import {
 import { basename, join } from "node:path";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from it.
 import { MOVED_ACCEPTED_SEND_REPLY } from "../../packages/contracts/src/agent-stream";
+// Types only, so a move of the rules fails the typecheck; the module itself loads at run time.
+import type * as AttemptRules from "../../packages/dispatch/web/src/features/conversation/attempt-outcome";
 import { abortedCase, readAbort, readSettled, unstagedByAbort } from "./lib/upgrade-row-case";
 import {
   ONCE_SENDS,
@@ -1164,10 +1166,13 @@ async function readTable(args: string[]) {
   // The dashboard's own rule names each attempt's outcome. It is imported at run time so a module
   // of the web app that cannot load outside its build leaves the table with the raw fields.
   try {
-    const rules = await import(
-      join(repo, "packages/dispatch/web/src/features/conversation/delivery.ts")
+    const rules: typeof AttemptRules = await import(
+      join(repo, "packages/dispatch/web/src/features/conversation/attempt-outcome.ts")
     );
-    outcome = (delivery) => rules.attemptOutcome(rules.deliveryOutcome(delivery));
+    outcome = (delivery) =>
+      rules.attemptOutcome(
+        rules.deliveryOutcome(delivery as Parameters<typeof rules.deliveryOutcome>[0])
+      );
   } catch (error) {
     outcomeError = String(error);
   }
@@ -1657,7 +1662,7 @@ async function readTable(args: string[]) {
   ].join("\n");
   writeFileSync(join(evidence, "table.md"), `${md}\n`);
   console.log(md);
-  if (outcomeError) console.log(`delivery.ts could not be read: ${outcomeError}`);
+  if (outcomeError) console.log(`attempt-outcome.ts could not be read: ${outcomeError}`);
   const failed = [
     ...rows.filter((row) => row.gate && row.verdict !== "PASS"),
     ...rows.filter((row) => !row.gate && !row.dispatchId),

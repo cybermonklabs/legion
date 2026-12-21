@@ -26,9 +26,9 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { acceptedAsUserTurn } from "../conversation/attempt-outcome";
 import { DeliveryStatus } from "../conversation/DeliveryStatus";
 import {
-  acceptedAsUserTurn,
   capabilityLabel,
   deliveryMode,
   MODE_LABELS,

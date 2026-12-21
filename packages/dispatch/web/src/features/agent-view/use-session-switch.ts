@@ -9,7 +9,7 @@ import {
   nativeWrittenText,
   notYetKnownText,
   takenText,
-} from "../conversation/delivery";
+} from "../conversation/attempt-outcome";
 import { storedMessages } from "./stored-messages";
 
 /** How long the page waits for the session to answer a switch, from the moment Dispatch answered

@@ -552,7 +552,7 @@ func commentExpectsReply(comment model.Comment) contracts.ExpectsReply {
 // receiptTimeoutText is the CAUSE a receipt timeout records: what happened, and the one fact
 // about it that never expires - the send may have landed. The advice that follows from it
 // ("retrying in the same mode cannot deliver twice") is time-limited and belongs to the
-// renderer, which has the attempt's age; see isSafeRetry in the dashboard's delivery module.
+// renderer, which has the attempt's age; see isSafeRetry in the dashboard's attempt-outcome module.
 // The dashboard keys that wording on this exact string, so both sides read one literal.
 const receiptTimeoutText = contracts.ReceiptTimeoutCause
 

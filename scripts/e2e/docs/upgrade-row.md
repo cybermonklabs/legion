@@ -108,7 +108,7 @@ The notice's words rule is held at unit level instead, in `packages/claude-envoy
 
 Each row also names the layer that decided its Send (`decided by`): the bridge's first-start rule (an `outnumbered` record in its journal), the bridge's take on a row, a handover by the head bridge, the plugin's cannot-tell answer on a row its turn file links to the Send by words alone (Dispatch's `transcript_unread` with no bridge record, and such a row in `plugin-data/turns/<session>.json`), the plugin's words check (Dispatch's `transcript_unread` with no bridge record and no such row), the head plugin's take on a row its turn file records delivered (its `/recover` of the Send in `logs/dispatch.log`, no reply but the moved-Send reply, no bridge record, and a row of the Send in `plugin-data/turns/<session>.json`, named as tied by identity or by words alone), or the old pane before the relaunch.
 
-Each row also records Dispatch's attempts of the Send and the dashboard's outcome of the latest (`attemptOutcome` of `packages/dispatch/web/src/features/conversation/delivery.ts`), with each reply's body.
+Each row also records Dispatch's attempts of the Send and the dashboard's outcome of the latest (`attemptOutcome` of `packages/dispatch/web/src/features/conversation/attempt-outcome.ts`), with each reply's body.
 
 ## The rig
 

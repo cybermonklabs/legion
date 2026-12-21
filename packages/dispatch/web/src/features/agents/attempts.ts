@@ -1,11 +1,7 @@
 import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
+import { attemptOutcome, deliveryOutcome } from "../conversation/attempt-outcome";
 import type { TargetedMessageAttempt } from "../conversation/DeliveryStatus";
-import {
-  attemptOutcome,
-  deliveryMode,
-  deliveryOutcome,
-  keptForRole,
-} from "../conversation/delivery";
+import { deliveryMode, keptForRole } from "../conversation/delivery";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";

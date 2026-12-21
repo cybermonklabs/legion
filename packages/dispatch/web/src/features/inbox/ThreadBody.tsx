@@ -46,27 +46,16 @@ import {
 import {
   borderDefault,
   dangerText,
-  linkHoverText,
-  linkText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { deliveryAttempts, latestAttemptTo } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { rootOf } from "../conversation/conversation-model";
-import { DeliveryStatus } from "../conversation/DeliveryStatus";
-import {
-  attemptOutcome,
-  deliveryMode,
-  deliveryOutcome,
-  noDeliveryLine,
-  shownReplies,
-  targetPart,
-} from "../conversation/delivery";
+import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -77,12 +66,10 @@ import { AgentName } from "../refs/AgentName";
 import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
@@ -91,6 +78,7 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import type * as AgentThreadTurnsModule from "./agent-thread-turns";
 import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
@@ -705,29 +693,39 @@ function AskThreadBody({
 /** What the live view says of a session its list no longer holds. */
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
-/** Links the live view for a message the session accepted or a stop withdrew. */
-function LiveTurnNote({
-  sessionId,
-  withdrawn,
-}: {
-  sessionId: string;
-  withdrawn: boolean;
-}): ReactNode {
-  return (
-    <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-      {withdrawn ? (
-        <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
-      ) : (
-        <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
-      )}
-      <WorkspaceLink
-        className={`${linkText} ${linkHoverText}`}
-        to={buildAgentLivePath({ left: sessionId, right: null })}
-      >
-        Live view
-      </WorkspaceLink>
-    </p>
+/** The agent thread's turns (`agent-thread-turns.tsx`), whose notes read each attempt by the
+ *  delivery rules (`attempt-outcome.ts`), which the entry chunk does not carry: the thread loads
+ *  them beside its read the first time a page opens one, and draws once both are in. */
+type AgentThreadTurns = typeof AgentThreadTurnsModule;
+
+let agentThreadTurnsLoaded: AgentThreadTurns | undefined;
+let agentThreadTurnsLoad: Promise<AgentThreadTurns> | undefined;
+
+/** The agent thread's turns module, undefined while it loads and `failed` where it could not. */
+function useAgentThreadTurns(): AgentThreadTurns | "failed" | undefined {
+  const [loaded, setLoaded] = useState<AgentThreadTurns | "failed" | undefined>(
+    agentThreadTurnsLoaded
   );
+  useEffect(() => {
+    if (loaded !== undefined) return;
+    let mounted = true;
+    agentThreadTurnsLoad ??= import("./agent-thread-turns");
+    agentThreadTurnsLoad.then(
+      (module) => {
+        agentThreadTurnsLoaded = module;
+        if (mounted) setLoaded(module);
+      },
+      () => {
+        // The next thread opened loads it again.
+        agentThreadTurnsLoad = undefined;
+        if (mounted) setLoaded("failed");
+      }
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [loaded]);
+  return loaded;
 }
 
 /**
@@ -765,54 +763,19 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
-  if (messages.isError) {
+  const turnsModule = useAgentThreadTurns();
+  if (messages.isError || turnsModule === "failed") {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
-  const conversation = read === undefined ? [] : [read.message, ...shownReplies(read)];
-  const answeredParents = new Set<string | null>();
-  for (const reply of conversation) {
-    if (reply.author.kind === "session") answeredParents.add(reply.in_reply_to);
+  if (messages.isPending || turnsModule === undefined) {
+    return <LoadingSkeleton label="Opening the conversation" />;
   }
-  const newest = conversation.at(-1);
-  const turn = (message: MessageWithTrees): ThreadTurn => {
-    const latest = latestAttemptTo(message, sessionId);
-    const answered = answeredParents.has(message.id);
-    const outcome = attemptOutcome(latest === undefined ? undefined : deliveryOutcome(latest));
-    let note: ReactNode;
-    if (outcome === "withdrawn") {
-      note = <LiveTurnNote sessionId={sessionId} withdrawn />;
-    } else if (answered || outcome === "answered") {
-      note = undefined;
-    } else if (outcome === "legacy-accepted" || outcome === "written") {
-      note = <LiveTurnNote sessionId={sessionId} withdrawn={false} />;
-    } else if (
-      latest !== undefined &&
-      (outcome === "pending" ||
-        outcome === "not-yet-known" ||
-        outcome === "taken" ||
-        outcome === "unconfirmed" ||
-        outcome === "refused")
-    ) {
-      // The status ends at this session's latest attempt: no later attempt is this session's.
-      // An attempt that recorded no session names the message's own address (`targetPart`): for
-      // one kept for a role, the role, not this session.
-      const deliveries = message.deliveries ?? [];
-      note = (
-        <DeliveryStatus
-          deliveries={deliveryAttempts(
-            deliveries.slice(0, deliveries.indexOf(latest) + 1),
-            targetPart(message.target),
-            message.target,
-            live.current ? live.agents : undefined
-          )}
-          targetName={{ sessionId, storedTitle: undefined }}
-        />
-      );
-    }
-    return messageTurn(message, note);
-  };
-  const turns = conversation.map(turn);
+  const shown =
+    read === undefined
+      ? []
+      : turnsModule.agentThreadTurns(read, sessionId, live.current ? live.agents : undefined);
+  const newest = shown.at(-1)?.message;
+  const turns = shown.map(({ message, note }) => messageTurn(message, note));
   // The warning of a session whose capabilities hold no delivery mode; undefined for one that
   // takes a mode.
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);

@@ -12,12 +12,15 @@ import {
 import {
   acceptedAsUserTurn,
   attemptOutcome,
+  isSafeRetry,
+  safeRetryGuidance,
+} from "./attempt-outcome";
+import {
   broadcastDelivery,
   type DeliveryOutcome,
   deliveryModesOf,
   deliveryOutcomeState,
   duplicateText,
-  isSafeRetry,
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
@@ -25,7 +28,6 @@ import {
   queuedParts,
   resendable,
   rowAnsweredWithError,
-  safeRetryGuidance,
   strandedRetryGuidance,
   withGuidance,
 } from "./delivery";

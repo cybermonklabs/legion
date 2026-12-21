@@ -53,7 +53,7 @@ const NOT_RUN = "Not run";
 /** The card's headline of a Send whose write Dispatch holds (TargetedMessageCard, deliveryHeadline). */
 const DELIVERED = "Delivered to";
 
-/** The card's waiting line (delivery.ts, waitingText). */
+/** The card's waiting line (attempt-outcome.ts, waitingText). */
 const WAITING = "Waiting for the session to confirm a transcript write or store a reply.";
 
 /** The user row Claude Code writes when a stop ends a turn before a model answers. */

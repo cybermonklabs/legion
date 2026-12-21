@@ -26,15 +26,17 @@ import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
 import {
   attemptOutcome,
-  type DeliveryOutcome,
-  deliveryMode,
   deliveryOutcome,
-  deliveryOutcomeState,
-  duplicateText,
   failureGuidance,
   isSafeRetry,
-  keptForRole,
   notYetKnownText,
+} from "../conversation/attempt-outcome";
+import {
+  type DeliveryOutcome,
+  deliveryMode,
+  deliveryOutcomeState,
+  duplicateText,
+  keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
   withGuidance,

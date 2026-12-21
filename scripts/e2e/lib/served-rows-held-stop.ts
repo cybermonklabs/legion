@@ -39,7 +39,7 @@ const STOP_HOOK_SECONDS = 8;
 const WITHDRAWN_CARD = "A stop withdrew this message before it ran.";
 const NOT_RUN = "Not run";
 
-/** The opening words of the text table's gone-session text (delivery.ts, nativeWriteNotice). */
+/** The opening words of the text table's gone-session text (attempt-outcome.ts, nativeWriteNotice). */
 const NOT_DELIVERED = "Not delivered";
 
 /** The error the current plugin posts for a Send whose line the bridge answers withdrawn by a Stop

@@ -33,7 +33,7 @@ import {
   attemptOutcome,
   deliveryOutcome,
   heldNotice,
-} from "../conversation/delivery";
+} from "../conversation/attempt-outcome";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";

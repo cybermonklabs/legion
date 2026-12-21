@@ -1,8 +1,8 @@
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
+import { attemptOutcome } from "../conversation/attempt-outcome";
 import {
-  attemptOutcome,
   deliveryOutcomeState,
   keptForRole,
   keptForRoleWait,

@@ -1652,7 +1652,7 @@ const UNSAVED_TURN_TEXT =
  * bun on the report the bridge gave. Dispatch's card, row and thread are not served here. */
 async function takenText(c: Case, report: Rec): Promise<string> {
   const root = resolve(dirname(realpathSync(import.meta.path)), "..", "..", "..");
-  const script = `import {takenText} from ${dumps(join(root, "packages/dispatch/web/src/features/conversation/delivery.ts"))}; console.log(takenText(JSON.parse(process.env.CF_REPORT)))`;
+  const script = `import {takenText} from ${dumps(join(root, "packages/dispatch/web/src/features/conversation/attempt-outcome.ts"))}; console.log(takenText(JSON.parse(process.env.CF_REPORT)))`;
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
   env.CF_REPORT = dumps(report);

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import type { MessageDelivery } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { attemptOutcome, deliveryOutcome } from "./delivery";
+import { attemptOutcome, deliveryOutcome } from "./attempt-outcome";
 
 const withdrawnAt = "2026-10-12T01:00:06Z";
 

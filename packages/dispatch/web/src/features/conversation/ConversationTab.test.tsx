@@ -76,9 +76,9 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
+import { answeredWithErrorGuidance, safeRetryGuidance } from "./attempt-outcome";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
-import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import * as tabValues from "./tab-values";
 import { threadReplySendKey } from "./usePhoneThread";
 

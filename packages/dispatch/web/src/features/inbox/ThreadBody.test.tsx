@@ -21,7 +21,7 @@ import type {
   MyReplyThreadRow,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { heldNotice, nativeWriteNotice, notYetKnownText } from "../conversation/delivery";
+import { heldNotice, nativeWriteNotice, notYetKnownText } from "../conversation/attempt-outcome";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";

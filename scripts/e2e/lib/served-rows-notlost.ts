@@ -618,7 +618,7 @@ type Rec = Record<string, unknown>;
  *  after a Bash call (C3). */
 type IncompleteTurn = "stopped" | "ended";
 
-/** The words Dispatch shows of each part's report (delivery.ts, takenText): the turn the kill cut,
+/** The words Dispatch shows of each part's report (attempt-outcome.ts, takenText): the turn the kill cut,
  *  whose model answer had only begun, so no tool is recorded and a response reached Claude Code;
  *  and the turn whose own result the journal holds, whose output record names Bash. */
 const TAKEN_TEXT: Record<IncompleteTurn, string> = {
