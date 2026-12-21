@@ -82,9 +82,13 @@
 #     groups of 2026-11-25 were 121 client backends (envoy-go-race-api) and 111 (daemon-go-race).
 #     A connection slot costs the server shared memory, not a process: the read-back prints
 #     shared_memory_size so the cost of this number is in every job's log.
-#   max_prepared_transactions = 10. packages/envoy/internal/dispatch/events'
-#     TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead prepares a transaction, and it
-#     skips on a server that allows none, which is Postgres's default. One test prepares one
+#   max_prepared_transactions = 10. Four tests prepare transactions. In
+#     packages/envoy/internal/dispatch/events,
+#     TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead skips on a server that allows
+#     none, which is Postgres's default, and TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon
+#     fails there. In packages/envoy/internal/dispatch/store,
+#     TestMeaningVectorOwnerRepairPreparedTransaction and
+#     TestMeaningVectorRepairNamesStalledTransactions skip there. Each test prepares one
 #     transaction at a time, so 10 is room enough.
 #   pg_textsearch.compress_segments = off, as production's Cloud SQL database flag sets it.
 #     pg_textsearch 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting
@@ -277,7 +281,11 @@ else
     if ! GIT_NO_LAZY_FETCH=1 git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
       from=$scratch
+      # No automatic maintenance: a fetch can start it in the background, writing into the
+      # repository after the fetch returns, and a write that overlaps the EXIT trap's removal can
+      # make the removal fail, which then replaces the run's exit code.
       if ! (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
+        git -C "$scratch" config maintenance.auto false &&
         git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha"); then
         echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
           "scratch repository of its own"

@@ -181,6 +181,32 @@ const dispatchFrameSchemaJSON = `{
                 },
                 "id": {
                   "type": "string"
+                },
+                "proven": {
+                  "type": "boolean"
+                },
+                "act": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "session_proven": {
+                      "type": "boolean"
+                    },
+                    "token_id": {
+                      "type": "string"
+                    },
+                    "token_name": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -201,6 +227,32 @@ const dispatchFrameSchemaJSON = `{
             },
             "id": {
               "type": "string"
+            },
+            "proven": {
+              "type": "boolean"
+            },
+            "act": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "session_proven": {
+                  "type": "boolean"
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "token_name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -257,6 +309,9 @@ const dispatchFrameSchemaJSON = `{
                         "session": {
                           "type": "string"
                         },
+                        "session_proven": {
+                          "type": "boolean"
+                        },
                         "token_id": {
                           "type": "string"
                         },
@@ -304,6 +359,9 @@ const dispatchFrameSchemaJSON = `{
                     },
                     "project": {
                       "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -525,6 +583,32 @@ const dispatchFrameSchemaJSON = `{
             },
             "id": {
               "type": "string"
+            },
+            "proven": {
+              "type": "boolean"
+            },
+            "act": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "session_proven": {
+                  "type": "boolean"
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "token_name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -555,6 +639,32 @@ const dispatchFrameSchemaJSON = `{
                 },
                 "id": {
                   "type": "string"
+                },
+                "proven": {
+                  "type": "boolean"
+                },
+                "act": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "session_proven": {
+                      "type": "boolean"
+                    },
+                    "token_id": {
+                      "type": "string"
+                    },
+                    "token_name": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -755,6 +865,9 @@ const dispatchFrameSchemaJSON = `{
                         "session": {
                           "type": "string"
                         },
+                        "session_proven": {
+                          "type": "boolean"
+                        },
                         "token_id": {
                           "type": "string"
                         },
@@ -802,6 +915,9 @@ const dispatchFrameSchemaJSON = `{
                     },
                     "project": {
                       "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean"
                     }
                   },
                   "required": [

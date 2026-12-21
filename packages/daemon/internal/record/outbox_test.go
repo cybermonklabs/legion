@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -315,6 +318,10 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		}},
 		StateAdmission{Project: "LEGION", Run: stateRun, Admission: json.RawMessage(`{}`)},
 		StateBoot{Project: "LEGION", Run: stateRun, Settings: json.RawMessage(`{}`), SchemaVersion: 20261126163320},
+		GatewayClass{Issue: "LEGION-208"},
+		GatewayClass{Issue: "LEGION-208", SandboxUID: "uid-sandbox-1"},
+		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
+		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
 	}
 	for _, payload := range payloads {
 		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
@@ -529,8 +536,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint}
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindCorePoint, OutboxKindGatewayClass}
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -556,6 +563,14 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	// A gateway-class mark patch runs on its own lane so it waits behind no launch, suspend or seed
+	// of the lifecycle lane.
+	if got := LaneOf(OutboxKindGatewayClass); got != LaneGatewayClass {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindGatewayClass, got, LaneGatewayClass)
+	}
+	if got := LaneKinds(LaneGatewayClass); !reflect.DeepEqual(got, []OutboxKind{OutboxKindGatewayClass}) {
+		t.Errorf("LaneKinds(%s) = %v, want [%s]", LaneGatewayClass, got, OutboxKindGatewayClass)
 	}
 	// A point of an obligation must be applied within the runner's allowance of its time, so it
 	// runs on a lane of its own, behind no start and no notice of its issue.
@@ -674,6 +689,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateChange:    "",
 		OutboxKindStateAdmission: "",
 		OutboxKindStateBoot:      "",
+		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
+		// no turn, so a project's pause never holds it.
+		OutboxKindGatewayClass: "",
 		// The time of a worker's declared wait hands that worker the task of its wait's time, or
 		// wakes its released pod for it (workflow's waitDue): a wake of a role the pause stopped,
 		// which waits for the resume as each task, notice and wake of such a role does, so the wait
@@ -1021,6 +1039,15 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a state boot of no run", payload: StateBoot{Project: "LEGION", Settings: json.RawMessage(`{}`)}, reason: "names no run"},
 		{name: "a state boot with no settings", payload: StateBoot{Project: "LEGION", Run: "run"}, reason: "carries no settings"},
 		{name: "a state boot with a negative schema version", payload: StateBoot{Project: "LEGION", Run: "run", Settings: json.RawMessage(`{}`), SchemaVersion: -1}, reason: "which no store records"},
+		{name: "a gateway-class row with no target", payload: GatewayClass{}, reason: "requires one target"},
+		{name: "a gateway-class row with only a uid and no target", payload: GatewayClass{SandboxUID: "uid-1"}, reason: "requires one target"},
+		{name: "a gateway-class row naming both an issue and the controller", payload: GatewayClass{Issue: "LEGION-208", Controller: true}, reason: "more than one target"},
+		{name: "a gateway-class row naming both an issue and a Sandbox", payload: GatewayClass{Issue: "LEGION-208", Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row naming both the controller and a Sandbox", payload: GatewayClass{Controller: true, Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row naming all three targets", payload: GatewayClass{Issue: "LEGION-208", Controller: true, Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row with whitespace around its issue", payload: GatewayClass{Issue: " LEGION-208 "}, reason: "whitespace"},
+		{name: "a gateway-class row with whitespace around its Sandbox", payload: GatewayClass{Sandbox: " legion-legion-x"}, reason: "whitespace"},
+		{name: "a gateway-class row with whitespace around its uid", payload: GatewayClass{Issue: "LEGION-208", SandboxUID: " uid-1 "}, reason: "whitespace"},
 		{name: "a close of task pull requests that closes none", payload: TaskPullRequestsClose{Generation: 2, Comment: "Merged in #42."}, reason: taskPullRequestsCloseRefusal},
 		{name: "a close of task pull requests with no comment", payload: TaskPullRequestsClose{Generation: 2, Numbers: []int{41}}, reason: taskPullRequestsCloseRefusal},
 		{name: "a task copy's removal of no branch", payload: TaskCopyRemove{Task: "b"}, reason: taskCopyRemoveRefusal},
@@ -1249,6 +1276,10 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored phase-ended row whose dropped merge forward names no role", row: OutboxRow{ID: 64, Kind: OutboxKindPhaseEnded, Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"LEGION-209 is open","mergeForward":{"head":"c0de","base":"main"}}`)}, reason: droppedMergeForwardRoleRefusal},
 		{name: "a stored start of no look that names a look id", row: OutboxRow{ID: 67, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","lookId":"LOOKID"}`)}, reason: lookIDRefusal},
 		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
+		{name: "a stored gateway-class row with no target", row: OutboxRow{ID: 74, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{}`)}, reason: "requires one target"},
+		{name: "a stored gateway-class row with two targets", row: OutboxRow{ID: 75, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","controller":true}`)}, reason: "more than one target"},
+		{name: "a stored gateway-class row with an unknown field", row: OutboxRow{ID: 76, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","high":true}`)}, reason: "unknown field"},
+		{name: "a stored gateway-class row with whitespace in its uid", row: OutboxRow{ID: 77, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","sandboxUid":" uid-1"}`)}, reason: "whitespace"},
 		{name: "a stored task copy's removal of the issue's own branch", row: OutboxRow{ID: 69, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
 			Payload: json.RawMessage(`{"task":"a","branch":"legion/LEGION-208"}`)}, reason: taskCopyRemoveRefusal},
 		{name: "a task copy's removal with an unknown field", row: OutboxRow{ID: 70, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
@@ -1759,6 +1790,83 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 	if want := (GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{}}); !reflect.DeepEqual(published, want) {
 		t.Fatalf("the next boot published %#v, want the empty list of a deployment that gates nothing", published)
+	}
+}
+
+// A post mentions a party wherever its body writes that party's address, so the runner writes
+// each party address with a backslash before its colon: a bare agent's, a role's and a person's.
+// An address is read as Dispatch reads one: a link's address ends at the link's own `)`, an address
+// written right after that `)` is one Dispatch reads once the link's address is escaped, and a
+// `dispatch://` inside another URL is that URL's. A reference to an agent's document names no
+// party, and stays a link as written, as does every other Dispatch address.
+func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ body, want string }{
+		{"Asked dispatch://agent/ses_reviewer.", `Asked dispatch\://agent/ses_reviewer.`},
+		{"(dispatch://agent/ses_reviewer)", `(dispatch\://agent/ses_reviewer)`},
+		{"Asked dispatch://role/legion-legion-legion-1-reviewer", `Asked dispatch\://role/legion-legion-legion-1-reviewer`},
+		{"Asked dispatch://person/alice@example.com", `Asked dispatch\://person/alice@example.com`},
+		{"By dispatch://agent/legion-daemon:LEGION.", `By dispatch\://agent/legion-daemon:LEGION.`},
+		{"See dispatch://agent/ses_reviewer/artifact/notes-md.", "See dispatch://agent/ses_reviewer/artifact/notes-md."},
+		{"(see dispatch://agent/ses_reviewer/artifact/notes-md)", "(see dispatch://agent/ses_reviewer/artifact/notes-md)"},
+		{"See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec.", "See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec."},
+		{"dispatch://agent/ses_a/artifact/a-md, then dispatch://agent/ses_b", `dispatch://agent/ses_a/artifact/a-md, then dispatch\://agent/ses_b`},
+		{"Ask [the reviewer](dispatch://agent/ses_a)/artifact/x now.", `Ask [the reviewer](dispatch\://agent/ses_a)/artifact/x now.`},
+		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://agent/legion-daemon:LEGION's request.",
+			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://agent/legion-daemon:LEGION's request.`},
+		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://role/legion-legion-legion-1-tester's request.",
+			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://role/legion-legion-legion-1-tester's request.`},
+		{"Read [notes](dispatch://agent/ses_a/artifact/notes-md).", "Read [notes](dispatch://agent/ses_a/artifact/notes-md)."},
+		{"Open https://example.test/next?to=dispatch://agent/ses_a now.", "Open https://example.test/next?to=dispatch://agent/ses_a now."},
+		{"`dispatch://agent/ses_a and <b title=\"dispatch://role/r\">", "`dispatch\\://agent/ses_a and <b title=\"dispatch\\://role/r\">"},
+	} {
+		marker := messageSeparator + MessageMarker(7)
+		if got := (MessagePost{Body: tc.body}).Posted(7); got != tc.want+marker {
+			t.Errorf("Posted(%q) = %q, want %q", tc.body, got, tc.want+marker)
+		}
+	}
+}
+
+// Dispatch's own table of what its reader finds in a body (dispatch-text-references.json in the
+// testdata of packages/envoy/internal/dispatch/text, which that reader and the composer's are both
+// held to) names every reference of each body, one in code among them. Posted escapes exactly the
+// references to a session, a role or a person that a row names, wherever the body writes them, and
+// changes nothing else: an address Dispatch reads no party in, a reference to an agent's document
+// and every other reference stay as written.
+func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
+	t.Parallel()
+	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "dispatch-text-references.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Body string   `json:"body"`
+		Refs []string `json:"refs"`
+	}
+	if err := json.Unmarshal(table, &rows); err != nil {
+		t.Fatal(err)
+	}
+	partyRef := regexp.MustCompile(`^dispatch://(?:role/|person/|agent/[^/]+$)`)
+	marker := messageSeparator + MessageMarker(7)
+	for i, row := range rows {
+		posted := strings.TrimSuffix(MessagePost{Body: row.Body}.Posted(7), marker)
+		var parties []string
+		for _, ref := range row.Refs {
+			if partyRef.MatchString(ref) {
+				parties = append(parties, ref)
+			}
+		}
+		escaped := strings.Count(posted, `dispatch\://`) - strings.Count(row.Body, `dispatch\://`)
+		unescaped := strings.ReplaceAll(posted, `dispatch\://`, "dispatch://") == strings.ReplaceAll(row.Body, `dispatch\://`, "dispatch://")
+		if escaped != len(parties) || !unescaped {
+			t.Errorf("row %d: %q is posted as %q, %d escapes; want the %d parties %q escaped and nothing else changed", i, row.Body, posted, escaped, len(parties), parties)
+			continue
+		}
+		for _, party := range parties {
+			if !strings.Contains(posted, `dispatch\://`+strings.TrimPrefix(party, "dispatch://")) {
+				t.Errorf("row %d: %q is posted as %q, which writes %s unescaped", i, row.Body, posted, party)
+			}
+		}
 	}
 }
 
@@ -2319,8 +2427,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 //     and pushing nothing more, because the role it was asked of may be merging in the workspace
 //     they share, and putting what it found on the Dispatch issue.
 //
-// The same words are asserted by internal/admit's and internal/daemon's
-// TestParentWaitsHoldsEveryPhaseStart.
+// The same words are asserted by internal/admit's TestParentWaitsHoldsEveryPhaseStart.
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")

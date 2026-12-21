@@ -100,8 +100,8 @@ func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 // connection is back; durableProbe treats the unclassified loss as success while still disconnected
 // so the self-health monitor does not falsely rebuild; listenerDurable and
 // startListenerSubscription's AddConsumer and UpdateConsumer answer the loss so bindListenerDurable
-// logs it and binds on the new connection; and edgeStreamPresent answers the loss while still
-// disconnected and succeeds on a fresh read once reconnected.
+// logs it and binds on the new connection; and an edge listener's streamReader.present answers the
+// loss while still disconnected and succeeds on a fresh read once reconnected.
 func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T) {
 	t.Parallel()
 	noop := func(msg *nats.Msg) { _ = msg.Ack() }
@@ -252,7 +252,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		}
 	})
 
-	t.Run("edgeStreamPresent", func(t *testing.T) {
+	t.Run("streamReader.present", func(t *testing.T) {
 		t.Parallel()
 		// Create the stream through a direct owning client, then connect a non-owning edge client
 		// through the hold so no owning-stream ensure interferes with the STREAM.INFO hold.
@@ -269,11 +269,11 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 			t.Fatalf("connect the edge client through the hold: %v", err)
 		}
 		t.Cleanup(client.Close)
-		listenerLostWhileCut(t, hold, client, "edgeStreamPresent", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
-			return edgeStreamPresent(client, clock.Real(), edgeStreamRead)
+		listenerLostWhileCut(t, hold, client, "streamReader.present", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
+			return edgeReader.present(client, clock.Real(), streamRead)
 		})
-		if err := edgeStreamPresent(client, clock.Real(), edgeStreamRead); err != nil {
-			t.Fatalf("edgeStreamPresent once reconnected = %v, want nil", err)
+		if err := edgeReader.present(client, clock.Real(), streamRead); err != nil {
+			t.Fatalf("streamReader.present once reconnected = %v, want nil", err)
 		}
 	})
 }
@@ -442,7 +442,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		hold.Hold(subject)
 		answers := make(chan error, 1)
 		go func() {
-			wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+			wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 			if err == nil {
 				_, _ = wait()
 				err = errors.New("startRoleForward returned nil, want StartRequestStoredTo to fail at the drop")
@@ -475,7 +475,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
 			return client.Connection().Status().String(), client.Connection().Status() == nats.CONNECTED
 		})
-		wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+		wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 		if err != nil {
 			t.Fatalf("startRoleForward once reconnected: %v", err)
 		}
@@ -493,7 +493,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		forward := startRoleForward(client, clock.Real())
 
 		listenerLostWhileCut(t, hold, client, "startRoleForward's PendingForward.Wait", subject, true, func() error {
-			wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+			wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 			if err != nil {
 				return err
 			}
@@ -501,7 +501,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			return err
 		})
 		// Resending under the same Nats-Msg-Id once reconnected recovers the stored copy as a duplicate.
-		wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+		wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 		if err != nil {
 			t.Fatalf("startRoleForward resend once reconnected: %v", err)
 		}
@@ -523,7 +523,7 @@ func TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick(t *testi
 	uri := testnats.URL(t)
 	direct := testnats.Connect(t, uri)
 	t.Cleanup(direct.Close)
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -597,7 +597,7 @@ func newFreshLossRig(t *testing.T) *freshLossRig {
 	t.Cleanup(setup.Close)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	hold := testnats.StartReplyHold(t, uri)
@@ -613,7 +613,7 @@ func newFreshLossRig(t *testing.T) *freshLossRig {
 // record is the durable's selection record as the bucket holds it.
 func (r *freshLossRig) record(t *testing.T) consumernames.Record {
 	t.Helper()
-	record, _, err := r.setup.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.setup.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
@@ -623,7 +623,7 @@ func (r *freshLossRig) record(t *testing.T) consumernames.Record {
 // seed writes record as the durable's first record, as an operator's tool leaves one.
 func (r *freshLossRig) seed(t *testing.T, record consumernames.Record) {
 	t.Helper()
-	if _, err := r.setup.SelectionStore().Write(context.Background(), consumernames.DurableKey(r.durable), record, 0); err != nil {
+	if _, err := r.setup.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), record, 0); err != nil {
 		t.Fatalf("seed the record of %s: %v", r.durable, err)
 	}
 }

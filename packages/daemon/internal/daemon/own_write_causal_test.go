@@ -73,7 +73,7 @@ func (d *causalWriteDispatch) SetStatusAtKeyed(ctx context.Context, reading disp
 		return dispatch.Issue{}, errors.New("the connection ended before the status request was sent")
 	}
 	if d.outcome == causalRefused {
-		if err := d.Client.PostMessage(ctx, reading.Key, "A message committed after the status writer's reading.", ""); err != nil {
+		if err := d.Client.PostComment(ctx, reading.Key, "A message committed after the status writer's reading.", ""); err != nil {
 			return dispatch.Issue{}, err
 		}
 	}
@@ -157,7 +157,7 @@ func newCausalRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, roo
 	}
 	seedSessionClaim(t, r.pool, string(owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
-	machine, _, err := sup.Create(r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
+	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-causal-owner",
 		CapabilityHash: []byte("causal-owner-capability"), PluginContract: api.DaemonAPIVersion()}, "")
 	if err != nil {

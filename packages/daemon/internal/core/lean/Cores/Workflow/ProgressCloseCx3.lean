@@ -86,7 +86,6 @@ theorem noReadHead_control :
     by decide +kernel, ?_⟩
   · constructor <;> first
       | decide +kernel
-      | (unfold SettleUnfixed; decide +kernel)
       | exact not_finishedAttesterUncovered (by decide +kernel)
   · exact not_progressing_of (t := gateInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (no_move_all (by decide +kernel) _ · (by decide +kernel))

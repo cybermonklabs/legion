@@ -170,18 +170,26 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 // contract on the tasks that merge that a stored row can break (the copy's MergeContract, which the
 // core's guarantee that a task that merges is made verifying or done only once its work is on main
 // reads): a task whose line holds the merge stored passed, or a task stored waiting for attestation
-// at its merge. Neither main's engine nor the core writes either row: each makes a task that merges
-// done past its line, never passed, and sets the attestation wait only where the task stands at a
-// step, which every move of the task ends (record.Store.MoveTask). The contract's other two parts,
-// that a merge ends its line and attests nothing, hold of every line linesOf and lineSteps build,
-// whatever the record holds.
+// or for a verifying at its merge. Neither main's engine nor the core writes any such row: each
+// makes a task that merges done past its line, never passed, sets the attestation wait only where
+// the task stands at a step, which every move of the task ends (record.Store.MoveTask), and holds
+// for a verifying only a passed task, which does not merge, or one that waits for its attestation,
+// whose release gives that wait back (the core's waitVerifying, releaseVerifying). The
+// contract's other two parts, that a merge ends its line and attests nothing, hold of every line
+// linesOf and lineSteps build, whatever the record holds.
 func mergeContract(tasks []workflow.Task) error {
 	for _, t := range tasks {
 		if t.State == workflow.TaskPassed && workflow.Merges(t) {
 			return fmt.Errorf("task %s merges and is stored passed", t.ID)
 		}
-		if t.Wait == workflow.WaitAttestation && t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Merging {
+		if t.At < 1 || t.At > int64(len(t.Line)) || t.Line[t.At-1].Phase != workflow.Merging {
+			continue
+		}
+		switch t.Wait {
+		case workflow.WaitAttestation:
 			return fmt.Errorf("task %s is stored waiting for attestation at its merge", t.ID)
+		case workflow.WaitVerifying:
+			return fmt.Errorf("task %s is stored waiting for a verifying at its merge", t.ID)
 		}
 	}
 	return nil
@@ -264,7 +272,8 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
-	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
+	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
+	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
@@ -344,11 +353,17 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer.
+// issue's linked pull requests beside it, and the claim of its implementer. A run that began
+// before a correction moved the issue can name a pull request of the repository the issue left,
+// which is none of the issue's (workflow.Engine.LeftBehind): its close or merge, written on its row
+// alone, told nobody and moves no task, so the core reads the task as naming none.
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
+	}
+	if pr != nil && c.flow.LeftBehind(&issue, pr) {
+		pr = nil
 	}
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
@@ -411,16 +426,34 @@ func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 	return evidence
 }
 
-// readCompared sets each task's ReadCompared and ReadComparedKnown from the record (the loader's
-// contract of the core's readStands): where the task's read:<task> is main's digest of the inputs an
-// ancestry read of its own head compares at load (record.ReadInputsDigest of
-// record.StoredPlan.ReadInputs over the generation's evidence), the read compared exactly those
-// inputs, so ReadCompared holds them in key order and ReadComparedKnown is true; otherwise, as for a
-// read that compared other inputs or a record with no such key, they are none and false. The record
-// keeps only the digest (record/attestations.go), so the loader compares it here, and the core
-// compares ReadCompared with the inputs the task needs at each point of the step.
+// LoadedRead is what the loader reads of a task's joined inputs joined, as the record holds them for
+// task: every input in key order (Task.JoinedInputs), and the inputs the read of the task's own head
+// compared, in key order and known, where the record names them under the read's digest
+// (record.ReadCompared): those beside the digest, or, for a digest-only read, the inputs its answer
+// found, where their digest is the read's. Either is known whatever the inputs the task needs when it
+// loads. Otherwise compared is nil and known false, and the loader reads the read by its digest at
+// load (readCompared).
+func LoadedRead(joined map[string]string, task string) (inputs, compared []workflow.Input, known bool) {
+	inputs = inputsOf(joined)
+	if c, ok := record.ReadCompared(joined, task); ok {
+		return inputs, inputsOf(c), true
+	}
+	return inputs, nil, false
+}
+
+// readCompared sets ReadCompared and ReadComparedKnown of each task whose read Core.task left unknown
+// (the loader's contract of the core's readStands). Core.task already names, through LoadedRead, the
+// compared inputs of a read the record names under its digest, so the core compares them with the
+// inputs the task needs at each point of the step, a pass of the settle that moved one of those inputs
+// among them. Any other read is known only where its digest is that of the inputs an ancestry read of
+// its head compares at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the
+// generation's evidence): the read compared exactly those inputs. Otherwise, as for a read that
+// compared other inputs or a record with no read, they stay none and false.
 func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
 	for i := range tasks {
+		if tasks[i].ReadComparedKnown {
+			continue
+		}
 		row, ok := stored.TaskOf(tasks[i].ID)
 		if !ok {
 			continue
@@ -682,14 +715,15 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
 // branch, the working copy a task names for it, whether it merged into another issue's branch, its
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
-// the check runs on its head, and the review decision it holds of its own.
+// the check runs on its head, the review decision it holds of its own, and the project's
+// review_on_github.
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
-		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision)}
+		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The controller's prompt and the troubleshooting guide say what the daemon does while Dispatch's
+  delivery rank decision is not current. The daemon asks Dispatch for a new decision. It still
+  starts the issues that the last decision ranks, in that decision's order. It starts no issue that
+  the last decision does not rank. The prompt also says that, where `admission.rank.unread` says
+  that Dispatch has no delivery-rank route, the daemon still starts work from the waiting line. It
+  uses the order that it used before the reader release. In that case, each waiting issue's
+  `waitingLine.reason` says what that order is. Before, both texts said that the daemon starts
+  nothing from the line while Dispatch's decision is not current.
+time: 2026-12-18T16:29:08Z
+custom:
+    Issue: pr7751

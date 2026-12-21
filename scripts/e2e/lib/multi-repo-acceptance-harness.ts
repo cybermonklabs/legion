@@ -359,13 +359,15 @@ export function dispatchStub(issues: Record<string, string>): Server<undefined> 
 }
 
 // daemonActorEvent is one event with the daemon's own exact actor identity
-// (legion-daemon:<PROJECT>, internal/dispatch/client.go:287-289), a seq, and a message.created
-// body.
+// (legion-daemon:<PROJECT>, internal/dispatch/client.go's actor), a seq, and the body of the post
+// it creates: a comment.created, as the daemon posts its notes, or the message.created of a daemon
+// before comments.
 export function daemonActorEvent(
   project: string,
   seq: number,
   body: string,
-  createdAt = "2026-01-01T00:00:00Z"
+  createdAt = "2026-01-01T00:00:00Z",
+  type: "comment.created" | "message.created" = "comment.created"
 ): {
   type: string;
   seq: number;
@@ -374,7 +376,7 @@ export function daemonActorEvent(
   payload: { body: string };
 } {
   return {
-    type: "message.created",
+    type,
     seq,
     actor: { kind: "session", id: `legion-daemon:${project}` },
     created_at: createdAt,

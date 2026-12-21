@@ -78,13 +78,12 @@ func deployRows(t *testing.T, rig *afterMergeRig) int {
 // generation, with a new config fingerprint, records a new deploy, and a live check no longer
 // counts a pass recorded before it.
 func TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	for _, version := range deployVersions {
 		t.Run(version, func(t *testing.T) {
+			t.Parallel()
 			rig := newAfterMergeRig(t)
-			restore := useTheNextReleasesManifest(t)
 			issue := rig.issue(t, "A config roll", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe renderer answers.\n:::\n")
-			restore()
 			writeKnownMergeOnBase(t, rig.database, "acme/widgets", 400, headCommit, issue, "main", afterMergeM)
 			rig.github.carry("main", afterMergeM, afterMergeC1)
 			rig.github.hold(afterMergeM, afterMergeC1)

@@ -165,7 +165,6 @@ const (
 	LeftOutFactChecks        = mergewindow.UnreadChecks
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
-	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
 	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
 	LeftOutFactDefaultBranch = "default_branch"
@@ -212,7 +211,9 @@ type RunCause struct {
 // QueueRead is one read of Repo's merge queue that the merge window's reconcile made, begun at
 // ReadAt, with the entries it found grouped by the merge group GitHub builds for them. It keeps
 // which pull requests each merge group held, which neither the window's one record of the queue
-// (overwritten at each read) nor its record of merge groups keeps.
+// (overwritten at each read) nor its record of merge groups keeps. Each group stands where its
+// first entry stands, and the entries with no merge group are one group, so they can stand on
+// both sides of a merge group: QueueOrder answers the entries in queue order.
 type QueueRead struct {
 	Repo   string
 	ReadAt time.Time
@@ -376,6 +377,7 @@ type StagingLeft struct {
 	Reason       string
 	Run          int64  // zero for a conflict
 	Test         string // failed target, cancelled works or conflicting files
+	Log          string // the failed build's log line of an own failure's target; empty for none
 	Detail       string
 	UnknownCount int
 	RetryAfter   time.Time // database-derived retry time for infrastructure endings

@@ -141,6 +141,9 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/freshsession.go", "server.answersAsBefore", "at.restore < entryNumber(claimStartContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
 	}},
+	{row: "A stopped claim's identity", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimIdentitiesContract)"),
+	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
 	}},
@@ -197,7 +200,7 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),
 		// A reviewer on a plugin other than this daemon's gets the launcher's supplementary read of
 		// the ordinary issue workspace when its own shim answers clean.
-		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.WorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
+		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.claimWorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
 	}},
 	{row: "A current registration", compares: []comparisonSite{
 		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),

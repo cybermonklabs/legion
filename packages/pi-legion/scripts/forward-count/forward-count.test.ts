@@ -1712,28 +1712,46 @@ describe("a read that did not answer", () => {
     expect(resolveReturn(ret, [confirming(ret.id, "1", false)]).class).toBe("against-R23");
   });
 
-  test("the reason of a return no message of the move answers is null, so the reason is unread", async () => {
-    const messages = [
-      {
-        message: {
-          id: "m-1",
-          body: "Legion moved this issue from merging back to implementing at the merger's request: the head conflicts.",
-          created_at: "2026-11-19T09:00:00Z",
-          author: { kind: "session", id: "ses-daemon" },
-        },
-      },
-    ];
-    const dispatch = { get: async <T>() => messages as T };
-    // The one message stands a day before the return, outside the window reasonOf reads.
+  /** The daemon's notice of a merger's backward move, giving `reason`, posted at `at`. */
+  const moved = (id: string, reason: string, at: string) => ({
+    id,
+    body: `Legion moved this issue from merging back to implementing at the merger's request: ${reason}`,
+    created_at: at,
+    author: { kind: "session", id: "legion-daemon:ACME" },
+  });
+
+  /** A Dispatch whose issue holds `comments` and `messages`. */
+  const posted = (comments: unknown[], messages: unknown[]) => ({
+    get: async <T>(path: string) => (path.endsWith("/comments") ? comments : messages) as T,
+  });
+
+  test("the reason of a return no post of the move answers is null, so the reason is unread", async () => {
+    const dispatch = posted(
+      [],
+      [{ message: moved("m-1", "the head conflicts.", "2026-11-19T09:00:00Z") }]
+    );
+    // The one post stands a day before the return, outside the window reasonOf reads.
     expect(await reasonOf(dispatch, "ACME-9", { role: "merger" }, "2026-11-20T11:00:00Z")).toBe(
       null
-    );
-    expect(await reasonOf(dispatch, "ACME-9", { role: "merger" }, "2026-11-19T09:00:30Z")).toBe(
-      "the head conflicts."
     );
     // The line reads `reasonRead` from that answer, and a return with no reason read is pending.
     const ret = returnOf(made({ reason: null, reasonRead: false }));
     expect(resolveReturn(ret, [ownAlone(ret.id)]).class).toBe("pending");
+  });
+
+  test("a backward move reason is read from a comment or a message", async () => {
+    // The daemon posts its notice of the move as a comment; a daemon before comments posted it as a
+    // message.
+    const dispatch = posted(
+      [moved("c-1", "the base moved.", "2026-11-21T09:00:00Z")],
+      [{ message: moved("m-1", "the head conflicts.", "2026-11-19T09:00:00Z") }]
+    );
+    expect(await reasonOf(dispatch, "ACME-9", { role: "merger" }, "2026-11-21T09:00:30Z")).toBe(
+      "the base moved."
+    );
+    expect(await reasonOf(dispatch, "ACME-9", { role: "merger" }, "2026-11-19T09:00:30Z")).toBe(
+      "the head conflicts."
+    );
   });
 });
 
@@ -1864,6 +1882,9 @@ const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
   end_commit: null,
   fix_check: null,
   start_commit: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
   ...parts,
 });
 
@@ -1899,8 +1920,9 @@ describe("collect and resolve with local readers", () => {
     const cursors: (string | undefined)[] = [];
     const unexpected: string[] = [];
     const stalled = new Set<string>();
+    // A stalled route answers only once the run is over, so only a reader with a deadline gets
+    // past it.
     const release = Promise.withResolvers<void>();
-    let stallGuard: NodeJS.Timeout | undefined;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -1908,9 +1930,6 @@ describe("collect and resolve with local readers", () => {
         const { pathname } = new URL(request.url);
         if (options.stall?.includes(pathname)) {
           stalled.add(pathname);
-          // Give a reader without a deadline a late answer so the test fails on the record
-          // it wrote, rather than hanging until Bun kills the test.
-          stallGuard ??= setTimeout(release.resolve, 750);
           await release.promise;
         }
         switch (pathname) {
@@ -1919,7 +1938,7 @@ describe("collect and resolve with local readers", () => {
           case `/api/v1/issues/${record.issue}/steps`:
             return Response.json({
               issue: record.issue,
-              tasks: [{ task: record.task, steps: [record] }],
+              tasks: [{ task: record.task, document: null, steps: [record] }],
             });
           case `/api/v1/issues/${record.issue}/events`:
             return Response.json([
@@ -1930,15 +1949,15 @@ describe("collect and resolve with local readers", () => {
                 payload: { repo: "acme/example", number: 41 },
               },
             ]);
-          case `/api/v1/issues/${record.issue}/messages`:
+          case `/api/v1/issues/${record.issue}/comments`:
             return Response.json([
               {
-                message: {
-                  created_at: record.ended_at,
-                  body: `Legion moved this issue from merging back to implementing at the merger's request: ${BLOCK_AND_DEFECT}`,
-                },
+                created_at: record.ended_at,
+                body: `Legion moved this issue from merging back to implementing at the merger's request: ${BLOCK_AND_DEFECT}`,
               },
             ]);
+          case `/api/v1/issues/${record.issue}/messages`:
+            return Response.json([]);
           case `/api/v1/issues/${record.issue}/results`:
             return Response.json({ checks: [] });
           case "/api/v1/handoffs/handoff-1":
@@ -1977,7 +1996,9 @@ describe("collect and resolve with local readers", () => {
       }
       async function run(runAt: string) {
         setSystemTime(new Date(runAt));
-        await collect({
+        // A reader without a deadline holds the run at a stalled route: the wait ends at the row's
+        // deadline and fails naming that read, rather than when Bun kills the test.
+        const running = collect({
           dispatchUrl: server.url.origin,
           token: fixtureSecret("dispatch"),
           githubApiUrl: server.url.origin,
@@ -1992,6 +2013,7 @@ describe("collect and resolve with local readers", () => {
           reasons: "all",
           out,
         });
+        await settled("collect, whose reads of stalled routes end at its own deadline", running);
       }
       await run(options.runAt ?? "2026-11-24T00:00:00Z");
       if (options.nextRun !== undefined) {
@@ -2001,7 +2023,6 @@ describe("collect and resolve with local readers", () => {
         await run(next.runAt);
       }
     } finally {
-      clearTimeout(stallGuard);
       release.resolve();
       setSystemTime();
       restore();
