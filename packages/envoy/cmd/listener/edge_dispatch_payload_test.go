@@ -142,6 +142,27 @@ func withTopic(t *testing.T, frame []byte, topic string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+// withEventKey is frame, an envelope, with the Dispatch event its payload carries given the key
+// name, valued value: a key model.Event does not write.
+func withEventKey(t *testing.T, frame []byte, name string, value any) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal(payload["event"], &event); err != nil {
+		t.Fatal(err)
+	}
+	event[name] = value
+	payload["event"] = json.RawMessage(payloadJSON(t, event))
+	return withPayload(t, frame, payloadJSON(t, payload))
+}
+
 // TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject holds the edge's frame rule to the
 // project of the Dispatch event a frame carries (dispatchFrameWithheld, dispatchEventProject).
 // Dispatch sends an issue's event to a session by the session's name - the owner route, the
@@ -397,8 +418,9 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 // attempts are none, and the attempt of a post carried over from a direct message, whose header
 // the later build builds from the comment with no stored event - when the event names no issue,
 // document or project, its payload names the session in direct_session_id and no issue, document
-// or ask, its one mention and each attempt are the session's, its delivery line names the comment
-// and the session, and each of its keys is one such a frame carries. Each of the six frames that
+// or ask, its broadcast is a string or null, its one mention and each attempt are the session's,
+// its delivery line names the comment and the session, and each key of its event, payload and
+// delivery line is one such a frame carries. Each of the six frames that
 // differs from that in any one of those is withheld as a frame the edge cannot place in a project,
 // and each whose event names a project or an issue the token does not list is withheld as of that
 // project. On any subject but the session's own - another session's, or a topic of the edge's
@@ -504,6 +526,9 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		{"whose payload names a document by its id", own, "", payloadSet("artifact_id", documentID), unread},
 		{"in an ask's thread", own, "", payloadSet("ask_id", parentID), unread},
 		{"whose payload names a document by its name", own, "", payloadSet("artifact_name", "spec"), unread},
+		{"whose broadcast is a number", own, "", payloadSet("broadcast_id", 5), unread},
+		{"whose broadcast is an object", own, "", payloadSet("broadcast_id", map[string]any{"id": broadcastID}), unread},
+		{"whose broadcast is a list", own, "", payloadSet("broadcast_id", []string{broadcastID}), unread},
 		{"whose event names a document", own, "", func(event *model.Event, _, _ map[string]any) {
 			artifact := documentID
 			event.ArtifactID = &artifact
@@ -514,6 +539,16 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			unlisted := "PUB-1"
 			event.IssueKey = &unlisted
 		}, notHeld},
+	}
+	// eventKeys are keys outside directMessageEventKeys on the frame's event, each of which the edge
+	// withholds.
+	eventKeys := []struct {
+		name  string
+		key   string
+		value any
+	}{
+		{"whose event has a key no such frame carries", "thread_logins", "alice"},
+		{"whose event has a key no such frame carries, valued null", "comment", nil},
 	}
 
 	type verdictCase struct {
@@ -533,6 +568,9 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 				data = withTopic(t, data, row.envelope)
 			}
 			cases = append(cases, verdictCase{frame.name + ", " + row.name, row.subject, data, row.want})
+		}
+		for _, row := range eventKeys {
+			cases = append(cases, verdictCase{frame.name + ", " + row.name, own, withEventKey(t, post(frame.frame), row.key, row.value), unread})
 		}
 	}
 	cases = append(cases,
