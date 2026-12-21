@@ -355,7 +355,8 @@ theorem r4_progressing (reaches : Notice → Prop) : Progressing reaches r4 := b
   have hc : NextMove reaches r4 (r4.tasks.getD 2 default) := .join (by decide +kernel) (by decide +kernel)
   have ha : NextMove reaches r4 (r4.tasks.getD 0 default) :=
     .waitsOn (by decide +kernel)
-      (WaitsFor.attester (u := r4.tasks.getD 2 default) (x := (r4.tasks.getD 0 default).id) (by decide +kernel)
+      (WaitsFor.attester (u := r4.tasks.getD 2 default) (x := (r4.tasks.getD 0 default).id)
+        (by decide +kernel) (by decide +kernel)
         (by decide +kernel) (by decide +kernel) AttestReach.self (by decide +kernel) (by decide +kernel)
         (by decide +kernel)) hc
   exact three_tasks (P := fun x => Finished x = false → NextMove reaches r4 x) (by decide +kernel)

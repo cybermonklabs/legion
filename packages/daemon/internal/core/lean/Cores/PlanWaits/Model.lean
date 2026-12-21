@@ -239,5 +239,9 @@ theorem implementingBridges_control :
       before rows ("ub", "start", 0) ("ta", "report", 1) &&
       before rows ("ta", "report", 1) ("a", "merge", 0)) = some true := by decide +kernel
 
+#print axioms coRead_ranks
+#print axioms implementingBridges_cycle
+#print axioms implementingBridges_control
+
 end
 end PlanWaits

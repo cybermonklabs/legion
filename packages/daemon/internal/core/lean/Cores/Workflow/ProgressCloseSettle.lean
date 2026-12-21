@@ -176,6 +176,26 @@ theorem implInput_task {s : State} (hI : Inv s) {t : Task} {id : String} (h : id
     ∃ u ∈ s.tasks, u.id = id ∧ implements u = true :=
   (Rows.implementationInputs_spec s.tasks t (nodup_of_inv hI)).2 id h
 
+/-- A step attests an implementation, either its own task or a reached implementation input.
+An empty head in this check is not a planner with no work to join. -/
+theorem attestedInput_implements {s : State} (hI : Inv s) {a : Task} (ha : a ∈ s.tasks)
+    {p : Int64} {id : String} (hin : id ∈ attestedInputs s a p) :
+    ∃ b ∈ s.tasks, b.id = id ∧ implements b = true := by
+  unfold attestedInputs at hin
+  split at hin
+  · exact False.elim (List.not_mem_nil hin)
+  · rcases hs : stepAt a p with ⟨lineStep, existsStep⟩
+    rw [hs] at hin
+    dsimp only at hin
+    split at hin
+    · exact False.elim (List.not_mem_nil hin)
+    · split at hin
+      · rename_i implementsOwn
+        split at hin
+        · exact False.elim (List.not_mem_nil hin)
+        · exact ⟨a, ha, (List.mem_singleton.mp hin).symm, implementsOwn⟩
+      · exact implInput_task hI hin
+
 theorem phase_merging_merges {t : Task} (h : phaseAt t = Merging) : merges t = true := by
   unfold phaseAt stepAt at h
   unfold merges

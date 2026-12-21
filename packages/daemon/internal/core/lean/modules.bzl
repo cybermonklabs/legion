@@ -1131,6 +1131,9 @@ MODULES = {
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.GateInputHeads": [
+        "Cores.Workflow.ProofsSettle",
+    ],
     "Cores.Workflow.GateRepair": [
         "Cores.Workflow.LackingRules",
     ],
@@ -1645,6 +1648,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Witnesses.GatePassedOnMain": [
+        "Cores.Workflow.Witnesses.ReachFinishedOnMain",
     ],
     "Cores.Workflow.Witnesses.GateUnreadable": [
         "Cores.Workflow.GateUnreadRules",

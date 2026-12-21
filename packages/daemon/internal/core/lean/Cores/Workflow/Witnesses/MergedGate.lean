@@ -387,6 +387,20 @@ theorem on_main_requests_only_the_union_of_ready_reads :
       [.oweOnMain 2 1 "hu" [{ key := "b", head := "hb" }, { key := "c", head := "hc" }]] := by
   decide +kernel
 
+/-- A loaded on-main passed input is finished to the gate's readiness check, but not
+done to the repair's input check. The two checks deliberately distinguish these states. -/
+def passedOnMainInput : Stepping :=
+  let x := finishedAttesterAtGate
+  let b := { x.s.tasks.getD 1 default with state := TaskPassed, passedHeadOnMain := true }
+  { x with s.tasks := x.s.tasks.set 1 b }
+
+theorem passed_on_main_input_is_not_a_done_input_for_repair :
+    let x := passedOnMainInput
+    let b := x.s.tasks.getD 1 default
+    inputDone b = true ∧ b.state = TaskPassed ∧
+      (mergeAttested x 0).1 = false ∧ staleAttesterMoves x.s = [] := by
+  decide +kernel
+
 /-- info: 'Workflow.Witnesses.MergedGate.co_read_recursion_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms co_read_recursion_refuted
 

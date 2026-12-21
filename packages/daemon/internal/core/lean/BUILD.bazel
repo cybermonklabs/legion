@@ -77,9 +77,20 @@ harness_test(
     data = [
         "entry-test.sh",
         ":Cores.Workflow.GateRepair",
+        ":Cores.Workflow.GateInputHeads",
         ":Cores.Workflow.C5",
+        ":Cores.Workflow.C5Settle",
         ":Cores.Workflow.Witnesses.MergedGate",
         ":Cores.Workflow.ProgressCloseRead",
         ":Cores.Workflow.ProgressCloseCx",
+    ],
+)
+
+harness_test(
+    name = "several_merges_reach_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.Witnesses.GatePassedOnMain",
     ],
 )
