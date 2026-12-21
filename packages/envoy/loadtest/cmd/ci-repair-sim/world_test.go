@@ -308,25 +308,6 @@ func TestTheRunSendsTheRatesFilesHourScaledPerPhase(t *testing.T) {
 	}
 }
 
-// A run's skew between a related pair (each check run's completion after its job's and after its
-// suite's completion) is exponential with a p99 of 2 minutes: about 1 % of the check runs complete
-// more than 2 minutes after their job.
-func TestTheSkewIsExponentialWithAP99OfTwoMinutes(t *testing.T) {
-	w := runWorld(t)
-	n, late := 0, 0
-	for _, run := range w.Runs {
-		for _, attempt := range run.Attempts {
-			for _, job := range attempt.Jobs {
-				n++
-				if job.Skew > 2*time.Minute {
-					late++
-				}
-			}
-		}
-	}
-	within(t, "check runs whose completion lands more than 2 minutes after their job's", late, n, 0.01)
-}
-
 // stepZeroBPairs are the world's pairs of related deliveries Step 0b pairs in production (plan §6
 // Step 0b), each read from the deliveries alone: a job's workflow_job completed (A) and its
 // check_run completed (B); a suite's check_suite completed (A) and the attempt's check_run completed

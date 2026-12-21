@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
-	"math"
 	"math/rand/v2"
 	"path/filepath"
 	"slices"
@@ -80,9 +79,19 @@ const (
 	shareMerge           = 0.0134 / (0.0892 + 0.0311)
 )
 
-// skewP99 is the provisional skew between related deliveries: exponential with this p99, G's floor
-// (cievents.DefaultWaits), until Step 0b measures production's.
-const skewP99 = 2 * time.Minute
+// skewMax is the largest skew the run draws between two related deliveries. Until Step 0b measures
+// production's, plan §6 Step 6 ("Durations and skew") varies it from zero to two minutes, G's floor
+// (cievents.DefaultWaits), in both arrival orders.
+const skewMax = 2 * time.Minute
+
+// skewPairs are Step 0b's pairs of related deliveries (plan §6 Step 0b), A and B: a job's
+// workflow_job and check_run completions; a suite's completion and its last check run's (the
+// attempt's check_run completed that arrives last); a workflow run's completion and its suite's.
+var skewPairs = [3]struct{ A, B string }{
+	{"workflow_job completed", "check_run completed"},
+	{"check_suite completed", "last check_run completed"},
+	{"workflow_run completed", "check_suite completed"},
+}
 
 // Phase is one stretch of the run at Scale times the rates file's 1x hour.
 type Phase struct {
@@ -221,7 +230,7 @@ type Attempt struct {
 
 // CheckRun is one job and its check run (the same id). Created, Started and Completed are when its
 // state changes; StartedField and CompletedField are what its body says (a carried-over run holds
-// attempt 1's). Skew is how long after its job's completion its own completion is delivered.
+// attempt 1's).
 type CheckRun struct {
 	ID                           int64
 	Name                         string
@@ -230,7 +239,6 @@ type CheckRun struct {
 	StartedField, CompletedField time.Time
 	Conclusion                   string
 	Ran                          bool
-	Skew                         time.Duration
 	CarriedFrom                  *CheckRun
 }
 
@@ -249,11 +257,19 @@ type Delivery struct {
 	Seq int
 }
 
-// EventAt is the moment the delivery's body describes: a check run's completion is delivered its
-// skew after it happened.
+// EventAt is the moment the delivery's body describes, at or before its arrival: a completion's is
+// when its object completed, which the skew from a related delivery can put before its arrival.
 func (d *Delivery) EventAt() time.Time {
-	if d.Kind == KindCheckRun && d.Action == "completed" {
+	if d.Action != "completed" {
+		return d.At
+	}
+	switch d.Kind {
+	case KindCheckRun, KindWorkflowJob:
 		return d.Job.Completed
+	case KindCheckSuite:
+		return d.Run.Attempts[d.Attempt-1].SuiteDoneAt
+	case KindWorkflowRun:
+		return d.Run.Attempts[d.Attempt-1].RunDoneAt
 	}
 	return d.At
 }
@@ -314,8 +330,6 @@ func Generate(shapes *Shapes, cfg Config) *World {
 	runsPerHour := rateWorkflowRuns / 3 / (1 + shareReRun)
 	headsPerHour := float64(len(shapes.Heads)) * runsPerHour / float64(hourRuns)
 	keep := rateCheckRuns / 2 / (runsPerHour * float64(hourJobs) / float64(hourRuns) * (1 + shareReRun))
-	skewRate := math.Log(100) / skewP99.Seconds()
-	skew := func() time.Duration { return time.Duration(rng.ExpFloat64() / skewRate * float64(time.Second)) }
 	between := func(lo, hi time.Duration) time.Duration { return lo + time.Duration(rng.Int64N(int64(hi-lo))) }
 
 	nextCheck, nextSuite, nextRun := int64(checkRunBase), int64(suiteBase), int64(runBase)
@@ -359,16 +373,16 @@ func Generate(shapes *Shapes, cfg Config) *World {
 					if rng.Float64() >= keep {
 						continue
 					}
-					first.Jobs = append(first.Jobs, newJob(&nextCheck, first, fmt.Sprintf("job-%d", j), first.Start, js, skew()))
+					first.Jobs = append(first.Jobs, newJob(&nextCheck, first, fmt.Sprintf("job-%d", j), first.Start, js))
 				}
 				if len(first.Jobs) == 0 {
 					j := rng.IntN(len(rs.Jobs))
-					first.Jobs = append(first.Jobs, newJob(&nextCheck, first, fmt.Sprintf("job-%d", j), first.Start, rs.Jobs[j], skew()))
+					first.Jobs = append(first.Jobs, newJob(&nextCheck, first, fmt.Sprintf("job-%d", j), first.Start, rs.Jobs[j]))
 				}
 				first.finish(between(time.Second, 5*time.Second), between(time.Second, 5*time.Second))
 				run.Attempts = []*Attempt{first}
 				if rng.Float64() < shareReRun {
-					w.reRun(rng, run, &nextCheck, skew, between)
+					w.reRun(rng, run, &nextCheck, between)
 				}
 				h.Runs = append(h.Runs, run)
 				w.Runs = append(w.Runs, run)
@@ -416,12 +430,12 @@ func (w *World) pullRequestHead(rng *rand.Rand, h *Head, open map[string][]*Pull
 }
 
 // newJob is a check run of attempt a from its shape js, created js.Offset after start.
-func newJob(next *int64, a *Attempt, name string, start time.Time, js JobShape, skew time.Duration) *CheckRun {
+func newJob(next *int64, a *Attempt, name string, start time.Time, js JobShape) *CheckRun {
 	created := start.Add(time.Duration(js.Offset) * time.Second)
 	started := created.Add(time.Duration(js.Queue) * time.Second)
 	completed := started.Add(time.Duration(js.Duration) * time.Second)
 	job := &CheckRun{ID: *next, Name: name, Attempt: a, Created: created, Started: started, Completed: completed,
-		StartedField: started, CompletedField: completed, Conclusion: js.Conclusion, Ran: js.Duration > 0, Skew: skew}
+		StartedField: started, CompletedField: completed, Conclusion: js.Conclusion, Ran: js.Duration > 0}
 	*next++
 	return job
 }
@@ -456,7 +470,7 @@ func (a *Attempt) finish(suiteAfter, runAfter time.Duration) {
 // reRun gives run its second attempt, 2 to 30 minutes after attempt 1 ended: every job again
 // (full), or only the failed and cancelled ones (else about half), the rest carried over as new
 // check runs holding attempt 1's times and conclusion (partial); one in five with one job fewer.
-func (w *World) reRun(rng *rand.Rand, run *WorkflowRun, next *int64, skew func() time.Duration, between func(lo, hi time.Duration) time.Duration) {
+func (w *World) reRun(rng *rand.Rand, run *WorkflowRun, next *int64, between func(lo, hi time.Duration) time.Duration) {
 	first := run.Attempts[0]
 	r := &ReRun{Partial: rng.Float64() < sharePartial, Fed: rng.Float64() < shareFed, OneFewer: rng.Float64() < shareOneFewer}
 	switch u := rng.Float64(); {
@@ -500,13 +514,13 @@ func (w *World) reRun(rng *rand.Rand, run *WorkflowRun, next *int64, skew func()
 		if !again[i] {
 			copied := &CheckRun{ID: *next, Name: j1.Name, Attempt: second, Created: second.Start.Add(time.Second),
 				Started: second.Start.Add(time.Second), Completed: second.Start.Add(2 * time.Second),
-				StartedField: j1.StartedField, CompletedField: j1.CompletedField, Conclusion: j1.Conclusion, Skew: skew(), CarriedFrom: j1}
+				StartedField: j1.StartedField, CompletedField: j1.CompletedField, Conclusion: j1.Conclusion, CarriedFrom: j1}
 			*next++
 			second.Jobs = append(second.Jobs, copied)
 			continue
 		}
 		offset := j1.Created.Sub(first.Start)
-		job := &CheckRun{ID: *next, Name: j1.Name, Attempt: second, Conclusion: j1.Conclusion, Ran: j1.Ran, Skew: skew()}
+		job := &CheckRun{ID: *next, Name: j1.Name, Attempt: second, Conclusion: j1.Conclusion, Ran: j1.Ran}
 		*next++
 		job.Created = second.Start.Add(offset)
 		job.Started = job.Created.Add(j1.Started.Sub(j1.Created))
@@ -524,16 +538,18 @@ func (w *World) reRun(rng *rand.Rand, run *WorkflowRun, next *int64, skew func()
 
 // deliveries makes every delivery of the world: for each attempt its workflow_run requested, in
 // progress and completed; for attempt 1 at shareSuiteRequest its check_suite requested; for each
-// job its check_run created and completed (the completion its skew late), and, where the attempt is
-// fed, its workflow_job queued, in progress (a job that ran) and completed (a carried-over run
-// completed alone); and the attempt's check_suite completed.
+// job its check_run created and completed, and, where the attempt is fed, its workflow_job queued,
+// in progress (a job that ran) and completed (a carried-over run completed alone); and the
+// attempt's check_suite completed. Each arrives at the moment it describes, but the completions
+// Step 0b pairs arrive a drawn skew apart (apart, completions).
 func (w *World) deliveries(rng *rand.Rand) {
-	add := func(at time.Time, kind, action string, run *WorkflowRun, attempt int, job *CheckRun) {
+	add := func(at time.Time, kind, action string, run *WorkflowRun, attempt int, job *CheckRun) *Delivery {
 		d := &Delivery{At: at, Kind: kind, Action: action, Head: run.Head, Run: run, Attempt: attempt, Job: job}
 		w.Deliveries = append(w.Deliveries, d)
 		if job == nil {
 			w.runLevel[runDelivery{run.ID, attempt, kind, action}] = d
 		}
+		return d
 	}
 	for _, run := range w.Runs {
 		for _, a := range run.Attempts {
@@ -542,26 +558,122 @@ func (w *World) deliveries(rng *rand.Rand) {
 				add(a.Start, KindCheckSuite, "requested", run, a.N, nil)
 			}
 			add(a.FirstStart, KindWorkflowRun, "in_progress", run, a.N, nil)
+			var last, lastJob *Delivery
 			for _, job := range a.Jobs {
 				add(job.Created, KindCheckRun, "created", run, a.N, job)
-				add(job.Completed.Add(job.Skew), KindCheckRun, "completed", run, a.N, job)
-				if !a.Fed {
-					continue
+				done := add(job.Completed, KindCheckRun, "completed", run, a.N, job)
+				var jobDone *Delivery
+				if a.Fed {
+					if job.CarriedFrom == nil {
+						add(job.Created, KindWorkflowJob, "queued", run, a.N, job)
+						if job.Ran {
+							add(job.Started, KindWorkflowJob, "in_progress", run, a.N, job)
+						}
+					}
+					jobDone = add(job.Completed, KindWorkflowJob, "completed", run, a.N, job)
+					apart(rng, jobDone, done)
 				}
-				if job.CarriedFrom != nil {
-					add(job.Completed, KindWorkflowJob, "completed", run, a.N, job)
-					continue
+				if last == nil || done.At.After(last.At) {
+					last, lastJob = done, jobDone
 				}
-				add(job.Created, KindWorkflowJob, "queued", run, a.N, job)
-				if job.Ran {
-					add(job.Started, KindWorkflowJob, "in_progress", run, a.N, job)
-				}
-				add(job.Completed, KindWorkflowJob, "completed", run, a.N, job)
 			}
-			add(a.SuiteDoneAt, KindCheckSuite, "completed", run, a.N, nil)
-			add(a.RunDoneAt, KindWorkflowRun, "completed", run, a.N, nil)
+			suite := add(a.SuiteDoneAt, KindCheckSuite, "completed", run, a.N, nil)
+			runDone := add(a.RunDoneAt, KindWorkflowRun, "completed", run, a.N, nil)
+			completions(rng, last, lastJob, suite, runDone)
 		}
 	}
+}
+
+// skew is a skew drawn uniformly from 0 to skewMax.
+func skew(rng *rand.Rand) time.Duration { return time.Duration(rng.Int64N(int64(skewMax) + 1)) }
+
+// apart makes a and b, two deliveries of one moment (Step 0b's pair of a job's workflow_job and
+// check_run completions), arrive a skew apart, either first, half each.
+func apart(rng *rand.Rand, a, b *Delivery) {
+	s := skew(rng)
+	if rng.Float64() < 0.5 {
+		b.At = a.At.Add(s)
+	} else {
+		a.At = b.At.Add(s)
+	}
+}
+
+// completions sets when an attempt's suite and workflow-run completions arrive, from last, its
+// check_run completed that arrives last, and lastJob, that run's workflow_job completed (nil where
+// the attempt sends none). The suite's arrives a skew after last or a skew before it, half each
+// (Step 0b's pair of a suite's completion and its last check run's). The workflow run's arrives a
+// skew from the suite's on the same side as last (the pair of a workflow run's completion and its
+// suite's), so no check run arrives more than skewMax after either completion, the proofs need 1
+// waits G after. Where that puts a completion before the moment it describes, all four arrive later
+// by the same time, which keeps each skew.
+func completions(rng *rand.Rand, last, lastJob, suite, runDone *Delivery) {
+	toSuite, toRun := skew(rng), skew(rng)
+	if rng.Float64() < 0.5 {
+		suite.At = last.At.Add(toSuite)
+		runDone.At = suite.At.Add(-toRun)
+	} else {
+		suite.At = last.At.Add(-toSuite)
+		runDone.At = suite.At.Add(toRun)
+	}
+	late := max(suite.EventAt().Sub(suite.At), runDone.EventAt().Sub(runDone.At), 0)
+	for _, d := range [...]*Delivery{last, lastJob, suite, runDone} {
+		if d != nil {
+			d.At = d.At.Add(late)
+		}
+	}
+}
+
+// SkewSummary is the skew the run drew between related deliveries: the largest it allows, and each
+// of Step 0b's pairs as drawn.
+type SkewSummary struct {
+	MaxSeconds float64
+	Pairs      []PairSkew
+}
+
+// PairSkew is one of Step 0b's pairs as the world drew it: its two deliveries, how many pairs, how
+// many arrived with B first, and the skew's p50, p99 and largest in seconds.
+type PairSkew struct {
+	A, B                               string
+	Pairs, BFirst                      int
+	P50Seconds, P99Seconds, MaxSeconds float64
+}
+
+// skewSummary reads each of skewPairs' skews, B's arrival less A's, from the world's deliveries.
+func (w *World) skewSummary() SkewSummary {
+	var skews [len(skewPairs)][]time.Duration
+	for _, run := range w.Runs {
+		for _, a := range run.Attempts {
+			var last *Delivery
+			for _, job := range a.Jobs {
+				done := w.checkDelivery(job, "completed")
+				if last == nil || done.At.After(last.At) {
+					last = done
+				}
+				if jobDone := w.jobDelivery(job, "completed"); jobDone != nil {
+					skews[0] = append(skews[0], done.At.Sub(jobDone.At))
+				}
+			}
+			suite := w.runDeliveryOf(run, a.N, KindCheckSuite, "completed")
+			skews[1] = append(skews[1], last.At.Sub(suite.At))
+			skews[2] = append(skews[2], suite.At.Sub(w.runDeliveryOf(run, a.N, KindWorkflowRun, "completed").At))
+		}
+	}
+	s := SkewSummary{MaxSeconds: skewMax.Seconds()}
+	for i, pair := range skewPairs {
+		p := PairSkew{A: pair.A, B: pair.B, Pairs: len(skews[i])}
+		for j, d := range skews[i] {
+			if d < 0 {
+				p.BFirst++
+				skews[i][j] = -d
+			}
+		}
+		slices.Sort(skews[i])
+		if n := len(skews[i]); n > 0 {
+			p.P50Seconds, p.P99Seconds, p.MaxSeconds = skews[i][(n-1)/2].Seconds(), skews[i][(n-1)*99/100].Seconds(), skews[i][n-1].Seconds()
+		}
+		s.Pairs = append(s.Pairs, p)
+	}
+	return s
 }
 
 // withhold marks the withheld deliveries, each with its reason: first the quiet heads (c, and e's

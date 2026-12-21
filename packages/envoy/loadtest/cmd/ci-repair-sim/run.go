@@ -236,26 +236,27 @@ func writeJSON(path string, v any) error {
 	return os.WriteFile(path, append(b, '\n'), 0o644)
 }
 
-// WorldSummary is what world.json holds: the run's phases, start and end, and its counts.
+// WorldSummary is what world.json holds: the run's phases, start and end, its counts, and the skew
+// it drew between related deliveries.
 type WorldSummary struct {
-	Start, End     time.Time
-	Phases         []Phase
-	Seed           uint64
-	Heads          map[string]int
-	Runs, ReRuns   int
-	CheckRuns      int
-	Deliveries     map[string]int
-	Withheld       map[string]int
-	QuietHeads     map[string]int
-	PullRequests   int
-	Merged         int
-	SkewP99Seconds float64
+	Start, End   time.Time
+	Phases       []Phase
+	Seed         uint64
+	Heads        map[string]int
+	Runs, ReRuns int
+	CheckRuns    int
+	Deliveries   map[string]int
+	Withheld     map[string]int
+	QuietHeads   map[string]int
+	PullRequests int
+	Merged       int
+	Skew         SkewSummary
 }
 
 func summarize(w *World) WorldSummary {
 	s := WorldSummary{Start: w.Config.Start, End: w.Config.End(), Phases: w.Config.Phases, Seed: w.Config.Seed,
 		Heads: map[string]int{}, Deliveries: map[string]int{}, Withheld: map[string]int{}, QuietHeads: map[string]int{},
-		PullRequests: len(w.PRs), SkewP99Seconds: skewP99.Seconds()}
+		PullRequests: len(w.PRs), Skew: w.skewSummary()}
 	for _, h := range w.Heads {
 		s.Heads[h.Kind]++
 		if h.Quiet != "" {

@@ -65,8 +65,7 @@ func reportCmd(args []string) error {
 	if err := readJSONFile(filepath.Join(*dir, "world.json"), &world); err != nil {
 		return err
 	}
-	r := Report{Start: world.Start, End: world.End, Provisional: "the skew between related deliveries is drawn " +
-		"from G's 2-minute floor, not Step 0b's production measurement; the askable heads are " + orUnknown(*askable)}
+	r := Report{Start: world.Start, End: world.End, Provisional: skewProvisional(world.Skew) + "; the askable heads are " + orUnknown(*askable)}
 	at := world.Start
 	for _, p := range world.Phases {
 		if p.Scale >= 10 && r.TenXStart.IsZero() {
@@ -79,6 +78,7 @@ func reportCmd(args []string) error {
 	}
 	passes, passErr := readPasses(*dispatchLog)
 	r.Readings = append(r.Readings,
+		skewReading(world),
 		callsReading(*dir, world),
 		backlogReading(*dir, world, r),
 		rerunReading(*dir),
@@ -101,6 +101,38 @@ func orUnknown(s string) string {
 		return "UNKNOWN"
 	}
 	return s
+}
+
+// skewProvisional says how the run drew the skew between related deliveries: until Step 0b
+// measures production's, the reason every reading is provisional.
+func skewProvisional(s SkewSummary) string {
+	if s.MaxSeconds == 0 {
+		return "the skew between related deliveries is UNKNOWN: world.json names none, and Step 0b has not measured production's"
+	}
+	return fmt.Sprintf("the skew between related deliveries is drawn, not measured: each of Step 0b's three pairs arrives 0 to %g "+
+		"minutes apart, uniformly, in either order, half each, until Step 0b measures production's", s.MaxSeconds/60)
+}
+
+// skewReading is the skew the run drew between related deliveries (plan §6 Step 6, "Durations and
+// skew"): until Step 0b measures production's, each of Step 0b's pairs at most 2 minutes apart, in
+// both arrival orders.
+func skewReading(world WorldSummary) Reading {
+	read := Reading{Name: "skew between related deliveries (drawn, not measured)",
+		Rule: "each of Step 0b's pairs at most 2 minutes apart, each arrival order occurring"}
+	if len(world.Skew.Pairs) == 0 {
+		read.Verdict, read.Value = Unknown, "world.json names no drawn skew"
+		return read
+	}
+	ok := true
+	var parts []string
+	for _, p := range world.Skew.Pairs {
+		ok = ok && p.BFirst > 0 && p.BFirst < p.Pairs && p.MaxSeconds <= skewMax.Seconds()
+		parts = append(parts, fmt.Sprintf("%s and %s: %d pairs, %s first in %.1f %%, p50 %.1f s, p99 %.1f s, largest %.1f s",
+			p.A, p.B, p.Pairs, p.B, 100*float64(p.BFirst)/float64(max(p.Pairs, 1)), p.P50Seconds, p.P99Seconds, p.MaxSeconds))
+	}
+	read.Value = strings.Join(parts, "; ")
+	read.Verdict = verdict(ok)
+	return read
 }
 
 // callsReading is plan line 787's ci_repair calls an hour against the 1,200 cap, from the

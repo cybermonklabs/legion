@@ -169,8 +169,13 @@ the Job's log how far it came.
 
 ### Limits of this measurement
 
-- The skew between related deliveries is drawn from G's 2-minute floor, not from Step 0b's
-  production measurement, so every reading of a run before Step 0b is provisional.
+- The skew between related deliveries is drawn, not measured, so every reading of a run before
+  Step 0b is provisional. Each of Step 0b's three pairs (a job's `workflow_job` and `check_run`
+  completions; a suite's completion and its last check run's; a workflow run's completion and its
+  suite's) arrives 0 to 2 minutes apart, uniformly, in either order, half each. The workflow run's
+  completion arrives on the same side of the suite's as the last check run's, so no check run
+  arrives more than 2 minutes after a completion that need 1 takes as its proof. `world.json`
+  holds each pair as the run drew it, and the report posts it as its first reading.
 - The askable heads are a BigQuery estimate, not production's count: `seed.json` holds the
   estimate, its query and its read time, and the report names it.
 - The stand-in verifies a JWT's signature, not its expiry.
