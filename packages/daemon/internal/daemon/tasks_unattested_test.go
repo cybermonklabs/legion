@@ -6,9 +6,10 @@
 // works is refused, and the reader stays and attests a. The control gives a an independent
 // attesting reader, and the rig drives a through its real facts, its implementer's completion, its
 // retro and the merge, to the issue's end, where a waits for that reader's pass before it is done.
-// A plan an older release stored with such a task is taken and warned of across a restart where a
-// version leaves the task as it was, and refused where a version changes its steps. Each test reads
-// the answer, the daemon's own JSON log and the plan rows of the store, and logs OUTCOME lines.
+// A plan an older release stored with such a task is taken and warned of across a restart where it
+// is given again untouched, and refused where a version changes the task's text or its steps. Each
+// test reads the answer, the daemon's own JSON log and the plan rows of the store, and logs OUTCOME
+// lines.
 package daemon
 
 import (
@@ -177,12 +178,13 @@ func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, bo
 
 // The plan in force of the issue is version 1, task a with the one step implementer, stored as a
 // release before the check of attestation took it (seedUnattestedPlan); the daemon then restarts on
-// the same store. After the restart, a give again of version 1, and version 2, which changes only
-// a's text, are each taken with exactly one plan_would_refuse line at Warn that names the version,
-// a and the reason. Version 3, which changes a's steps to `implementer planner`, and version 4,
-// which gives its implementer a key, are each refused naming a, store nothing and log one
-// plan_refused_unattested line and no warning (assertUnattestedRefusal). The control, version 5,
-// attests a with a reviewer, and is taken with no warning.
+// the same store. After the restart, a give again of version 1 is taken, the old plan untouched,
+// with exactly one plan_would_refuse line at Warn that names the version, a and the reason.
+// Version 2, which changes only a's text, version 3, which changes a's steps to `implementer
+// planner`, and version 4, which gives its implementer a key, each change a, so each is refused
+// naming a, stores nothing and logs one plan_refused_unattested line and no warning
+// (assertUnattestedRefusal). The control, version 5, attests a with a reviewer, and is taken with no
+// warning.
 func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -219,22 +221,21 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	stored("after the give again", 1)
 
 	r.editPlan(artifact, map[string]any{"op": "replace", "find": "Write a.txt, the work of task a.", "with": "Write a.txt, the work of task a, as before."}, 2)
-	status, body, lines, _ = give(2)
-	warned("version 2, which changes only a's text", 2, status, body, lines)
-	stored("after version 2", 1, 2)
-
 	for _, change := range []struct {
 		what, steps string
 		version     int
 	}{
+		{what: "version 2, which changes only a's text", version: 2},
 		{what: "version 3, which changes a's steps to implementer planner", steps: "implementer planner", version: 3},
 		{what: "version 4, which gives a's implementer a key", steps: "implementer:solo", version: 4},
 	} {
-		r.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task", "attributes": map[string]any{"steps": change.steps}}, change.version)
+		if change.steps != "" {
+			r.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task", "attributes": map[string]any{"steps": change.steps}}, change.version)
+		}
 		var before planRecord
 		status, body, _, before = give(change.version)
 		r.assertUnattestedRefusal(change.what, change.version, status, body, before)
-		stored("after "+change.what, 1, 2)
+		stored("after "+change.what, 1)
 	}
 
 	r.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task", "attributes": map[string]any{"steps": "implementer reviewer"}}, 5)
@@ -242,7 +243,7 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	if status != http.StatusOK || len(lines) != 0 {
 		t.Errorf("control: version 5, which attests a, = %d %s with the lines %q, want 200 and no plan_would_refuse line", status, body, lines)
 	}
-	stored("control: after version 5", 1, 2, 5)
+	stored("control: after version 5", 1, 5)
 }
 
 // planRecord is what the rig's issue holds of its plans at a moment: the versions issue_plans holds,
