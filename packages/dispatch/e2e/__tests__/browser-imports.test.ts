@@ -1,15 +1,21 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bundler, moduleClosure, programOptions, resolveModule } from "../browser-imports";
+import {
+  bundler,
+  type ClosureRequest,
+  dependencies,
+  groupInputs,
+  moduleClosure,
+  programOptions,
+  resolveModule,
+} from "../browser-imports";
 
 const readDisk = (path: string) =>
   existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
 
-const sources: Record<string, string> = { "/e2e/side.ts": "export const s = 1;" };
-
-/** tsconfig.base.json's mapping of the harness's package name, rooted at / for these sources. */
+/** tsconfig.base.json's mapping of the harness's package name, rooted at /. */
 const aliased = () => ({
   ...bundler,
   baseUrl: "/",
@@ -17,8 +23,11 @@ const aliased = () => ({
 });
 
 test("the harness's package name resolves through the program's paths, and fails closed without them", () => {
-  const readAlias = (path: string) =>
-    path === "/e2e/alias.e2e.ts" ? `import { s } from '@legion/dispatch-e2e/side';` : sources[path];
+  const readAlias = (path: string) => {
+    if (path === "/e2e/alias.e2e.ts") return `import { s } from '@legion/dispatch-e2e/side';`;
+    if (path === "/e2e/side.ts") return "export const s = 1;";
+    return undefined;
+  };
   expect(moduleClosure(["/e2e/alias.e2e.ts"], readAlias, new Map(), aliased)).toEqual([
     "/e2e/alias.e2e.ts",
     "/e2e/side.ts",

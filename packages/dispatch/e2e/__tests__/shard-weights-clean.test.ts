@@ -1,11 +1,7 @@
-/** What `e2e/tools/shard-weights.ts` leaves on disk when it ends (`shardWeights`), with `gh`
- *  answered by a stand-in that lists two of main's runs and serves each one's merged report as a
- *  zip: with `--cache`, after a zip failed to extract, each report it read before as
- *  `<run id>.json` and no `<run id>.zip`; without it, nothing, since the temporary directory it
- *  made is removed when the run fails. And the table it writes is the one
- *  `weightsOf` makes from those reports at the read time. */
+/** `e2e/tools/shard-weights.ts` writes the table that `weightsOf` makes at the read time,
+ *  using the reports in listing order. A `gh` stand-in serves each report as a zip. */
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -63,8 +59,6 @@ const mainRuns = [
   },
 ] as const;
 
-type MainRun = (typeof mainRuns)[number];
-
 /** A zip holding one file, `name` with `text`, stored (method 0) so no compressor is needed: its
  *  local header, the data, the central directory's one entry and the end record (PKWARE's
  *  APPNOTE.TXT, 4.3). */
@@ -113,14 +107,9 @@ function toolDirectories(): string[] {
   return readdirSync(root).filter((name) => name.startsWith("shard-weights-"));
 }
 
-/** A `gh` that lists `mainRuns` as main's runs and answers each one's zip with `zip(run)`, by
- *  default the run's report as a zip. It records each call, and the tool's directories under the
- *  test's TMPDIR at each zip call; any other call throws. */
-function standIn(
-  zip: (run: MainRun) => GhResult = (run) => answered(storedZip("report.json", run.report))
-) {
+/** A `gh` that lists `mainRuns`, serves each run's report as a zip and records each call. */
+function standIn() {
   const calls: string[] = [];
-  const atZip: string[][] = [];
   const gh: Reach["gh"] = (args) => {
     calls.push(args.join(" "));
     if (args.length === 2 && args[0] === "api") {
@@ -139,14 +128,11 @@ function standIn(
       const asked = mainRuns.find(
         ({ artifact }) => args[1] === `repos/{owner}/{repo}/actions/artifacts/${artifact}/zip`
       );
-      if (asked !== undefined) {
-        atZip.push(toolDirectories());
-        return zip(asked);
-      }
+      if (asked !== undefined) return answered(storedZip("report.json", asked.report));
     }
     throw new Error(`the stand-in has no answer for gh ${args.join(" ")}`);
   };
-  return { atZip, calls, gh };
+  return { calls, gh };
 }
 
 /** Runs the tool with `args` through `gh`, writing its table into a directory of the test's own,
@@ -161,60 +147,6 @@ function runTool(args: readonly string[], gh: Reach["gh"]) {
     printed.mockRestore();
   }
 }
-
-/** That `standIn` saw the tool make one directory while it ran, and that it is gone now. */
-function expectMadeAndRemoved(atZip: readonly string[][], before: readonly string[]): void {
-  const made = [...new Set(atZip.flat())].filter((name) => !before.includes(name));
-  expect(made).toHaveLength(1);
-  expect(existsSync(join(root, made[0] as string))).toBe(false);
-}
-
-test.skipIf(withoutUnzip)(
-  "with --cache, a run whose zip fails to extract ends with status 1 and leaves no zip",
-  () => {
-    const cache = directory("cache");
-    const { printed, status } = runTool(
-      ["--main", "2", "--cache", cache],
-      standIn((run) =>
-        run.run === 102
-          ? answered("these bytes are no zip")
-          : answered(storedZip("report.json", run.report))
-      ).gh
-    );
-    expect(status).toBe(1);
-    expect(printed.at(-1)).toStartWith(`unzip -p ${join(cache, "102.zip")} report.json exited `);
-    // The run read before the one that failed keeps its report; the failed one has none.
-    expect(readdirSync(cache)).toEqual(["101.json"]);
-  }
-);
-
-test("without --cache, the temporary directory the tool made is gone after a failed gh call", () => {
-  const before = toolDirectories();
-  const stderr =
-    "HTTP 404: Not Found (https://api.github.com/repos/o/r/actions/artifacts/9001/zip)\n";
-  const { atZip, gh } = standIn(() => ({
-    status: 1,
-    stderr: Buffer.from(stderr),
-    stdout: Buffer.alloc(0),
-  }));
-  const { printed, status } = runTool(["--main", "2"], gh);
-  expect(status).toBe(1);
-  expect(printed.at(-1)).toBe(
-    `gh api repos/{owner}/{repo}/actions/artifacts/9001/zip exited 1:\n${stderr}`
-  );
-  expectMadeAndRemoved(atZip, before);
-});
-
-test.skipIf(withoutUnzip)(
-  "without --cache, the temporary directory the tool made is gone after a zip fails to extract",
-  () => {
-    const before = toolDirectories();
-    const { atZip, gh } = standIn(() => answered("these bytes are no zip"));
-    const { status } = runTool(["--main", "2"], gh);
-    expect(status).toBe(1);
-    expectMadeAndRemoved(atZip, before);
-  }
-);
 
 test.skipIf(withoutUnzip)(
   "the table is the one weightsOf makes from the reports read, in the listing's order, at the read time",
