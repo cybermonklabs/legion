@@ -33,9 +33,10 @@ func (s *server) commentProjectionKind(ctx context.Context, comment model.Commen
 //
 // comment is the row as the route's queued write of it leaves it, which the table holds only
 // once Commit has run that write: an anchored one is registered on ledger as that write leaves
-// it (registerCommentAnchor), for the anchor refreshes ProjectMark runs, and a reply takes its
-// own place in the chain the table holds (withWrittenReply), so the record names the body the
-// write leaves rather than the one it replaces.
+// it (registerCommentAnchor), for the anchor refreshes ProjectMark runs, whose events it gives
+// (giveCommentAnchorRefreshes), and a reply takes its own place in the chain the table holds
+// (withWrittenReply), so the record names the body the write leaves rather than the one it
+// replaces.
 //
 // A decided or orphaned suggestion's mark is gone, so it has no projection kind to carry; the
 // write still lands and ProjectMark writes only the marks map, as a reply, a reopen and a
@@ -55,7 +56,7 @@ func (s *server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		}
 		marked = root
 	} else {
-		s.registerCommentAnchor(ledger, comment, actor, true)
+		registerCommentAnchor(ledger, comment)
 	}
 	replies, err := s.loadReplyChain(ctx, tx, everyReader, "reply_to", marked.ID)
 	if err != nil {
@@ -66,8 +67,11 @@ func (s *server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 	if err != nil {
 		return err
 	}
-	return s.deps.Docs.ProjectMark(ctx, marked.Anchor.ArtifactID, marked.Anchor.MarkID,
-		commentMarkRecord(marked, replies, projectionKind), actor)
+	if err := s.deps.Docs.ProjectMark(ctx, marked.Anchor.ArtifactID, marked.Anchor.MarkID,
+		commentMarkRecord(marked, replies, projectionKind), actor); err != nil {
+		return err
+	}
+	return s.giveCommentAnchorRefreshes(ctx, tx, ledger, comment, actor, true)
 }
 
 // withWrittenReply is replies, a chain loadReplyChain read, with written in place of the row of
@@ -232,11 +236,10 @@ func (s *server) commentArtifactName(ctx context.Context, tx pgx.Tx, comment mod
 // leaves it (docs.Ledger.RegisterPendingAnchor): the anchor refreshes the transaction runs after
 // that write - ProjectMark's - read the open anchors from the table, which holds the write only
 // once Commit has run it, so they take this row from the ledger, as they would have read it after
-// the write. An unresolved row is refreshed, and a refresh that moves its anchor prepares its
-// event (commentAnchorRefreshEvent); a resolved one no longer is. A comment without an anchor has
-// nothing to register. stored says the table already holds the row (an update rather than a new
-// comment's insert).
-func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor, stored bool) {
+// the write. An unresolved row is refreshed, and the route gives the event of each refresh that
+// moves its anchor (giveCommentAnchorRefreshes); a resolved one no longer is. A comment without an
+// anchor has nothing to register.
+func registerCommentAnchor(ledger *docs.Ledger, comment model.Comment) {
 	if comment.Anchor == nil {
 		return
 	}
@@ -244,17 +247,36 @@ func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Commen
 	if comment.Suggestion != nil {
 		kind = docs.MarkSuggestion
 	}
-	row := docs.PendingAnchor{ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved}
-	if row.Open {
-		row.Event = func(ctx context.Context, tx pgx.Tx) (func(model.Anchor) (model.Event, error), error) {
-			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
-		}
+	ledger.RegisterPendingAnchor(docs.PendingAnchor{ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved, OwnEvent: true})
+}
+
+// giveCommentAnchorRefreshes gives the comment.anchor_refreshed event of each refresh so far that
+// moved the anchor of comment, which registerCommentAnchor registered on ledger
+// (docs.Ledger.AnchorRefreshes); the refresh's step appends each in its own place among its
+// events. A route calls it with the comment as it registered it, after the last document write
+// that can refresh that comment's anchor: a refresh whose event no route gave fails the commit.
+// stored says the table already holds the row (an update rather than a new comment's insert).
+func (s *server) giveCommentAnchorRefreshes(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, actor model.Actor, stored bool) error {
+	refreshes := ledger.AnchorRefreshes(comment.ID)
+	if len(refreshes) == 0 {
+		return nil
 	}
-	ledger.RegisterPendingAnchor(row)
+	build, err := s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
+	if err != nil {
+		return err
+	}
+	for _, refresh := range refreshes {
+		event, err := build(refresh.Anchor)
+		if err != nil {
+			return err
+		}
+		refresh.Give(event)
+	}
+	return nil
 }
 
 // commentAnchorRefreshEvent builds comment's comment.anchor_refreshed event for a refresh that
-// moves its anchor (docs.PendingAnchor.Event): the row as the route's write leaves it, with the
+// moves its anchor (giveCommentAnchorRefreshes): the row as the route's write leaves it, with the
 // quote and orphaned flag the refresh writes, as the refresh reads a stored row back. What it
 // reads - the anchor document's name and key, and a stored row's mention and delivery rows - it
 // reads here, in the read phase, once the refresh has found the anchor moved; a new comment's

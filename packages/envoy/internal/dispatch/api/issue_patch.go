@@ -556,7 +556,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// the links' owners) or the issue it reads back before the commit holds them (its external
 	// links, one batch of their own: writeExternalLinks).
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	rankPlan, err := planBoardMove(ctx, tx, call) // before any lock
 	if err != nil {
 		return issueWriteResult{}, err
