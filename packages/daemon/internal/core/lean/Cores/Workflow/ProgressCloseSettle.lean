@@ -1103,7 +1103,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         cases himp : implements t
         · have hrj : rejoinsUnread A t = true := by
             unfold rejoinsUnread
-            simp only [hattA, hlA, hOn, himp, hunr, hg]
+            simp only [hattA, hlA, hOn, himp, hunr, hg, Bool.true_or]
             rfl
           have := hRJ hrj
           rw [hfa] at this
@@ -1167,7 +1167,15 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         cases hc : containsAttestationHeads S t
         · exfalso
           cases himp : implements t
-          · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
+          · have hg : gateReadLacksHead A t = true := by
+              unfold gateReadLacksHead
+              simp [hrun, hwt, hm, hDoneA, hRS, hrs, hCAH, hc]
+            have hrj : rejoinsUnread A t = true := by
+              unfold rejoinsUnread
+              simp [hattA, hlA, hOn, hrun, hwt, hm, himp, hg]
+            have := hRJ hrj
+            rw [hfa] at this
+            exact absurd this (by decide)
           · have hrl : returnsLacking A t = true := by
               unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inr hc)]
             rw [hRL] at hrl; exact absurd hrl (by decide)

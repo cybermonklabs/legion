@@ -751,9 +751,8 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- Reached by: `Workflow.Progress.Stalls.attestHeadScope_stalls`
     sorry
   by_cases h8 : MergeMissingAttestationHead (closeFact step s «at» mid post)
-  · -- SHARED stall: p-after-cutover's item, decided 2026-12-18 19:41Z. After-cutover PR: merge task whose read lacks
-    -- an attestation head rejoins. Reached by: `Workflow.Progress.Stalls.mergeMissingHead_stalls`,
-    -- `Workflow.Witnesses.ReachMergeMissing.route_stalls`
+  · -- A passed merge task still stalls here. The gate-waiting route rejoins instead
+    -- (`Workflow.Witnesses.ReachMergeMissing.route_rejoins`).
     sorry
   by_cases h9 : WorkNotStanding (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1).

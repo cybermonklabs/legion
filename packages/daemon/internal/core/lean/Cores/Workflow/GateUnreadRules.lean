@@ -19,10 +19,9 @@ that implements nothing is rejoined.
   attesting place on its line) is rejoined by the settle's last pass: back at its first attesting place, running,
   waiting for the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`).
   `gate_attester_unread_joins`: so it runs and waits for its join, the next move M5 of the progress guarantee.
-- `rejoinsUnread_iff` and `rejoin_cases_disjoint`: the pass's rejoin case is the case of 2026-12-17 08:05Z
-  (`passedRejoins`) or the decided one (`gateRejoins`), and no task is in both.
-- `returnLacking_gate_frame`: from every stepping no task of which is in the decided case, the pass is the pass before
-  the decision (`passedRejoinPass`, the copy at e35f4e35), state and effects.
+- `rejoinsUnread_iff` and `rejoin_cases_disjoint`: the pass's rejoin case is a passed case
+  (`passedRejoins`) or a gate case (`gateRejoins`), and no task is in both.
+- `returnLacking_gate_frame`: with no gate case, the pass is `passedRejoinPass`.
 - `merged_stays`: a task whose own pull request merged to main, a task waiting at its merge's gate among them, is
   neither returned nor rejoined by the pass: at its gate it stands as merged (`MergedGate.lean`).
 -/
@@ -68,18 +67,42 @@ theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat
   rw [gate_attester_unread_rejoins st hc j hj hu]
   exact ⟨rfl, rfl⟩
 
+/-- A merge task has a standing read that lacks an attestation head needed at its gate. -/
+def LackGateAttesterCase (s : State) (t : Task) : Prop :=
+  s.attests = true ∧ s.lingers = false ∧ onMain t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
+    merges t = true ∧ implements t = false ∧ inputsDone s.tasks t = true ∧ readStands s t = true ∧
+    containsAttestationHeads s t = false ∧ (stepAt t (firstAttesting t)).2 = true
+
+theorem rejoinsUnread_of_lackCase {s : State} {t : Task} (h : LackGateAttesterCase s t) :
+    rejoinsUnread s t = true := by
+  obtain ⟨ha, hl, hm, hr, hw, hmg, hi, hd, hs, hx, -⟩ := h
+  unfold rejoinsUnread gateReadLacksHead
+  simp [ha, hl, hm, hr, hw, hmg, hi, hd, hs, hx]
+
+/-- The settle's last pass rejoins each task whose standing gate read lacks a required head. -/
+theorem gate_lacking_rejoins : RejoinsIn LackGateAttesterCase returnLacking := fun st hc j hj hu =>
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_lackCase hu)).1 hu.2.2.2.2.2.2.2.2.2.2
+
+/-- Such a task runs at its first attesting step and waits for its new join. -/
+theorem gate_lacking_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
+    (hu : LackGateAttesterCase st.s (st.s.tasks.getD j default)) :
+    ((returnLacking st).s.tasks.getD j default).state = TaskRunning ∧
+      ((returnLacking st).s.tasks.getD j default).wait = WaitJoin := by
+  rw [gate_lacking_rejoins st hc j hj hu]
+  exact ⟨rfl, rfl⟩
+
 /-! ## Every other case is as it was -/
 
-/-- The rejoin case of LEGION's decision of 2026-12-17 08:05Z, the copy's `rejoinsUnread` at e35f4e35: a passed task
-that implements nothing and that the settle cannot read, its own pull request not merged to main. -/
+/-- A passed task that implements nothing and cannot be read, its own work not on main.
+`gateReadLacksHead` is false for a passed task. -/
 def passedRejoins (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t &&
+    (unreadable s t || gateReadLacksHead s t)
 
-/-- The rejoin case the decision of 2026-12-18 08:34Z adds, as the copy reads it: such a task that merges and waits for
-attestation at its merge's gate. -/
+/-- A task at its merge's gate either cannot be read or has a standing read lacking a head. -/
 def gateRejoins (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t && (t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
-    !implements t && unreadable s t
+    !implements t && (unreadable s t || gateReadLacksHead s t)
 
 /-- The pass's rejoin case is the case of 08:05Z or the decided case. -/
 theorem rejoinsUnread_iff (s : State) (t : Task) : rejoinsUnread s t = (passedRejoins s t || gateRejoins s t) := by
@@ -91,7 +114,8 @@ theorem rejoinsUnread_iff (s : State) (t : Task) : rejoinsUnread s t = (passedRe
   generalize (t.state == TaskPassed) = p
   generalize implements t = i
   generalize unreadable s t = u
-  revert a l m p g i u
+  generalize gateReadLacksHead s t = k
+  revert a l m p g i u k
   decide
 
 /-- No task is in both rejoin cases: the first is passed, the second runs. -/
@@ -176,6 +200,10 @@ info: 'Workflow.GateUnreadRules.gate_attester_unread_rejoins' depends on axioms:
 info: 'Workflow.GateUnreadRules.gate_attester_unread_joins' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms gate_attester_unread_joins
+/-- info: 'Workflow.GateUnreadRules.gate_lacking_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gate_lacking_rejoins
+/-- info: 'Workflow.GateUnreadRules.gate_lacking_joins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gate_lacking_joins
 /-- info: 'Workflow.GateUnreadRules.rejoinsUnread_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejoinsUnread_iff
 /-- info: 'Workflow.GateUnreadRules.rejoin_cases_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/

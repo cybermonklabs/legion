@@ -530,13 +530,10 @@ def sM : State :=
 /-- The rank of the needs `v → w`, `t → w`, `t → v`. -/
 def rankM (x : String) : Nat := if x = "w" then 0 else if x = "v" then 1 else 2
 
-/-- **Stall: `MergeMissingAttestationHead`** (p-after-cutover's item decided 2026-12-18 19:41Z: "merge task whose read
-lacks an attestation head rejoins"). The merge task `t` implements nothing and passed; its read stands, having
-compared `v`'s attestation of `w` at `r`, which the read's answer did not hold (the outbox writes an `attestation:` key
-only where the head holds that commit, `daemon/outbox_task_attestations.go:85-103`), so its join lacks it. The finish
-waits for the fence (`containsAttestationHeads`); `returnLacking` returns only a task that implements, and rejoins
-one only where no read can serve it; the settle rejoins a passed task only where its join is stale. `w` and `v` are
-done, so `t` waits for no task, and its read stands. -/
+/-- The passed merge task `t` implements nothing and its standing read lacks `v`'s attestation
+head `r`. The finish waits for the fence; the last pass rejoins a task for a missing attestation
+head only while it waits at the gate, so it leaves this passed task. `w` and `v` are done and
+`t` has no next move. The progress line's `PassedNoMerge` invariant excludes this state. -/
 theorem mergeMissingHead_stalls :
     Stalls sM [] 5 [] [] tM ∧ factOf step sM [] 5 [] [] = sM ∧ Kept sM ∧ Close.MergeMissingAttestationHead sM := by
   have hc : factOf step sM [] 5 [] [] = sM := by decide +kernel

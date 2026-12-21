@@ -6356,6 +6356,16 @@
       "test": "TestLean_GateUnreadRules_gate_attester_unread_joins"
     },
     {
+      "name": "Workflow.GateUnreadRules.gate_lacking_rejoins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_lacking_rejoins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_lacking_joins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_lacking_joins"
+    },
+    {
       "name": "Workflow.GateUnreadRules.rejoinsUnread_iff",
       "module": "Cores.Workflow.GateUnreadRules",
       "test": "TestLean_GateUnreadRules_rejoinsUnread_iff"
@@ -7956,9 +7966,9 @@
       "test": "TestLean_Witnesses_ReachFinishedOnMain_control_flag_drops"
     },
     {
-      "name": "Workflow.Witnesses.ReachMergeMissing.route_stalls",
+      "name": "Workflow.Witnesses.ReachMergeMissing.route_rejoins",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
-      "test": "TestLean_Witnesses_ReachMergeMissing_route_stalls"
+      "test": "TestLean_Witnesses_ReachMergeMissing_route_rejoins"
     },
     {
       "name": "Workflow.Witnesses.ReachMergeMissing.acts1_ok",

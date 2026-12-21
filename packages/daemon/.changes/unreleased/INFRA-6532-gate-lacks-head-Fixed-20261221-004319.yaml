@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A merge task that implements nothing joins its inputs again when its standing attestation read
+  lacks a required attestation head. Before, the task stayed at its merge gate with no next move.
+  A read that holds the head still lets the task move into its merge.
+time: 2026-12-21T00:43:19Z
+custom:
+  Issue: INFRA-6532

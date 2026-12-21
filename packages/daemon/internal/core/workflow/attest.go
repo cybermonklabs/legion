@@ -1342,6 +1342,13 @@ func readLacksInput(s State, t Task) bool {
 		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
 }
 
+// gateReadLacksHead says whether a merge task at its attestation gate has a
+// standing read that did not find a required attestation head.
+func gateReadLacksHead(s State, t Task) bool {
+	return t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t) && inputsDone(s.Tasks, t) &&
+		readStands(s, t) && !containsAttestationHeads(s, t)
+}
+
 // unreadable says whether the read of t's head is due but can never be asked: its needs are done and
 // its join is ready (readInputs), no read of its own current head stands for the inputs it needs now
 // (readStands), and no run of t at its place stands (latestRunAt). Runs holds the runs of the issue's

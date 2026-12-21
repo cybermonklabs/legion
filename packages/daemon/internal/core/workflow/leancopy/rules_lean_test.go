@@ -2412,6 +2412,8 @@ func TestLean_Faults_LegacyWaitUnconverted_refutes_place0_cleared(t *testing.T) 
 var gateUnreadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.GateUnreadRules",
 	"Workflow.GateUnreadRules.gate_attester_unread_rejoins",
 	"Workflow.GateUnreadRules.gate_attester_unread_joins",
+	"Workflow.GateUnreadRules.gate_lacking_rejoins",
+	"Workflow.GateUnreadRules.gate_lacking_joins",
 	"Workflow.GateUnreadRules.rejoinsUnread_iff",
 	"Workflow.GateUnreadRules.rejoin_cases_disjoint",
 	"Workflow.GateUnreadRules.returnLacking_gate_frame",
@@ -2423,6 +2425,14 @@ func TestLean_GateUnreadRules_gate_attester_unread_rejoins(t *testing.T) {
 
 func TestLean_GateUnreadRules_gate_attester_unread_joins(t *testing.T) {
 	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_attester_unread_joins")
+}
+
+func TestLean_GateUnreadRules_gate_lacking_rejoins(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_lacking_rejoins")
+}
+
+func TestLean_GateUnreadRules_gate_lacking_joins(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_lacking_joins")
 }
 
 func TestLean_GateUnreadRules_rejoinsUnread_iff(t *testing.T) {
