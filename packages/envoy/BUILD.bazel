@@ -674,8 +674,8 @@ step_test(
     ],
     data = [
         ":operating_limits_tree",
-        "//:go_work",
         "//.github/scripts:check-operating-limits-linked.sh",
+        "//:go_work",
         "//packages:go_module_tree",
         "//packages/envoy/cmd/dispatch:dispatch_go_srcs",
     ],
