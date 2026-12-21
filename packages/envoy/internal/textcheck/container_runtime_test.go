@@ -27,11 +27,15 @@ const (
 )
 
 // containerRigs are the packages of this module that may reach testcontainers in an untagged build:
-// the two whose containers are not NATS (internal/testpg runs pgvector, internal/tests3 SeaweedFS),
-// internal/testnats/cmd/natsimage, the helper process that runs the daemon module's NATS test
-// containers, so the daemon's self-starting test binaries link no testcontainers-go
-// (packages/daemon/internal/testnats, container.go): it is a command, which only a test starts;
-// and internal/dockercanary, the canary of the requires-docker contract (bazel/sh/defs.bzl), whose
+// the two whose containers are not NATS alone (internal/testpg runs pgvector, internal/tests3
+// SeaweedFS); two helper processes that keep self-starting test binaries from linking
+// testcontainers-go: internal/testnats/cmd/natsimage, which runs the daemon module's NATS test
+// containers (packages/daemon/internal/testnats, container.go), and internal/eventstoreimage,
+// which runs the event store's ClickHouse beside the NATS server it reads and its reader for the
+// tests of cmd/dispatch and cmd/listener (internal/dispatch/telemetry/telemetrytest, storeimage.go):
+// each is a command, which only a test starts, and internal/containerhelper/containerlog, the
+// log consumer only those two commands import; and
+// internal/dockercanary, the canary of the requires-docker contract (bazel/sh/defs.bzl), whose
 // subject is the container runtime itself: it starts busybox to check what a container is given.
 // The NATS rig itself, internal/testnats, is not among them: its container half (image.go,
 // callout_image.go and their tests) is built only under natslive, so the untagged walk reads no
@@ -40,7 +44,9 @@ const (
 // a NATS container, and testcontainers.Run(ctx, testnats.Image) is the one that needs no such
 // import.
 var containerRigs = []string{
+	envoyModule + "/internal/containerhelper/containerlog",
 	envoyModule + "/internal/dockercanary",
+	envoyModule + "/internal/eventstoreimage",
 	envoyModule + "/internal/testnats/cmd/natsimage",
 	envoyModule + "/internal/testpg",
 	envoyModule + "/internal/tests3",

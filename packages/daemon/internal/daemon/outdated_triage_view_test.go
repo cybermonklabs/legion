@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A person labels an unrecorded root at 1, moves it to todo at 3 and back to triage at 4. The todo
@@ -55,7 +56,7 @@ func TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot(t *t
 	client.logs = map[string][]json.RawMessage{key: {issueEvent(1, "issue.created", "triage"), issueEvent(3, "issue.updated", "todo"),
 		issueEvent(4, "issue.updated", "triage")}}
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: quietLogger()}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	mirror := blockers.NewMirror(records, "LEGION")
 

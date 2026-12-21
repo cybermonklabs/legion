@@ -902,10 +902,15 @@ type Claim struct {
 	// when it read what it was doing, the zero time for a session that has reported nothing;
 	// whether that reading found background work of the session's own running, and the kinds it
 	// named; and when the phase reminder armed in that session is due, the zero time for none.
+	// ActivityBackgroundSince is when that work was first reported running, in the stretch of
+	// reports that have each said such work runs since then, and the zero time where the newest
+	// report says nothing runs. A session reports at the end of every turn and on each change of
+	// what it reads, so ActivityAt is minutes old while one job runs for hours, and how long the
+	// work has run is the age of ActivityBackgroundSince alone (config.Config.WorkerBackground).
 	// They are written by the store's PutClaimActivity alone and read back with the claim, as
 	// Step is: no write a machine makes carries them, and a launch's write clears them.
 	//
-	// The store's putClaim sets all four to their zero values on a write that moves Generation
+	// The store's putClaim sets all five to their zero values on a write that moves Generation
 	// (launchTries), because the report describes the process that made it and the launch replaces
 	// that process; and a report is written only onto the launch whose secret the route
 	// authenticated it with, so one a dead process sent around its relaunch is never written over
@@ -917,10 +922,11 @@ type Claim struct {
 	// of what a quiet worker says it is waiting on (internal/daemon's tellSilentPhaseWorkers,
 	// config.Config.WorkerBackground). The rules over a run read the same report from the record
 	// instead (record.RoleClaim).
-	ActivityAt             time.Time
-	ActivityBackground     bool
-	ActivityKinds          []string
-	ActivityNextReminderAt time.Time
+	ActivityAt              time.Time
+	ActivityBackground      bool
+	ActivityBackgroundSince time.Time
+	ActivityKinds           []string
+	ActivityNextReminderAt  time.Time
 }
 
 // EntryHandshake is the handshake between the daemon and a claim's worker over one phase entry:
@@ -1105,6 +1111,18 @@ func (c Claim) LeftPodRound(round string) bool {
 // — an API request's, a notice's recipient — which no Handle has given through the rule, and an
 // agent whose session id holds a NUL is the claim's own agent before a restart and after one.
 func (c Claim) HoldsSession(session string) bool { return c.Session == storetext.Text(session) }
+
+// Slot is the slot of its pod that the claim's process runs in (claim.Token.Slot): the name of
+// its agent, which several claims of one role in one pod hold apart (`implementer`,
+// `implementer-2`), and its role's own name where the token names no slot, as a start of an
+// issue's role runs in its role's slot. It reads the role only then, since a claim's role changes
+// as its agent re-roles and its slot does not.
+func (c Claim) Slot() claim.Agent {
+	if slot, ok := c.Token.Slot(); ok {
+		return slot
+	}
+	return claim.Agent(c.Role)
+}
 
 // OpenTurnOf is the start of the turn two turn times show open, and whether they show one: the
 // last turn began after the last turn ended (lastTurnStart, lastTurnEnd). A start and an end at
@@ -1347,6 +1365,14 @@ type ClaimView struct {
 	// task retires, so it stays. "" is a copy the machine does not know, which a reader takes as
 	// any working copy of the claim's issue (MayWorkIn). It is memory only.
 	AgentCopy string
+	// WorkedCopies is each working copy whose phase task's prompt the claim's agent took in the
+	// process it runs now, by its branch (Machine.workedCopies), in the order it first took one. A
+	// job a turn started goes on in the copy it started in after the agent moves to another, so a
+	// reader of where the claim's background work may run takes each of them, beside AgentCopy
+	// (JobsMayRunIn). A daemon start knows only the copy of the acknowledged task the row holds,
+	// since it keeps nothing of the process's earlier tasks. It is memory only, and is shared with
+	// the machine, which never writes to a slice it has published.
+	WorkedCopies []string
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -1580,12 +1606,6 @@ type Deps struct {
 	// no hello's key (helloKey). It reads the pod token the shim's hello carried, so it does
 	// nothing without Secrets.
 	Registrar Registrar
-	// ControllerOnlyExchange is the daemon's `controller_only_exchange` in effect: only the
-	// project controller's pod carries the exchange identity, so only the controller's claim
-	// registers its processes and pins a hello's key (Machine.registers). Every claim still
-	// releases its names (releaseSessions), since a registration an earlier daemon made without
-	// the setting may stand.
-	ControllerOnlyExchange bool
 	// Identity is the git identity a role's commits carry on issue: its App's bot, minted for the
 	// owner of the repository the issue works. A phase task hands it to the agent's working copy
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
@@ -1606,17 +1626,6 @@ type Deps struct {
 	// of its tasks, and not for a launch whose spec carries the answer (roleCommits). Nil reads
 	// Legion's built-in roles alone.
 	RoleCommits plan.RoleCommits
-	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
-	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
-	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
-	// instead (sendPending). The daemon answers it from the state its machines publish (a claim is
-	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
-	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
-	// copies that turn or send is in), read without waiting on any decision in flight
-	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
-	// turn is in another task's working copy holds nothing, and one whose working copy its machine
-	// does not know holds every copy of its issue. nil holds no delivery back.
-	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
 	// DeliveryWaits is the wait the delivery source of c waits on, unsent, for a reason of the
 	// daemon's that nothing of the claim records, and nil where it waits on none: a review role the
 	// deployment or the issue's plan defines works only in an issue pod whose role-init prepares
@@ -1656,9 +1665,38 @@ type Deps struct {
 	// asked only of a reviewer whose issue records no pull request. nil answers the zero time, so
 	// every such launch is refused, as before first messages started a role.
 	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
-	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
-	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
-	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
+	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
+	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
+	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
+	// instead (sendPending). The daemon answers it from the state its machines publish (a claim is
+	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
+	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
+	// copies that turn or send is in), read without waiting on any decision in flight
+	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
+	// turn is in another task's working copy holds nothing, and one whose working copy its machine
+	// does not know holds every copy of its issue. nil holds no delivery back.
+	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// TakeAdoption takes the one running adoption of the clone the adoption's working copy belongs
+	// to for adoption.Claim and answers true, or names the claim whose send holds it and answers
+	// false: another claim, or adoption.Claim itself where a let-go or a rebuild cleared its send
+	// while that send's adoption still runs. A send that adopts a working copy or starts one at the
+	// issue's branch takes it before it starts (startSend) and gives it back once that work is done,
+	// before its prompt (ReleaseAdoption): the shim's jj commands of every working copy of one clone
+	// wait on one lock of that clone, so two such sends at once each spend their budget waiting on
+	// the other's. A send it refuses is not started and is charged nothing: the task stays pending
+	// for the release's wake, the next sweep or the next hello. The daemon answers it under one lock
+	// (its takeAdoption), and names the clone by the issue in a pod runtime and by the repository on
+	// the tmux runtime (its adoptionClone). nil takes every adoption.
+	TakeAdoption func(adoption AdoptionCopy) (claim.Token, bool)
+	// ReleaseAdoption gives back the adoption TakeAdoption took for adoption.Claim and wakes the
+	// claims whose sends TakeAdoption refused while it was held (IssueTurnEnded), so such a send
+	// goes now. It wakes no claim whose own send failed: that one waits for the next sweep, hello,
+	// turn end or ready, as every failed send does (refused). nil releases nothing.
+	ReleaseAdoption func(adoption AdoptionCopy)
+	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
+	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
+	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the
+	// adopting claim itself (Machine.AdoptionClaim). nil holds no delivery. A hold that awaits
 	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
@@ -1889,6 +1927,9 @@ type Deps struct {
 	// none: every start a task owes is made, as before the mark.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
+	// RecordStartFailure records an actual failed start only for the exact still-live obligation
+	// the claim kept with that start. A nil callback cannot record one.
+	RecordStartFailure func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
 	// LaunchStarted reports the actual process start, before the write that records its locator.
 	// It receives that process's generation and profile, never a candidate that started nothing.
 	// The daemon records the immutable launch fact and splits step runs in its own transaction.
@@ -2588,6 +2629,12 @@ type Machine struct {
 	// An answer that takes back the confirmation the turn's start took clears it while the turn
 	// runs (disownTurn), so that turn's end names no delivery either.
 	turnsDelivery string
+	// turnStartRead is whether this daemon read an agent_start of the turn now running (startTurn,
+	// busyTurnBegun, turnStartedWhileBusy), cleared with the turn (endTurn) and with the process
+	// (letGo). A claim a restart restored in a turn has read none, so the first agent_start it
+	// reads may be the start of the turn an earlier daemon recorded, and writes no turn lines
+	// (logRunInOpenTurn); a later one does. It is memory only, as turnsDelivery is.
+	turnStartRead bool
 	// cutTurnOf is the id of the pending task the decision that lets the claim's process go takes
 	// back from that process (interrupted), and "" while no decision has taken one back from it.
 	// interrupted sets it to the task's id. The two decisions that record the end of a process they
@@ -2857,6 +2904,17 @@ type Machine struct {
 	// (build); a confirmation alone may be an unrelated turn taken for the task's while its
 	// send was still in flight. It is memory only.
 	agentCopy string
+	// workedCopies is each copy agentCopy has named in the process the claim runs now, which
+	// ClaimView.WorkedCopies publishes: the acknowledgement of a phase task's prompt adds its copy
+	// (takeAck, workIn), and so does the build, from the acknowledged task the row holds (build). A
+	// daemon start's machine begins with none, so it knows that copy alone. A rebuild after a
+	// refused claim write keeps the rest where the row records the process memory holds, whose jobs
+	// go on in them, and otherwise begins again as a daemon start does (rebuild). A let-go clears it
+	// with the process (letGo), whose jobs end with it. A send to another copy, a busy answer and a
+	// lost prompt clear agentCopy and leave this, since the jobs of a copy the agent took stay
+	// there. Each addition makes a new slice, so a published view never sees one change. It is
+	// memory only.
+	workedCopies []string
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -3086,7 +3144,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
-	m.turnsDelivery, m.cutTurnOf, m.replaced, m.carried = "", "", "", sentences{}
+	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
@@ -3103,10 +3161,14 @@ func (m *Machine) build(c Claim, event string) {
 			m.doubtConfirmation(p.ID, event)
 		}
 	}
-	// Only delivery acknowledges adoption of this task's working copy.
+	// Only delivery acknowledges adoption of this task's working copy. The copies the agent took a
+	// phase task in stay: a daemon start's machine holds none, and a rebuild keeps those of the
+	// process the row records (rebuild).
 	m.agentCopy = ""
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
-		m.agentCopy, _ = p.phaseCopy(c.Issue)
+		if at, phase := p.phaseCopy(c.Issue); phase {
+			m.workIn(at)
+		}
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -4333,7 +4395,8 @@ func StoredClaim(c Claim) Claim {
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy},
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy,
+		WorkedCopies: m.workedCopies},
 		bootRelaunchOwed: m.bootRelaunchOwed}
 	if m.send != nil {
 		view.SendCopy = m.send.copy
@@ -4488,11 +4551,12 @@ func (m *Machine) durableWrite(ctx context.Context, state ClaimState, write func
 }
 
 // turnStartedLine is the message a turn's start is logged under, at Info, on each of the four
-// paths that put a claim in working. It is pinned as a constant because an operator and a
-// production check read it whole: with turnEndedLine it is how what the daemon did between a
-// turn's start and its end is read out of the log at all, and a message reworded or extended at
-// a call site would answer that search with a part of the answer. What differs between the call
-// sites belongs in the attributes (logTurn), never in the message.
+// paths that put a claim in working, and on the agent_start that reaches a claim already in a turn
+// whose end the daemon never read (logRunInOpenTurn). It is pinned as a constant because an
+// operator and a production check read it whole: with turnEndedLine it is how what the daemon did
+// between a turn's start and its end is read out of the log at all, and a message reworded or
+// extended at a call site would answer that search with a part of the answer. What differs
+// between the call sites belongs in the attributes (logTurn), never in the message.
 const turnStartedLine = "supervise: a turn started"
 
 // turnEndedLine is the close of that pair, at Info: the turn whose start the line above recorded
@@ -4502,15 +4566,14 @@ const turnEndedLine = "supervise: a turn ended"
 
 // logTurn writes a turn line at Info — one of the two pinned above, or the start of a turn a busy
 // answer recorded (busyTurnBegun) — with the claim's generation and, where the turn is a task's,
-// that delivery. The claim is already an attribute of the machine's own logger, so no line
-// repeats it, and a turn that is no task's carries no delivery key at all rather than an empty
-// one.
-func (m *Machine) logTurn(line, delivery string) {
-	if delivery == "" {
-		m.log.Info(line, "generation", m.claim.Generation)
-		return
+// that delivery, then attrs, the attributes that tell the call site apart. The claim is already an
+// attribute of the machine's own logger, so no line repeats it, and a turn that is no task's
+// carries no delivery key at all rather than an empty one.
+func (m *Machine) logTurn(line, delivery string, attrs ...any) {
+	if delivery != "" {
+		attrs = append([]any{"delivery", delivery}, attrs...)
 	}
-	m.log.Info(line, "generation", m.claim.Generation, "delivery", delivery)
+	m.log.Info(line, append([]any{"generation", m.claim.Generation}, attrs...)...)
 }
 
 // startTurn records what this turn is the turn of and writes its start line, which is how the
@@ -4541,7 +4604,7 @@ func (m *Machine) logTurn(line, delivery string) {
 func (m *Machine) startTurn(delivery string) {
 	m.clearTurnUndo()
 	m.claim.LastTurnStart = m.deps.Clock.Now()
-	m.turnsDelivery = delivery
+	m.turnsDelivery, m.turnStartRead = delivery, true
 	m.logTurn(turnStartedLine, delivery)
 	m.restoredDoubt.due = time.Time{}
 	m.disarm(TimerRestoredResult)
@@ -4556,7 +4619,7 @@ func (m *Machine) startTurn(delivery string) {
 // (disownTurn).
 func (m *Machine) endTurn() {
 	m.logTurn(turnEndedLine, m.turnsDelivery)
-	m.turnsDelivery = ""
+	m.turnsDelivery, m.turnStartRead = "", false
 }
 
 // disownTurn follows an answer of the task's prompt that took back the confirmation the running
@@ -5478,6 +5541,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
+		}
+		if !errors.Is(err, wait.ErrWaiting) && m.claim.Start.Obligation.Valid() && m.deps.RecordStartFailure != nil {
+			if _, recordErr := m.deps.RecordStartFailure(starting, m.claim.Token, m.claim.Start.Obligation, m.claim.Generation, err.Error()); recordErr != nil {
+				m.log.Warn("supervise: the start-failure record did not commit", "claim", m.claim.Token)
+			}
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
@@ -7279,8 +7347,9 @@ const (
 // with the process too (cutTurnOf), and so does the mark of a task sent again to it after a read
 // found it running (EndedWork.SentAgain): the next process is sent the task anew, and its prompt
 // says nothing of a process read wrongly as ended. So do the marks of the sentences a prompt to
-// it carried (carried): the next process has been sent nothing yet. So does the working copy the
-// agent works in (agentCopy): the next process has taken no phase task. So does the copy of the news
+// it carried (carried): the next process has been sent nothing yet. So do the working copy the
+// agent works in and every copy it took a phase task in (agentCopy, workedCopies): the next
+// process has taken no phase task, and the jobs of this one end with it. So does the copy of the news
 // of the approved design that a prompt to it carried, on a task no turn confirmed
 // (Delivery.Carried, copyTurnNews, which writes none once no prompt is outstanding): no turn of
 // that prompt can start any more, so a turn of the next process's own, after a restart, is never
@@ -7345,10 +7414,10 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
-	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
+	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
-	m.agentCopy = ""
+	m.agentCopy, m.workedCopies = "", nil
 	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).

@@ -285,10 +285,11 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // workFixture is one remote and an issue pod laid out on it as provisioning lays it out: the
 // pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
 // unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
-// workspace added to that clone, in the directory workspace.Location gives the issue, from whose
-// name the shim reads its issue's own branch (startsAtBranch, workspace.TaskDir). Every command is
-// real git or jj under the fixture's isolated home, which the shim under test is given too
-// (workspaceCommand, docs/testing.md).
+// workspace added to that clone, both in the directories workspace.Location gives the issue: the
+// shim reads its issue's own branch from the workspace's name (startsAtBranch, workspace.TaskDir),
+// and the read the clone's Git directory from the layout. Every command is real git or jj under
+// the fixture's isolated home, which the shim under test is given too (workspaceCommand,
+// docs/testing.md).
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string
@@ -308,10 +309,10 @@ func newWorkFixture(t *testing.T) *workFixture {
 	}
 	f := &workFixture{
 		t: t, root: root, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
-		clone: filepath.Join(root, "clone"), ws: located.Dir,
+		clone: located.Clone, ws: located.Dir,
 	}
 	seed := filepath.Join(root, "seed")
-	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.ws)} {
+	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.clone), filepath.Dir(f.ws)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}

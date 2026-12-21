@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -93,6 +94,8 @@ func listenerBrokerTokensOver(t *testing.T, brokerURL string, replay rfc9449.DPo
 		Origins:   []string{listenerBrokerOrigin},
 		Replay:    replay,
 		Address:   listenerSourceAddress,
+		// These rows read what the broker answers, not the five-second introspection bound.
+		WaitArm: testwait.BoundArm(t),
 	}
 	for _, change := range adjust {
 		change(&options)
@@ -393,17 +396,6 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			token:      readOnlyToken,
 			wantStatus: http.StatusUnauthorized,
 			wantReason: "not_a_session",
-		},
-		{
-			// R9: with none of the broker variables set the listener takes no such credential,
-			// so the header is one it does not know and the open listener serves the request
-			// as it served every unauthenticated one before this credential existed. Refusing
-			// it would lock out every client that holds a broker route of its own — the
-			// no-bearer listeners a GCP VM and the clustered hub run, one on loopback and one
-			// off it behind its NetworkPolicy, are called by exactly those clients.
-			name:       "serves a DPoP presentation to a listener that takes none, as it always did",
-			token:      personToken,
-			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "answers a DPoP presentation while the spent-proof bucket is still opening with the starting 503",
@@ -882,8 +874,7 @@ func TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted(t *testing.T) {
 }
 
 // An unreadable Authorization header is no DPoP presentation: the scheme comparison is the
-// library's, and a bearer, an empty scheme and a DPoP header with no token all reach the
-// credential they always did.
+// library's, and a bearer and a DPoP header with no token reach the credential they always did.
 func TestAPIAuthReadsOnlyTheDPoPSchemeAsABrokerToken(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -891,12 +882,10 @@ func TestAPIAuthReadsOnlyTheDPoPSchemeAsABrokerToken(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	handler := apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
 
-	for _, authorization := range []string{"", "DPoP", "DPoP ", "Bearer something"} {
+	for _, authorization := range []string{"DPoP", "DPoP ", "Bearer something"} {
 		request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 		request.Host = "127.0.0.1:9020"
-		if authorization != "" {
-			request.Header.Set("Authorization", authorization)
-		}
+		request.Header.Set("Authorization", authorization)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusNoContent {

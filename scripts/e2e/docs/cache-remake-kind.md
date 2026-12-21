@@ -91,7 +91,6 @@ The runtime after the restart uses the default one-minute interval and keeps the
 | | `verdict` | Print each arm's source scope, commit identity, expectation and shared image, plus the negative arm's two real 401 observations. | `ARM head ... pass` and, when already repaired, `ARM base ... pass` | `ARM base ... 401` for a pre-fix runtime overlay, otherwise `ARM cache-refresh-disabled ... 401` |
 
 The proof prints token comparisons, not token values.
-The untagged test in `internal/daemon/cache_remake_kind_test.go` checks the configuration and the one-hour `GitHubRefreshInterval` override without a cluster.
 Each driver retains its 45-minute context and 46-minute binary timeout; the hosted timeout remains 120 minutes.
 Issue pods retain CPU limit/request `2`/`500m`, memory `4Gi`/`2Gi`, and ephemeral-storage limit/request `20Gi`/`2Gi`.
 The cache retains CPU `1`, memory `2Gi`, and ephemeral-storage limit/request `4Gi`/`1Gi`.

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { capitalClasses } from "../../__tests__/sentence-case";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { KeymapProvider } from "./KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "./keymap";
@@ -33,6 +34,33 @@ test("? lists the Architecture section between Project and Board, with its bindi
     expect(
       within(screen.getByRole("region", { name: "Architecture" })).getByText("Next component")
     ).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A section's heading is its scope's name ("Global", "Project") drawn as written, as the page's
+// other headings are, not in capitals.
+test("? shows each section's heading as written, not in capitals", () => {
+  const view = render(
+    <MemoryRouter>
+      <ShortcutHelp onClose={() => {}} snapshot={snapshot} />
+    </MemoryRouter>
+  );
+  try {
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    const headings = within(dialog)
+      .getAllByRole("region")
+      .map((section) => within(section).getByRole("heading"));
+    expect(headings.map((heading) => heading.textContent)).toEqual([
+      "Global",
+      "Project",
+      "Architecture",
+      "Writing",
+    ]);
+    for (const heading of headings) {
+      expect(capitalClasses(heading), `${heading.textContent}'s capitals`).toEqual([]);
+    }
   } finally {
     view.unmount();
   }
