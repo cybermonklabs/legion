@@ -1,0 +1,24 @@
+# proxy-node-id-legacy-exact-text: the App chooser reads a legacy repository id's decoded text only
+# as "010:Repository" and digits to its end, so the base64 of "10:Repository1415231272", or of the
+# id after a space, written with underscores or followed by other text, which GitHub reads as
+# beta/b's by String#to_i, names no repository and the create is refused unnamed.
+# must fail: TestCreatePullRequestByRepositoryIDGoesToItsInstallation
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index fd387499899..84e7ae53b71 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -851,8 +851,10 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
+ 	if repository, read := currentRepositoryIDOfNodeID(id); read {
+ 		return repository, true
+ 	}
+-	kind, repository, _ := legacyNodeID(id)
+-	return repository, kind == "Repository" && repository > 0
++	// MUTANT: a legacy repository id's text is read only as "010:Repository<digits>".
++	number, isRepository := strings.CutPrefix(legacyNodeIDText(id), "010:Repository")
++	repository, parsed := strconv.ParseInt(number, 10, 64)
++	return repository, isRepository && parsed == nil && repository > 0
+ }
+ 
+ // currentRepositoryIDOfNodeID is the repository id a node id of today's form holds
