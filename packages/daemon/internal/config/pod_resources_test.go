@@ -21,10 +21,10 @@ func TestAWorkflowRoleReservationKeyIsRefusedNamingTheIssuePodsKey(t *testing.T)
 	}
 }
 
-// A key that is neither the issue pod's nor the controller's is refused, naming the two.
-func TestAnUnknownReservationKeyIsRefused(t *testing.T) {
-	_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {probe: {cpu: 1}}\n"), noEnv)
-	if want := `runtime.kubernetes.resources key "probe" must be issue or controller`; err == nil || err.Error() != want {
+// A custom role name is not a reservation key. Only the issue pod and controller have one.
+func TestAReservationKeyNamedForACustomRoleIsRefused(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {checker: {cpu: 1}}\n"), noEnv)
+	if want := `runtime.kubernetes.resources key "checker" must be issue or controller`; err == nil || err.Error() != want {
 		t.Fatalf("LoadForValidation = %v, want %q", err, want)
 	}
 }

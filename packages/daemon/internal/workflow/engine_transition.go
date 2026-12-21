@@ -110,12 +110,11 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if stops {
 		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
-	// A move back out of merging into the task's steps, including one that stops the task at a step
-	// of a role whose model the deployment no longer lists (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroAtReturn), since the merger sent the work back.
+	// A return from merging ends the retro beside the merge even if the target step
+	// needs a model the deployment no longer lists and the task stops here.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
 			return err
 		}
 	}
