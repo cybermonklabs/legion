@@ -682,8 +682,7 @@ its migration wrote). The copy's rows always keep their list, since the core wri
 core writes it where a request for changes made the report fail (`attestationsKept`), and it names no failure of the
 report. -/
 def engineReportNamed (s : State) (t : Task) (row : Row) : List String :=
-  if (attestedInputs s t t.«at»).isEmpty then []
-  else failedInputs s t t.«at» (entryRun s.runs t.id (rolePlace t Reviewer) Reviewer).1.entry
+  if (attestedInputs s t t.«at»).isEmpty then [] else row.failedTasks
 
 /-- Go's `namedFailures` (`join.go` at 2c7f7caf): each task the failed report of the step of `t`'s join at `place`
 fails, as the core names them (`namedFailed`): at a step that attests no input, `t` itself; at one that attests inputs,
