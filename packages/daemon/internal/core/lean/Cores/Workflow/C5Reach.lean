@@ -238,6 +238,12 @@ theorem reportOn_takenAt {s : State} {t : Core.Time} {r : Report} (h : Taken s r
   · exact reportOn_takenAt_current h hC
   · exact reportOn_takenAt_left h hC
 
+/-- A taken report of a task in no group reaches the same settled stepping as its report body. -/
+theorem report_takenAt {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.task s r) = false)
+    (h : Taken s r) : FinishesAt s t r (report s t r) := by
+  rw [report_serial hG]
+  exact reportOn_takenAt h
+
 set_option maxHeartbeats 1000000 in
 /-- `reportOn_takenAt_current` under the take of a group: the settle is owed to the take. -/
 theorem reportOn_takenAtUnder_current {s : State} {t : Core.Time} {r : Report} (g : GroupTake)
@@ -1703,5 +1709,8 @@ after it. -/
 
 /-- info: 'Workflow.C5Reach.reportOn_takenAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reportOn_takenAt
+
+/-- info: 'Workflow.C5Reach.report_takenAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_takenAt
 
 end Workflow.C5Reach
