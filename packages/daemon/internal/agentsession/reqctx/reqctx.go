@@ -57,7 +57,8 @@ func (h Head) System() string {
 type Window struct {
 	Checkpoint *event.Checkpoint
 	Events     []event.Event
-	bodies     []body
+	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
+	bodies []body
 }
 
 type body struct {
@@ -68,6 +69,7 @@ type body struct {
 	err    error
 }
 
+// TestBuildDecodesEachEventOnce reads this counter across repeated builds of one window.
 var decodes atomic.Int64
 
 func decodeBody(ev event.Event) body {
@@ -279,8 +281,8 @@ func Items(w Window, target Target) ([]event.Item, error) {
 	return out, nil
 }
 
-// placeInputs is events with each input that committed while a model call streamed, after the
-// request it sent was built, moved to right after the reply: the input's seq is below the reply's
+// placeInputs orders the window's events by index, moving each input that committed
+// after a model request was built to just after that reply. The input's seq is below the reply's
 // only because the reply is written once its stream ends. A reply records the highest seq its
 // request held (request_seq); a failed attempt's reply adds nothing, so the next answered one
 // decides.

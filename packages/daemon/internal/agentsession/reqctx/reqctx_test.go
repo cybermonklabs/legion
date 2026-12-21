@@ -97,10 +97,75 @@ var target = Target{API: agentloop.AnthropicMessages, Model: model}
 // holds until the compaction, whose checkpoint alone carries the changed skill.
 func TestPrefixStable(t *testing.T) {
 	t.Parallel()
-	prefixStableScript(t)
+	s := prefixStableScript(t)
+	requests, after := s.before, s.after
+	if !reflect.DeepEqual(s.retry[0], s.retry[1]) {
+		t.Error("a failed attempt's record changed the request the next model is sent")
+	}
+	for i := 1; i < len(requests); i++ {
+		prev, next := requests[i-1], requests[i]
+		if next.System != prev.System {
+			t.Errorf("request %d changed the system prompt:\n%q\nafter\n%q", i, next.System, prev.System)
+		}
+		if !reflect.DeepEqual(next.Tools, prev.Tools) {
+			t.Errorf("request %d changed the tools", i)
+		}
+		was := append(append([]agentloop.Message{}, prev.History...), prev.Input...)
+		if !reflect.DeepEqual(next.History, was) {
+			t.Errorf("request %d's history is not request %d's messages:\n%s\nwant\n%s", i, i-1, render(next.History), render(was))
+		}
+	}
+	last := requests[len(requests)-1]
+	all := append(append([]agentloop.Message{}, last.History...), last.Input...)
+	for i, m := range all {
+		if m.Role != agentloop.Assistant {
+			continue
+		}
+		for j, b := range m.Blocks {
+			if b.Kind == agentloop.ToolCallBlock && (i+1 >= len(all) || all[i+1].Role != agentloop.ToolRole) {
+				t.Errorf("message %d block %d: the call %s is not answered by the next message", i, j, b.ToolCallID)
+			}
+		}
+	}
+
+	if after[0].System == requests[0].System || !strings.Contains(after[0].System, "before the first edit") {
+		t.Errorf("the window the shake opened kept the old head; want the skill as it changed:\n%s", after[0].System)
+	}
+	if after[1].System != after[0].System {
+		t.Error("the second request of the new window changed the system prompt")
+	}
+	opened := append(append([]agentloop.Message{}, after[0].History...), after[0].Input...)
+	text := render(opened)
+	firstSeq := strconv.FormatInt(seqOf(t, s.events, "c1"), 10)
+	if strings.Contains(text, strings.Repeat("file\n", 400)) || !strings.Contains(text, "seq "+firstSeq) {
+		t.Errorf("the shaken window keeps c1's output or names no seq %s for it:\n%s", firstSeq, text)
+	}
+	if !strings.Contains(text, "package b") || !strings.Contains(text, "Found 400 files; b and c are Go.") {
+		t.Errorf("the window after the shake lost what followed the covered range:\n%s", text)
+	}
+	thoughts := 0
+	for _, m := range opened {
+		for _, b := range m.Blocks {
+			if b.Kind == agentloop.ThinkingBlock {
+				thoughts++
+			}
+		}
+	}
+	if thoughts != 2 {
+		t.Errorf("the shaken window replays %d thoughts; want the 2 of the replies after the covered range, none of those it covers", thoughts)
+	}
+	if !reflect.DeepEqual(after[1].History, opened) {
+		t.Errorf("the second request of the new window is not prefix-stable:\n%s\nwant\n%s", render(after[1].History), text)
+	}
 }
 
-func prefixStableScript(t *testing.T) []event.Event {
+type prefixScript struct {
+	events        []event.Event
+	before, after []modelcall.Request
+	retry         [2]modelcall.Request
+}
+
+func prefixStableScript(t *testing.T) prefixScript {
 	t.Helper()
 	skills := t.TempDir()
 	setSkill := func(description string) {
@@ -167,9 +232,7 @@ func prefixStableScript(t *testing.T) []event.Event {
 	build(whole())
 	s.failedReply(model)
 	build(whole())
-	if retry := requests[len(requests)-1]; !reflect.DeepEqual(retry, requests[len(requests)-2]) {
-		t.Error("a failed attempt's record changed the request the next model is sent")
-	}
+	retry := [2]modelcall.Request{requests[len(requests)-2], requests[len(requests)-1]}
 	requests = requests[:len(requests)-1]
 	s.reply(model, "There are 400 files, one of them Go.")
 	s.add(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone})
@@ -190,31 +253,6 @@ func prefixStableScript(t *testing.T) []event.Event {
 	s.result("n2", "notes saved")
 	build(whole())
 	inWindow := len(requests)
-
-	for i := 1; i < len(requests); i++ {
-		prev, next := requests[i-1], requests[i]
-		if next.System != prev.System {
-			t.Errorf("request %d changed the system prompt:\n%q\nafter\n%q", i, next.System, prev.System)
-		}
-		if !reflect.DeepEqual(next.Tools, prev.Tools) {
-			t.Errorf("request %d changed the tools", i)
-		}
-		was := append(append([]agentloop.Message{}, prev.History...), prev.Input...)
-		if !reflect.DeepEqual(next.History, was) {
-			t.Errorf("request %d's history is not request %d's messages:\n%s\nwant\n%s", i, i-1, render(next.History), render(was))
-		}
-	}
-	all := append(append([]agentloop.Message{}, requests[inWindow-1].History...), requests[inWindow-1].Input...)
-	for i, m := range all {
-		if m.Role != agentloop.Assistant {
-			continue
-		}
-		for j, b := range m.Blocks {
-			if b.Kind == agentloop.ToolCallBlock && (i+1 >= len(all) || all[i+1].Role != agentloop.ToolRole) {
-				t.Errorf("message %d block %d: the call %s is not answered by the next message", i, j, b.ToolCallID)
-			}
-		}
-	}
 
 	// A shake at the end of turn 1 opens the next window: the outputs it covers become
 	// placeholders that name their events, and what follows it stays word for word.
@@ -239,42 +277,12 @@ func prefixStableScript(t *testing.T) []event.Event {
 	s.reply(model, "Notes updated.")
 	s.input("Thanks.")
 	build(windowOf(t, cp, s.events))
-	after := requests[inWindow:]
-	if after[0].System == requests[0].System || !strings.Contains(after[0].System, "before the first edit") {
-		t.Errorf("the window the shake opened kept the old head; want the skill as it changed:\n%s", after[0].System)
-	}
-	if after[1].System != after[0].System {
-		t.Error("the second request of the new window changed the system prompt")
-	}
-	opened := append(append([]agentloop.Message{}, after[0].History...), after[0].Input...)
-	text := render(opened)
-	firstSeq := strconv.FormatInt(seqOf(t, s.events, "c1"), 10)
-	if strings.Contains(text, strings.Repeat("file\n", 400)) || !strings.Contains(text, "seq "+firstSeq) {
-		t.Errorf("the shaken window keeps c1's output or names no seq %s for it:\n%s", firstSeq, text)
-	}
-	if !strings.Contains(text, "package b") || !strings.Contains(text, "Found 400 files; b and c are Go.") {
-		t.Errorf("the window after the shake lost what followed the covered range:\n%s", text)
-	}
-	thoughts := 0
-	for _, m := range opened {
-		for _, b := range m.Blocks {
-			if b.Kind == agentloop.ThinkingBlock {
-				thoughts++
-			}
-		}
-	}
-	if thoughts != 2 {
-		t.Errorf("the shaken window replays %d thoughts; want the 2 of the replies after the covered range, none of those it covers", thoughts)
-	}
-	if !reflect.DeepEqual(after[1].History, opened) {
-		t.Errorf("the second request of the new window is not prefix-stable:\n%s\nwant\n%s", render(after[1].History), text)
-	}
-	return s.events
+	return prefixScript{events: s.events, before: requests[:inWindow], after: requests[inWindow:], retry: retry}
 }
 
 func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
 	t.Parallel()
-	events := prefixStableScript(t)
+	events := prefixStableScript(t).events
 	current := WindowHead(head(), tools)
 	targets := []Target{
 		target,

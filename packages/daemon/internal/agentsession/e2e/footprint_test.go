@@ -106,9 +106,9 @@ func TestDriverMemory(t *testing.T) {
 // It reports the harness's time between the end of one model answer and the next model request,
 // each stage at p50 and p99, and the bytes the driver reads from Postgres per step.
 //
-// It fails when a step on the long history reads more than one on a new session, or when the
-// driver's own part of a step costs more there (control: a driver that reads the whole log at
-// each step).
+// It fails when the median driver time in the last tenth of the fresh turn exceeds three times the
+// first tenth plus 10 ms, or when a step on the long history reads more or costs more driver time
+// than one on a new session (control: a driver that reads the whole log at each step).
 func TestStepOverhead(t *testing.T) {
 	for _, m := range modes {
 		t.Run(string(m), func(t *testing.T) {
