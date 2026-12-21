@@ -1482,9 +1482,20 @@ export function AuthGate(): ReactNode {
   // the same person signing back in waits for the sign-in effect to replace any closed registry.
   // A background check that still names the same person leaves the shell mounted.
   const [shellFor, setShellFor] = useState<string>();
+  const previousLogin = useRef<string | undefined>(undefined);
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
     if (!known) return;
+    // Another tab can replace the login without this tab seeing a 401. Drop the previous
+    // reader's cached answers before mounting the new reader's shell.
+    if (
+      login !== undefined &&
+      previousLogin.current !== undefined &&
+      previousLogin.current !== login
+    ) {
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    }
+    previousLogin.current = login;
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);

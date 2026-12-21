@@ -136,6 +136,15 @@ type askMarkV2 struct {
 	SnoozedUntil *string `json:"snoozed_until"`
 }
 
+func makeAskMark(id string, snoozedUntil *time.Time) *askMarkV2 {
+	mark := &askMarkV2{Kind: "ask", ID: id}
+	if snoozedUntil != nil {
+		stamp := timestampValue(*snoozedUntil)
+		mark.SnoozedUntil = &stamp
+	}
+	return mark
+}
+
 // askListV2Query is GET /api/v2/asks's query.
 type askListV2Query struct {
 	pageQuery
@@ -335,11 +344,7 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
 		if marked {
-			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
-			if snoozedUntil != nil {
-				stamp := timestampValue(*snoozedUntil)
-				row.Mark.SnoozedUntil = &stamp
-			}
+			row.Mark = makeAskMark(ask.ID, snoozedUntil)
 		}
 		listed = append(listed, row)
 	}

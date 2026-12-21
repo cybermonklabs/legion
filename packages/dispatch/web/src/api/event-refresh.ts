@@ -12,7 +12,7 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
-  askSnoozesKey,
+  askThreadsKey,
   inboxQuery,
   inboxThreadsKey,
   myAsksKey,
@@ -1759,7 +1759,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ exact: true, queryKey: pinnedKey });
     }
     if (changed?.includes("snoozed") === true) {
-      targets.push(...INBOX_AND_ASK_COUNTS, { queryKey: askSnoozesKey });
+      targets.push(...INBOX_AND_ASK_COUNTS, {
+        queryKey: askThreadsKey,
+        when: (data) => {
+          const read = data as AskRead | undefined;
+          if (read?.mark === undefined || read.ask.state !== "open") return false;
+          const project = threadAskProject(read.ask);
+          return event.project === undefined || project === undefined || project === event.project;
+        },
+      });
     }
     return targets;
   }

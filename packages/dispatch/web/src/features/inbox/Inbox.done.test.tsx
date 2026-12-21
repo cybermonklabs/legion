@@ -10,12 +10,10 @@ import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { answerRequests } from "../../__tests__/network";
 import {
   answerAgreements,
   answerAskAnswers,
@@ -161,6 +159,7 @@ function askRead(ask: Ask, answers: AskAnswer[]): AskRead {
     claimant: null,
     edits: [],
     followers: [],
+    mark: { kind: "ask", id: ask.id, snoozed_until: null },
     replies: [],
     route: null,
     route_holder: null,
@@ -939,9 +938,6 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
     },
   ],
 ])("the record: %s", async (title, reply, check) => {
-  answerRequests(
-    http.get("/api/v2/me/marks/ask/ask-2", () => Response.json({ id: "ask-2", kind: "ask" }))
-  );
   const widthWas = widenToReadingPane();
   doneReads({
     answers: () =>
@@ -1153,11 +1149,6 @@ test.each<[string, "open" | "resolved", string]>([
   "an answer replaced and then %s reads Changed since in the record",
   async (_case, state, reason) => {
     const widthWas = widenToReadingPane();
-    if (state === "open") {
-      answerRequests(
-        http.get("/api/v2/me/marks/ask/ask-1", () => Response.json({ id: "ask-1", kind: "ask" }))
-      );
-    }
     const holdAnswer: AskAnswer = {
       at: "2026-10-08T05:00:00Z",
       selected: ["Hold"],

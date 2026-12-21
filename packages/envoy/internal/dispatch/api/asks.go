@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1179,14 +1180,31 @@ func parseAskListThread(r *http.Request) (bool, error) {
 type askRead struct {
 	Ask shapedAsk `json:"ask"`
 	askThread
+	// Mark is absent without the person scope or at a cut. A mark with a null snooze is loaded.
+	Mark *askMarkV2 `json:"mark,omitempty"`
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	ask, err := s.loadAskFor(r.Context(), s.deps.Store.Pool, &who, r.PathValue("id"))
+	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+		return
+	}
+	ctx := r.Context()
+	_, atCut := asof.CutFrom(ctx)
+	snoozeLogin := ""
+	if !atCut && actor.Credential.Holds(model.ScopePerson) {
+		person := actor.ID
+		if actor.Owner != nil {
+			person = *actor.Owner
+		}
+		snoozeLogin = model.CanonicalLogin(person)
+	}
+	who := actor.Recorded()
+	ask, mark, err := s.loadAskFor(ctx, s.deps.Store.Pool, &who, r.PathValue("id"), snoozeLogin)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1203,7 +1221,6 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	// whether no record gives the block id of the ask's anchor at the cut, which anchorAtTheCut
 	// takes to leave out the place of the ask's block.
 	trees := wantsDisplayTrees(r)
-	_, atCut := asof.CutFrom(r.Context())
 	var undatedBlocks map[string]bool
 	if atCut {
 		undatedBlocks, err = s.askFieldsAtTheCut(r.Context(), []model.Ask{ask}, func(int) string { return "/ask" }, trees)
@@ -1251,13 +1268,16 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	// The ask, its replies, the wordings it went through and every answer it was given are one
 	// read of the table: the whole page the dashboard draws from this route in one query.
 	reader := s.readDisplayTrees(r.Context(), trees)
-	read := askRead{askThread: askThread{
-		Replies:   shapedComments(replies, reader),
-		Edits:     askEditReads(edits, reader),
-		Answers:   askAnswerReads(answers, reader),
-		Followers: followers,
-		askReach:  reaches[ask.ID],
-	}}
+	read := askRead{
+		Mark: mark,
+		askThread: askThread{
+			Replies:   shapedComments(replies, reader),
+			Edits:     askEditReads(edits, reader),
+			Answers:   askAnswerReads(answers, reader),
+			Followers: followers,
+			askReach:  reaches[ask.ID],
+		},
+	}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
 	reader.resolve()
@@ -1266,6 +1286,9 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	if mark != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
 	}
 	WriteJSON(w, http.StatusOK, read)
 }
@@ -1392,16 +1415,14 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
 // ask.* event payloads, it carries WaitingOn for an open ask.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
-	return s.loadAskFor(ctx, q, nil, id)
+	ask, _, err := s.loadAskFor(ctx, q, nil, id, "")
+	return ask, err
 }
 
-// loadAskFor is loadAsk for the read of one ask that answers scopeFor: the ask $1 names as every
-// ask read reads it, with the id of the event that opened it at the cut ctx carries, or at the
-// present, as its next column (events.AskOpenedEventIDSQL), and the ask's scope for that reader
-// bound at $2 as its last column (askReaderScopeColumn), set as the ask's Scope. A nil scopeFor
-// reads no scope, as a write's read does. An ask no event opened is refused
-// (missingAskOpenedEvent).
-func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Actor, id string) (model.Ask, error) {
+// loadAskFor reads the ask $1 names, the id of its opening event (events.AskOpenedEventIDSQL) and,
+// for a non-nil scopeFor, the scope for that reader. For a nonempty snoozeLogin, the same row reads
+// that person's mark; callers at a cut and writes pass no login.
+func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Actor, id, snoozeLogin string) (model.Ask, *askMarkV2, error) {
 	var openedEventID *int64
 	var scope *string
 	arguments, extra, scopeColumn := []any{id}, []any{&openedEventID}, ``
@@ -1410,22 +1431,33 @@ func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Acto
 		extra = append(extra, &scope)
 		scopeColumn = `, ` + askReaderScopeColumn(2)
 	}
+	var snoozedUntil *time.Time
+	snoozeColumn, snoozeJoin := ``, ``
+	if snoozeLogin != "" {
+		arguments = append(arguments, snoozeLogin)
+		extra = append(extra, &snoozedUntil)
+		snoozeColumn = `, sn.snoozed_until`
+		snoozeJoin = ` left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $` + strconv.Itoa(len(arguments))
+	}
 	ask, _, err := scanAskRead(q.QueryRow(ctx, `
-		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+scopeColumn+`
-		`+askReadFrom+`
+		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+scopeColumn+snoozeColumn+`
+		`+askReadFrom+snoozeJoin+`
 		where a.id = $1
 	`, arguments...), extra...)
 	if err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, nil, err
 	}
 	if openedEventID == nil {
-		return model.Ask{}, missingAskOpenedEvent(ask.ID)
+		return model.Ask{}, nil, missingAskOpenedEvent(ask.ID)
 	}
 	ask.OpenedEventID = openedEventID
 	if scopeFor != nil {
 		ask.Scope = model.ScopeNamed(scope)
 	}
-	return ask, nil
+	if snoozeLogin != "" {
+		return ask, makeAskMark(ask.ID, snoozedUntil), nil
+	}
+	return ask, nil, nil
 }
 
 // pgx caches prepared plans by query text. State and ownership each have a fixed query, with the

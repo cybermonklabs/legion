@@ -41,10 +41,30 @@ func createSnoozeAsk(t *testing.T, handler http.Handler, target, question string
 	return decodeBody[model.Ask](t, response).ID
 }
 
-// Snoozing is a viewer's own view state on a row everyone else still sees: it round-trips on
-// the Inbox for its snoozer, moves rather than accumulating when snoozed again, reaches no
-// other login, and is undone by the un-snooze. A document ask snoozes exactly like an issue
-// ask - the whole reason the snooze is keyed on the ask rather than on its issue.
+func askReadSnooze(t *testing.T, handler http.Handler, askID, login string) json.RawMessage {
+	t.Helper()
+	target := "/api/v1/asks/" + askID
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s as %q: status=%d body=%s", target, login, response.Code, response.Body.String())
+	}
+	if scope := response.Header().Get("Cache-Control"); scope != "private, no-store" {
+		t.Fatalf("ask read with a private mark carried Cache-Control %q", scope)
+	}
+	mark := decodeBody[map[string]json.RawMessage](t, response)["mark"]
+	if mark == nil {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(mark, &fields); err != nil {
+		t.Fatalf("decode ask mark: %v", err)
+	}
+	return fields["snoozed_until"]
+}
+
+// Snoozing is a viewer's own mark on an ask. It moves rather than accumulating, reaches no
+// other login, and is cleared by the un-snooze. The Inbox and the single-ask read agree for
+// both issue and document asks.
 func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -91,6 +111,28 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 		if got == nil || !parseTimestamp(t, *got).Equal(until) {
 			t.Fatalf("inbox snoozed_until for %s = %v, want %s", askID, got, until.Format(time.RFC3339Nano))
 		}
+		got := askReadSnooze(t, handler, askID, "alice")
+		var stamp string
+		if err := json.Unmarshal(got, &stamp); err != nil || !parseTimestamp(t, stamp).Equal(until) {
+			t.Fatalf("Alice's ask read snooze for %s = %s, want %s", askID, got, until.Format(time.RFC3339Nano))
+		}
+		if got := askReadSnooze(t, handler, askID, "bob"); string(got) != "null" {
+			t.Fatalf("Bob's ask read snooze for %s = %s, want explicit null", askID, got)
+		}
+	}
+	withoutPerson := sessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+issueAsk, nil)
+	if withoutPerson.Code != http.StatusOK {
+		t.Fatalf("session's ask read: status=%d body=%s", withoutPerson.Code, withoutPerson.Body.String())
+	}
+	if _, present := decodeBody[map[string]json.RawMessage](t, withoutPerson)["mark"]; present {
+		t.Fatal("ask read without the person scope carried a private mark")
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := referenceReadsOf(version, "/api/v1/asks/"+issueAsk)
+		batch := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if batch.Code != http.StatusOK || batch.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("%s ask batch: status=%d Cache-Control=%q, want 200 and private, no-store", version, batch.Code, batch.Header().Get("Cache-Control"))
+		}
 	}
 
 	// Snoozing again moves the moment; the row stays one row.
@@ -120,6 +162,9 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 	}
 	if got := inboxSnoozes(t, handler, "alice")[issueAsk]; got != nil {
 		t.Fatalf("inbox snoozed_until after an un-snooze = %q, want null", *got)
+	}
+	if got := askReadSnooze(t, handler, issueAsk, "alice"); string(got) != "null" {
+		t.Fatalf("ask read after an un-snooze = %s, want explicit null", got)
 	}
 	// Un-snoozing a row nobody snoozed is the state the caller asked for.
 	if repeated := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/asks/"+issueAsk+"/snooze", nil, "alice"); repeated.Code != http.StatusNoContent {

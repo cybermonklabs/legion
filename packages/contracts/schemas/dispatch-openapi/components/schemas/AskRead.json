@@ -36,6 +36,9 @@
         "null"
       ]
     },
+    "mark": {
+      "$ref": "#/components/schemas/AskMarkV2"
+    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/CommentWithTrees"
