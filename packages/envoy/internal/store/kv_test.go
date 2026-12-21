@@ -372,6 +372,40 @@ func TestWatch_PropagatesUpsert(t *testing.T) {
 	}
 }
 
+func TestWatch_PropagatesDelete(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+
+	// Pre-populate
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("failed to get JetStream: %v", err)
+	}
+	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("failed to create KV bucket: %v", err)
+	}
+	clock := clocktest.New(registryClockStart)
+	putInterest(t, kv, Interest{SessionID: "ses_del", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
+
+	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	// Verify pre-loaded (async via watch)
+	waitForMatches(t, reg, "the watch to load ses_del, stored before Open", "m1", "notifications.test", 1)
+
+	// Delete via KV Delete operation (empty topics = delete all)
+	if _, err := reg.Remove(context.Background(), "ses_del", nil, releasedByItsProcess); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+
+	// Wait until the cache reflects the delete
+	waitForMatches(t, reg, "the watcher to deliver ses_del's removal", "m1", "notifications.test", 0)
+}
+
 func TestWatch_PropagatesPurge(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

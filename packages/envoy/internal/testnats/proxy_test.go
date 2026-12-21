@@ -4,6 +4,8 @@ package testnats
 
 import (
 	"fmt"
+	"io"
+	"net"
 	"testing"
 	"time"
 
@@ -82,4 +84,28 @@ func TestAProxyRelaysUntilCutAndAgainOnceRestored(t *testing.T) {
 		t.Fatalf("flush after the restore: %v", err)
 	}
 	Connect(t, proxy.URL()).Close()
+}
+
+// echoListener copies back everything it is sent, the far end of a round trip through a proxy: the
+// proxy relays bytes whatever protocol they belong to, so this needs no NATS.
+func echoListener(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the echo: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}()
+		}
+	}()
+	return listener.Addr().String()
 }

@@ -14,6 +14,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// droppedUpdates sends no update of a stream at all and answers each with err, the error the row
+// chooses for an update that draws no answer: in nats.go v1.55.0 js.UpdateStream draws
+// context.DeadlineExceeded then, since it waits for the answer under a context (getJSContextOpts,
+// jsm.go:1836-1838), and nats.go's ErrTimeout is what a request made without a context draws.
+// Every other request is js's own.
+type droppedUpdates struct {
+	natsgo.JetStreamContext
+	err   error
+	sends int
+}
+
+func (d *droppedUpdates) UpdateStream(*natsgo.StreamConfig, ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	d.sends++
+	return nil, d.err
+}
+
 // givingUpAt is a deadlineRecorder of t whose shared waits give up at end: its deadline is end and
 // the margin the shared wait leaves before a deadline, read from testwait.GiveUpAt, so this file
 // keeps no copy of that margin.
@@ -30,6 +46,59 @@ func againstGiveUp(failedAt, giveUp time.Time) string {
 		return giveUp.Sub(failedAt).Round(time.Millisecond).String() + " before its give-up"
 	}
 	return failedAt.Sub(giveUp).Round(time.Millisecond).String() + " past its give-up"
+}
+
+// heldUp is how long before its call TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetting
+// counts its recorder's wait from, as a machine that holds the test goroutine between making the
+// recorder and the call does. The row reads the give-up it checks from the recorder
+// (testwait.GiveUpAt), the moment UpdateStream's wait reads, so the hold moves nothing it checks; a
+// row that measured the wait from a clock read of its own at the call would find UpdateStream
+// giving up a second early.
+const heldUp = time.Second
+
+// An update that never lands fails the test once the shared wait gives up (the test's deadline
+// less testwait's margin), and not before, naming the stream and the setting no read held. The row
+// checks the moment UpdateStream failed its recorder against that give-up as the recorder names
+// it, and the recorder counts the wait from heldUp before the call.
+func TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetting(t *testing.T) {
+	t.Parallel()
+	const stream, waited = "NEVER", 2 * time.Second
+	conn := Connect(t, URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{"never.>"}})
+	if err != nil {
+		t.Fatalf("add stream: %v", err)
+	}
+	config := info.Config
+	config.MaxAge = time.Hour
+	dropped := &droppedUpdates{JetStreamContext: js, err: natsgo.ErrTimeout}
+	recorder := givingUpAt(t, time.Now().Add(-heldUp).Add(waited))
+	giveUp, _ := testwait.GiveUpAt(recorder)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		UpdateStream(recorder, dropped, config)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Until(giveUp) + time.Minute):
+		t.Fatalf("UpdateStream did not give up on an update that never lands within a minute of its give-up")
+	}
+	for _, want := range []string{"stream " + stream, "max_age: sent 1h0m0s, the stream holds 0s"} {
+		if !strings.Contains(recorder.message, want) {
+			t.Fatalf("UpdateStream failed with %q, want it to name %q", recorder.message, want)
+		}
+	}
+	if recorder.failedAt.Before(giveUp) {
+		t.Fatalf("UpdateStream gave up on an update that never lands %s", againstGiveUp(recorder.failedAt, giveUp))
+	}
+	if dropped.sends != 1 {
+		t.Fatalf("the update that never lands sent %d updates, want one", dropped.sends)
+	}
 }
 
 // An unanswered read must stop at the caller's give-up, so the shared wait can fail naming the
