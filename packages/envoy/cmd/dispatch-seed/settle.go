@@ -28,11 +28,12 @@ import (
 // document, RunTaskProgressReconciliation would count every issue again,
 // RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
 // RunSearchItemsWorker would write the search table's row of every item. A before-and-after
-// measurement taken across that churn would be two readings of two data sets. And a server whose
-// boot found an asks or ask_followers row naming no node would state every such row on its ask's
-// node before it served (checkNoAsksOwed), and one whose boot found a closed issue holding an open
-// ask, or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the
-// issue and leave it, before it served (checkNoIssueAsksOwed). And a server whose keyword fill
+// measurement taken across that churn would be two readings of two data sets. And a release step
+// (envoy-dispatch migrate, or a step-off boot) that found an asks or ask_followers row naming no
+// node would state every such row on its ask's node before the server served (checkNoAsksOwed),
+// and a server's ask repair (api.RunIssueAskRepair) that found a closed issue holding an open ask,
+// or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the issue
+// and leave it, while the server served (checkNoIssueAsksOwed). And a server whose keyword fill
 // found its cursor before the newest event would write the keyword table over the seeded log from
 // its boot (checkKeywordFillCaughtUp); settleKeywordFill, the step before this one, leaves the
 // cursor at the newest event.
@@ -156,18 +157,18 @@ func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
 // checkNoIssueAsksOwed refuses a data set holding an issue whose asks a server's repair would
 // withdraw or restore, asked with the repair's own probe (api.IssueAsksOwed) rather than with a
 // copy of its predicates: a closed issue holding an open ask, or an open issue holding a withdrawn
-// one. A server's boot runs api.RepairIssueAsks over every such issue before it serves, and the
-// seed writes no issue.closed event, so the boot would log each closed one ("dispatch: leave the
+// one. A serving process's ask repair (api.RunIssueAskRepair) runs over every such issue, and the
+// seed writes no issue.closed event, so the repair would log each closed one ("dispatch: leave the
 // asks of a closed issue with no issue.closed event as they are") and leave it. planAsks writes no
 // ask of the one kind or the other, so a writer of the seed that left one fails here, by the
-// probe's name, rather than in a server's boot.
+// probe's name, rather than in a server's repair.
 func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, r.database)
 	if err != nil {
 		return fmt.Errorf("ask api.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
 	}
 	if closedWithOpen > 0 || openWithWithdrawn > 0 {
-		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's boot would run api.RepairIssueAsks over them before it served",
+		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (api.RunIssueAskRepair) would act on them while it served",
 			closedWithOpen, openWithWithdrawn)
 	}
 	return nil

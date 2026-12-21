@@ -547,7 +547,7 @@ func (s *server) runRelatedCheck(
 		//
 		// One check held two marks; a question's makes three. One document edit runs up to
 		// decisionBlockCheckLimit (5) checks at once, so an edit moves from 10 to 15
-		// connections of a shared pool of 64 (store.sharedPoolSize). That is accepted.
+		// connections of the shared pool (store.sharedPoolSize). That is accepted.
 		var crossRead context.Context
 		if input.question {
 			read, crossErr := poolguard.ForConcurrentRead(meaningCtx)
@@ -838,7 +838,12 @@ func (s *server) relatedMeaningSearch(
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
+	filled := false
+	if project != "" {
+		if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+	}
 	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }

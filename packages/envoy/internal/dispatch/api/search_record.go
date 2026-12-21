@@ -60,7 +60,9 @@ const (
 	searchStepEmbed = "embed"
 	// searchStepEmbedWait is how long a search of the present waited, once its BM25 read and the
 	// capped count after it (countBM25) had answered, for the embedding it made beside them
-	// (queryEmbedding.collect): zero where the embedding had already answered.
+	// (queryEmbedding.collect): zero where the embedding had already answered. It ends timed_out
+	// where the search ended the embedding to keep its page statement's share of the bound
+	// (searchEmbedWaitReserve), and the search then answers by keywords from its read.
 	searchStepEmbedWait = "embed_wait"
 	// searchStepBM25Read is the candidate scoring read before the page statement, which names the
 	// path the read took (searchStep.Path).
@@ -99,9 +101,11 @@ var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, search
 
 // The reasons a full search's meaning half fell back to keywords, which its record holds whatever
 // the search's status: no embedder configured; the query's embedding ended by its own bound
-// (searchEmbedTimeout); the search's own context ending while it embedded (a person typing on, a
-// client gone, an answer run's deadline); every other failure of the embedding (an embedder error,
-// a wrong number of vectors), the three of searchFallbackReason; and the meaning statement ended by
+// (searchEmbedTimeout), or by the search's bound less what it keeps for the page statement
+// (searchEmbedWaitReserve, queryEmbedding.collect); the search's own context ending while it
+// embedded (a person typing on, a client gone, an answer run's deadline); every other failure of
+// the embedding (an embedder error, a wrong number of vectors), the three of searchFallbackReason;
+// and the meaning statement ended by
 // its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
 // hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
 // last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
@@ -252,12 +256,15 @@ type searchTrace struct {
 	textVersion int
 	embedUS     *int64
 	// resultKinds and resultIDs are each result the search answered, its kind and its id in rank
-	// order, the two arrays the record stores; with total they are what the search answered, and
-	// stay empty where it failed. The two are never nil, a failed search's included
+	// order, the two arrays the record stores; with total and broadened they are what the search
+	// answered, and stay empty where it failed. The two are never nil, a failed search's included
 	// (newSearchTrace): pgx sends a nil slice as NULL, which their not-null columns refuse.
+	// broadened is the answer's query.broadened: whether its bm25 read read the query's words
+	// again with no condition, since no item met its conditions (readBM25).
 	resultKinds []string
 	resultIDs   []string
 	total       *int
+	broadened   bool
 	status      string
 	totalUS     int64
 	// httpStatus is the status a route's handler wrote (searchRouteRecord.finish), nil for an
@@ -513,7 +520,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 }
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
-// kind and id and the total.
+// kind and id, the total and whether it broadened.
 func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
@@ -521,7 +528,7 @@ func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 	t.status = searchOutcome(ctx, err)
 	if err == nil {
 		total := response.Total
-		t.total = &total
+		t.total, t.broadened = &total, response.Query.Broadened
 		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
 		for index, result := range response.Results {
 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
@@ -599,11 +606,6 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 	}
 }
 
-// searchRecordBroadened is what a record stores in search_records.broadened: false, since a search
-// runs no second, broadened statement (runSearch). The column holds true in the records that older
-// builds stored of searches that ran one.
-const searchRecordBroadened = false
-
 // searchRecordInsert stores one record, its results among its columns, in one statement. The
 // results are two parallel arrays, each result's kind and id in rank order, which keeps the worst
 // row under 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes).
@@ -677,7 +679,7 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	origin := trace.origin
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
-		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, searchRecordBroadened,
+		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
 		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
 	return err

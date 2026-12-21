@@ -24,7 +24,7 @@ const jtiRetentionMargin = time.Minute
 // rather than holding it for as long as the request's own context lives, and the caller is told
 // 503 PROOF_STORE_UNAVAILABLE (the api package's brokerTokenActor), which asks it to come back.
 // A spend is one single-row insert on the primary, so two seconds is far above its round trip.
-// The dispatch command's CI result call reserves this bound beside the broker's wait
+// The dispatch command's CI result call reserves this bound beside the broker's two waits
 // (DISPATCH_PROOF_SPEND_WAIT_MS in packages/envoy-client's job-result.ts), and a test there holds
 // its copy to this line.
 const proofSpendTimeout = 2 * time.Second
