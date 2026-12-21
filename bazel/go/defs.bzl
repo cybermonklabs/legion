@@ -26,6 +26,8 @@ through its own all_files().
 A check that walks for files of a kind takes the relevant `<kind>_tree` aggregates instead of
 `tree`, so unrelated edits do not select the check. Add a kind in bazel/kinds.bzl when a check
 needs to find a set of files by name or directory across package boundaries.
+`dir_names` finds files under a directory with that name at any depth, including across
+subpackage boundaries. `exclude_name_suffixes` drops matching basenames after inclusion.
 
 Each also declares its package's `test_files`, once: every file of the package but its BUILD file
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
@@ -251,6 +253,9 @@ def all_files():
         _aggregates()
 
 def _kind_globs(selectors, package):
+    dir_names = getattr(selectors, "dir_names", [])
+    if dir_names and any([part in dir_names for part in package.split("/")]):
+        return ["**"]
     patterns = [
         "**/" + name
         for name in getattr(selectors, "names", [])
@@ -260,16 +265,18 @@ def _kind_globs(selectors, package):
     ] + [
         "**/*" + suffix
         for suffix in getattr(selectors, "name_suffixes", [])
+    ] + [
+        "**/" + name + "/**"
+        for name in dir_names
     ]
     for directory in getattr(selectors, "directories", []):
         if package == directory or package.startswith(directory + "/"):
-            patterns.append("**")
+            return ["**"]
         elif not package:
             patterns.append(directory + "/**")
         elif directory.startswith(package + "/"):
             patterns.append(directory[len(package) + 1:] + "/**")
     return patterns
-
 
 def _aggregates():
     """Build each aggregate from local files and the same aggregate of each direct subpackage.
@@ -292,7 +299,8 @@ def _aggregates():
     for kind, selectors in KINDS.items():
         name = kind + "_tree"
         patterns = _kind_globs(selectors, package)
-        own = native.glob(patterns, allow_empty = True) if patterns else []
+        exclude = ["**/*" + suffix for suffix in getattr(selectors, "exclude_name_suffixes", [])]
+        own = native.glob(patterns, exclude = exclude, allow_empty = True) if patterns else []
         native.filegroup(
             name = name,
             srcs = own + [prefix + sub + ":" + name for sub in below],
