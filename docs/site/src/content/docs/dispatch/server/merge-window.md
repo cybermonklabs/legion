@@ -73,8 +73,9 @@ It first chooses each repository's pull requests, within 10 seconds, and then re
 It reads at most 100 pull requests a repository, first those whose own read never failed at their head and base, in number order, then the least recently failed (`merge_window_file_failures`).
 The refresh that confirms a pull request's approval reads them too.
 Each wakes the evaluator when it records any list.
-The window reads a list again if the pull request's head or base branch name changes, or if GitHub reports a forced push to that base branch.
-The force push makes lists that started before Dispatch recorded it unread, even if they finish after the event.
+The window reads a list again if the pull request's head or base branch name changes, if GitHub reports a force push to that base branch, or if that branch is deleted or created.
+`merge_window_base_force_pushes` records these base branch events.
+A recorded event makes listings that started before it unread, even if those listings finish after it.
 The next pass or an approval refresh reads the missing list with the normal bounds.
 When enabling this behavior, roll Dispatch first and finish draining old Dispatch processes before deploying a listener that forwards the force flag.
 Older Dispatch processes do not use the invalidation time when they read or record a file list.

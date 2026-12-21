@@ -698,22 +698,24 @@ func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
 	}
 }
 
-// A base branch can move a pull request's merge base without a push to its head.
+// Rewriting or replacing a base can change the file list without a push to the pull request's head.
 func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 	t.Parallel()
 	const repo, sibling, base = "acme/widgets", "acme/other", "stack/base"
 	const path = "skills/new/SKILL.md"
 	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
 	for _, tc := range []struct {
-		name, ref string
-		forced    bool
-		want      int
+		name, ref, before, after string
+		forced                   bool
+		want                     int
 	}{
-		{"forced base", "refs/heads/" + base, true, 2},
-		{"ordinary base", "refs/heads/" + base, false, 1},
-		{"forced unrelated", "refs/heads/other", true, 1},
-		{"forced case-distinct branch", "refs/heads/Stack/base", true, 1},
-		{"forced matching tag", "refs/tags/" + base, true, 1},
+		{"forced base", "refs/heads/" + base, "a", "b", true, 2},
+		{"base deletion", "refs/heads/" + base, "a", "0", false, 2},
+		{"base creation", "refs/heads/" + base, "0", "b", false, 2},
+		{"ordinary base", "refs/heads/" + base, "a", "b", false, 1},
+		{"forced unrelated", "refs/heads/other", "a", "b", true, 1},
+		{"forced case-distinct branch", "refs/heads/Stack/base", "a", "b", true, 1},
+		{"forced matching tag", "refs/tags/" + base, "a", "b", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -752,7 +754,7 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 						step, g.listed[repo+"#9"], want, g.listed[sibling+"#9"], g.listed[repo+"#7"], g.listed[repo+"#8"])
 				}
 			}
-			applyPush("base-push", "a", "b")
+			applyPush("base-push", tc.before, tc.after)
 			snapshot := codeOwnersPass(t, r)
 			counts("first pass after push", tc.want)
 			var wantOwners []mergewindow.CodeOwnerSet
@@ -762,13 +764,13 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 			requireOwners(t, "after push", snapshot[9], owned, wantOwners, false)
 			requireOwners(t, "on another base", snapshot[7], owned, nil, false)
 			want := tc.want
-			if want == 2 {
+			if tc.forced && want == 2 {
 				applyPush("second-base-push", "b", "c")
 				codeOwnersPass(t, r)
 				want++
 				counts("after a second push in the same second", want)
 			}
-			applyPush("base-push", "a", "b")
+			applyPush("base-push", tc.before, tc.after)
 			codeOwnersPass(t, r)
 			counts("after a replay", want)
 		})
@@ -833,5 +835,48 @@ func TestAForcedBasePushFencesAListingInFlight(t *testing.T) {
 	defer g.mu.Unlock()
 	if g.fileReads[9] != 2 {
 		t.Fatalf("listed #9 %d times; want old listing and exactly one read after the force push", g.fileReads[9])
+	}
+}
+
+// An approval refresh must read the same stale lists that the evaluator rejects.
+func TestApprovalRefreshReadsAFileListInvalidatedByAForcePush(t *testing.T) {
+	t.Parallel()
+	const repo, path = "acme/widgets", "skills/new/SKILL.md"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	requireOwners(t, "before the force push", codeOwnersPass(t, r)[7], owned, nil, false)
+	g.mu.Lock()
+	g.files = map[int][]any{7: {file(path, "")}}
+	g.mu.Unlock()
+	payload := fmt.Sprintf(`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"%s","after":"%s","forced":"true"}`,
+		strings.Repeat("a", 40), strings.Repeat("b", 40))
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, payload); err != nil {
+		t.Fatal(err)
+	}
+	target, err := settingRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.readApprovedFiles(t.Context(), target, []int{7}, &windowPassCost{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pulls := map[int]mergewindow.PullRequest{}
+	for _, p := range snapshot.PullRequests {
+		pulls[p.Number] = p
+	}
+	requireOwners(t, "after approval refresh", pulls[7], owned, sjawharOwns(path), false)
+	requireOwners(t, "waiting for a complete pass", pulls[8], owned, nil, true)
+	codeOwnersPass(t, r)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileReads[7] != 2 || g.fileReads[8] != 2 {
+		t.Fatalf("file listings for #7 and #8 = %d and %d; want one original read and one reread each", g.fileReads[7], g.fileReads[8])
 	}
 }

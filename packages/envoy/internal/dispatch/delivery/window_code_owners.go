@@ -227,10 +227,8 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 		select h.number, h.head_sha, h.head_ref, h.base_ref from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = any($2) and h.state = 'open'
 			and exists (select from pull_request_reviews r where r.repo = $1 and r.number = h.number and r.state = 'APPROVED' and r.write_access)
-			and not exists (select from pull_request_window_files f
-				left join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
-				where f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha and f.base_ref = h.base_ref
-					and (p.invalidated_at is null or f.read_at > p.invalidated_at))
+			and not exists (select from merge_window_current_file_lists f
+				where f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha and f.base_ref = h.base_ref)
 		order by h.number`, repo.full, numbers)
 	if err != nil {
 		return err
@@ -451,11 +449,10 @@ func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead
 		byNumber[p.Head.Number] = i
 	}
 	rows, err := q.Query(ctx, `
-		select f.number, f.head_sha, f.base_ref, f.files, f.unread from pull_request_window_files f
+		select f.number, f.head_sha, f.base_ref, f.files, f.unread from merge_window_current_file_lists f
 		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			and h.head_sha = f.head_sha and h.base_ref = f.base_ref
-		left join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
-		where f.repo = $1 and (p.invalidated_at is null or f.read_at > p.invalidated_at)`, repo)
+		where f.repo = $1`, repo)
 	if err != nil {
 		return err
 	}

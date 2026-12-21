@@ -651,16 +651,18 @@ func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvel
 	return tag.RowsAffected() > 0, err
 }
 
-var errWindowBasePushNotRecorded = errors.New("merge window base force push was not recorded")
+var errWindowBasePushNotRecorded = errors.New("merge window base branch move was not recorded")
 
 // recordWindowPush moves the default branch's recorded head only from the head the push extends
 // (its before): a push GitHub delivers late, or delivers again, never moves the base back, and
-// the reconcile settles any base no push extends. A forced push can also move a pull request's
-// merge base without moving its head, so stale file lists must not count as answers.
+// the reconcile settles any base no push extends. Rewriting or replacing a branch can move a
+// pull request's merge base without moving its head, so stale file lists must not count as answers.
 func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	ref := e.p["ref"]
 	var invalidated bool
-	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); isBranch && branch != "" && e.p[contracts.GithubPushForcedField] == "true" {
+	// GitHub can report a branch deletion or creation as forced: false.
+	moved := e.p[contracts.GithubPushForcedField] == "true" || e.p["before"] == deletedRef || e.p["after"] == deletedRef
+	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); isBranch && branch != "" && moved {
 		var err error
 		invalidated, err = markWindowBaseForcePush(ctx, pool, e, branch)
 		if err != nil {
