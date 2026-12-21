@@ -18,33 +18,23 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
-// gateOpenHeads shares the explicit-claim lookup between the gate's named-head and ordinary reads
-// of pull request number of repo.
+// gateOpenHeads is pull request number of repo, whose gate reads, the named-head one and the
+// ordinary one, take the repository's open heads from the explicit claims (forIssue). It holds no
+// answer: the comparison reader's issueHeads holds each one for a head generation, and a head the
+// read learns clears it (clearHeadComparisons).
 type gateOpenHeads struct {
-	repo    string
-	number  int
-	byIssue map[string][]delivery.AttributedHead
+	repo   string
+	number int
 }
 
 func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
-	if heads, read := g.byIssue[issue]; read {
-		return heads, nil
-	}
 	var broadOpen []int
 	for _, h := range broad {
 		if h.Open && strings.EqualFold(h.Repo, g.repo) {
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
-	heads, err := delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen)
-	if err != nil {
-		return nil, err
-	}
-	if g.byIssue == nil {
-		g.byIssue = make(map[string][]delivery.AttributedHead)
-	}
-	g.byIssue[issue] = heads
-	return heads, nil
+	return delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen)
 }
 
 // attributedHeads shares one read per issue and head generation.

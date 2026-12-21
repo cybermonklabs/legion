@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -277,6 +278,69 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 		t.Fatal(err)
 	}
 	check(false, "")
+}
+
+// A claim an event publishes while the window's read of the pull request is in flight stands when
+// that read then fails: the failure owes no read of a claim the head row now holds current at the
+// update the window read. A failure that leaves the claim unanswered still leaves it unread
+// (TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead).
+func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const number = 20
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedWindowRepository(t, ctx, r.pool)
+	seedLinkIssues(t, ctx, r.pool, 1)
+	a := windowAttributor().WithMergeBotClaims([]string{repo})
+	r.WithHeads(a, nil).WithEveryPullRequest([]string{repo})
+	first := windowTestStart.Truncate(time.Second)
+	pull := linkTestPull(number, "fix: see LINK-1")
+	pull["body"], pull["updated_at"] = "This follows LINK-1.", first.Format(time.RFC3339)
+	fake.mu.Lock()
+	fake.rest[number] = pull
+	fake.mu.Unlock()
+	if err := a.RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, repo, number, first); err != nil {
+		t.Fatal(err)
+	}
+	edited := first.Add(time.Second)
+	intake := newIntake(tuningFor(t), nil, r.pool, nil, r.github, nil, nil, a)
+	fake.mu.Lock()
+	fake.beforeREST = func() {
+		if _, err := intake.recordPullRequestHead(ctx, map[string]string{
+			"kind": "pr", "action": "edited", "state": "open", "merged": "false", "repo": repo,
+			"number": strconv.Itoa(number), "title": "fix: see LINK-1", "body": "Dispatch: LINK-1",
+			"head_ref": "branch-20", "head_repo": repo, "head_sha": "head-20", "base_ref": "main",
+			"url": "https://github.com/acme/widgets/pull/20", "updated_at": edited.Format(time.RFC3339),
+		}, number); err != nil {
+			t.Errorf("record the edit's event: %v", err)
+		}
+		fake.mu.Lock()
+		fake.restRefused = true
+		fake.mu.Unlock()
+	}
+	fake.mu.Unlock()
+	windowRepo, err := settingRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited}
+	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.LoadEveryWindowSnapshot(ctx, r.pool, repo, windowSnapshotNow(t, ctx, r.pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range s.PullRequests {
+		if p.Number == number {
+			if !p.Rank.Known || p.Rank.IssueKey != "LINK-1" {
+				t.Fatalf("rank = %+v, want LINK-1, the claim the event published during the failed read", p.Rank)
+			}
+			return
+		}
+	}
+	t.Fatalf("#%d is missing from the snapshot", number)
 }
 
 // seedIssueLinkWindow writes the window of TestWindowIssueFromExternalLink: acme/widgets read just
