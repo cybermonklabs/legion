@@ -567,12 +567,6 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
     instruction: z.string().min(1),
   }),
-  // Nor this one: the child status rules (`record.ChildStatusRule` in
-  // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
-  // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
-  // written by `internal/api`'s TestTheChildStatusRuleGolden so that
-  // `packages/pi-legion/src/tools.test.ts` can hold the `legion` tool's description to the
-  // daemon's own text, word for word.
   "child-status-rule.json": z.strictObject({
     rule: z.string().min(1),
     notTakenYet: z.string().min(1),

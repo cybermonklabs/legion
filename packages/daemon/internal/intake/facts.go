@@ -82,13 +82,8 @@ type DispatchIssue struct {
 	// when a person writes with it, and Dispatch marks a person's child status (StatusRights) as it
 	// marks the managing architect's, so ActorSession and StatusRights alone cannot tell the two
 	// apart (StatusSession).
-	PersonScoped bool
-	// StatusSourced says the actor fields were taken from the status change the issue's log shows
-	// at the fact (TakeStatusSource), as a listing's or a view's preparation takes them. With
-	// StatusChanged, it tells a fact whose actor set the status it shows from an edit's.
-	StatusSourced bool
-	// StatusSourceSeq is the sequence of the status change the actor fields were taken from
-	// (TakeStatusSource, the daemon's takeChildTodoSource); 0 where StatusSourced is false.
+	PersonScoped    bool
+	StatusSourced   bool
 	StatusSourceSeq int64
 	// SupersededTodo means the current Dispatch row no longer shows the delivered child Todo.
 	SupersededTodo bool

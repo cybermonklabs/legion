@@ -195,9 +195,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	// A session's todo on a child that Dispatch did not authorize starts nothing, and a todo the
-	// current row no longer shows is spent. Both still take their links above. Who manages the
-	// child hears of the first (TellUnprovenChildTodo), since nothing else shows that it waits.
+	// An unproven or superseded todo still takes its links above.
 	if fact.UnprovenChildTodo() {
 		if err := e.TellUnprovenChildTodo(ctx, tx, fact); err != nil {
 			return intake.Result{}, err

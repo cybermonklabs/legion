@@ -60,17 +60,8 @@ type Request struct {
 	Recorded  bool
 }
 
-// RequestOf is the request fact makes, a move of its issue to todo: who asked is the controller
-// where Dispatch names the change's session the controller's (intake.DispatchIssue.Requester), an
-// architect where Dispatch authorized the change of another session
-// (intake.DispatchIssue.ArchitectStatus), and a person for every other event, a person's through
-// a bearer (intake.DispatchIssue.PersonScoped) and a boot listing's among them. A request of a
-// person names as its Person the Dispatch user whose own event wrote it
-// (intake.DispatchIssue.DispatchUser), and only then: the boot listing names the person whose
-// status change it shows, read from the issue's event log (the daemon's listedWrite). A session's
-// event, a person's through a bearer, an event of no user and a listing whose log shows no
-// person's change name none. Its text names the event that made it, and who wrote it. The daemon
-// never reads the comment a controller writes beside its request: the owner reads it.
+// RequestOf is the request fact makes, a move of its issue to todo. The daemon never reads the
+// comment a controller writes beside its request: the owner reads it.
 func RequestOf(fact intake.DispatchIssue) Request {
 	requester := fact.Requester
 	switch {
@@ -259,11 +250,8 @@ func (e *Engine) RequestInPlace(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return !issue.Readmittable(), nil
 	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil {
-		return false, err
-	}
-	return record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	root, err := e.liveRoot(ctx, tx, issue.Tree)
+	return root != nil, err
 }
 
 // requestDoor is the engine's door of a request for new work (D17): a todo on an issue in
@@ -451,19 +439,9 @@ func requestedChangeReasons(open []record.Defect, generation uint64) []record.De
 
 // pendingRequestEvent is a newer Dispatch event of an issue whose request waits for its merge
 // read (record.Store.PendingMergeRead). Any such event asks one read of the issue's links, since a
-// person ends the wait by linking the merged pull request. A later request by a person, a move to
-// todo that its event shows or a listing proves theirs (statusMoved), a person's through a bearer
-// among them (intake.DispatchIssue.PersonsOwnStatus), reaches the pending request by who asked for
-// it. A pending request of the controller or of an architect becomes the
-// person's: the later request's asker, text and person replace the row's
-// (record.Store.TakeOverMergeRead), and so does a later request of the same Dispatch user over a
-// pending request of that person, which keeps its asker and person and takes the later text. A
-// pending request of any other person keeps its asker, its text and its person, since only its
-// asker's own done ends it: the later request is kept as its own row (KeepRequest), which the
-// change the read starts carries beside it (StartRequestedChange). A later request of a session,
-// the controller's or an architect's, changes nothing, nor does an edit, an echo or a listing that
-// proves no person's move. An issue whose record, read in this transaction, shows no such request
-// (Issue.MergeReadWaits) writes nothing.
+// person ends the wait by linking the merged pull request. A pending request of another person
+// keeps its asker, since only its asker's own done ends it: the later request is kept as its own
+// row (KeepRequest).
 func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if !issue.MergeReadWaits {
 		return nil
@@ -505,13 +483,7 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 // Dispatch user's or a person's through a bearer. A merge the record knows without
 // its base or its final head is no such proof once the read of its pull request ended without
 // confirming it (unconfirmedMerge), as merge-unread tells the controller (tellMergeUnread). The
-// backlog records that person's confirmation that the work never merged
-// (record.Store.ConfirmNeverMerged): the next todo takes today's rerun (RouteRequest), which
-// carries the request kept here (CarryOpenRequests). The daemon's own write confirms nothing.
-// Every other move of it, a person's icebox or triage and any move by a controller, an
-// architect, a session, the boot listing or an event of no actor, keeps the record's own status
-// done with the observation, so the next request is again a closed issue's, and answers true:
-// nothing leaves the workflow again. The move still reaches the agent of the issue's open retro
+// daemon's own write confirms nothing. The move still reaches the agent of the issue's open retro
 // after its close, which the retro keeps with its pod: in a turn of the issue's phase work, that
 // agent is told the work stops, as a leave at the same status tells it (tellKeptTurns). A done
 // after such a move, other than the daemon's own write, is a move all the same, since Dispatch

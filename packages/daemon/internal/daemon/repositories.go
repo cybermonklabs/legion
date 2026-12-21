@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1435,7 +1434,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	// An unrecorded todo child the listing left out on a read of its event log that failed on
 	// Dispatch's side is owed to the retry after the boot, which reads that log again: what failed
 	// is no read of GitHub, so it is no part of what the recovery waits on.
-	w.oweListedWritesToo(leftOut)
+	w.addOwedListedWrites(leftOut)
 	if len(refused) != 0 {
 		kept := make(map[string]map[string]bool, len(refused))
 		for _, key := range refused {
@@ -2012,7 +2011,7 @@ func (w *workflowRuntime) tellWaitingArchitects(ctx context.Context, why string,
 	now := time.Now().UTC()
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, told := range notices {
-			row, err := record.NewOutboxRow(told.issue, record.Notice{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: told.reason}, now)
+			row, err := record.NewOutboxRow(told.issue, record.Notice{Kind: record.ChildReleaseStalledNotice, Role: claim.RoleArchitect, Reason: told.reason}, now)
 			if err != nil {
 				return err
 			}
@@ -2802,13 +2801,11 @@ func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *
 		fact.Requester = event.Requester
 		return nil
 	}
-	return w.readChildTodoHistory(ctx, fact.Key).take(fact, at)
+	return w.readChildTodoHistory(ctx, fact.Key, at).take(fact)
 }
 
-// childTodoHistory is the read of an unrecorded todo child's whole Dispatch event log that names
-// who set its todo (take); read is false where the listing read none (sourceRead).
 type childTodoHistory struct {
-	events []json.RawMessage
+	source *intake.StatusChange
 	err    error
 	read   bool
 }
@@ -2840,7 +2837,7 @@ func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, 
 		}
 		history := &histories[i]
 		group.Go(func() error {
-			*history = w.readChildTodoHistory(ctx, summary.Key)
+			*history = w.readChildTodoHistory(ctx, summary.Key, summary.LastSeq)
 			return nil
 		})
 	}
@@ -2848,13 +2845,10 @@ func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, 
 	return histories
 }
 
-// sourceRead says whether histories, prefetchListedChildTodoHistories' answer, holds a read of the
-// event log of the summary at i.
 func sourceRead(histories []childTodoHistory, i int) bool {
 	return histories != nil && histories[i].read
 }
 
-// labelledKeys is the key of every issue of the listing labelled for Legion.
 func labelledKeys(issues []dispatch.IssueSummary) map[string]bool {
 	labelled := map[string]bool{}
 	for _, summary := range issues {
@@ -2865,12 +2859,9 @@ func labelledKeys(issues []dispatch.IssueSummary) map[string]bool {
 	return labelled
 }
 
-// legionChain says whether key's Dispatch parent chain, as the listing shows it (walk), reaches an
-// issue the workflow records or one the listing shows labelled for Legion. A pass of admission
-// records an unlabelled todo child only under a parent recorded before it in that pass, in a live
-// tree, and that parent is recorded already, is a labelled root the pass records (a queued root's
-// tree is live), or is a todo child the pass records first (admit's parentsFirst), at any depth.
-// The chain stops at an issue outside the listing, and at a repeated key.
+// legionChain says whether a pass of admission can record key, an unlabelled todo child: it does so
+// only under a parent recorded already, a labelled root the pass records (a queued root's tree is
+// live), or a todo child the pass records first (admit's parentsFirst), at any depth.
 func legionChain(records map[string]*record.Issue, walk ancestry, labelled map[string]bool, key string) bool {
 	for parent, steps := walk[key], 0; parent != "" && steps < len(walk); steps++ {
 		if records[parent] != nil || labelled[parent] {
@@ -2881,26 +2872,23 @@ func legionChain(records map[string]*record.Issue, walk ancestry, labelled map[s
 	return false
 }
 
-func (w *workflowRuntime) readChildTodoHistory(ctx context.Context, key string) childTodoHistory {
+func (w *workflowRuntime) readChildTodoHistory(ctx context.Context, key string, at int64) childTodoHistory {
 	events, err := w.dispatch.EventsAfter(ctx, key, 0)
 	if err != nil {
-		err = fmt.Errorf("read the status history of %s from Dispatch: %w", key, err)
+		return childTodoHistory{err: fmt.Errorf("read the status history of %s from Dispatch: %w", key, err), read: true}
 	}
-	return childTodoHistory{events: events, err: err, read: true}
+	source, err := intake.NewestStatusChange(events, at)
+	if err != nil {
+		return childTodoHistory{err: fmt.Errorf("read the status source of %s at sequence %d: %w", key, at, err), read: true}
+	}
+	return childTodoHistory{source: source, read: true}
 }
 
-func (h childTodoHistory) take(fact *intake.DispatchIssue, at int64) error {
-	if h.err != nil {
-		return h.err
+func (h childTodoHistory) take(fact *intake.DispatchIssue) error {
+	if h.err == nil && h.source != nil {
+		fact.TakeStatusSource(*h.source)
 	}
-	source, err := intake.NewestStatusChange(h.events, at)
-	if err != nil {
-		return fmt.Errorf("read the status source of %s at sequence %d: %w", fact.Key, at, err)
-	}
-	if source != nil {
-		fact.TakeStatusSource(*source)
-	}
-	return nil
+	return h.err
 }
 
 // labelSetter is the kind of the Dispatch actor that added the label to key, by

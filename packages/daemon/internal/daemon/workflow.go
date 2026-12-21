@@ -845,7 +845,7 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w.oweListedWrites(leftOut)
+	w.replaceOwedListedWrites(leftOut)
 	// The boot's listing is read before the catch-up, the API and the consumers apply any fact, so
 	// no applied fact should be newer than it and it should refuse no summary (reconcileListing).
 	// A summary it did refuse leaves its issue unrecorded until that issue's next event or the next
@@ -866,11 +866,10 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 // commits it answers the keys admission found older than an issue fact of theirs the daemon
 // applied and so recorded nothing from (admit's Reconcile), for a recovery to keep in the scope of
 // its next pass. The boot's listing finds none: it is read after every fact the daemon applied
-// before it starts, and before the consumers apply any. It answers too each recorded issue it left
-// out of admission on a read of the write of its listed status that failed on Dispatch's side
-// (listedWriteLeftOut), with what the retry after the boot owes it, for the boot's reconcile and
-// the retry to owe it (oweListedWrites); a recovery's listing takes no recorded issue, so it
-// leaves none out. watch, where one is given, is filled in the listing's own transaction
+// before it starts, and before the consumers apply any. It answers too each issue it left out of
+// admission on a read of its event log that failed on Dispatch's side (listedWriteLeftOut), with
+// what the retry after the boot owes it (replaceOwedListedWrites, addOwedListedWrites). watch,
+// where one is given, is filled in the listing's own transaction
 // (listingWatch): the issue reconcile's (reconcileIssues), which counts a repair only where that
 // transaction changed the record.
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
@@ -1001,7 +1000,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			}
 		}
 		if unrecordedChildTodo {
-			err := histories[i].take(&fact, fact.Seq)
+			err := histories[i].take(&fact)
 			if err != nil && w.listedWriteLeftOut(summary.Key, err, reconcile, false) {
 				leftOut[summary.Key] = listedWriteOwed{summarySeq: summary.LastSeq, wasUnrecordedTodoChild: true}
 				continue

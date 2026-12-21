@@ -172,19 +172,15 @@ type listedWriteOwed struct {
 	wasUnrecordedTodoChild bool
 }
 
-// oweListedWrites sets what the retry after the boot owes to owed, the issues a listing that
-// committed left out (reconcileListing): the boot's listing's, and those of each pass of the
-// retry that committed, which takes up every issue owed before it.
-func (w *workflowRuntime) oweListedWrites(owed map[string]listedWriteOwed) {
+// replaceOwedListedWrites is for a listing that took up every issue owed before it: the boot's,
+// and each pass of the retry after the boot.
+func (w *workflowRuntime) replaceOwedListedWrites(owed map[string]listedWriteOwed) {
 	w.listedWritesMu.Lock()
 	defer w.listedWritesMu.Unlock()
 	w.listedWritesOwed = owed
 }
 
-// oweListedWritesToo adds owed, the unrecorded todo children a repository recovery's listing that
-// committed left out (recoverRepositories), to what the retry after the boot owes. The recovery
-// runs on the refresher's goroutine, as the retry does, so the retry's next turn takes them up.
-func (w *workflowRuntime) oweListedWritesToo(owed map[string]listedWriteOwed) {
+func (w *workflowRuntime) addOwedListedWrites(owed map[string]listedWriteOwed) {
 	if len(owed) == 0 {
 		return
 	}
@@ -238,7 +234,7 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 			"issues", keys, "error", err)
 		return
 	}
-	w.oweListedWrites(leftOut)
+	w.replaceOwedListedWrites(leftOut)
 	w.log.Info("workflow: the retry after the boot took the issues a listing left out through admission, or owes them no read, but for each it left out again",
 		"issues", keys, "leftOut", slices.Sorted(maps.Keys(leftOut)))
 }
