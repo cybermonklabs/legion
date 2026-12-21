@@ -1,5 +1,33 @@
 import Cores.Workflow.ProofsBase
 
+namespace Workflow
+
+/-- A task stands in a group only at a step place: elsewhere its stored group is its own place alone. -/
+theorem isStepPlace_of_grouped {t : Task} (h : grouped t = true) : isStepPlace t t.«at» = true := by
+  cases hs : isStepPlace t t.«at»
+  · have hst : groupStart t = t.«at» := by
+      unfold groupStart
+      generalize t.line.length = n
+      cases n with
+      | zero => rfl
+      | succ n => simp [groupBackLoop, hs]
+    have hw : wholeGroupOf t = [t.«at»] := by
+      unfold wholeGroupOf
+      rw [hst]
+      show groupOf t = [t.«at»]
+      unfold groupOf
+      simp only [hs, Bool.not_false, ↓reduceIte]
+    simp [grouped, hw] at h
+  · rfl
+
+/-- A member's wait stands beside its task, which waits for nothing in a group of joined steps. -/
+theorem memberStanding_parts {t : Task} {p : Int64} (h : memberStanding t p = true) :
+    (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ grouped t = true ∧ p ∈ groupOf t := by
+  simp only [memberStanding, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] at h
+  exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+
+end Workflow
+
 namespace Workflow.C5Frames
 
 /-- The state's tasks have distinct ids: the workflow State's input contract. `plan.FromBlocks` refuses
@@ -164,6 +192,136 @@ def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64)
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       target.wait = WaitAttestation ∧ place = target.«at» + 1
 
+/-- The state a report is read against: the input, or, for a report of a member of the group of joined steps its task
+stands at, while that member stands (`memberStanding`), the input with that task read at the member's place. It is the
+state of `memberStart` (`ProofsBase.lean:971-973`), which copies Go's `report`
+(`packages/daemon/internal/core/workflow/step.go:84-90`: `putTask(s.Tasks, ti, memberView(s.Tasks[ti], member))`;
+`memberView`, `group.go:63-66`; the copy's `report`, `Step.lean:1539-1542`). A report of no member, or of a member whose
+task waits (`lateMember`, `step.go:80-83`), is read against the input. -/
+def ReadState (s : State) (r : Report) : State :=
+  let m := reportMember s r
+  if m.2 != 0 && memberStanding (s.tasks.getD m.1 default) m.2 then
+    { s with tasks := putTask s.tasks m.1 (memberView (s.tasks.getD m.1 default) m.2) }
+  else s
+
+theorem readState_zero {s : State} {r : Report} (h : (reportMember s r).2 = 0) : ReadState s r = s := by
+  unfold ReadState
+  simp only [h, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+
+theorem readState_late {s : State} {r : Report} {ti : Nat} {m : Int64} (hm : reportMember s r = (ti, m))
+    (hs : memberStanding (s.tasks.getD ti default) m = false) : ReadState s r = s := by
+  unfold ReadState
+  simp only [hm, hs, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+
+theorem readState_member {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
+    (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true) :
+    ReadState s r = (memberStart s t ti m).s := by
+  have h0' : (m != 0) = true := by simpa using h0
+  unfold ReadState memberStart
+  simp only [hm, h0', hs, Bool.and_self, ↓reduceIte]
+
+/-- The report is of a member of the group its task stands at, and that member does not stand: its task waits. Go's
+`report` sends such a report to `lateMember` (`packages/daemon/internal/core/workflow/step.go:80-83`; the copy's
+`report`, `Step.lean:1538`). -/
+def LateMember (s : State) (r : Report) : Prop :=
+  (reportMember s r).2 ≠ 0 ∧ memberStanding (s.tasks.getD (reportMember s r).1 default) (reportMember s r).2 = false
+
+/-- The checks of rule 1 and of the report's generation (rules 3 and 4), which `lateMember` reads as `reportOn` does:
+the copy's `lateMember`, `Step.lean:1522`; its Go twin, `packages/daemon/internal/core/workflow/step.go:113`
+(`case r.ReturnTo < 0, r.Serving == 0, r.Serving != s.Generation || r.Generation != s.Generation`). -/
+def LateRead (s : State) (r : Report) : Prop :=
+  r.returnTo < 0 ∨ r.serving = 0 ∨ r.serving ≠ s.generation ∨ r.generation ≠ s.generation
+
+instance (s : State) (r : Report) : Decidable (LateMember s r) := by unfold LateMember; infer_instance
+instance (s : State) (r : Report) : Decidable (LateRead s r) := by unfold LateRead; infer_instance
+
+/-- The report is taken as `report` reads it: against the state it is read against (`ReadState`), and, for a late
+member's report, only where `lateMember` reads it as `reportOn` does (`LateRead`); otherwise `lateMember` refuses it
+`HANDOFF_NO_RUN`. -/
+abbrev TakenRead (s : State) (r : Report) : Prop := Taken (ReadState s r) r ∧ (LateMember s r → LateRead s r)
+
+/-- A report of no member is taken as the input reads it. -/
+theorem takenRead_of_zero {s : State} {r : Report} (h0 : (reportMember s r).2 = 0) (h : Taken s r) :
+    TakenRead s r := by
+  refine ⟨by rw [readState_zero h0]; exact h, fun hl => absurd h0 hl.1⟩
+
+/-- A late member's report that `lateMember` reads as `reportOn` does is taken as the input reads it. -/
+theorem takenRead_of_late {s : State} {r : Report} {ti : Nat} {m : Int64} (hm : reportMember s r = (ti, m))
+    (hs : memberStanding (s.tasks.getD ti default) m = false) (hl : LateRead s r) (h : Taken s r) :
+    TakenRead s r :=
+  ⟨by rw [readState_late hm hs]; exact h, fun _ => hl⟩
+
+/-- A standing member's report is taken as the member's view of the input reads it. -/
+theorem takenRead_of_member {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
+    (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true)
+    (h : Taken (memberStart s t ti m).s r) : TakenRead s r := by
+  refine ⟨by rw [readState_member (t := t) hm h0 hs]; exact h, fun hl => ?_⟩
+  unfold LateMember at hl
+  rw [hm] at hl
+  dsimp only at hl
+  rw [hs] at hl
+  exact absurd hl.2 (by decide)
+
+/-- A report of no member of a group is read against the input itself (CHECK, 2026-12-20 15:22Z, condition (a)). -/
+theorem readState_of_not_member {s : State} {r : Report} (h : (reportMember s r).2 = 0) : ReadState s r = s :=
+  readState_zero h
+
+/-- A report of no member of a group is taken as `report` reads it exactly where it is taken as the input reads it:
+on such a report each statement read through `TakenRead` and `ReadState` (`StepCloseOK`, `OpenOnce`,
+`EnteredByEvent`, `JoinedByEvent`, `clause_spends`) is its text before joined steps (CHECK, condition (a)). -/
+theorem takenRead_iff_of_not_member {s : State} {r : Report} (h : (reportMember s r).2 = 0) :
+    TakenRead s r ↔ Taken s r := by
+  refine ⟨fun hT => ?_, takenRead_of_zero h⟩
+  have := hT.1
+  rwa [readState_zero h] at this
+
+/-- A report whose task stands in no group of joined steps (`grouped (Case.task s r) = false`) is no member's report. -/
+theorem reportMember_zero_of_serial {s : State} {r : Report} (hG : grouped (Case.task s r) = false) :
+    (reportMember s r).2 = 0 := by
+  unfold reportMember
+  rcases hf : taskIndex s.tasks (scopeTask s r) with ⟨ti, found⟩
+  have hti : Case.task s r = s.tasks.getD ti default := by simp [Case.task, Case.index, hf]
+  cases found
+  · rfl
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rw [← hti, hG]
+    simp
+
+/-- A report the input takes, whose task stands in no group, is taken as `report` reads it. -/
+theorem takenRead_of_serial {s : State} {r : Report} (hG : grouped (Case.task s r) = false) (h : Taken s r) :
+    TakenRead s r :=
+  takenRead_of_zero (reportMember_zero_of_serial hG) h
+
+/-- A taken report reads its generation as `reportOn` does exactly where it serves no run (`Serves`' first case): its
+second case, serving this generation's run, fails every check of rule 1 and the generation (CHECK's condition (a) of
+2026-12-20 16:57Z). A late member's taken report may serve no run: `scopeTask` finds the member's task by its claim
+while the report names no task (`Workflow.late_member_unserved_witness`); with a run served, it is not read so
+(`Workflow.late_member_taken_witness`). -/
+theorem taken_late_read {s : State} {r : Report} (h : Taken s r) : LateRead s r ↔ r.serving = 0 := by
+  obtain ⟨hf, hs⟩ := h.1.1.1.1
+  constructor
+  · intro hlr
+    rcases hs with ⟨hz, -⟩ | ⟨hne, hg1, hg2⟩
+    · exact hz
+    · unfold LateRead at hlr
+      rcases hlr with h1 | h2 | h3 | h4
+      · exact absurd h1 (Int64.not_lt.mpr hf)
+      · exact absurd h2 hne
+      · exact absurd hg1 h3
+      · exact absurd hg2 h4
+  · intro hz
+    exact Or.inr (Or.inl hz)
+
+/-- A late member's report taken as `report` reads it serves no run: for a late member `ReadState` is the input, so
+`TakenRead` asks both that the input take it and that its generation checks fail, which for a taken report is serving
+no run (`taken_late_read`). -/
+theorem takenRead_late_serving {s : State} {r : Report} (h : TakenRead s r) (hl : LateMember s r) :
+    r.serving = 0 := by
+  have hz : ReadState s r = s := readState_late (ti := (reportMember s r).1) (m := (reportMember s r).2) rfl
+    (by simpa using hl.2)
+  have hT : Taken s r := by have := h.1; rwa [hz] at this
+  exact (taken_late_read hT).mp (h.2 hl)
+
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 
 /-- A taken report moves its own task on (rule 17), returns it to the report's `returnTo` or, where
@@ -206,15 +364,21 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
+event's move of the task it reaches, or a merge's entry of it again at its place, and the inputs its group's settle
+returns (a failed member's attested input sent back to its last implementation: `held.go:22-29` `pullRequestEvent` →
+`group.go:541` `settleGroup` → `group.go:845` `returnGroupAttested` → `group.go:874`/`attest.go:899-901`
+`returnFailedInput` → `attest.go:919-922` `returnInput`, which moots the starts owed at the input's place, no longer
+wanted; CHECK's ruling of 2026-12-20 18:59Z, `pull_request_input_return_witness`); a held start started; the start an
 `AwaitAgent` hands over; and a
 `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input. -/
+whose own head's read lacks an input. A report is taken as the state it is read against reads it (`ReadState`: a
+member's report at the member's place). -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
-  e.kind = EventReport ∧ Taken s e.report ∧
+  e.kind = EventReport ∧ TakenRead s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
         WaitingAttestationPlaceCandidate s task place) ∨
-    e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
+    e.kind = EventPullRequest ∧
+      (PullRequestPlaceCandidate s e.pullRequest task place ∨ InputReturnEntry s task place) ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
@@ -223,14 +387,18 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
 /-- The places a group's decision or a member's start can send task `t`'s group to, from the input (CHECK's ruling of
 2026-12-20 03:49Z, the Targets form): where `t` stands at a group of joined steps, an event that decides it, reruns or
 starts its members (a report, its own pull request's event, a hand-off of its first member's start, an agent-available
-fact, a settle) enters it at a member of the group it stands at (a rerun or a start), past the group's last member (a
-pass), or at the place a return of a member reaches (`returnPlace` of the step the report or the group's record named,
-`groupReturnTo`, or of none). -/
+fact, a settle) enters it at a member of the stored group that holds its place (a rerun, a start, or an entry again
+from an earlier member whose row holds no pass of the group's head, `enterGroupAgain` and `unreadyEarlier`,
+`Step.lean:797-817`; Go `group.go`), past the group's last member (a pass), or at the place a return of a member
+reaches (`returnPlace` of the step the report or the group's record named, `groupReturnTo`, or of none). The entry
+again from an earlier member copies Go's `enterGroupAgain` (`packages/daemon/internal/core/workflow/group.go:610`, from
+`settleGroup`, `group.go:571-572`); `group_again_earlier_witness` enters there, and `group_again_earlier_control`
+passes on with no such entry. -/
 def GroupTarget (s : State) (e : Event) (t : Task) (q : Int64) : Prop :=
   grouped t = true ∧
     (e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAwaitAgent ∨ e.kind = EventAgentAvailable ∨
       e.kind = EventSettle) ∧
-    (q ∈ groupOf t ∨ q = (groupOf t).getLastD t.«at» + 1 ∨
+    (q ∈ wholeGroupOf t ∨ q = (groupOf t).getLastD t.«at» + 1 ∨
       ∃ p ∈ groupOf t, ∃ x, (x = e.report.returnTo ∨ x = t.groupReturnTo ∨ x = 0) ∧
         q = returnPlace (memberView t p) x)
 
@@ -269,7 +437,8 @@ at a `Settle` of a state whose task ids are distinct, where it fixes the whole a
 report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
 answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
+  (e.kind = EventReport ∧ TakenRead s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧
+    s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/
@@ -369,5 +538,29 @@ theorem reload {l l' : List Task} {j : Nat} (hN : (l.map (·.id)).Nodup) (hj : j
     taskIndex l' (l.getD j default).id = (j, true) := by
   rw [taskIndex_ids hids]
   exact taskIndex_nodup hN hj
+
+/-- A report that names no member of a group (`reportMember`'s place 0) is read as `reportOn` reads it from the
+input. -/
+theorem report_zero {s : State} {t : Core.Time} {r : Report} (h : (reportMember s r).2 = 0) :
+    report s t r = (reportOn { s, effects := [], «at» := t } r).out := by
+  unfold report
+  simp only [h, beq_self_eq_true, ↓reduceIte]
+
+/-- `report`'s three branches: a report of no member of a group (`reportOn` on the input), a member's report while it
+stands (`afterMemberReport` of `reportOn` under the group's take), and a member's report while its task waits
+(`lateMember`). -/
+theorem report_branches (s : State) (t : Core.Time) (r : Report) :
+    (reportMember s r).2 = 0 ∧ report s t r = (reportOn { s, effects := [], «at» := t } r).out ∨
+    (∃ ti m, reportMember s r = (ti, m) ∧ m ≠ 0 ∧ memberStanding (s.tasks.getD ti default) m = true ∧
+      report s t r = (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at»).out) ∨
+    (∃ ti m, reportMember s r = (ti, m) ∧ m ≠ 0 ∧ memberStanding (s.tasks.getD ti default) m = false ∧
+      report s t r = lateMember { s, effects := [], «at» := t } r ti) := by
+  rcases hm : reportMember s r with ⟨ti, m⟩
+  by_cases h0 : m = 0
+  · subst h0
+    exact Or.inl ⟨rfl, report_zero (by rw [hm])⟩
+  · cases hs : memberStanding (s.tasks.getD ti default) m
+    · exact Or.inr (Or.inr ⟨ti, m, rfl, h0, hs, report_late hm h0 hs⟩)
+    · exact Or.inr (Or.inl ⟨ti, m, rfl, h0, hs, report_member hm h0 hs⟩)
 
 end Workflow.C5Frames
