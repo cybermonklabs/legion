@@ -135,24 +135,25 @@ type startReads struct {
 	listed, read, failed, owed, recovered int
 }
 
-// countStartRead counts answer, the start's read of one open pull request, in counted, owed saying
-// whether its record owed the start a read as the listing read it, and logs its
+// countStartRead counts answer, the start's read of one open pull request, in counted, read.owed
+// saying whether its record owed the start a read as the listing read it, and logs its
 // recovered_by_boot_read line where it lacked a fact GitHub answered and no debt explains. A record
 // that comes to hold no merge answer the readers stop at only by the time it is read
 // (mergeAnswerOwed of answer.held) - a push onto its base or a head move the stream's replay,
 // running beside the start read, applied after the listing - has its mergeable left out, which
 // that event owes a read of, and its other facts compared, and the cut decides at the listing. It
-// counts as owed where no other fact differs. A read of a task's pull request, which looks the pull
-// request up by its branch, is no read of a record (answer.held is the zero record), and counts
-// nothing.
-func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer pullRequestRead) {
+// counts as owed where no other fact differs. A read of a pull request its issue left on another
+// repository (read.left) owes nothing: no merge answer is read of it again, so none is owed. A read
+// of a task's pull request, which looks the pull request up by its branch, is no read of a record
+// (answer.held is the zero record), and counts nothing.
+func (w *workflowRuntime) countStartRead(counted *startReads, read startRead, answer pullRequestRead) {
 	held := answer.held
 	if held.Number == 0 {
 		return
 	}
 	counted.read++
-	recovered := answer.recovered
-	lateDebt := !owed && mergeAnswerOwed(held)
+	recovered, owed := answer.recovered, read.owed
+	lateDebt := !owed && !read.left && mergeAnswerOwed(held)
 	if lateDebt {
 		recovered = slices.DeleteFunc(recovered, func(fact recoveredFact) bool { return fact.field == "mergeable" })
 	}
