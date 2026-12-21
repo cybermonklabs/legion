@@ -695,13 +695,14 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		if err != nil {
 			return err
 		}
-		head := headOf(pull.row)
+		row := pull.row
 		if !pull.decided || pull.first {
-			if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
+			if row, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil {
 				return err
 			}
 		}
-		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head)
+		head := headOf(row)
+		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head, row)
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -723,8 +724,9 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 // request, which the merge merged, at its start and its end, as a start and the end of the run it
 // opened name a merge's commits; and so does the boot for such a merge the release before left in
 // merging (recordUpgradedMerge), whose start, as each run the boot opens, names no commit.
+// Only the end names the pull request, from the same row as its commit.
 func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool,
-	startCommit, endCommit string,
+	startCommit, endCommit string, merged *record.PullRequest,
 ) error {
 	starts := int64(1)
 	if ran {
@@ -738,6 +740,9 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 	start.StartedAt = new(e.now().Truncate(time.Microsecond))
 	end := start
 	end.EndedAt, end.Result = new(e.now()), new(string(ResultPassed))
+	if merged != nil {
+		end.StepPullRequest = &record.StepPullRequest{Repo: merged.Repo, Number: merged.Number}
+	}
 	if startCommit != "" {
 		start.StartCommit = new(startCommit)
 	}
@@ -768,11 +773,11 @@ func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
 		return err
 	}
-	head, err := e.taskHead(ctx, tx, task)
+	row, err := e.store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil {
 		return err
 	}
-	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", head)
+	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", headOf(row), row)
 }
 
 // stepClaim is the claim token of role on key, in issue's project.

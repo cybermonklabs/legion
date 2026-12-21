@@ -202,17 +202,11 @@ type StepRecord struct {
 	// embedded, as PlanRating is, so its two members are members of the payload, written together
 	// and left out together (validateOutboxPayload holds a stored row to that).
 	*StepExperiment
-	// StepPullRequest is the pull request the run worked on, which the end of the run alone names
-	// (workflow's endRun): the own pull request of its branch the run names as its end read it,
-	// whose head is its end commit where nothing else names one, else the one given to the run,
-	// and nil for a run that names neither (RunPullRequestOf). A start, a late report and a rating
-	// name none, so a running run names no pull request until it ends: the run's own pull request
-	// can move while it is open, and Dispatch keeps the first value it is given, so an earlier
-	// write would pair a pull request with an end commit another read gave. It is embedded, as
-	// PlanRating is, so its two members, `repo` and `pull_request`, are members of the payload
-	// itself, written together and left out together (validateOutboxPayload holds a stored row to
-	// that). The release before decodes strictly, so the way back of store migration
-	// 20261220033852_step_pull_request takes both keys off each queued row.
+	// StepPullRequest is set on the end write only. A run can change pull requests while it is
+	// open, and Dispatch keeps the first pair it receives. When GitHub merges before a merger
+	// starts, the merge's end uses the same pull request row as its end commit.
+	// The previous release decodes queued rows strictly. The rollback for migration
+	// 20261220033852_step_pull_request removes both keys.
 	*StepPullRequest
 }
 
