@@ -535,9 +535,11 @@ jobs:
       # and the envoy module's command builds: callout_check_stack_test's stack, and
       # core_natslive_test's and gcp_natslive_test's Dispatch and listener. Restored before
       # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
-      # runtime.bazelrc).
+      # runtime.bazelrc). All are external, so a pull request's leg restores none of these
+      # (ci-leg.sh restores' host-go says why).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
-      - if: steps.restores.outputs.empty != 'true'
+      # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
+      - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -550,11 +552,11 @@ jobs:
       # log "Cannot open: File exists" for each module both entries hold, and read as a miss.
       - &writable-go-modules
         name: Make the module cache writable for the go-envoy-test restore
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.host-go == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - &restore-go-envoy-test
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -568,9 +570,9 @@ jobs:
       # actions. The same chmod comes first, for the modules the earlier entries left read-only.
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
       - name: Make the module cache writable for the go-envoy-race restore
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.host-go == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -826,7 +828,7 @@ jobs:
       # any module download; setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the
       # tests (.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -934,8 +936,8 @@ jobs:
         if: steps.restores.outputs.empty != 'true'
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
       # The image builds' builder: the docker-container driver on the pinned BuildKit, with no
-      # GitHub provenance staged into a predicate.
-      - if: steps.restores.outputs.empty != 'true'
+      # GitHub provenance staged into a predicate; not on a pull request (restores' buildx).
+      - if: steps.restores.outputs.buildx == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown

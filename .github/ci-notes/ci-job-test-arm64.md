@@ -13,14 +13,16 @@ A validated empty part runs no tests and passes; the result reader itself refuse
 
 `restores`, the first step after the selection's download, validates the manifest and writes the step outputs of the leg's own job that `cmd_restores` in `.github/scripts/ci-leg.sh` names. Among them, one a line:
 
+- `buildx`, on which a test-x86_64 leg sets up the image builds' buildx builder: false on the `pull_request` route, as `host-go` is ([which legs restore the host Go caches](ci-caches.md#which-legs-restore-the-host-go-caches)).
 - `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary.
 - `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload.
-- `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
-- `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's host-go readers, which `cmd_restores` names ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)).
+- `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` and only where `host-go` is true ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
+- `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's host-go readers, which `cmd_restores` names, and only where `host-go` is true ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)).
+- `host-go`, on which go-daemon, go-envoy-test and go-envoy-race and the chmods between them run: true where the part holds a label on every route but `pull_request`, whose run executes no external test ([which legs restore the host Go caches](ci-caches.md#which-legs-restore-the-host-go-caches)).
 
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
-The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
+The arm64 legs restore go-daemon, then go-envoy-test (where `host-go` is true), and the elan home before tests can write them.
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
@@ -103,11 +105,11 @@ If validation fails before a new leg directory exists, no new artifact is upload
 
 On test-arm64 and test-x86_64 a failed upload fails no leg (`continue-on-error: true`), and the step after it prints a warning that names the artifact and how its upload ended, so a missing artifact is never silent.
 No job of the run reads these artifacts, and `verdict` reads the BEP on the runner, not the artifact.
-Their readers come later. One says when one is missing:
+Their readers come later.
+Three say when one is missing, and one reads around it:
 `merge-bot-check staging` prints `UNKNOWN: leg … has no bazel-bep-… artifact` and exits 3 (`packages/envoy/cmd/merge-bot-check/native_cache.go`).
-Two read around a missing leg and pass, so the run's warning is what names it:
-`bazel/coverage-list.py --from-bep` lists the tests of each leg artifact it finds and fails only when it finds none, so the missing leg's tests are left off the list;
-the test-times table writer (`tools/bazelci/cmd/test-times`) reads every `bep.json` under a run and fails only when there is none, so a leg whose artifact is missing gives its tests no sample from that run.
+`bazel/coverage-list.py --from-bep` and the test-times table writer (`tools/bazelci/cmd/test-times table`) refuse such a run as UNKNOWN, naming the leg, since a list or table without that leg would be partial;
+`test-times supplement`, which folds later runs into the committed table, reads around the leg and prints one warning that names it, so that leg's tests keep their earlier rows.
 In ci.yaml's runs of 2026-12-09 to 2026-12-16, a failed upload was a test leg's only failure once: after the leg's tests passed, GitHub's artifact service answered the upload's finalize call with an HTML page five times, so the leg waited 10.5 minutes before its verdict step printed PASS, and the job failed on the upload (job 153033541491).
 
 The step's limit is 2 minutes.
@@ -137,17 +139,28 @@ A pull request's run, a train, a dispatch other than the merge bot's staging run
 
 ## Memory: what Bazel reserves for the largest actions
 
-Bazel starts a local action once the CPU and memory it reserves fit in what is left, and reserves 250 MB for an action that names nothing.
+Bazel starts a local action once the CPU and memory it reserves fit in what is left (or when nothing else runs), and reserves 100 MB for a test that names no size and 250 MB for another action.
 A hosted runner has 16 GB and 4 CPUs, so Bazel ran four actions at once whatever their memory, and in run 49231659819 three legs lost their runner after swapping: the machine lines showed available memory falling to 1.1 GB with two Go compiles of 6.2 and 5.1 GB resident.
-The largest actions now reserve what they were measured to use:
+So each action that holds much more than its default reserves what it was measured to use, and the leg's budget is what the runner leaves for actions, less what the reservations still miss.
 
-- A Go package's compile reserves memory by its number of source files, from 1.3 GB at 150 files to 8.5 GB from 1,140, and a link by its number of inputs, 5 GB from 2,500 (`patches/rules_go-action-memory.patch`, which gives the measurements).
-  The dispatch API package has 1,730 files and its compile peaked at 7.4 GB here and 8.1 GB in CI, so two of its compiles no longer run at once.
+- A Go package's compile reserves memory by its number of source files, from 1.3 GB at 150 files to 7 GB from 1,140, and a link by its number of inputs, 5 GB from 2,500 (`patches/rules_go-action-memory.patch`, which gives the measurements).
+  The dispatch API package's compiles (1,876 and 1,904 files at 24995b3d) peaked at 5.4 and 6.3 GB with 4 CPUs, so two of them still never run at once.
+  It and the leg's other reservations share the budget below, 9,600 MB, so it runs beside up to 2,600 MB of them; a reservation above the budget runs only when nothing else does, and at 8.5 GB of an 8,000 MB budget its race compile waited 20 minutes behind one other test in run 50601219288's `test-arm64 (11)`.
   A package of a generated Pulumi SDK reserves 52 MB a file, from 1.3 GB to 8.5 GB from 124 files, since its few files of generated types peak higher: gcp `compute` (287 files) at 7.4 GB and aws `ec2` (183) at 3.4 GB here, which ran at once in run 49315318350's `test-arm64 (3)` (6.6 GB and 5.0 GB at its last machine line) until the runner was lost.
-- The tests whose own binaries were measured largest reserve it with a `resources:memory:<MB>` tag: `//packages/envoy/internal/dispatch/api:api_test` (7.1 GB) and `//packages/envoy/cmd/listener:listener_test` (4.7 GB).
+- Each non-exclusive test that held 1,000 MB or more at once in the test legs of group runs 50592398535 and 50601219288 reserves its peak and a tenth more in a `resources:memory:<MB>` tag, whose comment names where that peak was read: the run, the leg and the machine line, or, for a test measured again by sampling its process tree, the architecture, the pause between readings and the peak summed RSS.
+  A machine line lists the three largest processes every 15 s, so each figure is a lower bound.
+  `//packages/envoy/internal/dispatch/api:api_test` runs as eight shards; one shard held 7,756 MB and its Postgres 476 MB (#10241's run 50191670816), so each shard reserves 9,600 MB, the whole budget, and runs only while nothing else runs.
+  The API test parts that take a Postgres reserve 2,500 MB (`_API_PART_TAGS`): the largest of their binaries held 1,282 MB and its Postgres 382 MB in that run, and the tag keeps half again over the sum, since a machine line gives a lower bound.
+- Builds that hold gigabytes reserve them too: the dashboard's Vite build (`//packages/dispatch:web_dist`, 5,600 MB), the historical web build (`:legacy_web_dist`, 5,200 MB) and the declarations' tsc (`:typecheck_declarations`, 2,300 MB), through `bun_build`'s `memory` and `dispatch_web_build`'s `resource_set`.
 - The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
-- A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race builds the forced-order tests make are not compiled from nothing.
+- A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner.
+  Each such test that is not `exclusive` reserves what its host go held, with `cpu:2`: `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's three cipher vets and its modellive vet, the dispatch command's merge-bot runtime and two-build tests, `//packages/envoy/infra/host:host_pulumilive_test` and `//packages/daemon/cmd/legion:legion_test`.
+  The dispatch command's checkout-build test runs no go command: the `:checkout_builds` action (`packages/envoy/cmd/dispatch/checkout_builds.bzl`) makes its builds and reserves, in its `resource_set`, the 5,216 MB they held in run 50601219288's `test-arm64 (3)` and a tenth more, with two CPUs.
+  The legs also restore the go-envoy-race cache, so the race builds the forced-order tests make are not compiled from nothing.
+  `cpu:2` counts each as two of the leg's four CPUs, although its go can run more compiles at once: Bazel admits a `cpu:4` request beside at most one running action.
 - bazel-remote, the job's remote cache server (`.github/actions/setup-bazel/remote-cache.sh`), runs outside Bazel's accounting as well. It keeps buffers for each blob read in flight (a read buffer of up to 2 MiB, gRPC's send buffer and a zstd decoder), and Bazel asks for every input a local action lacks at once, with up to 10,000 calls in flight by default. On 2026-12-17 five legs swapped and lost their runner after bazel-remote peaked at 7.1 to 10.0 GiB, with the swap full and under 1.8 GiB available at their last machine line (runs 49992365042, 49992367099, 50059635922, 50061574830 and 50078260347); the Bazel server (1.4 to 2.2 GiB), host-go compiles (up to 2.5 GiB) and links (up to 3.6 GiB) ran beside it. The start lets each Bazel command hold at most 100 calls to the cache at once (`--remote_max_connections=1` and `--remote_max_concurrency_per_connection=100`, [How many actions Bazel runs at once](ci-caches.md#how-many-actions-bazel-runs-at-once)).
+- `.bazelrc#build:ci --local_resources=memory=9600` is the budget: over the 54 test legs of those runs, the runner left at least 11,690 MB for actions (MemAvailable at a leg's first machine line, plus the processes then listed, less the largest Bazel server, bazel-remote and runner seen later), and the reservations above still missed at most 2,060 MB at once.
+  A tagged test runs beside others while their reservations fit the budget, the packing counts it whole, and it keeps two tests whose reservations exceed the budget together on different legs, reading the budget from this line ([graph selection and partitioning](ci-job-targets.md#graph-selection-and-partitioning)).
 
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
 
