@@ -1495,8 +1495,6 @@ function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-const StableReadingPane = memo(ReadingPane);
-
 function InboxBody({
   composing,
   filter: filterOverride,
@@ -4709,7 +4707,7 @@ function InboxBody({
     const readingPane =
       subject === undefined ? null : (
         <HeadReviewsContext value={headReviews}>
-          <StableReadingPane
+          <ReadingPane
             onAnswered={answerDrawnRow}
             openTiming={
               openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
