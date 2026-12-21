@@ -886,9 +886,17 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// AgentEnd is OMP finishing a turn. Its real form carries the whole transcript, which is why it
-// is the frame that arrives chunked.
-type AgentEnd struct{}
+// AgentEnd is OMP finishing a run of the agent. Its real form carries the whole transcript, which
+// is why it is the frame that arrives chunked. IsTerminal is Oh My Pi's word on whether the run is
+// the last of its turn: Oh My Pi writes false where a queued message or an Envoy card left
+// unread at the run's last step starts the next run at once, and writes nothing otherwise
+// (Terminal). The Claude Code bridge writes nothing, since each of its runs is a turn.
+type AgentEnd struct {
+	IsTerminal *bool `json:"isTerminal,omitempty"`
+}
+
+// Terminal is whether the run that ended is the last of its turn: no field, or true.
+func (f AgentEnd) Terminal() bool { return f.IsTerminal == nil || *f.IsTerminal }
 
 // PromptStatusCompleted names the status a successfully ended prompt reports.
 const PromptStatusCompleted = "completed"
@@ -1204,7 +1212,10 @@ func (f AgentStart) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeAgentStart, plain(f))
 }
 
-func (AgentEnd) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentEnd, struct{}{}) }
+func (f AgentEnd) MarshalJSON() ([]byte, error) {
+	type plain AgentEnd
+	return marshalFrame(TypeAgentEnd, plain(f))
+}
 
 func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionStart
@@ -1768,8 +1779,13 @@ func Decode(line []byte) (Frame, error) {
 		// The line is the far side's: the URL rule reads it whole before it is cut (redact.Runes).
 		return nil, fmt.Errorf("%w: %q", ErrNotAFrame, redact.Runes(string(line), 80))
 	}
+	// The head is read in the one pass that finds the type. agent_end's one member the daemon
+	// reads is taken in it too, since the frame carries the whole transcript and a second pass
+	// over it would read it all again; it is kept raw, so a member of that name in another frame,
+	// of whatever JSON type, decodes nothing.
 	var head struct {
-		Type string `json:"type"`
+		Type       string          `json:"type"`
+		IsTerminal json.RawMessage `json:"isTerminal"`
 	}
 	if err := json.Unmarshal(trimmed, &head); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotAFrame, err)
@@ -1792,7 +1808,13 @@ func Decode(line []byte) (Frame, error) {
 	case TypeAgentStart:
 		return decodeInto[AgentStart](trimmed)
 	case TypeAgentEnd:
-		return AgentEnd{}, nil
+		var end AgentEnd
+		if len(head.IsTerminal) > 0 {
+			if err := json.Unmarshal(head.IsTerminal, &end.IsTerminal); err != nil {
+				return nil, fmt.Errorf("%w: agent_end's isTerminal: %w", ErrMalformedFrame, err)
+			}
+		}
+		return end, nil
 	case TypeToolExecutionStart:
 		return decodeInto[ToolExecutionStart](trimmed)
 	case TypeToolExecutionEnd:

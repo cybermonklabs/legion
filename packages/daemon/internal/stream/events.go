@@ -9,13 +9,14 @@ import (
 )
 
 // Event is one agent fact the stream observed. The set is sealed: a connection arriving
-// (Hello), OMP starting and ending a turn (TurnStart, TurnEnd), one tool call of a turn
-// starting or ending (ToolStep), OMP saying how one prompt's work ended (PromptResult), OMP
-// taking back a prompt it had acknowledged (LateRefusal), the model that answered (Answered), a
-// launch's last model totals (FinalTotals), and the connection going away (Closed); and two marks
-// that are no agent fact, the place in the queue a consumer asked for (Drained, Passed). The
-// acknowledgement of a prompt is not one of them — it is Conn.Prompt's return, so the one
-// goroutine that sent the prompt is the one that learns it was taken (B4).
+// (Hello), OMP starting and ending a run (TurnStart, TurnEnd), the agent writing an Envoy card it
+// took (CardTaken), one tool call of a turn starting or ending (ToolStep), OMP saying how one
+// prompt's work ended (PromptResult), OMP taking back a prompt it had acknowledged (LateRefusal),
+// the model that answered (Answered), a launch's last model totals (FinalTotals), and the
+// connection going away (Closed); and two marks that are no agent fact, the place in the queue a
+// consumer asked for (Drained, Passed). The acknowledgement of a prompt is not one of them — it
+// is Conn.Prompt's return, so the one goroutine that sent the prompt is the one that learns it
+// was taken (B4).
 type Event interface{ isEvent() }
 
 // AgentSecretsIdentity is the pod's session identity a hello2 carried (shimwire.AgentSecretsHello):
@@ -43,9 +44,25 @@ type TurnStart struct {
 	DeliveryID string
 }
 
-// TurnEnd is OMP's agent_end: the turn is over.
+// TurnEnd is OMP's agent_end: a run of the agent is over. Terminal is whether it is the last run
+// of its turn (shimwire.AgentEnd.Terminal): a run that is not is followed at once by the next
+// run, which reads a message or an Envoy card the ended run took too late to read itself.
 type TurnEnd struct {
-	Claim claim.Token
+	Claim    claim.Token
+	Terminal bool
+}
+
+// CardTaken is the agent writing an Envoy card into its session: the message_end of a custom
+// message of pi-envoy's (customType envoy-message), or the one the Claude Code bridge writes in
+// its place when Claude Code takes the card. EventID is the event id of the Envoy message the
+// card shows (message.details.event_id), which the daemon's publish of a task was answered with,
+// so it names the task the agent took. A card is written in the place the agent reads it: inside
+// the run that reads it, or folded in between runs ahead of the run that reads it. It is the
+// moment pi-envoy answers the card done, so a card the shim's backlog held while no daemon was
+// connected reaches the next connection in the same order.
+type CardTaken struct {
+	Claim   claim.Token
+	EventID string
 }
 
 // ToolStep is one tool call of the agent's turn beginning or ending
@@ -160,6 +177,10 @@ type LateRefusal struct {
 // whose provider or model holds U+0000 did answer, and is an Answered that names neither (Conn's
 // answeredBy). It carries nothing of the message's text.
 //
+// StopReason is the message's own (message.stopReason): why the model stopped, "error" where the
+// provider's request failed. A run whose last answer is an error ended on the provider's failure,
+// so the task it read is not done.
+//
 // Generation is the launch the connection that read the frame was registered for, as its Hello
 // names it. A spawn starts a session and a resume continues it, so the machine takes an answer of
 // any launch from the one that spawned the claim's session (supervise's Machine.sessionFrom), and
@@ -168,6 +189,7 @@ type LateRefusal struct {
 type Answered struct {
 	Claim           claim.Token
 	Provider, Model string
+	StopReason      string
 	Generation      uint64
 }
 
@@ -205,6 +227,7 @@ type Passed struct {
 func (Hello) isEvent()        {}
 func (TurnStart) isEvent()    {}
 func (TurnEnd) isEvent()      {}
+func (CardTaken) isEvent()    {}
 func (ToolStep) isEvent()     {}
 func (PromptResult) isEvent() {}
 func (LateRefusal) isEvent()  {}

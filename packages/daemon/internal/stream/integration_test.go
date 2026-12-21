@@ -572,14 +572,14 @@ func bridge(t *testing.T, legion, addr string) {
 	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1): %v", err)
 	}
-	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
+	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim, Terminal: true})
 
 	// The same delivery again: the shim acknowledges it itself and replays the turn it already
 	// saw, naming the delivery; OMP is not prompted a second time.
 	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
 	}
-	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim})
+	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim, Terminal: true})
 	if got, want := childFrames(t, shim.stdinRecord), []string{"negotiate_protocol", "prompt delivery-1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fake OMP read %q, want %q: a repeated delivery reached it", got, want)
 	}
@@ -619,7 +619,7 @@ func bridge(t *testing.T, legion, addr string) {
 	for n := range gapTurns {
 		second.expect(t,
 			stream.TurnStart{Claim: integrationClaim, DeliveryID: fmt.Sprintf("gap-%d", n)},
-			stream.TurnEnd{Claim: integrationClaim})
+			stream.TurnEnd{Claim: integrationClaim, Terminal: true})
 	}
 
 	// The new connection carries a new delivery to OMP.
@@ -630,7 +630,7 @@ func bridge(t *testing.T, legion, addr string) {
 	if _, err := conn.Prompt(ctx, "delivery-2", "the second task"); err != nil {
 		t.Fatalf("Prompt(delivery-2): %v", err)
 	}
-	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
+	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim, Terminal: true})
 	want := []string{"negotiate_protocol", "prompt delivery-1", "negotiate_protocol", "prompt delivery-2"}
 	if got := childFrames(t, shim.stdinRecord); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fake OMP read %q, want %q", got, want)

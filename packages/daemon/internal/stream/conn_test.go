@@ -342,7 +342,7 @@ func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
 		// `{"command":"echo hi"}` is 21 bytes, and the first eight of its SHA-256 are this.
 		ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: conn.Sequence()},
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Terminal: true},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -505,7 +505,7 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
 	want := []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Terminal: true},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed", Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "aborted", Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Generation: testGeneration},
@@ -539,7 +539,7 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 		`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
 		"\"sessionSettled\":true}\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Terminal: true},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
 			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5", Generation: testGeneration},
 	} {
@@ -576,7 +576,7 @@ func TestAPromptResultCarriesTheTurnSequenceTheBridgeNames(t *testing.T) {
 	p.send(shimwire.AgentEnd{})
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"completed","turnSequence":7}` + "\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Terminal: true},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed", TurnSequence: 7, Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
@@ -601,7 +601,7 @@ func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"error","sessionSettled":true,` +
 		`"error":{"message":"503 cyber_policy: synthetic refusal text","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}` + "\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Terminal: true},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
 			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy", Generation: testGeneration},
 	} {
@@ -843,7 +843,7 @@ func TestChunkSequencesInterleavedWithWholeFramesReassemble(t *testing.T) {
 		if !state.IsStreaming {
 			t.Fatal("GetState lost the chunked answer's isStreaming")
 		}
-		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
+		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Terminal: true}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Terminal: true}}
 		var got []Event
 		for range want {
 			got = append(got, h.next())
@@ -877,7 +877,7 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want the interrupting TurnStart", event)
 	}
-	if event := h.next(); event != (TurnEnd{Claim: testClaim}) {
+	if event := h.next(); event != (TurnEnd{Claim: testClaim, Terminal: true}) {
 		t.Fatalf("event = %#v, want the plain agent_end's TurnEnd and nothing from the dropped sequence", event)
 	}
 	logs := h.logs.Lines()
