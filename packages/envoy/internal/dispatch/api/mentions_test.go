@@ -623,13 +623,16 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 			url.QueryEscape(row.DismissedAt.Format(time.RFC3339Nano)+","+retired.ID)
 		f.request(t, login, http.MethodGet, positions[login], nil, http.StatusOK)
 	}
+	document := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	f.request(t, mentionBob, http.MethodGet, document, nil, http.StatusOK)
 	check(mentionBob, 1)
 	accessWrite(t, database, "remove Bob from the access list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "TEST", access.PrincipalPerson, mentionBob, by)
 		return err
 	})
 	f.threadRowCount(t, mentionBob, comment.ID, 1)
-	f.request(t, mentionBob, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, http.StatusNotFound)
+	f.request(t, mentionBob, http.MethodGet, document, nil, http.StatusNotFound)
+	f.request(t, mentionCarol, http.MethodGet, document, nil, http.StatusOK)
 	check(mentionBob, 0)
 	check(mentionCarol, 1)
 	f.request(t, mentionBob, http.MethodGet, positions[mentionBob], nil, http.StatusBadRequest)
