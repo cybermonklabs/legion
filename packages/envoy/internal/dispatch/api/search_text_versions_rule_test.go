@@ -687,29 +687,47 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 // storedRank the statements rank on match_search (r3RankOnStored).
 func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
 	answered := make([]r3AtCut, len(cuts))
+	// Tester's control (INFRA-8463 c-cause, never to merge): the same statements spread over four
+	// connections of database's pool at once.
+	failed := make([]error, len(cuts))
+	var spread sync.WaitGroup
+	slots := make(chan struct{}, 4)
 	for index, at := range cuts {
-		versions, err := database.TextVersionsAt(ctx, at.cut.Time())
-		if err != nil {
-			answered[index].refused = err
-			continue
-		}
-		bound := map[bool]string{}
-		for _, ranksFirst := range []bool{true, false} {
-			statement := searchAsOfQuery(versions, ranksFirst, 0)
-			if storedRank {
-				if statement, err = r3RankOnStored(statement); err != nil {
-					return nil, err
+		slots <- struct{}{}
+		spread.Go(func() {
+			defer func() { <-slots }()
+			versions, err := database.TextVersionsAt(ctx, at.cut.Time())
+			if err != nil {
+				answered[index].refused = err
+				return
+			}
+			bound := map[bool]string{}
+			for _, ranksFirst := range []bool{true, false} {
+				statement := searchAsOfQuery(versions, ranksFirst, 0)
+				if storedRank {
+					if statement, err = r3RankOnStored(statement); err != nil {
+						failed[index] = err
+						return
+					}
+				}
+				if bound[ranksFirst], err = asof.Bind(statement, at.cut); err != nil {
+					failed[index] = fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
+					return
 				}
 			}
-			if bound[ranksFirst], err = asof.Bind(statement, at.cut); err != nil {
-				return nil, fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
+			answers, err := r3AnswersAt(ctx, database, bound, queries)
+			if err != nil {
+				failed[index] = fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
+				return
 			}
-		}
-		answers, err := r3AnswersAt(ctx, database, bound, queries)
+			answered[index].answers = answers
+		})
+	}
+	spread.Wait()
+	for _, err := range failed {
 		if err != nil {
-			return nil, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
+			return nil, err
 		}
-		answered[index].answers = answers
 	}
 	return answered, nil
 }
