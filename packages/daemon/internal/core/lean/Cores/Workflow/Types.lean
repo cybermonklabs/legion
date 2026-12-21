@@ -112,6 +112,7 @@ structure DeferredStuck where
   head : String
   record : String
   version : Int64
+  episode : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.StuckTold` (`review.go`). -/
@@ -237,6 +238,8 @@ structure LineStep where
   owner : Bool
   agent : String := ""
   claimAgent : String := ""
+  /-- The stored line joins this step to the previous one. -/
+  together : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Task where
@@ -451,6 +454,26 @@ structure RoleEntry where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.WorkPoint`: the obligation, opened by this core, whose work point the composed step
+reached. -/
+structure WorkPoint where
+  kind : String
+  subject : String
+  episode : Int64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The locked pull request row before this fact writes; the selected implementing pull
+request is loaded separately. -/
+structure PullRequestSnapshot where
+  head : String := ""
+  state : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
+structure PullRequestKey where
+  repo : String
+  number : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure State where
   issue : String
   tree : String
@@ -488,6 +511,10 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  pullRequestBefore : PullRequestSnapshot := default
+  pullRequestReadTarget : PullRequestKey := default
+  technicalReads : List WorkPoint := []
+  technicalReadPull : PullRequest := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
@@ -556,13 +583,6 @@ structure Report where
   read : AttestationRead
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.WorkPoint`: the obligation, opened by this core, whose work point the composed step
-reached. -/
-structure WorkPoint where
-  kind : String
-  subject : String
-  episode : Int64
-  deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Review` (S3): one review event of a pull request, as the engine decodes it and decides nothing of it
 (LEGION's Q5): the pull request, GitHub's review id, its state (`approved`, `changes_requested`, `commented` or
@@ -685,10 +705,6 @@ def EffectAwaitAgent : EffectKind := "await_agent"
 (`Effect.bind`), and the runner binds the issue's slot to that approval (`corerun/workflowcore/carry.go`'s carrier). -/
 def EffectBindApproval : EffectKind := "bind_approval"
 
-structure PullRequestKey where
-  repo : String
-  number : Int64
-  deriving DecidableEq, Repr, Inhabited
 
 
 def NoticePhaseFinished : String := "phase-finished"
@@ -815,6 +831,7 @@ def ObligationStep : String := "step"
 round, which the core opens itself (`openRound`) and closes `answered` at the reviewer's accepted report (`report`).
 Go's `OpenedKinds` (`types.go:682-683`) lists it beside `step` and `start`. -/
 def ObligationRound : String := "round"
+def ObligationTechnicalRead : String := Core.TechnicalReadBound
 /-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop (`cc1283c4`), and `core/daemon` with
 LEGION's no-stop daemon side (`7f107042`). The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/
 def ObligationNotice : String := "notice"

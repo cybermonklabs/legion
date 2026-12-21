@@ -54,6 +54,7 @@
       "Cores.Daemon.Faults.WorkflowStartBound",
       "Cores.Daemon.TableProofs",
       "Cores.Daemon.TableRules",
+      "Cores.Daemon.TableTechnicalRead",
       "Cores.Daemon.TableWire",
       "Cores.Daemon.TableWitnesses",
       "Cores.Daemon.WorkflowFrame",

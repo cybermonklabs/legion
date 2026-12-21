@@ -36,7 +36,7 @@ instance : Wire Entry where
   put x rest := Wire.put x.id <| Wire.put x.owner <| Wire.put x.created <| Wire.put x.workPoint <|
     Wire.put x.alertPoint <| Wire.put x.outagePoint <| Wire.put x.deadline <|
     Wire.put x.workDue <| Wire.put x.ownerTold <| Wire.put x.alerted <|
-    Wire.put x.outage rest
+    Wire.put x.outage <| Wire.put x.retryPoint rest
   get bs := do
     let (id, bs) ← Wire.get bs
     let (owner, bs) ← Wire.get bs
@@ -49,8 +49,9 @@ instance : Wire Entry where
     let (ownerTold, bs) ← Wire.get bs
     let (alerted, bs) ← Wire.get bs
     let (outage, bs) ← Wire.get bs
+    let (retryPoint, bs) ← Wire.get bs
     pure (⟨id, owner, created, workPoint, alertPoint, outagePoint, deadline, workDue,
-      ownerTold, alerted, outage⟩, bs)
+      ownerTold, alerted, outage, retryPoint⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Highest where
@@ -113,7 +114,8 @@ instance : Mark Entry where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.owner, Mark.mark (p + 3) x.created,
     Mark.mark (p + 4) x.workPoint, Mark.mark (p + 5) x.alertPoint,
     Mark.mark (p + 6) x.outagePoint, Mark.mark (p + 7) x.deadline, Mark.mark (p + 8) x.workDue,
-    Mark.mark (p + 9) x.ownerTold, Mark.mark (p + 10) x.alerted, Mark.mark (p + 11) x.outage⟩
+    Mark.mark (p + 9) x.ownerTold, Mark.mark (p + 10) x.alerted, Mark.mark (p + 11) x.outage,
+    Mark.mark (p + 12) x.retryPoint⟩
 
 instance : Mark Highest where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩

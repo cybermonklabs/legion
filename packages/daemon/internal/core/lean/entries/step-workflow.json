@@ -77,6 +77,7 @@
       "Cores.Workflow.Faults.MergedSentBackS3",
       "Cores.Workflow.Round",
       "Cores.Workflow.Witnesses.Round",
+      "Cores.Workflow.Witnesses.TechnicalRead",
       "Cores.Workflow.Witnesses.LinkedOldHead",
       "Cores.Workflow.Faults.RoundEarlierRun",
       "Cores.Workflow.Witnesses.UntimedReview",

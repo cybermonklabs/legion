@@ -15,6 +15,7 @@ The sessions and delivery cores are deleted (LEGION's 2243e32a), so the workflow
 - `TableSpec.lean`: the statements, each over a step function of the table's shape, so the copy's proof and a planted fault's refutation state the same thing.
 - `TableProofs.lean`: the proofs for `stepTable`, for every `Limits`, each checked to rest only on `propext`, `Classical.choice` and `Quot.sound`.
 - `TableWitnesses.lean`: reachable sequences under the default limits, evaluated by `decide`.
+- `TableTechnicalRead.lean`: work-only guarantees for opening, delivering and retrying a technical read without escalating it.
 - `Workflow.lean`: the copy of `workflow.go`, the workflow route.
 - `WorkflowProofs.lean`: the routed step's statements (`WorkflowCreated`, `WorkflowKept`, `WorkflowOwnerTold`, `WorkflowAlerted`, `WorkflowOutageHolds`, `WorkflowNoNotice`, `WorkflowForwards`), written from R7, R8 and R14 (`R7Points`, `WorkPointOf`, `PointAt`, `EndedByCore`), and their proofs for `stepWorkflow`.
 - `WorkflowRun.lean`: runs of the routed step, `workflow_deadline_met` and `workflow_deadline_met_int64` over them, and their witnesses at and past the runner allowance and past the `Int64` bound.
@@ -43,9 +44,9 @@ The Go side:
 The table keeps each open obligation as an entry, and for each kind and subject the highest episode it opened (`Highest`).
 An Open makes an entry only when its episode is above that Highest, and raises the Highest to it; an Open at or below it is a replay and changes nothing.
 An entry leaves the table at once when it ends.
-A Close is accepted only if its outcome is valid for its kind: start accepts `started`; step accepts `delivered` and `advanced`. Notice, deliver, wait, save and unknown kinds have no valid Close. Any invalid Close is answered `refuse_close`.
+A Close is accepted only if its outcome is valid for its kind: start accepts `started`, step accepts `delivered` and `advanced`, and round and technical read accept `answered`. Notice, deliver, wait, save and unknown kinds have no valid Close. Any invalid Close is answered `refuse_close`.
 A notice ends only by a withdrawing Moot: it has no work outcome, and no event of this slice carries a notice.
-The table takes open, close, moot, point and owner_check events; any other event, a carried notice's word or a restart's word among them, changes nothing.
+The table takes open, close, moot, point, owner_check and retry_work events. A retry acts only on the due technical-read episode it names. Any other event, including a carried notice or a restart, changes nothing.
 A valid Close, or a Moot by a withdrawing event, of an identity with no entry is late, and changes nothing, at or below its Highest; above it the table never opened the episode, and refuses it with `refuse_end`.
 A Moot whose By is not one of the shared leaf's withdrawals (`core.Withdrawal`: `EntrySuperseded`, `TaskWithdrawn`, `NoLongerWanted`, `Backlog`, `ProjectPause`, `RunEnd`, `NothingToTell`) changes nothing and is refused with `refuse_moot`, so its core hears that the table did not take it. `task_stopped` is no withdrawal since the leaf dropped it, and the generator draws it as one that is none.
 So the state holds the open obligations and one row per kind and subject, and an episode that ended is never opened again.
@@ -54,10 +55,14 @@ So the state holds the open obligations and one row per kind and subject, and an
 
 The statements read the kinds, outcomes and withdrawals of `TableRules.lean`, written from R7 and the workflow core's `doc.go`; `validOutcome_iff_r7` and `withdrawing_iff_leaf` prove that the copy agrees with them for every kind.
 
-| Kind | Opened by | R7 row | Work outcomes |
+| Kind | Class | Opened by | Work outcomes |
 | --- | --- | --- | --- |
-| `step` | workflow (`doc.go:304-306`), `DeliverBound` | a task is owed to a worker whose session runs | `delivered`, or `advanced`: R7's "a report of the owed run counts, since that run exists only by the task reaching its worker" |
-| `start` | workflow (`doc.go:306-308`), `StartBound` | a task comes due while its worker is busy with another task: the held start, with the start limit (dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2); when the worker is free the task starts at its place, which opens the `step` row | `started` |
+| `step` | Normal | Workflow owes a worker a task (`DeliverBound`). | `delivered` or `advanced` |
+| `start` | Normal | Workflow holds a start while a worker is busy (`StartBound`). | `started` |
+| `round` | Normal | Workflow leaves an undecided review round after a report (`StartBound`). | `answered` |
+| `technical_read` | Work only | Workflow defers an undecided notice while it reads GitHub's merge state (`TechnicalReadBound`). | `answered` |
+
+The technical read is not an escalated GitHub wait. It has one work point at 30 minutes, no deadline, no owner check, no alert point and no outage point. If the workflow keeps the episode open at its work point, the composed step asks for delivery again at the event's runner time plus 60 seconds. The entry keeps the original work point.
 
 No core opens a `notice` obligation at this head: the workflow core opened one only for a stopped task, and the leaf names no notice bound since LEGION's 7f107042 (`core.go`, `Bound`; `Limits` has no `WorkNotice`). The table still takes an Open of any kind under a bound it names or an `until`, so a notice entry can exist; it ends only by a withdrawal (`table.go:27-30`, `notice_discharge`).
 

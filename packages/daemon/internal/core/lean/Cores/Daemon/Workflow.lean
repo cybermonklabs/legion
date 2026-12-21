@@ -116,18 +116,19 @@ def cut (s : String) : String × Bool :=
 /-- `workPoint`. -/
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) : WorkflowRouting :=
   let st :=
-    if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" then
+    if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" ∨ ref.kind = Workflow.ObligationTechnicalRead then
       let (issue, cut) := cut ref.subject
       if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) else st
     else st
-  give l st (ownerCheckEvent at_ ref)
+  if ref.kind = Workflow.ObligationTechnicalRead then give l st (retryWorkEvent at_ ref)
+  else give l st (ownerCheckEvent at_ ref)
 
 theorem workPoint_start_order (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID)
     (issue : String) (hk : ref.kind = "start") (hc : cut ref.subject = (issue, true)) :
     workPoint l st at_ ref =
       give l (core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode))
         (ownerCheckEvent at_ ref) := by
-  simp [workPoint, hk, hc, Workflow.ObligationStep]
+  simp [workPoint, hk, hc, Workflow.ObligationStep, Workflow.ObligationTechnicalRead, Core.TechnicalReadBound]
 
 /-- info: 'Daemon.workPoint_start_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workPoint_start_order

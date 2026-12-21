@@ -386,6 +386,9 @@ MODULES = {
     "Cores.Daemon.TableSpec": [
         "Cores.Daemon.TableRules",
     ],
+    "Cores.Daemon.TableTechnicalRead": [
+        "Cores.Daemon.Table",
+    ],
     "Cores.Daemon.TableWire": [
         "Cores.Codec",
         "Cores.Daemon.Table",
@@ -1983,6 +1986,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.Workflow.Witnesses.TechnicalRead": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
@@ -2058,6 +2064,7 @@ ENTRIES = {
             "Cores.Daemon.Faults.WorkflowStartBound",
             "Cores.Daemon.TableProofs",
             "Cores.Daemon.TableRules",
+            "Cores.Daemon.TableTechnicalRead",
             "Cores.Daemon.TableWire",
             "Cores.Daemon.TableWitnesses",
             "Cores.Daemon.WorkflowFrame",
@@ -2268,6 +2275,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.Round",
             "Cores.Workflow.Witnesses.RoundMembers",
+            "Cores.Workflow.Witnesses.TechnicalRead",
             "Cores.Workflow.Witnesses.UntimedReview",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
