@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 // ErrReconnecting is wrapped by the error of a send made while nats.go connects or reconnects the
@@ -111,7 +112,7 @@ func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.J
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
+	return namedRequests{JetStreamContext: siterecord.JetStream(js), conn: conn, bucketCreateWait: bucketCreateWait}, nil
 }
 
 // namedJetStream is js, a context a caller handed this package, with its requests named

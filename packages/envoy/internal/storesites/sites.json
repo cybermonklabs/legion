@@ -1,0 +1,5413 @@
+{
+  "processes": [
+    {
+      "name": "dispatch",
+      "command": [
+        "envoy-dispatch"
+      ],
+      "identity": "dispatch",
+      "machine": "dispatch/dispatch",
+      "serving_point": "/healthz",
+      "readiness": {
+        "path": "/healthz",
+        "port": 8766,
+        "pass": "2xx",
+        "timeout": "3s",
+        "period": "10s",
+        "failure_threshold": 3
+      },
+      "settings": {
+        "DISPATCH_APP_CLIENT_ID": "<set>",
+        "DISPATCH_APP_PEM_B64": "<set>",
+        "DISPATCH_MERGE_WINDOW_REPOS": "<set>",
+        "DISPATCH_NATS_DISABLED": "",
+        "ENVOY_NATS_REPLICAS": "3",
+        "ENVOY_STREAMS_OPERATOR_MADE": "1"
+      },
+      "requires": [
+        {
+          "setting": "DISPATCH_MERGE_WINDOW_REPOS",
+          "value": "<set>",
+          "needs": {
+            "DISPATCH_MERGE_WINDOW_WORKER_URL": "<set>"
+          }
+        }
+      ],
+      "added": [
+        {
+          "setting": "DATABASE_URL",
+          "reason": "the rig's connection: the test's database"
+        },
+        {
+          "setting": "DISPATCH_GITHUB_API_BASE",
+          "reason": "the rig's connection: the test's stand-in for GitHub"
+        },
+        {
+          "setting": "DISPATCH_IDENTITY",
+          "reason": "the identity the rig's requests present in a header, in place of production's sign-in"
+        },
+        {
+          "setting": "DISPATCH_IDENTITY_HEADER_TRUSTED",
+          "reason": "trusts the rig's identity header, in place of production's sign-in"
+        },
+        {
+          "setting": "DISPATCH_LISTEN_FD",
+          "reason": "the rig's connection: the socket the rig holds and hands the server"
+        },
+        {
+          "setting": "DISPATCH_LISTEN_HOST",
+          "reason": "the rig's connection: the host of the socket the rig holds"
+        },
+        {
+          "setting": "DISPATCH_PORT",
+          "reason": "the rig's connection: the port of the socket the rig holds"
+        },
+        {
+          "setting": "DISPATCH_TEST_CI_RECONCILE_AT_START",
+          "value": "1",
+          "reason": "brings the CI reconcile's first pass to the start; the same stores"
+        },
+        {
+          "setting": "DISPATCH_TEST_HOOKS",
+          "value": "1",
+          "reason": "turns on the test settings below, and changes no store while NATS is on"
+        },
+        {
+          "setting": "DISPATCH_TEST_REDELIVERY_INTERVAL",
+          "reason": "brings the redelivery sweep's passes sooner; the same stores"
+        },
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
+        {
+          "setting": "HOME",
+          "reason": "a directory of the test's, where the server writes its signing key when DISPATCH_SIGNING_KEY is unset"
+        },
+        {
+          "setting": "NATS_SERVICE_TOKEN_FILE",
+          "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
+        },
+        {
+          "setting": "NATS_URLS",
+          "reason": "the rig's connection: the servers of the run's hub"
+        }
+      ],
+      "excluded": [
+        {
+          "setting": "DISPATCH_NATS_DISABLED",
+          "value": "1",
+          "reason": "a server with no NATS opens no store"
+        }
+      ]
+    },
+    {
+      "name": "dispatch-listener",
+      "command": [
+        "envoy-listener"
+      ],
+      "identity": "dispatch",
+      "machine": "dispatch/dispatch-listener",
+      "serving_point": "/v1/sessions",
+      "readiness": {
+        "path": "/healthz",
+        "port": 9020,
+        "pass": "2xx",
+        "timeout": "6s",
+        "period": "5s",
+        "failure_threshold": 2
+      },
+      "settings": {
+        "ENVOY_ABSENCE_CENSUS": "",
+        "ENVOY_CI_LANE": "",
+        "ENVOY_CI_VERIFY": "",
+        "ENVOY_CONSUMER_NAMES": "",
+        "ENVOY_EDGE_PROJECTS": "",
+        "ENVOY_LISTENER_ROLE": "",
+        "ENVOY_MACHINE_ID": "<set>",
+        "ENVOY_NATS_REPLICAS": "3",
+        "ENVOY_NOTIFICATIONS_RETENTION": "",
+        "ENVOY_SESSION_MAX_AGE": "",
+        "ENVOY_STREAMS_OPERATOR_MADE": "1",
+        "ENVOY_STREAM_MAX_BYTES": "",
+        "ENVOY_WEBHOOKS": ""
+      },
+      "requires": [],
+      "added": [
+        {
+          "setting": "ENVOY_API_TOKEN",
+          "reason": "the rig's connection: the bearer the rig's /v1/sessions read presents, in place of production's"
+        },
+        {
+          "setting": "ENVOY_LISTEN_FD",
+          "reason": "the rig's connection: the socket the rig holds and hands the listener"
+        },
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
+        {
+          "setting": "NATS_SERVICE_TOKEN_FILE",
+          "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
+        },
+        {
+          "setting": "NATS_URLS",
+          "reason": "the rig's connection: the servers of the run's hub"
+        },
+        {
+          "setting": "PORT",
+          "reason": "the rig's connection: a free port of the test's machine"
+        }
+      ],
+      "excluded": [
+        {
+          "setting": "ENVOY_EDGE_PROJECTS",
+          "value": "<set>",
+          "reason": "the edge listener's mode, which no process of R1 runs"
+        },
+        {
+          "setting": "ENVOY_LISTENER_ROLE",
+          "value": "host",
+          "reason": "the host listener's mode, which no process of R1 runs"
+        }
+      ]
+    },
+    {
+      "name": "reach-back",
+      "command": [
+        "envoy-dispatch",
+        "redeliver-webhooks",
+        "--since",
+        "30m",
+        "--dry-run"
+      ],
+      "identity": "dispatch",
+      "machine": "dispatch/dispatch-old-app-reach-back-1",
+      "serving_point": "",
+      "settings": {
+        "DISPATCH_APP_CLIENT_ID": "<set>",
+        "DISPATCH_APP_PEM_B64": "<set>",
+        "DISPATCH_REDELIVERY_HOOK": "",
+        "ENVOY_NATS_REPLICAS": "3",
+        "ENVOY_STREAMS_OPERATOR_MADE": "1"
+      },
+      "requires": [],
+      "added": [
+        {
+          "setting": "DATABASE_URL",
+          "reason": "the rig's connection: the test's database"
+        },
+        {
+          "setting": "DISPATCH_GITHUB_API_BASE",
+          "reason": "the rig's connection: the test's stand-in for GitHub"
+        },
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
+        {
+          "setting": "HOME",
+          "reason": "a directory of the test's: the command loads its envoy config from the home directory, which a Job's container sets"
+        },
+        {
+          "setting": "NATS_SERVICE_TOKEN_FILE",
+          "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
+        },
+        {
+          "setting": "NATS_URLS",
+          "reason": "the rig's connection: the servers of the run's hub"
+        }
+      ],
+      "excluded": []
+    },
+    {
+      "name": "session-listener",
+      "command": [
+        "envoy-listener"
+      ],
+      "identity": "listener",
+      "machine": "envoy/envoy-nats-listener",
+      "serving_point": "/v1/sessions",
+      "readiness": {
+        "path": "/livez",
+        "port": 9020,
+        "pass": "any",
+        "timeout": "9s",
+        "period": "10s",
+        "failure_threshold": 3
+      },
+      "maker_only": true,
+      "settings": {
+        "ENVOY_ABSENCE_CENSUS": "",
+        "ENVOY_CI_LANE": "",
+        "ENVOY_CI_VERIFY": "",
+        "ENVOY_CONSUMER_NAMES": "",
+        "ENVOY_EDGE_PROJECTS": "",
+        "ENVOY_LISTENER_ROLE": "",
+        "ENVOY_MACHINE_ID": "envoy-hub",
+        "ENVOY_NATS_REPLICAS": "3",
+        "ENVOY_NOTIFICATIONS_RETENTION": "",
+        "ENVOY_SESSION_MAX_AGE": "",
+        "ENVOY_STREAMS_OPERATOR_MADE": "",
+        "ENVOY_STREAM_MAX_BYTES": "<set>",
+        "ENVOY_WEBHOOKS": ""
+      },
+      "requires": [],
+      "added": [
+        {
+          "setting": "ENVOY_API_TOKEN",
+          "reason": "the rig's connection: the bearer the rig's /v1/sessions read presents, in place of production's"
+        },
+        {
+          "setting": "ENVOY_LISTEN_FD",
+          "reason": "the rig's connection: the socket the rig holds and hands the listener"
+        },
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
+        {
+          "setting": "NATS_SERVICE_TOKEN_FILE",
+          "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
+        },
+        {
+          "setting": "NATS_URLS",
+          "reason": "the rig's connection: the servers of the run's hub"
+        },
+        {
+          "setting": "PORT",
+          "reason": "the rig's connection: a free port of the test's machine"
+        }
+      ],
+      "excluded": []
+    },
+    {
+      "name": "webhook-listener",
+      "command": [
+        "envoy-listener"
+      ],
+      "identity": "webhook-listener",
+      "machine": "envoy/envoy-listener",
+      "serving_point": "/v1/sessions",
+      "readiness": {
+        "path": "/healthz",
+        "port": 9020,
+        "pass": "any",
+        "timeout": "6s",
+        "period": "10s",
+        "failure_threshold": 3
+      },
+      "settings": {
+        "ENVOY_ABSENCE_CENSUS": "",
+        "ENVOY_CI_LANE": "on",
+        "ENVOY_CI_VERIFY": "on",
+        "ENVOY_CONSUMER_NAMES": "",
+        "ENVOY_EDGE_PROJECTS": "",
+        "ENVOY_LISTENER_ROLE": "",
+        "ENVOY_MACHINE_ID": "gke",
+        "ENVOY_NATS_REPLICAS": "",
+        "ENVOY_NOTIFICATIONS_RETENTION": "",
+        "ENVOY_SESSION_MAX_AGE": "2h",
+        "ENVOY_STREAMS_OPERATOR_MADE": "1",
+        "ENVOY_STREAM_MAX_BYTES": "",
+        "ENVOY_WEBHOOKS": "github,slack"
+      },
+      "requires": [
+        {
+          "setting": "ENVOY_WEBHOOKS",
+          "value": "github,slack",
+          "needs": {
+            "ENVOY_GITHUB_WEBHOOK_SECRET": "<set>",
+            "ENVOY_SLACK_SIGNING_SECRET": "<set>",
+            "ENVOY_VERDICT_APP_ID": "<set>"
+          }
+        }
+      ],
+      "added": [
+        {
+          "setting": "ENVOY_API_TOKEN",
+          "reason": "the rig's connection: the bearer the rig's /v1/sessions read presents, in place of production's"
+        },
+        {
+          "setting": "ENVOY_LISTEN_FD",
+          "reason": "the rig's connection: the socket the rig holds and hands the listener"
+        },
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
+        {
+          "setting": "NATS_SERVICE_TOKEN_FILE",
+          "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
+        },
+        {
+          "setting": "NATS_URLS",
+          "reason": "the rig's connection: the servers of the run's hub"
+        },
+        {
+          "setting": "PORT",
+          "reason": "the rig's connection: a free port of the test's machine"
+        }
+      ],
+      "excluded": [
+        {
+          "setting": "ENVOY_EDGE_PROJECTS",
+          "value": "<set>",
+          "reason": "the edge listener's mode, which no process of R1 runs"
+        },
+        {
+          "setting": "ENVOY_LISTENER_ROLE",
+          "value": "host",
+          "reason": "the host listener's mode, which no process of R1 runs"
+        }
+      ]
+    }
+  ],
+  "sites": [
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "(*sessionRelays).probeIncarnationMatches",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "durableNames",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "ensureFreshDurable",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "ensureSpentProofBucket",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_dpop_proofs",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "session-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "main",
+      "call": "github.com/sjawhar/envoy/cmd/listener.openV1Routes",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "readBuckets",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "readBuckets",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "readBuckets",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:bucket-monitor",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:bucket-monitor",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "readBuckets",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "readBuckets",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "streamReader.present",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "unwiredRepositoryWarning",
+      "call": "github.com/sjawhar/envoy/cmd/listener.streamInfoWithin",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/consumernames",
+      "function": "(*KVStore).last",
+      "call": "(github.com/sjawhar/envoy/consumernames.Requester).Request",
+      "store": "KV_envoy_session_consumers",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": ""
+          },
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "no cutover: the listener keeps the fixed names",
+            "refused": "the grant holds no read of it: the listener keeps the fixed names",
+            "production": true
+          }
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": ""
+          },
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "no cutover: the listener keeps the fixed names",
+            "refused": "the listener keeps the fixed names",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/consumernames",
+      "function": "CreateSessionBucket",
+      "call": "github.com/sjawhar/envoy/consumernames.createBucket",
+      "store": "KV_envoy_session_consumers",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).HandoverSuccessors",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).KeptRoleForLaneSubjects",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).LastStoredSequence",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).TakeoverRecords",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).createRetentionDurableFirst",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).ensureStream",
+      "call": "github.com/sjawhar/envoy/internal/bus.ensureStreamWithConfig",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "session-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_dpop_proofs",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.readBucketStream",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.readBucketStream",
+      "store": "KV_envoy_dpop_proofs",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.readBucketStream",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.readBucketStream",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.readBucketStream",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.readBucketStream",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.readBucketStream",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).keepBuckets",
+      "call": "github.com/sjawhar/envoy/internal/bus.readBucketStream",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:keeper",
+          "probe": {
+            "absent": "the keeper raises nothing",
+            "refused": "the keeper backs off and raises nothing",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).readDeployedSubjectsAs",
+      "call": "github.com/sjawhar/envoy/internal/bus.publishDenial",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "none"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "none"
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
+          "use": "none"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "none"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).readStreamState",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).sendStored",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CI_LANE": "on",
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).sendStored",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).sendStored",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamNameBySubject",
+      "store": "",
+      "ordinal": 0,
+      "verbs": [
+        "NAMES"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).streamReadWatch",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).switchRetention",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).switchRetention",
+      "call": "github.com/sjawhar/envoy/internal/bus.updateStream",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NOTIFICATIONS_RETENTION": "interest"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.GetRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.GetRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.GetRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.GetRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.GetRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.LastRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.LastRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.LastRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.LastRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.LastRevisionFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.NewestFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.NewestFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.NewestFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.NewestFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.NewestFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.ReadStreamState",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.ReadStreamState",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.ReadStreamState",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.ReadStreamState",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.ReadStreamState",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.Status",
+      "call": "(github.com/nats-io/nats.go.KeyValue).Status",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>",
+            "DISPATCH_MERGE_WINDOW_REPOS": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.Status",
+      "call": "(github.com/nats-io/nats.go.KeyValue).Status",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.newestMessage",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.newestMessage",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.newestMessage",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.newestMessage",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.newestMessage",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_dpop_proofs",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "SetKeyValueMaxAge",
+      "call": "github.com/sjawhar/envoy/internal/bus.updateStream",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_SESSION_MAX_AGE": "2h"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "bind",
+      "call": "(github.com/nats-io/nats.go.JetStream).Subscribe",
+      "store": "",
+      "ordinal": 0,
+      "verbs": [
+        "NAMES"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "ensureStreamWithConfig",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "ensureStreamWithConfig",
+      "call": "github.com/sjawhar/envoy/internal/bus.awaitStreamLeader",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "ensureStreamWithConfig",
+      "call": "github.com/sjawhar/envoy/internal/bus.awaitStreamLeader",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 1,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "ensureStreamWithConfig",
+      "call": "github.com/sjawhar/envoy/internal/bus.awaitStreamLeader",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 2,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "ensureStreamWithConfig",
+      "call": "github.com/sjawhar/envoy/internal/bus.awaitStreamLeader",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 3,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "ensureStreamWithConfig",
+      "call": "github.com/sjawhar/envoy/internal/bus.updateStream",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "keepStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "keepStream",
+      "call": "github.com/sjawhar/envoy/internal/bus.updateStream",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "namedRequests.StreamNameBySubject",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamNameBySubject",
+      "store": "",
+      "ordinal": 0,
+      "verbs": [
+        "NAMES"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "namedRequests.Subscribe",
+      "call": "(github.com/nats-io/nats.go.JetStream).Subscribe",
+      "store": "",
+      "ordinal": 0,
+      "verbs": [
+        "NAMES"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_dpop_proofs",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_envoy_dpop_proofs",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "open",
+          "when": "after-readiness",
+          "by": "loop:merge-state-open"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "loop:redelivery-sweep"
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.wrapKeyValue",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "purgeLegacyRoleMessages",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).PurgeStream",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "PURGE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "readStreamSubjects",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the client decides each topic's transport by the subjects it compiles",
+            "refused": "the client decides each topic's transport by the subjects it compiles, and reads no more",
+            "production": true
+          }
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the client decides each topic's transport by the subjects it compiles",
+            "refused": "the client decides each topic's transport by the subjects it compiles, and reads no more",
+            "production": true
+          }
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the client decides each topic's transport by the subjects it compiles",
+            "refused": "the client decides each topic's transport by the subjects it compiles, and reads no more",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the client decides each topic's transport by the subjects it compiles",
+            "refused": "the client decides each topic's transport by the subjects it compiles, and reads no more",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "requestStoredMessage",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_dpop_proofs",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).StreamNames",
+      "store": "",
+      "ordinal": 0,
+      "verbs": [
+        "NAMES"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "streamMessageReads.read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "streamMessageReads.read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "streamMessageReads.read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "streamMessageReads.read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "streamMessageReads.read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "streamMessageReads.read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "streamMessageReads.read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "streamMessageReads.read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "updateStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "updateStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "KV_envoy_dpop_proofs",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "updateStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "updateStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "updateStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "updateStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_SESSION_MAX_AGE": "2h"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "updateStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "updateStream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/cistore",
+      "function": "Open",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/cistore",
+      "function": "OpenReader",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>",
+            "DISPATCH_MERGE_WINDOW_REPOS": "<set>"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "loop:window-reconcile"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/cistore",
+      "function": "OpenWriter",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "loop:ci-verify"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*heldDurable).readStreamEnds",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*recordWatch).watch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "loop:intake-takeover"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/redeliver",
+      "function": "OpenState",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "loop:redelivery-sweep"
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/kvchunk",
+      "function": "PurgeMarkers",
+      "call": "(github.com/nats-io/nats.go/jetstream.Stream).Purge",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "PURGE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/kvchunk",
+      "function": "PurgeMarkers",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/kvwatch",
+      "function": "(*Watcher).Rewatch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "open",
+          "when": "after-readiness",
+          "by": "loop:ci-verify"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/kvwatch",
+      "function": "(*Watcher).Rewatch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/kvwatch",
+      "function": "(*Watcher).Rewatch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/kvwatch",
+      "function": "(*Watcher).Rewatch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValueWaiting",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/kvwatch",
+      "function": "(*Watcher).Rewatch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValueWaiting",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "event:reconnect",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "event:reconnect",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/legionagents",
+      "function": "Open",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "session-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/legionagents",
+      "function": "openHandle",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_legion_agents",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/mergestate",
+      "function": "(*Bound).bucket",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "loop:merge-state-reader"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/mergestate",
+      "function": "KV.Delete",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).PurgeStream",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "PURGE"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/mergestate",
+      "function": "Open",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/mergestate",
+      "function": "Open",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/mergestate",
+      "function": "Open",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "open",
+          "when": "after-readiness",
+          "by": "loop:merge-state-open"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/roles",
+      "function": "(*Buckets).Holder",
+      "call": "(*github.com/sjawhar/envoy/internal/roles.Buckets).bucket",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:role-routed-outbox"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/roles",
+      "function": "(*Buckets).RoleClaim",
+      "call": "(*github.com/sjawhar/envoy/internal/roles.Buckets).bucket",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "event:role-routed-outbox",
+          "probe": {
+            "absent": "no claim: the role is unclaimed",
+            "refused": "the read fails, and the event waits for the next pass",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/session",
+      "function": "(*SessionRegistry).applyMaxAge",
+      "call": "github.com/sjawhar/envoy/internal/bus.SetKeyValueMaxAge",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/session",
+      "function": "OpenSessionRegistry",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/session",
+      "function": "OpenSessionRegistry",
+      "call": "github.com/sjawhar/envoy/internal/bus.SetKeyValueMaxAge",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/session",
+      "function": "SessionReaper.streamState",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/session",
+      "function": "openKnownBucket",
+      "call": "(github.com/nats-io/nats.go.KeyValueManager).KeyValue",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/session",
+      "function": "openKnownBucket",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/session",
+      "function": "openKnownBucket",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValueWaiting",
+      "store": "KV_envoy_known_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "the listener serves without the known-session bucket",
+            "refused": "the listener backs off ten minutes and serves without it",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/store",
+      "function": "(*Registry).Rewatch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/store",
+      "function": "(*interestMarkerCollector).pass",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).PurgeStream",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "PURGE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/store",
+      "function": "Open",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/store",
+      "function": "Open",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/store",
+      "function": "WatcherCache.Rewatch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "Check",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "Check",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_REVISIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "Check",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_MEASURE",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "Check",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "KV_envoy_listener",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "Check",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "KV_legion_tasks",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "CreateOnly",
+      "call": "github.com/sjawhar/envoy/internal/topology.heldAfterCreate",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CI_LANE": "on",
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "CreateOnly",
+      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CI_LANE": "on",
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "CreateOnly",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CI_LANE": "on",
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
+      "store": "ENVOY_CI_REVISIONS",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
+      "store": "ENVOY_MEASURE",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
+      "store": "KV_envoy_listener",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
+      "store": "KV_legion_tasks",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_REVISIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_MEASURE",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "KV_envoy_listener",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "KV_legion_tasks",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "store": "ENVOY_CI_REVISIONS",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "store": "ENVOY_MEASURE",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "store": "KV_envoy_listener",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "store": "KV_legion_tasks",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    }
+  ],
+  "helpers": [
+    {
+      "call": "(github.com/sjawhar/envoy/cmd/listener.streamInfoLookup).StreamInfo",
+      "param": 0,
+      "names": "stream",
+      "verbs": [
+        "INFO"
+      ]
+    },
+    {
+      "call": "(github.com/sjawhar/envoy/internal/bus.streamCreator).createStream",
+      "param": 0,
+      "names": "stream-config",
+      "verbs": [
+        "CREATE"
+      ]
+    }
+  ],
+  "stores": [
+    {
+      "name": "ENVOY_CI_EVENTS",
+      "needed_by": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CI_LANE": "on",
+            "ENVOY_WEBHOOKS": "github,slack"
+          }
+        }
+      ],
+      "maker": {
+        "kind": "row"
+      }
+    },
+    {
+      "name": "ENVOY_NOTIFICATIONS",
+      "needed_by": [
+        {
+          "process": "dispatch",
+          "settings": {}
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {}
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "session-listener",
+        "site": {
+          "package": "github.com/sjawhar/envoy/internal/bus",
+          "function": "(*Client).ensureStream",
+          "call": "github.com/sjawhar/envoy/internal/bus.ensureStreamWithConfig",
+          "store": "ENVOY_NOTIFICATIONS",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "name": "KV_envoy_ci_state",
+      "needed_by": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          }
+        }
+      ],
+      "maker": {
+        "kind": "buckets-create"
+      }
+    },
+    {
+      "name": "KV_envoy_dpop_proofs",
+      "needed_by": [
+        {
+          "process": "dispatch-listener",
+          "settings": {}
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "session-listener",
+        "site": {
+          "package": "github.com/sjawhar/envoy/cmd/listener",
+          "function": "ensureSpentProofBucket",
+          "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+          "store": "KV_envoy_dpop_proofs",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "name": "KV_envoy_interests",
+      "needed_by": [
+        {
+          "process": "dispatch-listener",
+          "settings": {}
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "buckets-create"
+      }
+    },
+    {
+      "name": "KV_envoy_roles",
+      "needed_by": [
+        {
+          "process": "dispatch-listener",
+          "settings": {}
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "buckets-create"
+      }
+    },
+    {
+      "name": "KV_envoy_session_consumers",
+      "needed_by": [
+        {
+          "process": "dispatch-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          }
+        }
+      ],
+      "maker": {
+        "kind": "operator-step",
+        "settings": {
+          "ENVOY_CONSUMER_NAMES": "fresh"
+        },
+        "command": "consumernames.CreateSessionBucket"
+      }
+    },
+    {
+      "name": "KV_envoy_sessions",
+      "needed_by": [
+        {
+          "process": "dispatch",
+          "settings": {}
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {}
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "buckets-create"
+      }
+    },
+    {
+      "name": "KV_legion_agents",
+      "needed_by": [
+        {
+          "process": "dispatch-listener",
+          "settings": {}
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "session-listener",
+        "site": {
+          "package": "github.com/sjawhar/envoy/internal/legionagents",
+          "function": "Open",
+          "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+          "store": "KV_legion_agents",
+          "ordinal": 0
+        }
+      }
+    }
+  ],
+  "binds": [
+    {
+      "process": "dispatch",
+      "kind": "intake",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "delivery-events",
+      "settings": {
+        "DISPATCH_APP_CLIENT_ID": "<set>",
+        "DISPATCH_APP_PEM_B64": "<set>"
+      }
+    },
+    {
+      "process": "dispatch",
+      "kind": "intake",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "delivery-jobs",
+      "settings": {
+        "DISPATCH_APP_CLIENT_ID": "<set>",
+        "DISPATCH_APP_PEM_B64": "<set>"
+      }
+    },
+    {
+      "process": "dispatch",
+      "kind": "intake",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "legion-state-events",
+      "settings": {}
+    },
+    {
+      "process": "dispatch",
+      "kind": "outbox",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "outbox",
+      "settings": {}
+    },
+    {
+      "process": "dispatch-listener",
+      "kind": "durable",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "listener-<ENVOY_MACHINE_ID>",
+      "settings": {}
+    },
+    {
+      "process": "webhook-listener",
+      "kind": "durable",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "listener-<ENVOY_MACHINE_ID>",
+      "settings": {}
+    }
+  ],
+  "events": [
+    {
+      "name": "reconnect",
+      "process": "dispatch-listener"
+    },
+    {
+      "name": "reconnect",
+      "process": "webhook-listener"
+    },
+    {
+      "name": "role-routed-outbox",
+      "process": "dispatch"
+    }
+  ]
+}

@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 // clickHouseFilters are the subjects ClickHouse's durable reads (ClickHouseDurable): the subjects
@@ -105,7 +107,7 @@ func (c *Client) createClickHouseDurable(ctx context.Context, want nats.Consumer
 	if err != nil {
 		return err
 	}
-	_, err = js.CreateConsumer(ctx, Stream, config)
+	_, err = siterecord.JetStreamNew(js).CreateConsumer(ctx, Stream, config)
 	return err
 }
 

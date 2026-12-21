@@ -281,6 +281,7 @@ var natsPackage = reflect.TypeFor[nats.Conn]().PkgPath()
 // TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends fails on it, since its handle on a stream
 // without AllowDirect would then be read as a direct one.
 func readsDirect(legacy nats.KeyValue) bool {
+	legacy = unwrapped(legacy)
 	if stated, ok := legacy.(statedReads); ok {
 		return stated.readsDirectly()
 	}
@@ -305,6 +306,16 @@ func readsDirect(legacy nats.KeyValue) bool {
 type statedReads interface {
 	// readsDirectly reports whether the handle sends its reads as direct gets.
 	readsDirectly() bool
+}
+
+// unwrapped is legacy, or the handle inside it where legacy is the site recorder's wrapper
+// (internal/siterecord, in a build with the storeaudit tag), so a wrapped handle reads as the one
+// it wraps.
+func unwrapped(legacy nats.KeyValue) nats.KeyValue {
+	if wrapper, ok := legacy.(interface{ Unwrap() nats.KeyValue }); ok {
+		return wrapper.Unwrap()
+	}
+	return legacy
 }
 
 // watchCreate is the shape of the request a watch sends to create its consumer, as nats.go builds

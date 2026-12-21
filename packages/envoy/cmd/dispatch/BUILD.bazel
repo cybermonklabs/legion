@@ -263,6 +263,35 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# Dispatch's server the store audit judges (//packages/envoy/internal/storeaudit): built as the
+# image builds it, with no tag and pure Go, since the image builds with CGO_ENABLED=0.
+# keep
+go_binary(
+    name = "dispatch_audited",
+    embed = [":dispatch_lib"],
+    pure = "on",
+    race = "off",
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/storeaudit:__pkg__",
+    ],
+)
+
+# dispatch_audited with the storeaudit tag, whose hooks record the site of each stream request
+# (internal/siterecord): the store audit runs it only to record sites.
+# keep
+go_binary(
+    name = "dispatch_storeaudit",
+    embed = [":dispatch_lib"],
+    gotags = ["storeaudit"],
+    pure = "on",
+    race = "off",
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/storeaudit:__pkg__",
+    ],
+)
+
 # keep
 go_binary(
     name = "dispatch_test_plain",
