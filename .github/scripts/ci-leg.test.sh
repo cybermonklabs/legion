@@ -1936,13 +1936,13 @@ check "exits 0" "$(is "$status" 0)"
 check "publishes through Bazel, then asks which of the part's tests inherit each variable, which targets link the contract order and which tests are Go tests, and runs no other Bazel command" \
   "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
 query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query let p = set(\"//:pass_test\" \"//:reports_test\") in \$p intersect rdeps(\$p, attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", \$p + kind(\"service_test rule\", deps(\$p, 1))), 1)
 query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query let p = set(\"//:pass_test\" \"//:reports_test\") in \$p intersect rdeps(\$p, attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", \$p + kind(\"service_test rule\", deps(\$p, 1))), 1)
 query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query let p = set(\"//:pass_test\" \"//:reports_test\") in \$p intersect rdeps(\$p, attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", \$p + kind(\"service_test rule\", deps(\$p, 1))), 1)
 query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bDISPATCH_NEWEST_RELEASE_COMMIT\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query let p = set(\"//:pass_test\" \"//:reports_test\") in \$p intersect rdeps(\$p, attr(env_inherit, \"\\bDISPATCH_NEWEST_RELEASE_COMMIT\\b\", \$p + kind(\"service_test rule\", deps(\$p, 1))), 1)
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags

@@ -100,7 +100,8 @@
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
 #             where a test of the part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a
-#             bazel query of the part's env_inherit), the listener
+#             bazel query of the env_inherit of the part's tests and of the service tests they
+#             hold, inheritors), the listener
 #             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
 #             (with --nocache_test_results: a cached result would load no image into this
 #             runner's Docker), and the held-port image built on it by its own image target,
@@ -622,9 +623,13 @@ query_part() {
 
 # inheritors <variable>: the labels of the part whose env_inherit names the variable, one a line.
 # The query reads each test's env_inherit, so a test that declares the variable later needs no
-# edit here.
+# edit here. A test with servers and a deadline is a timed_service_test, which carries no
+# env_inherit: its service test does (bazel/sh/defs.bzl's service_runner_test), and the timed test
+# passes that on through RunEnvironmentInfo, which no attribute query reads. So the query also
+# reads the service tests the part's tests hold, and answers the part's test that holds one.
 inheritors() {
-  query_part "the part's tests that inherit $1" "attr(env_inherit, \"\\b$1\\b\", $(part_set))"
+  query_part "the part's tests that inherit $1" \
+    "let p = $(part_set) in \$p intersect rdeps(\$p, attr(env_inherit, \"\\b$1\\b\", \$p + kind(\"service_test rule\", deps(\$p, 1))), 1)"
 }
 
 # go_tests lists the part's Go tests and public shell or service wrappers that directly hold a
