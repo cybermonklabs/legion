@@ -1,12 +1,33 @@
--- A null plan_tasks.attests leaves the default selection from needs in place; a list stores the
--- task's explicit attests targets.
+-- An integration task's testing and review steps attest the work selected by this list.
+-- A null list selects the implementation inputs reached through the task's needs.
 --
 -- The release before this one names each plan_tasks column it reads and writes, so it boots
--- with attests still in place. The way back runs with every daemon on the database stopped.
--- It costs each task's explicit attests list: after a roll forward, the task attests the work
--- selected by all its needs until its owner gives a plan version with the list again.
+-- with this column in place but does not honor its selections. The way back discards the lists.
+-- After rollback and after roll forward, the default can include a task whose implementer shares
+-- the tester's or reviewer's key. Neither operation validates stored plans again.
+-- Giving the same version again does not write the list. A later version that keeps the list on a
+-- running, held, passed, or finished task is refused as a change to that task. Omit the list from
+-- those blocks in later versions.
+--
+-- Plan writers start adding attests only after this release runs everywhere. Stop them from
+-- adding it before rollback. With the current daemons still running, finish or cancel every
+-- affected plan before running the way back or pinning the earlier daemon. Follow
+-- docs/rollbacks/20261221101726_plan_task_attests.md. The check includes plans registered before
+-- their issue starts, and refuses a finished attester's plan while another task can still run.
+-- Run the way back with every daemon on the database stopped.
 --
 -- begin;
+-- do $$ begin
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema()
+--       and table_name = 'plan_tasks' and column_name = 'attests') then
+--     if exists (select 1 from plan_tasks selected where selected.attests is not null and exists (
+--         select 1 from plan_tasks unfinished
+--         where unfinished.issue = selected.issue and unfinished.generation = selected.generation
+--           and unfinished.state not in ('done', 'left'))) then
+--       raise exception 'finish or cancel plans with explicit attests and stop new attests registrations before rollback';
+--     end if;
+--   end if;
+-- end $$;
 -- alter table plan_tasks drop column if exists attests;
 -- delete from schema_version where version = 20261221101726;
 -- commit;
