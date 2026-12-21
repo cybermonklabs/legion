@@ -80,12 +80,16 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     rw [ht, joinedTask_state, haS]
   have hD0 : returnLacking D = D :=
     returnLacking_none fun t ht => returnsLacking_state (by rw [hts t ht]; decide) (by rw [hts t ht]; decide)
+  have hAr : A.s.openRuns = [] := by
+    calc
+      A.s.openRuns = completeCase.s.openRuns := hK.2.1
+      _ = [] := by decide +kernel
   have hDr : D.s.openRuns = [] := by
     rw [hD']
     change C.s.openRuns = []
     rw [hCB, hB']
     change A.s.openRuns.filter _ = []
-    simp [hK.2.1, completeCase]
+    simp only [hAr, List.filter_nil]
   rw [hD0] at hE
   have hE0 : E = D := hE.eq_of_noOpenRuns hDr
   have hFt : F.s.tasks = D.s.tasks := by rw [hF, hE0]

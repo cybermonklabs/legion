@@ -54,9 +54,10 @@ theorem refutes :
   have hF0 : F = endOverRuns
       (joinCarried (releaseHeldRetro (endOverRuns { s := settleState, effects := [], «at» := 300 } none))) none :=
     hF.trans (runsEnded_endOverRuns _ none).symm
-  subst F
   have hbad : (settle settleState 300).2.any (fun e => e.kind == EffectEndStep) = false := by decide +kernel
   rw [hS] at hbad
+  change F.effects.any (fun e => e.kind == EffectEndStep) = false at hbad
+  rw [hF0] at hbad
   have hgood :
       (endOverRuns (joinCarried (releaseHeldRetro
         (endOverRuns { s := settleState, effects := [], «at» := 300 } none))) none).effects.any
