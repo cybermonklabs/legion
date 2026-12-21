@@ -3729,10 +3729,10 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	}
 	s.renewFixtureSessions(t)
 	at = phases.since("renewal", at)
-	settled := identifierSettleWaits{}
-	err = s.quiesceResult(context.Background(), label, false, readyLead, settled, false)
+	settled, kept := identifierSettleWaits{}, &identifierKeptCountsSettle{}
+	err = s.quiesceResult(context.Background(), label, false, readyLead, settled, kept, false)
 	at = phases.since("settle", at)
-	phases.note("settle", settled.String())
+	phases.note("settle", settled.String()+" "+kept.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3741,9 +3741,9 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	phases.note("reaps", fmt.Sprintf("held=%d", held))
 	if held > 0 {
 		resettled := identifierSettleWaits{}
-		err = s.quiesceResult(context.Background(), label, false, readyLead, resettled, false)
+		err = s.quiesceResult(context.Background(), label, false, readyLead, resettled, kept, false)
 		phases.since("resettle", at)
-		phases.note("resettle", resettled.String())
+		phases.note("resettle", resettled.String()+" "+kept.String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -5254,7 +5254,9 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // events cursor to pass the newest event too (identifierLegionFactsBusy), as for the keyword
 // fill's: the table guard holds both cursors at or past every event a window wrote
 // (identifierCursorViolations). It waits too for the check states settler of B and H to settle
-// each mark due (identifierCheckStatesOwedBusy). Once those have settled it waits for the keyword
+// each mark due (identifierCheckStatesOwedBusy), and for the kept backlink counts' worker of B and
+// H to leave no mark, no pending row and no ask without a count (identifierKeptCountsOwed), each
+// fact its own kind of wait. Once those have settled it waits for the keyword
 // spec vector pass to mark each issue version that a version the keyword fill wrote replaced
 // (identifierAwaitSpecVectors). It also waits for a listener_ready report
 // (identifierListenerReadyOwed), a document compaction the stack's serving process will make
@@ -5268,13 +5270,18 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // land in the window a settle closes: a window's hold keeps every pass out (openWindow). It adds to
 // waits, where waits is not nil, how long it held for each kind of work it found busy
 // (identifierSettleWaits), and as compaction_alone how long a document compaction was the only work
-// it held for, the time compactions added to it. A ctx that ends first fails it naming what was
+// it held for, the time compactions added to it, and to kept, where kept is not nil, the kept
+// backlink counts' work its first check found owed and how long it waited for that work
+// (identifierKeptCountsSettle). A ctx that ends first fails it naming what was
 // still busy. Where leaveHeldCopies holds, the closing settle of a capture, it waits for no copy the
 // listener holds for its session's own consumer (identifierDurableBusy), which the capture waits
 // for after its closing snapshot (heldWakeGap).
-func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits, leaveHeldCopies bool) error {
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits, kept *identifierKeptCountsSettle, leaveHeldCopies bool) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
+	}
+	if kept != nil {
+		*kept = identifierKeptCountsSettle{}
 	}
 	var hasCommentDeliveries, hasMessageDeliveries, hasFallbackCopies, hasDutyHolds bool
 	for _, table := range []struct {
@@ -5307,12 +5314,13 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasFactsCursor, hasTermStats, hasTextTrees, hasCheckStatesOwed, hasSpecMarks bool
+	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasFactsCursor, hasTermStats, hasTextTrees, hasCheckStatesOwed, hasSpecMarks, hasKeptCounts bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL,
 		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.issue_facts_cursor') IS NOT NULL,
 		to_regclass('public.search_term_totals') IS NOT NULL, to_regclass('public.text_trees') IS NOT NULL,
-		to_regclass('public.check_states_owed') IS NOT NULL, to_regclass('public.search_text_versions_spec') IS NOT NULL`).
-		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasFactsCursor, &hasTermStats, &hasTextTrees, &hasCheckStatesOwed, &hasSpecMarks); err != nil {
+		to_regclass('public.check_states_owed') IS NOT NULL, to_regclass('public.search_text_versions_spec') IS NOT NULL,
+		to_regclass('public.backlink_marks') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasFactsCursor, &hasTermStats, &hasTextTrees, &hasCheckStatesOwed, &hasSpecMarks, &hasKeptCounts); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -5336,6 +5344,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	for {
 		busy = busy[:0]
 		clear(kinds)
+		keptOwed := false
 		if hasAskRewrites {
 			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously,
 			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:23) before writing
@@ -5557,6 +5566,22 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		if reason, owed := identifierCheckStatesOwedBusy(hasCheckStatesOwed, dueMarks); owed {
 			mark("check_states", reason)
 		}
+		if hasKeptCounts {
+			var marks, pending, uncounted int
+			if err := s.Pool.QueryRow(ctx, identifierKeptCountsOwedQuery).Scan(&marks, &pending, &uncounted); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the kept backlink counts' work owed: %w", s.Role, label, err)
+			}
+			if kept != nil && !kept.read {
+				kept.read, kept.marks, kept.pending, kept.uncounted = true, marks, pending, uncounted
+			}
+			if owed, reason := identifierKeptCountsOwed(true, marks, pending, uncounted); len(owed) > 0 {
+				keptOwed = true
+				busy = append(busy, reason)
+				for _, kind := range owed {
+					kinds[kind] = true
+				}
+			}
+		}
 		if hasTermStats {
 			var active int
 			if err := s.Pool.QueryRow(ctx, `
@@ -5589,6 +5614,9 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			break
 		}
 		now := time.Now()
+		if kept != nil && keptOwed {
+			kept.waited += now.Sub(budget.polled)
+		}
 		if waits != nil {
 			for kind := range kinds {
 				waits[kind] += now.Sub(budget.polled)
@@ -6761,7 +6789,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		introspects := identifierPresentsBrokerToken(req) && req.FreshBrokerToken == ""
 		capture := s.beginInventoryEffectCapture(t, tables, req.ReadTables, introspects, cmp.Or(req.WindowBound, identifierWindowSpanBound))
 		at = phases.since("capture-settle", at)
-		phases.note("capture-settle", capture.waits.String())
+		phases.note("capture-settle", capture.waits.String()+" "+capture.kept.String())
 		if capture.readied {
 			s.logSuggestionDrain(t, "inventory before request", capture.owed, capture.owedErr)
 		}
@@ -10723,8 +10751,10 @@ type identifierInventoryEffectCapture struct {
 	// partition before the window (settlePartitions).
 	partitions identifierPartitionSettle
 	// waits is how long the capture's settle held for each kind of work (identifierSettleWaits),
-	// which its send-phases line notes beside capture-settle.
+	// and kept what it read of the kept backlink counts' work (identifierKeptCountsSettle), which
+	// its send-phases line notes beside capture-settle.
 	waits identifierSettleWaits
+	kept  *identifierKeptCountsSettle
 	// wakes is where the window opened among the listener's sends and wake publishes, from which
 	// the wakes its sends owe are awaited (awaitOwedWakes).
 	wakes identifierWakeMark
@@ -10762,7 +10792,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		t.Errorf("%s quiesce (inventory before request): %v", s.Role, err)
 		return identifierInventoryEffectCapture{t: t, partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
 	}
-	capture := identifierInventoryEffectCapture{t: t, partitions: partitions, bound: bound, waits: identifierSettleWaits{}}
+	capture := identifierInventoryEffectCapture{t: t, partitions: partitions, bound: bound, waits: identifierSettleWaits{}, kept: &identifierKeptCountsSettle{}}
 	stage := "before-hold"
 	nested := s.windowOpenOnDatabase()
 	readyLead := identifierSettleReadyLead(nested, bound)
@@ -10771,7 +10801,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		settle: func(label string) error {
 			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
 			defer cancel()
-			if err := s.quiesceResult(ctx, label, true, readyLead, capture.waits, false); err != nil {
+			if err := s.quiesceResult(ctx, label, true, readyLead, capture.waits, capture.kept, false); err != nil {
 				stage = "before-quiesce"
 				return err
 			}
@@ -10854,10 +10884,17 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	}
 	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), c.t), 120*time.Second)
 	defer cancel()
-	// Inside the window a wait for the next listener_ready report could only bring it in.
-	if err := s.quiesceResult(ctx, "inventory after request", true, 0, nil, true); err != nil {
+	// Inside the window a wait for the next listener_ready report could only bring it in. The
+	// closing settle's waits, each kind of work it found owed with how long, and what it read of the
+	// kept backlink counts' work, which the window's own request gives them, are logged on a line
+	// prefixed "closing-settle:".
+	closing, kept := identifierSettleWaits{}, &identifierKeptCountsSettle{}
+	if err := s.quiesceResult(ctx, "inventory after request", true, 0, closing, kept, true); err != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("after-quiesce", err), nil, time.Time{}
+	}
+	if logger, ok := c.t.(interface{ Logf(string, ...any) }); ok {
+		logger.Logf("closing-settle: role=%s case=%s waits=[%s] %s", s.Role, c.t.Name(), closing, kept)
 	}
 	spanFrom := c.before.At
 	if !c.readyAt.IsZero() {

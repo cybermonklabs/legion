@@ -14284,8 +14284,9 @@ func (c *identifierEffectContext) pairOwnProofs(res *identifierComparisonResult)
 // not the two sides' values differ: a day to its own time's UTC date (identifierRowDays), a render
 // stamp to its side's head doc_updates row, a measured duration to its own operation window
 // (identifierEffectDurations), a build to its side's build (identifierEffectBuildColumns, and in a
-// W-to-B comparison identifierWToBBuildColumns), and a keyed write's stored request_digest and
-// ETag to the request its side sent and the answer it stored.
+// W-to-B comparison identifierWToBBuildColumns), a kept backlink count's storage to its side's own
+// storage identity (keptCountStorage), and a keyed write's stored request_digest and ETag to the
+// request its side sent and the answer it stored.
 func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	present := func(col string) bool { return l[col] != nil || r[col] != nil }
 	if cols, ok := identifierRowDays[table]; ok && present(cols.day) {
@@ -14310,6 +14311,9 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 			}
 			res.differ(path+" is not the xmin of its own side's head doc_updates row", identifierGeneratedFact("render-stamp", path, "doc_update_row is not its own side's head doc_updates row", left, right))
 		}}
+	}
+	if table == "backlink_counts" && present("storage") {
+		times[at+".storage"] = identifierTimestampBinding{Derived: c.keptCountStorage}
 	}
 	for col := range l {
 		switch {
@@ -14377,6 +14381,20 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 			times[at+".headers."+name+"[0]"] = identifierTimestampBinding{Derived: c.storedETag(lHeaders, rHeaders, l["response"], r["response"])}
 		}
 	}
+}
+
+// keptCountStorage binds a kept backlink count's storage, the storage identity of its side's own
+// database (store.StorageIdentity over oids, file nodes and xmins; refs/kept_counts.go
+// keptCountStorage at B), one to one: each side's value pairs with one value of the other side's
+// for the whole comparison, as the binder holds an id.
+func (c *identifierEffectContext) keptCountStorage(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if lok && rok && c.binder.BindPair(l, r, "backlink_counts.storage") == nil {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "storage-identity", Source: "each side's own database's storage identity, paired one to one"})
+		return
+	}
+	res.differ(path+" is not one storage identity of each side, paired one to one", identifierGeneratedFact("storage-identity", path, "storage is not one identity of each side, paired one to one", left, right))
 }
 
 // requestDigest binds two stored request_digest values, each to the digest of the request its own
