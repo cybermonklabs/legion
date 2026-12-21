@@ -36,12 +36,12 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
 	bus.RequireLostWithTheConnection(t, relay, client.Connection(), "a registration's write", func(ctx context.Context) error {
-		_, err := sessions.PutWithin(ctx, sessionID, entry)
+		_, _, err := sessions.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	})
 
 	// The registration made again on the connection that came back is stored.
-	if _, err := sessions.PutWithin(context.Background(), sessionID, entry); err != nil {
+	if _, _, err := sessions.PutWithin(context.Background(), sessionID, entry, nil); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }
@@ -61,16 +61,17 @@ func registeredBehindALeaderReadRelay(t *testing.T, sessionID string) (*testnats
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessions, err := session.OpenSessionRegistry(testwait.Context(t), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	ctx := testwait.Context(t)
+	sessions, err := session.OpenSessionRegistry(ctx, bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	if err := sessions.WaitForCompleteRead(testwait.Context(t)); err != nil {
+	if err := sessions.WaitForCompleteRead(ctx); err != nil {
 		t.Fatalf("the session registry's first read: %v", err)
 	}
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
-	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, entry); err != nil {
+	if _, _, err := sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	return relay, client, sessions, entry
@@ -98,12 +99,12 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 	}
 
 	bus.RequireLostWithTheConnection(t, relay, client.Connection(), "a registration's leader read after a lost write", func(ctx context.Context) error {
-		_, err := sessions.PutWithin(ctx, sessionID, entry)
+		_, _, err := sessions.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	})
 
 	// The registration made again on the connection that came back is stored.
-	if _, err := sessions.PutWithin(context.Background(), sessionID, entry); err != nil {
+	if _, _, err := sessions.PutWithin(context.Background(), sessionID, entry, nil); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }

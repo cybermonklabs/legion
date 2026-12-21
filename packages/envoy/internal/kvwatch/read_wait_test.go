@@ -179,27 +179,15 @@ func TestAReadThatAppliedItsStreamsLastRecordReadsNoNewestRecord(t *testing.T) {
 	}
 }
 
-// A stream read that a copy of the stream other than its leader answered vouches for no read, in
-// either shape nats-server v2.15.4 answers so (bus.StreamState.FromLeader): a member answering from
-// its own store during an election names no leader and lists itself; the preferred member of a
-// scale-up from one copy, which answers while another server already leads (as when the listener
-// raises its buckets' copies), names that leader among its peers. Either store's last sequence can
-// lack a write the stream acknowledged. A read whose post-scan stream read came from such a copy
+// A stream read that a copy of the stream other than its leader answered vouches for no read
+// (notLeaderAnswers names the shapes). A read whose post-scan stream read came from such a copy
 // reads its newest record from the leader although that answer's last sequence is at or below what
 // it applied. The leader read is made to fail here, so a read that trusted the copy's answer shows
 // in the copy: it would complete and sweep. As it is, the read completes nothing, keeps every row
 // and is read again.
 func TestAStreamReadAnotherCopyAnsweredVouchesForNoRead(t *testing.T) {
 	t.Parallel()
-	for _, answered := range []struct {
-		name    string
-		cluster *jetstream.ClusterInfo
-	}{
-		{name: "a member during an election, naming no leader", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
-			Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-1"}}}},
-		{name: "the preferred member of a scale-up, naming another server leader among its peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
-			Leader: "envoy-nats-0", Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-2"}}}},
-	} {
+	for _, answered := range notLeaderAnswers {
 		t.Run(answered.name, func(t *testing.T) {
 			t.Parallel()
 			_, kv := bucket(t, testnats.URL(t))
@@ -223,6 +211,22 @@ func TestAStreamReadAnotherCopyAnsweredVouchesForNoRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// notLeaderAnswers are the two shapes in which nats-server v2.15.4 answers a stream read from a
+// copy of the stream other than its leader (bus.StreamState.FromLeader): a member answering from
+// its own store during an election names no leader and lists itself; the preferred member of a
+// scale-up from one copy, which answers while another server already leads (as when the listener
+// raises its buckets' copies), names that leader among its peers. Either store's last sequence can
+// lack a write the stream acknowledged.
+var notLeaderAnswers = []struct {
+	name    string
+	cluster *jetstream.ClusterInfo
+}{
+	{name: "a member during an election, naming no leader", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
+		Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-1"}}}},
+	{name: "the preferred member of a scale-up, naming another server leader among its peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
+		Leader: "envoy-nats-0", Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-2"}}}},
 }
 
 // answeredBy is a JetStream whose reads of the bucket's stream answer as a copy that names cluster
