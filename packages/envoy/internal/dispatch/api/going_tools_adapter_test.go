@@ -15,6 +15,7 @@ import (
 )
 
 func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
+	// Not parallel: Temporarily replaces the shared issue-update tool arguments.
 	for i := range toolspec.DispatchTools {
 		spec := &toolspec.DispatchTools[i]
 		if spec.Name != "dispatch_issue_update" {
@@ -53,6 +54,7 @@ func candidateReadForTest(ctx context.Context, doer GoingDoer, name string, raw 
 }
 
 func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
+	t.Parallel()
 	var calls int
 	doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -88,6 +90,7 @@ func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 }
 
 func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
+	t.Parallel()
 	const id = "4bba4871-2eb3-4cfc-ac9c-78a6804c5be1"
 	want := []string{
 		"/api/v2/search-results?kind=issue&kind=document&limit=2&project=TEST&q=harbour",
@@ -124,6 +127,7 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 }
 
 func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
+	t.Parallel()
 	handler, database, deps, server := newRegisteredTestServer(t, testServerOptions{})
 	const title = "Private candidate title not visible to Bob"
 	issue := createInteractionIssue(t, handler, "VAULT", title, "Private plan target")
