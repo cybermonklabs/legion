@@ -250,6 +250,12 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		// The two posts that take no credit, each for the reason above it: the controller's
 		// claim, whose relaunch is outside the pacing the gate bounds, and a claim in a turn,
 		// whose relaunch takes no wake until that turn's end, where it asks the gate itself.
+		if claim.IsController(c.Role, c.Issue, c.Tree) && trigger == "boot" {
+			// TL8 fault injection: the controller's boot post reaches its machine late, after the keeper's first look.
+			token, tr := c.Token, trigger
+			go func() { time.Sleep(time.Second); s.supervisor.post(token, supervise.StalePlugin{Claim: token, Trigger: tr}) }()
+			continue
+		}
 		if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == supervise.StateWorking {
 			s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger})
 			continue
