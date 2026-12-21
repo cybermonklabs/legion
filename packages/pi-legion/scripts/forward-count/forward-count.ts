@@ -1400,7 +1400,7 @@ interface EventRead {
 interface ResultsRead {
   checks: {
     block_id: string;
-    ci_check?: string;
+    ci_check?: string | null;
     pass_stands: { answer: string; reason?: string };
   }[];
 }
@@ -1663,10 +1663,8 @@ async function lineOf(input: {
   const head = await headOf(dispatch, github, record, pull, at);
 
   // With `--reasons none` the program reads no reason at all, so the return rests on no claim
-  // about any cause and resolves `pending`, whatever the readings say: that is what the first
-  // control of `v-forward-count` asks of this run. A read that answered no message of the move
-  // is no reason read either: the reason is what the causes are read from, and a return with
-  // none rests on nothing, so `reasonRead` follows the reason itself, never the call's success.
+  // about any cause and resolves `pending`, whatever the readings say. A read that answered no
+  // message of the move is not a reason. `reasonRead` follows the reason itself, never the call's success.
   let reason: string | null = null;
   if (args.reasons === "all") {
     try {
@@ -1687,10 +1685,7 @@ async function lineOf(input: {
       );
       checks = read.checks.map((check) => ({
         blockId: check.block_id,
-        ciCheck:
-          check.ci_check === undefined || check.ci_check.trim() === ""
-            ? null
-            : check.ci_check.trim(),
+        ciCheck: check.ci_check?.trim() || null,
         passStands: (check.pass_stands.answer === "yes"
           ? "yes"
           : check.pass_stands.answer === "no"
