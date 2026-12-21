@@ -128,13 +128,14 @@ type meaningVectorArmKind struct {
 
 // meaningVectorNoProjectRead is a kind's exact read of its windows of no project, from embeddings
 // e, whose label (project_key) is null: reads joins the window's owner from e, and where holds
-// every test the owner must pass, its owner rule for a row of no project among them, so that a row
-// the reader may not read takes no place in the read's limit. The read orders by the distance plus
-// 0, an expression no index serves: ordered by the bare distance, the planner served it with
-// embeddings_cosine, the HNSW graph of every project's vectors, an approximate walk that returned
-// 997 of 1,001 windows on TestAHiddenRowChangesNoReadersMeaningResults's fixture and that rows of
-// other projects could steer. That graph is retired (store.RetiredIndexes) and a process drops it
-// once it serves; the order keeps the read exact through a rollback, whose rebuild builds it again.
+// every test the owner must pass - that the row has an owner, and its owner rule for a row of no
+// project among them - so that a row the reader may not read takes no place in the read's limit.
+// The read orders by the distance plus 0, an expression no index serves: ordered by the bare
+// distance, the planner served it with embeddings_cosine, the HNSW graph of every project's
+// vectors, an approximate walk that returned 997 of 1,001 windows on
+// TestAHiddenRowChangesNoReadersMeaningResults's fixture and that rows of other projects could
+// steer. That graph is retired (store.RetiredIndexes) and a process drops it once it serves; the
+// order keeps the read exact through a rollback, whose rebuild builds it again.
 type meaningVectorNoProjectRead struct {
 	reads string
 	where func(credential string) string
@@ -176,8 +177,15 @@ var (
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key`,
+			// A comment of no project is one on a document of none, a file of an agent's
+			// conversation. c.artifact_id is not null leaves out a direct post, a comment of no issue
+			// and no document, which a later release writes once it drops comments_one_owner
+			// (INFRA-9373) and which this build may serve beside it. a.project_key is null alone does
+			// not: such a comment joins no artifact, and the null row's project_key is null too, so
+			// the owner rule would read the post as a conversation that names no party, which an open
+			// reader passes.
 			where: func(credential string) string {
-				return `c.deleted_at is null and c.issue_key is null and a.project_key is null
+				return `c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null
      and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
      and ` + refs.VisibleKind("comment", "c.id::text", credential) + `
      and ` + searchOwnWindowComment.blocksSeen("e", "c", credential)

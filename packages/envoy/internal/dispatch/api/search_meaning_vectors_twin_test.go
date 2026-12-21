@@ -268,7 +268,7 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 			if count := strings.Count(statement, tests); count != 1 {
 				t.Fatalf("control: the statement holds the no-project read's access tests %d times, want 1", count)
 			}
-			return strings.Replace(statement, tests, "c.deleted_at is null and c.issue_key is null and a.project_key is null", 1)
+			return strings.Replace(statement, tests, "c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null", 1)
 		}
 		// The read of the comments of no project is exact: it walks no graph of every project's
 		// vectors (embeddings_cosine; the issue, ask and message arms walk their own kinds' graphs,
@@ -298,7 +298,7 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 			join comments c on c.id = split_part(split_part(e.id, '#', 1), '/', 2)::uuid
 			left join artifacts a on a.id = c.artifact_id
 			where e.kind = 'comment_block' and e.project_key is null and e.embedding is not null and e.model = $1
-			  and e.embedded_hash = e.content_hash and c.deleted_at is null and c.issue_key is null and a.project_key is null`,
+			  and e.embedded_hash = e.content_hash and c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null`,
 			w.embedder.Identity()).Scan(&reachable); err != nil {
 			t.Fatal(err)
 		}
