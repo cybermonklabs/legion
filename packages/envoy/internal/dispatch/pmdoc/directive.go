@@ -42,7 +42,10 @@ type typedDirective struct {
 	// block's lines, as off a fenced code block's, so a typed block nested inside it, and every
 	// other block, is read from there.
 	indent int
-	values Attrs
+	// written is whether the parse reads markdown a caller writes (writtenTextKey), whose typed
+	// block's attributes typedDirectiveRefusal reads as a write takes them.
+	written bool
+	values  Attrs
 }
 
 func (n *typedDirective) Dump(source []byte, level int) {
@@ -98,6 +101,7 @@ func (p *typedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.
 	return &typedDirective{
 		Name: name, Attrs: attrs, fence: colonRun(line[offset:]), indent: indent,
 		opener: segment.Start + offset - segment.Padding, end: lineEnd(reader.Source(), segment),
+		written: pc.Get(writtenTextKey) != nil,
 	}, parser.HasChildren
 }
 
@@ -317,6 +321,10 @@ func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 // storedOpeningKey marks the parse of a stored version's own bytes (storedVersionReader), whose
 // directive parsers read an opening line with parseStoredDirectiveOpen.
 var storedOpeningKey = parser.NewContextKey()
+
+// writtenTextKey marks the parse of markdown a caller writes (writtenReader), whose typed blocks'
+// attributes are read as a write takes them (typedDirective.written).
+var writtenTextKey = parser.NewContextKey()
 
 // parseStoredDirectiveOpen is ParseTypedDirectiveOpen of an opening line a stored version holds,
 // which also reads a bare opening line (storedBareOpener) as that typed block holding no

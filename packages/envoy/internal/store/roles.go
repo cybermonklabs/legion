@@ -49,10 +49,12 @@ type RoleClaim struct {
 	// never evidence that two claims come from the same process.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
 	// RenewedAt is the wall clock in milliseconds at which the holder's process last answered
-	// for this claim; a claim write stamps it with that write's own ClaimedAt. Zero means the
-	// record carries no renewal, which a claim an earlier build wrote does not, and such a
-	// claim is read at the time it was claimed rather than at the epoch: every reader of a
-	// renewal reads it through LastAnsweredAt, which says so.
+	// for this claim: the registration time the request that renewed or wrote it stamped on the
+	// holder's session record, where that request wrote one (Registry.RenewRoleClaims,
+	// RoleClaimRequest.RegisteredAt); a claim write stamps it with that write's own ClaimedAt.
+	// Zero means the record carries no renewal, which a claim an earlier build wrote does not,
+	// and such a claim is read at the time it was claimed rather than at the epoch: every
+	// reader of a renewal reads it through LastAnsweredAt, which says so.
 	RenewedAt int64 `json:"renewed_at,omitempty"`
 	// RenewedWithoutProcess is the note a registration that states no process leaves on a
 	// claim that names none when it renews it (Registry.renewRoleClaim): the claim's holder
@@ -908,8 +910,10 @@ type roleClaimWrite struct {
 	writes func(claim RoleClaim) bool
 	// send sends the write itself, conditional on the revision claim was read at, and answers
 	// the revision the record stands at after it, as the bucket's writes do; a delete answers
-	// none and its caller reads the revision it deleted off claim.
-	send func(claim RoleClaim) (uint64, error)
+	// none and its caller reads the revision it deleted off claim. ctx is the context the write's
+	// caller gives up at (writeRoleClaim's), which the write is sent under through the bucket
+	// handle's method of its kind (bus.KeyValue.UpdateWithin, DeleteWithin).
+	send func(ctx context.Context, claim RoleClaim) (uint64, error)
 	// landed moves this registry's own copy of the role's holder to what the write left
 	// (setOwnRoleHolder, forgetRoleHolder), over the claim the write was made at, the revision
 	// it answered and the epoch of the handle it was sent through, read before the write.
@@ -943,9 +947,10 @@ const (
 // writeRoleClaim sends w over claim, the record its caller read, conditional on the revision
 // that read returned, and sends it again over a re-read of the record while the write loses
 // that condition and w allows another attempt. Each bucket call waits no longer than ctx
-// (bus.BoundedOn); a call ctx abandoned may still land after this answer, and it is conditional on
-// the revision it was sent at, so it touches no record written since - each caller says what
-// that costs it.
+// (bus.BoundedOn), and w's write is sent under it (roleClaimWrite.send), so no part of it is sent
+// once ctx has ended, while the lag of a deadline's timer stays under 100 ms; a call ctx abandoned
+// once sent may still land after this answer, and it is conditional on the revision it was sent
+// at, so it touches no record written since - each caller says what that costs it.
 //
 // It answers what became of the record (roleClaimWriteOutcome), the claim it stopped at, and the
 // error of a call that failed. The claim is the caller's own when nothing was re-read, and the
@@ -958,7 +963,7 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		}
 		at := claim
 		epoch := r.roleViewEpoch()
-		revision, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return w.send(at) })
+		revision, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return w.send(ctx, at) })
 		switch {
 		case !answered:
 			return roleClaimWriteFailed, claim, err
@@ -1208,7 +1213,7 @@ func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 // decodes from is.
 //
 // The read is bounded by its connection as RoleClaim's direct get is (bus.BoundedOn): one whose
-// connection is lost before the leader answers fails at the reconnect with
+// connection is lost before the leader answers fails at the drop with
 // bus.ErrRequestLostWithConnection rather than waiting out ctx, since nats.go fails no request its
 // connection drops. A read that did not answer is an error, never the zero claim of a role no
 // record claims.

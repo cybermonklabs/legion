@@ -78,7 +78,7 @@
 # proved at all. Raising it is the rollout this issue's sibling carries (dispatch://INFRA-887), and
 # check 8 is its proof: the two running listeners leave ENVOY_SESSION_MAX_AGE unset, so neither
 # writes the bucket's age and both adopt what the bucket carries (applyMaxAge, on every reaper
-# pass). The run's store is new, so listener A creates the bucket at 2h (session.BucketMaxAge),
+# pass). The run's store is new, so fixturebuckets creates the bucket at 2h (session.BucketMaxAge),
 # and the setup checks that both listeners read that age. Only in check 8 does a listener of the
 # run's own write the age: the older 5m, the raise back to 2h, and the rollback to 5m.
 #
@@ -573,7 +573,7 @@ topics_hold() {
 # listener at all, and the role claim as the `envoy_roles` bucket really holds it. Both run the
 # NATS client this repository already depends on, from the checkout, so neither needs a `nats` CLI.
 nats_publish() {
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
     import { connect } from "nats";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     nc.publish(process.env.ESS_TOPIC, new TextEncoder().encode(process.env.ESS_BODY ?? ""));
@@ -585,7 +585,7 @@ nats_publish() {
 # role_record ROLE prints the role's claim record as envoy_roles holds it, and nothing when the
 # bucket holds no key for it.
 role_record() {
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_ROLE=$1 bun -e '
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_ROLE=$1 bun -e '
     import { connect } from "nats";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     const kv = await nc.jetstream().views.kv("envoy_roles", { bindOnly: true });
@@ -601,7 +601,7 @@ role_record() {
 watch_exceptions() {
   : >"$work/exceptions.jsonl"
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_OUT=$work/exceptions.jsonl exec bun -e '
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_OUT=$work/exceptions.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
     import { connect } from "nats";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
@@ -692,7 +692,9 @@ go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener 
   fail "./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-note "built the listener and natsd from this checkout"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "./internal/testnats/cmd/fixturebuckets did not build"
+note "built the listener, natsd and fixturebuckets from this checkout"
 if [ -n "$needs_dispatch" ]; then
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-dispatch" ./cmd/dispatch ||
     fail "./cmd/dispatch did not build"
@@ -764,6 +766,9 @@ start_natsd() {
 begin services
 start_natsd
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listeners start. The store keeps them across the outage check's restart of natsd.
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 
 # restart_natsd starts natsd again once it has been stopped: on the address and the port its first
 # start reported (-a "$nats_host" -p "$nats_port"), over the same JetStream store. It then waits,
@@ -823,13 +828,14 @@ set_max_age() {
   maxage_pid=
 }
 
-# The run's store is new, so listener A created the session bucket, at the 2h a listener of this
-# build gives a new bucket. Both listeners must read that age before any check runs.
+# The run's store is new, so fixturebuckets created the session bucket above, at the 2h
+# (session.BucketMaxAge) the operator's create gives it. Both listeners must read that age before
+# any check runs.
 until_true 120 "listener A to read the new bucket's $max_age maximum age" \
   healthz_max_age_is "$port_a" "$max_age_shown"
 until_true 120 "listener B to read the new bucket's $max_age maximum age" \
   healthz_max_age_is "$port_b" "$max_age_shown"
-note "the session bucket's maximum age is $max_age, the age listener A created it with"
+note "the session bucket's maximum age is $max_age, the age fixturebuckets created it with"
 watch_exceptions
 
 if [ -n "$needs_dispatch" ]; then
@@ -1410,7 +1416,7 @@ check_stored_deliveries_arrive_once() {
 watch_role_forwards() {
   : >"$work/role-forwards.jsonl"
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_SUBJECT="notifications.agent.$1" \
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_SUBJECT="notifications.agent.$1" \
     ESS_OUT=$work/role-forwards.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
     import { connect } from "nats";

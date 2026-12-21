@@ -22,9 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -33,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -187,14 +191,14 @@ func (s *testSupervisor) restart(t *testing.T, token claim.Token) *supervise.Mac
 // The claims reads, each the store's own with the harness's project in SQL, as the daemon's
 // supervisor reads them (internal/daemon's supervisor), and each recorded (noteRead).
 
-func (s *testSupervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
-	s.noteRead("EveryClaimOfProject()")
-	return s.store.EveryClaimOfProject(ctx, testProject)
+func (s *testSupervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	s.noteRead("ShownClaims()")
+	return s.store.ShownClaims(ctx, testProject, testDispatchProject, time.Now().UTC())
 }
 
-func (s *testSupervisor) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	s.noteRead("ClaimsPage(%s, %d)", after, limit)
-	return s.store.ClaimsPage(ctx, testProject, after, limit)
+func (s *testSupervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	s.noteRead("ShownClaimsPage(%s, %d)", after, limit)
+	return s.store.ShownClaimsPage(ctx, testProject, testDispatchProject, time.Now().UTC(), after, limit)
 }
 
 func (s *testSupervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
@@ -270,9 +274,13 @@ type harness struct {
 	// the claims: the sweep that fills it in production is the daemon's, which this package has
 	// none of.
 	podUpdateRounds *PodUpdateRounds
-	// handoffs is the Dispatch a completion route's harness reads handoff records from
-	// (newHandoffHarness), which writeHandoff fills; nil for a harness serving no completion.
+	// handoffs is the Dispatch a completion route's harness writes handoff records to
+	// (newHandoffHarness), which keeps each record it wrote; nil for a harness serving no completion.
 	handoffs *statusRecorder
+	// completions is the workflow core's runner the harness's server applies a completion through
+	// (Options.Completions), which a test that applies a completion itself applies it through too
+	// (applyCompletion); nil for a harness whose server has none.
+	completions workflowcore.CompletionRunner
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog
 }
@@ -311,9 +319,9 @@ func newHarnessUnrelaunchable(t *testing.T) *harness {
 
 // newHarnessDeps is newHarness with control over whether this daemon can relaunch a stale-plugin
 // claim at all (PluginRelaunchable, wired identically onto supervise.Deps and Options so the two
-// always agree, as daemon.go wires them in production). PluginContract is always this daemon's own
-// (DaemonAPIVersion): the stale-plugin trigger lives in internal/supervise, exercised by its own
-// tests.
+// always agree, as daemon_supervision.go and daemon_api.go wire them in production). PluginContract
+// is always this daemon's own (DaemonAPIVersion): the stale-plugin trigger lives in
+// internal/supervise, exercised by its own tests.
 func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	return newHarnessIn(t, relaunchable, plan.Deployment{})
 }
@@ -394,10 +402,36 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	return h
 }
 
-// serveWith installs a server whose rank asks the harness also answers.
+// serveWith installs a server whose rank asks the harness also answers, and whose completion
+// runner a test applies its own completions through (applyCompletion).
 func (h *harness) serveWith(options Options) {
 	h.rankHandlers = options.Handlers
+	h.completions = options.Completions
 	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+}
+
+// workflowCompletions is the workflow core's runner over engine's writes and records on h's store,
+// as the daemon wires it into Options.Completions.
+func workflowCompletions(h *harness, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return coreRunner(h.store.Pool(), records, engine)
+}
+
+// coreRunner is the workflow core's runner over engine's writes and records on pool. engine raises
+// its own events through the door it was built with (workflowtest.Core), which applies the same core
+// in the fact's transaction.
+func coreRunner(pool *store.Pool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, workflowcore.New(records, engine))
+}
+
+// applyCompletion applies fact under key as the completion route applies it (answerCompletion):
+// through h's completion runner (workflowcore.Completion), then handlers, in one fact.
+func (h *harness) applyCompletion(key string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
+	h.t.Helper()
+	if h.completions == nil {
+		h.t.Fatal("the harness's server has no completion runner to apply a completion through")
+	}
+	return intake.ApplyFact(context.Background(), h.store.Pool(), "api", key, fact,
+		append([]intake.Handler{workflowcore.Completion(h.completions, key)}, handlers...)...)
 }
 
 // request sends one request through the server's own handler. A nil body sends none; a string is
@@ -531,12 +565,11 @@ func (h *harness) stored(token claim.Token) supervise.Claim {
 	return c
 }
 
-// recordIssue writes a workflow issue, as admission would have.
+// recordIssue writes a workflow issue standing at its Phase, as the workflow's moves would have
+// left it there (recordtest.SeedAt).
 func (h *harness) recordIssue(issue record.Issue) {
 	h.t.Helper()
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutIssue(h.ctx, tx, issue) }); err != nil {
-		h.t.Fatalf("record issue %s: %v", issue.Key, err)
-	}
+	recordtest.Seed(h.t, h.store.Pool(), issue, issue.Phase)
 }
 
 func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder {
@@ -669,8 +702,8 @@ func (h *harness) openTree(t *testing.T, project, tree string) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", project, err)
 	}
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, token, tree, treelifecycle.AuthorityWorkflow)
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
@@ -696,7 +729,7 @@ func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handle
 				t.Fatalf("owed passes did not settle: owed %d, paid %d", owed, paid)
 			}
 			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
-			if _, err := intake.ApplyFact(store.ForConcurrentWorker(t.Context()), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+			if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassAPI), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 		}

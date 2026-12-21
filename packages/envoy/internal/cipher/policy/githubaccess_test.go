@@ -22,7 +22,13 @@ var accessTestServices = []string{"legion-daemon", "legion-worker", "agent-sessi
 // aliceApp is a dotted github-app secret github.alice owned by alice@example.com, with
 // github-owners set to acme and requesters set to alice@example.com.
 func aliceApp(tier string) memory.Secret {
-	app := policytest.TypeSecret("github.alice", alice, tier, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	return aliceAppOf(tier, policy.TypeGitHubApp)
+}
+
+// aliceAppOf is aliceApp of secretType, one of the two types whose minter acts as the App
+// (policy.ActsAsGitHubApp).
+func aliceAppOf(tier, secretType string) memory.Secret {
+	app := policytest.TypeSecret("github.alice", alice, tier, secretType, policytest.TypeValue(secretType))
 	app.Tags[policy.TagGitHubOwners] = "acme"
 	app.Tags[policy.TagRequesters] = alice
 	return app
@@ -124,13 +130,15 @@ func TestAWordsNameIsReservedByItsShape(t *testing.T) {
 
 // TestAPersonsWordGoesToThatPersonAlone: a dotted github-app secret serves its five access words
 // with no profile entry in the file (and with no profiles file), carrying the App's owner, tier,
-// requesters and github-owners accounts with value token. A human-tier App serves each word at
+// requesters and github-owners accounts with value token, and so does a dotted github-app-kms
+// secret, whose words carry no App JSON Web Token either. A human-tier App serves each word at
 // human tier, and an App tagged proxy-narrowed=true gets no words and stays served through its
 // one file profile with an allow.
 func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 	for name, cur := range map[string]*policy.Current{
 		"an empty profiles file": policytest.ProfiledCurrent(t, memory.New(aliceApp(policy.TierAgent)), policytest.ProfilesFile(), accessTestServices...),
 		"no profiles file":       policytest.Current(t, memory.New(aliceApp(policy.TierAgent)), accessTestServices...),
+		"a github-app-kms App":   policytest.Current(t, memory.New(aliceAppOf(policy.TierAgent, policy.TypeGitHubAppKMS)), accessTestServices...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			set := cur.Get()
@@ -199,6 +207,13 @@ func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 // no broker_unservable_secrets series), answers github-app-by-name on a reread, and refuses any
 // file profile of its own name under profile:<name> with github-app-by-name.
 func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
+	t.Run("a github-app-kms App", func(t *testing.T) {
+		set := policytest.Current(t, memory.New(aliceAppOf(policy.TierAgent, policy.TypeGitHubAppKMS)), accessTestServices...).Get()
+		_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice})
+		if !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), "github.alice.read") {
+			t.Fatalf("Evaluate(github.alice) of a github-app-kms App = %v; want ErrProfileRefused naming its words", err)
+		}
+	})
 	store := memory.New(aliceApp(policy.TierAgent))
 	registry := metrics.New()
 	cur := policytest.MeteredCurrent(t, store, registry, accessTestServices...)

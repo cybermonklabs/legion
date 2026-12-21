@@ -8,6 +8,8 @@ No test compares, counts, requires or forbids words of a prompt part, a skill or
 
 Shared Actions artifact and log proof readers run through `.github/workflows/ci-proof-reader.yaml` and `tools/bazelci/cmd/ci-test-results`: [`docs/testing/shared-actions-proof-reader.md`](testing/shared-actions-proof-reader.md) states the contract.
 
+The leak guard's recording push tests require the pinned strace recorder: [`docs/testing/prepush-strace-recorder.md`](testing/prepush-strace-recorder.md) documents `LEGION_PREPUSH_STRACE` and installation.
+
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 
@@ -107,6 +109,10 @@ Moved to [`docs/testing/the-server-legion_test_pg_dsn-names.md`](testing/the-ser
 
 Moved to [`docs/testing/a-database-a-go-test-creates.md`](testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates).
 
+## The test connection budget
+
+Moved to [`docs/testing/the-test-connection-budget.md`](testing/the-test-connection-budget.md#the-test-connection-budget).
+
 ## A test reads a lock wait from pg_locks
 
 Moved to [`docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md`](testing/a-test-reads-a-lock-wait-from-pg_locks.md#a-test-reads-a-lock-wait-from-pg_locks).
@@ -138,10 +144,6 @@ Moved to [`docs/testing/a-document-test-that-waits-for-a-rooms-appends.md`](test
 ## A test that reads a model request's messages
 
 Moved to [`docs/testing/a-test-that-reads-a-model-requests-messages.md`](testing/a-test-that-reads-a-model-requests-messages.md#a-test-that-reads-a-model-requests-messages).
-
-## A `legion gh` test that spends a session's REST budget
-
-Moved to [`docs/testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md`](testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md#a-legion-gh-test-that-spends-a-sessions-rest-budget).
 
 ## A writer a test holds
 
@@ -182,10 +184,6 @@ Moved to [`docs/testing/when-each-shell-harness-ran-its-cases.md`](testing/when-
 ## Which tests a CI job ran
 
 Moved to [`docs/testing/which-tests-a-ci-job-ran.md`](testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
-
-## The CPU time of each test binary
-
-Moved to [`docs/testing/the-cpu-time-of-each-test-binary.md`](testing/the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary).
 
 ## What a spec costs the browser lane
 

@@ -53,10 +53,12 @@ const (
 	// answer's X-RateLimit-Remaining is one less than the one before, so the remaining count a
 	// request line names is the one request the fake answered with it.
 	groupCancelRateLimit = 15000
-	// groupCancelLookupLatency is how late the fake answers the lookup of B's run, as a slow GitHub
-	// answers: long enough that both processes, woken by B's record, look for a claim on B while the
-	// one that took it still works it.
+	// groupCancelLookupLatency is how late the fake answers the lookup of B's run, its read by its
+	// ID, as a slow GitHub answers: long enough that both processes, woken by B's record, look for
+	// a claim on B while the one that took it still works it.
 	groupCancelLookupLatency = time.Second
+	// groupBRun is B's run, the run B's event asks for (groupCancelRuns).
+	groupBRun = 7003
 )
 
 // groupCancelKeys are the two Apps' signing keys, each with its PEM text, the value of a process's
@@ -187,6 +189,30 @@ func groupCancelRuns(now time.Time) []groupCancelRun {
 	}
 }
 
+// envelope is the one envelope the listener publishes of the run's workflow_run webhook at its
+// status: contracts' normalize output for a run that names no pull request, on the workflow file's
+// topic.
+func (run groupCancelRun) envelope(t *testing.T) contracts.Envelope {
+	t.Helper()
+	action := map[string]string{"queued": "requested", "in_progress": "in_progress", "completed": "completed"}[run.Status]
+	workflowRun := run.shape()
+	workflowRun["run_attempt"] = 1
+	workflowRun["pull_requests"] = []any{}
+	delivery := fmt.Sprintf("group-cancel-run-%d-%s", run.ID, action)
+	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event: "workflow_run", Delivery: delivery, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
+		Body: map[string]any{
+			"action": action, "workflow_run": workflowRun,
+			"repository": map[string]any{"full_name": groupCancelRepo, "name": groupCancelName, "owner": map[string]any{"login": groupCancelOwner}},
+		},
+	}, "@legion")
+	topic := contracts.GithubSubject(groupCancelOwner, groupCancelName, "workflow."+contracts.SanitizeSubjectSegment(groupCancelWorkflow)+"."+action)
+	if len(envelopes) != 1 || envelopes[0].Topic != topic {
+		t.Fatalf("run %d at %s published %+v, want one envelope on %s", run.ID, run.Status, envelopes, topic)
+	}
+	return envelopes[0]
+}
+
 // groupCancelProcesses names the two processes of the two-process test. Each process's
 // DISPATCH_GITHUB_API_BASE is the fake's address under its name, a path a GitHub Enterprise base
 // keeps and every client of the process asks under, so the fake records which process sent each
@@ -240,11 +266,7 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	for _, name := range names {
 		run.processes[name].waitHealthy(t)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the webhook publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 	run.publisher = publisher
 	testwait.Until(t, "a process to bind the delivery intake", func() (withOutput[string], bool) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -278,6 +300,42 @@ func (h *groupCancelHarness) publish(t *testing.T, events ...groupCancelEvent) u
 		last = ack.Sequence
 	}
 	return last
+}
+
+// publishRuns publishes each run's workflow_run envelope at its status on the stream, as the
+// listener does, and answers the stream sequence of the last.
+func (h *groupCancelHarness) publishRuns(t *testing.T, runs ...groupCancelRun) uint64 {
+	t.Helper()
+	var last uint64
+	for _, run := range runs {
+		ack, err := h.publisher.PublishAckWithin(t.Context(), run.envelope(t))
+		if err != nil {
+			t.Fatalf("publish run %d's workflow_run: %v", run.ID, err)
+		}
+		last = ack.Sequence
+	}
+	return last
+}
+
+// recordedRuns is every run of merge_group_cancel_runs, sorted.
+func (h *groupCancelHarness) recordedRuns(t *testing.T) []int64 {
+	t.Helper()
+	var runs []int64
+	if err := h.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(run_id order by run_id), '{}') from merge_group_cancel_runs`).Scan(&runs); err != nil {
+		t.Fatalf("read the merge group cancel's recorded runs: %v", err)
+	}
+	return runs
+}
+
+// awaitRecordedRuns publishes each run's workflow_run envelope and waits until the delivery intake
+// has recorded the runs on a queue branch for the merge-group cancel, want of them in all.
+func (h *groupCancelHarness) awaitRecordedRuns(t *testing.T, want []int64, runs ...groupCancelRun) {
+	t.Helper()
+	h.publishRuns(t, runs...)
+	testwait.Until(t, "the delivery intake to record the runs' workflow_run deliveries", func() (withOutput[[]int64], bool) {
+		recorded := h.recordedRuns(t)
+		return readWith(recorded, h.outputs()), slices.Equal(recorded, want)
+	})
 }
 
 // requireStarted requires the process named name to have logged the cancel's start line with its one
@@ -361,6 +419,27 @@ func (h *groupCancelHarness) awaitRequests(t *testing.T, what string, keep func(
 	return kept
 }
 
+// awaitOutcomeLogs waits until both processes' output holds an outcome line for each event of want.
+// The decision commits before its outcome is logged, and the process pipe can lag both. The wait
+// answers rather than fails, so a missing line reaches checkLogs' assertions, which name it.
+func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancelEvent]map[string]string) {
+	t.Helper()
+	testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin), testwait.Poll, func() bool {
+		logged := map[string]bool{}
+		for _, name := range groupCancelProcesses {
+			for _, line := range groupCancelLines(h.processes[name].Output.String(), "dispatch: merge group cancel outcome") {
+				logged[line["delivery_guid"]] = true
+			}
+		}
+		for event := range want {
+			if !logged[event.delivery] {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // groupCancelCalls reads every row of merge_group_cancel_calls as "<delivery GUID> <state> <status>",
 // by run.
 func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
@@ -397,6 +476,14 @@ func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
 // skip of A's runs, whose force-cancels were recorded accepted; and no token in any line.
 func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName string, stoppedAt time.Time) {
 	t.Helper()
+	wantOutcomes := map[groupCancelEvent]map[string]string{
+		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 7002=202]", "asking_run_id": "7003"},
+		eventD:  {"outcome": "kept", "action": "destroyed", "reason": "merged", "first_snapshot": "none", "second_snapshot": "none"},
+		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": "[9001=202]"},
+		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": "[13001=202]"},
+		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 recorded 7002=202 recorded 7003=202]", "asking_run_id": "7004"},
+	}
+	h.awaitOutcomeLogs(t, wantOutcomes)
 	outputs := map[string]string{}
 	for _, name := range groupCancelProcesses {
 		outputs[name] = h.processes[name].Output.String()
@@ -406,9 +493,9 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 	}
 	both := outputs[groupCancelProcesses[0]] + outputs[groupCancelProcesses[1]]
 
-	// One decision line for each run each event judged, with its verdict. B and B2 judge every
-	// unfinished merge-group run of the workflow and every unfinished dispatch on a queue branch;
-	// C and F judge the runs of their own branch and head; D, merged, judges none.
+	// One decision line for each run each event judged, with its verdict. B and B2 judge their
+	// asking run and every unfinished run recorded on a queue branch of pull request 7; C and F
+	// judge the recorded runs of their own branch and head; D, merged, judges none.
 	judged := map[string]map[string]string{}
 	for _, line := range groupCancelLines(both, "dispatch: merge group cancel decision") {
 		guid := line["delivery_guid"]
@@ -427,8 +514,8 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		return verdicts
 	}
 	wantJudged := map[string]map[string]string{
-		eventB.delivery:  keepAll(map[string]string{"7001": "cancel", "7002": "cancel"}, "7003", "8001", "9001", "11001", "13001"),
-		eventB2.delivery: keepAll(map[string]string{"7001": "cancel", "7002": "cancel", "7003": "cancel"}, "7004", "8001", "9001", "11001", "13001"),
+		eventB.delivery:  keepAll(map[string]string{"7001": "cancel", "7002": "cancel"}, "7003"),
+		eventB2.delivery: keepAll(map[string]string{"7001": "cancel", "7002": "cancel", "7003": "cancel"}, "7004"),
 		eventC.delivery:  {"9001": "cancel"},
 		eventF.delivery:  {"13001": "cancel"},
 	}
@@ -441,19 +528,13 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 	for _, line := range groupCancelLines(both, "dispatch: merge group cancel outcome") {
 		outcomes[line["delivery_guid"]] = append(outcomes[line["delivery_guid"]], line)
 	}
-	for event, want := range map[groupCancelEvent]map[string]string{
-		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 7002=202]", "asking_run_id": "7003"},
-		eventD:  {"outcome": "kept", "action": "destroyed", "reason": "merged", "first_snapshot": "none", "second_snapshot": "none"},
-		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": "[9001=202]"},
-		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": "[13001=202]"},
-		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 recorded 7002=202 recorded 7003=202]", "asking_run_id": "7004"},
-	} {
+	for event, want := range wantOutcomes {
 		if lines := outcomes[event.delivery]; len(lines) != 1 || !groupCancelHolds(lines[0], want) {
 			t.Errorf("the outcome lines of %s are %v, want one holding %v", event.delivery, lines, want)
 		}
 	}
-	if len(outcomes) != 5 {
-		t.Errorf("outcome lines name %d deliveries, want the five events'", len(outcomes))
+	if len(outcomes) != len(wantOutcomes) {
+		t.Errorf("outcome lines name %d deliveries, want the %d events'", len(outcomes), len(wantOutcomes))
 	}
 
 	// C's outcome is the process left's, with both snapshots: the first the stopped process took
@@ -476,6 +557,13 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		func(line map[string]string) bool { return line["delivery_guid"] != eventC.delivery })
 	if len(waited) != 1 {
 		t.Errorf("%s logged %d lines of C waiting for its second snapshot, want one", stoppedName, len(waited))
+	}
+
+	// B, B2, C and F read their runs by their IDs as the intake recorded them, not from a listing.
+	for _, event := range []groupCancelEvent{eventB, eventB2, eventC, eventF} {
+		if lines := outcomes[event.delivery]; len(lines) == 1 && lines[0]["runs_read_from"] != "store" {
+			t.Errorf("the outcome line of %s is %v, want its runs read from the store", event.delivery, lines[0])
+		}
 	}
 
 	// B2 asked nothing for A's two runs, whose force-cancels were recorded accepted under B.
@@ -504,7 +592,7 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		"compare": "/repos/{owner}/{repo}/compare/{range}", "cancel": "/repos/{owner}/{repo}/actions/runs/{id}/force-cancel",
 	}
 	calls := map[string][]string{
-		"installation": {"token"}, "grant": {"token"}, "mint": {"token"}, "list": {"asking_lookup", "run_list"}, "run": {"run_read"},
+		"installation": {"token"}, "grant": {"token"}, "mint": {"token"}, "list": {"asking_lookup", "run_list"}, "run": {"run_read", "stored_run_read"},
 		"ref": {"branch_ref", "base_ref"}, "compare": {"compare"}, "cancel": {"force_cancel"},
 	}
 	for _, name := range groupCancelProcesses {

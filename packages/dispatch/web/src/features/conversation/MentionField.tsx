@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
@@ -33,9 +34,18 @@ import {
 } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
-import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
+import {
+  applyInsertion,
+  pickerWordsFor,
+  REF_PICKER_DEFAULT_WORDS,
+  type RefPickerInsertion,
+  type RefPickerWords,
+} from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+import { replaceInTextareaOrNote } from "./textarea-edit";
+import { useTextareaHistory } from "./textarea-history";
+import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
@@ -54,21 +64,169 @@ const ON_PAGE = {
  *  line, as the prototype's `#ctext` does. */
 const LOOK_LINE_MAX = 150;
 
-/** Fits a box drawn in a host's look, returning its natural minimum height. Once it is back at
- *  that minimum, text that still fits needs no height write or second layout. A taller box must
- *  be reset before reading `scrollHeight`, since that reading is never less than its own height. */
-function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
-  if (
-    minimumHeight > 0 &&
-    Number.parseFloat(node.style.height) <= minimumHeight &&
-    node.scrollHeight <= minimumHeight
-  ) {
-    return minimumHeight;
+/** Fits a box to what it holds, up to `maximumHeight`, returning its natural minimum height.
+ *  `scrollHeight` is never less than the box's inner height, so a reading taken where the box
+ *  stands is exact only when the text needs at least that height: at the box's natural minimum, or
+ *  after text was only added (`grown`), which can take more lines but never fewer. There a reading
+ *  at or under the inner height means the text still fits, and the box is written nothing. Any
+ *  other change resets the box to `auto` before reading, which lays the page out once more. */
+function fitToText(
+  node: HTMLTextAreaElement,
+  minimumHeight = 0,
+  maximumHeight = LOOK_LINE_MAX,
+  grown = false
+): number {
+  if (minimumHeight > 0 && Number.parseFloat(node.style.height) > 0) {
+    const inner = node.clientHeight;
+    if (grown || inner <= minimumHeight) {
+      const needed = node.scrollHeight;
+      if (needed <= Math.max(inner, minimumHeight)) return minimumHeight;
+      if (grown) {
+        holdInnerHeight(node, needed, maximumHeight);
+        return minimumHeight;
+      }
+    }
   }
+  // Below the cap the box will hold its whole text, so the reading at `auto` is taken with no
+  // scrollbar in it, at the width the text will have.
+  setOverflowY(node, "hidden");
   node.style.height = "auto";
   const minimum = node.clientHeight;
-  node.style.height = `${Math.min(LOOK_LINE_MAX, node.scrollHeight)}px`;
+  holdInnerHeight(node, node.scrollHeight, maximumHeight);
   return minimum;
+}
+
+/** Sets the height that gives `node` an inner height of `inner`, the padding box that
+ *  `scrollHeight` and `clientHeight` measure, up to `maximumHeight` in all. A border-box box's
+ *  height holds its borders too, so a height of `inner` alone would leave the text that much
+ *  taller than the box, and the box would scroll. Below the cap the box holds its whole text and
+ *  hides its vertical overflow: a scrollbar there, shown while new text overflows before the fit,
+ *  would narrow the text, and the reading taken with it would count lines the box does not need.
+ *  At the cap the box scrolls. */
+function holdInnerHeight(node: HTMLTextAreaElement, inner: number, maximumHeight: number): void {
+  const style = getComputedStyle(node);
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  const frame =
+    style.boxSizing === "border-box"
+      ? px(style.borderTopWidth) + px(style.borderBottomWidth)
+      : -(px(style.paddingTop) + px(style.paddingBottom));
+  const height = inner + frame;
+  node.style.height = `${Math.min(maximumHeight, height)}px`;
+  setOverflowY(node, height > maximumHeight ? "" : "hidden");
+}
+
+/** Writes `overflow-y` only when it changes, so a fit that keeps it adds no style change. */
+function setOverflowY(node: HTMLTextAreaElement, value: "" | "hidden"): void {
+  if (node.style.overflowY !== value) node.style.overflowY = value;
+}
+
+/** The fits due in the next frame, by box: boxes whose own width a size observer saw change. A
+ *  fit inside the observer's callback changes the size of the box, and of the boxes that hold it,
+ *  while the browser delivers size changes; the page watches some of those, so the browser would
+ *  report an observer loop on the window. One frame fits every box due. */
+const fitsDue = new Map<HTMLTextAreaElement, () => void>();
+let fitFrame = 0;
+function fitNextFrame(node: HTMLTextAreaElement, fit: () => void): void {
+  fitsDue.set(node, fit);
+  if (fitFrame !== 0) return;
+  fitFrame = requestAnimationFrame(() => {
+    fitFrame = 0;
+    const due = [...fitsDue.values()];
+    fitsDue.clear();
+    for (const each of due) each();
+  });
+}
+
+/** A fitted box on the page: the width of its last fit, and its fit. */
+interface FittedBox {
+  width: number;
+  readonly fit: () => void;
+}
+/** Every fitted box on the page, which one window `resize` listener and one `loadingdone`
+ *  listener fit for all of them. */
+const fittedBoxes = new Map<HTMLTextAreaElement, FittedBox>();
+/** The font set the `loadingdone` listener was added to, which it is taken off again. */
+let watchedFonts: FontFaceSet | undefined;
+
+/** A window resize runs before the frame lays out and paints, so each box it changed the width of
+ *  is fitted in that frame. Every width is read before the first fit writes a height, so the page
+ *  is laid out once for the reading, not once per box. */
+function fitResized(): void {
+  const resized: FittedBox[] = [];
+  for (const [node, box] of fittedBoxes) {
+    const width = node.offsetWidth;
+    if (width === box.width) continue;
+    box.width = width;
+    resized.push(box);
+  }
+  for (const box of resized) box.fit();
+}
+
+/** The page's typeface arrived: every box is fitted again, its text drawn in another face. */
+function fitInNewFace(): void {
+  for (const box of fittedBoxes.values()) box.fit();
+}
+
+/** Fits `node` with `fit` again whenever its own width changes or the page's typeface arrives,
+ *  until the returned function is called. A width change a window resize makes is fitted as the
+ *  resize runs; any other is seen by a size observer after the frame's layout and fitted in the
+ *  next frame (`fitNextFrame`). The fit's own change of height, and a scrollbar's room inside the
+ *  box, leave its width as it is, so it does not loop. */
+function watchFit(node: HTMLTextAreaElement, fit: () => void): () => void {
+  const box: FittedBox = { fit, width: node.offsetWidth };
+  if (fittedBoxes.size === 0) {
+    window.addEventListener("resize", fitResized);
+    watchedFonts = document.fonts;
+    watchedFonts?.addEventListener("loadingdone", fitInNewFace);
+  }
+  fittedBoxes.set(node, box);
+  const sizes =
+    typeof ResizeObserver === "undefined"
+      ? undefined
+      : new ResizeObserver(() => {
+          const width = node.offsetWidth;
+          if (width === box.width) return;
+          box.width = width;
+          fitNextFrame(node, fit);
+        });
+  sizes?.observe(node, { box: "border-box" });
+  return () => {
+    sizes?.disconnect();
+    fitsDue.delete(node);
+    fittedBoxes.delete(node);
+    if (fittedBoxes.size > 0) return;
+    window.removeEventListener("resize", fitResized);
+    watchedFonts?.removeEventListener("loadingdone", fitInNewFace);
+    watchedFonts = undefined;
+  };
+}
+
+/** Whether `after` is `before` with text added at one place and nothing taken away, as typing or
+ *  a paste with nothing selected leaves it. */
+function onlyAdded(before: string, after: string): boolean {
+  const added = after.length - before.length;
+  if (added <= 0) return false;
+  let start = 0;
+  while (start < before.length && before.charCodeAt(start) === after.charCodeAt(start)) start += 1;
+  for (let at = start; at < before.length; at += 1) {
+    if (before.charCodeAt(at) !== after.charCodeAt(at + added)) return false;
+  }
+  return true;
+}
+
+/** An ask's unsent draft that other mounted boxes may show too: its answer
+ *  (`inbox/answer-drafts.ts`) or its reply (`inbox/reply-drafts.ts`), by its store and its ask.
+ *  Every box that shows one keeps one undo history (`MentionField`'s `sharedDraft`). */
+export interface SharedDraft {
+  readonly askId: string;
+  readonly store: "answer" | "reply";
+}
+
+/** The key every box that shows `draft` keeps its one undo history under (`useTextareaHistory`'s
+ *  `draft`), by which a host that empties the draft from outside its box starts that history
+ *  afresh (`resetTextareaHistory`). */
+export function sharedDraftKey(draft: SharedDraft): string {
+  return `${draft.store}:${draft.askId}`;
 }
 
 /** One edit of the field: the text now, and the edit the browser named, which a host following
@@ -94,20 +252,23 @@ export interface MentionFieldHandle {
  * One textarea and the reference picker that `[[`, `@` and `#` open (`useRefPicker`).
  * The host owns the draft text and sends it. A pick writes a reference into that text,
  * which the field returns through `onChange`. The field holds only the caret and the picker.
- * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`).
+ * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`). The box keeps its own undo
+ * history (`useTextareaHistory`), one for every box of a shared draft (`sharedDraft`).
  *
  * While the picker is open it owns the arrow keys, Enter, Tab and Escape, on a listener of the
  * field's own, and none of them reaches anything around the field: the Inbox binds the arrows
  * and Enter as its own hotkeys (`features/inbox/Inbox.tsx`), an ask's option field adds an
  * option on Enter, and a card or a dialog closes on Escape. With the picker closed every key is
- * the host's, as it always was.
+ * the host's, as it always was, but for Tab and Shift+Tab in a list item, which go ahead of the
+ * host (`textareaListKey`). After the host, the box's newline key (`newlineKey`) continues a
+ * list (`textareaListNewline`), picker or no picker: the picker leaves Shift+Enter, and an Enter
+ * with no row under it, to the box.
  */
 export function MentionField({
   askAnswer = false,
   body,
   className,
   describedBy,
-  description,
   disabled = false,
   fieldClassName,
   fieldRef,
@@ -119,6 +280,7 @@ export function MentionField({
   labelHidden = false,
   look,
   maxLength,
+  newlineKey = "Enter",
   onBlur,
   onChange,
   onDrop,
@@ -131,6 +293,7 @@ export function MentionField({
   project,
   readOnly = false,
   rows = 1,
+  sharedDraft,
   targets,
   writing,
 }: {
@@ -146,9 +309,6 @@ export function MentionField({
   /** Ids of the host's own text about this box, read out as its description: the count of what
    *  may still be written, where the host draws one. */
   readonly describedBy?: readonly string[];
-  /** The words read out as the box's own description, where a host says in words of its own
-   *  what the box's keys do: the issue page's box (`look`), which draws them off screen. */
-  readonly description?: string;
   /** Takes no typing: a draft whose own send is out, which the host shows the reader rather than
    *  letting them write over what is already on the wire. The picker is shut with it. */
   readonly disabled?: boolean;
@@ -185,6 +345,9 @@ export function MentionField({
   /** The most the box takes, in the UTF-16 units the server counts, where the write has a bound
    *  a host says so at the box rather than leaving it to a refusal (the decline note's). */
   readonly maxLength?: number;
+  /** The key that adds a line in this box: Enter, or Shift+Enter where the host sends on Enter.
+   *  That key continues a list when the host and the picker leave it (`textareaListNewline`). */
+  readonly newlineKey?: NewlineKey;
   /** Told when the reader leaves the box: a host that saves what was written as it is left (a
    *  priority's description, `PriorityDescription`). A pick is no leaving, since a row of the list
    *  keeps the focus here while it is clicked. */
@@ -195,7 +358,8 @@ export function MentionField({
    *  server's text while the reader is writing it. */
   readonly onFocus?: () => void;
   /** The host's own keys - a submit on Ctrl/Cmd+Enter, an ask option on Enter - which the keys
-   *  an open picker owns never reach. */
+   *  an open picker owns never reach. The list newline (`newlineKey`) runs after them, so a key
+   *  the host took stays the host's. */
   readonly onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   /** Told whenever the picker opens or closes: a host lifts itself over whatever it floats
@@ -203,7 +367,8 @@ export function MentionField({
   readonly onPickerOpenChange?: (open: boolean) => void;
   /** The words the picker draws in this box (`RefPickerWords`), where the host has its own: the
    *  issue page's box, and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). With
-   *  none, the picker's own. */
+   *  none, the picker's own. What a stopped role's row says follows the box's write (`writing`,
+   *  `pickerWordsFor`). */
   readonly pickerWords?: RefPickerWords;
   /** What the empty box says it takes, where the host has words for it (an ask's answer box
    *  names what the picked option asks of the reader). */
@@ -217,6 +382,11 @@ export function MentionField({
   readonly readOnly?: boolean;
   /** How tall the box starts, in lines. */
   readonly rows?: number;
+  /** The ask draft the box shows where other mounted boxes may show it too: the ask's unsent
+   *  answer or reply, by its store and its ask. The box keeps one undo history with every other
+   *  box that shows it (`useTextareaHistory`'s `draft`). None for a box whose text is its own, a
+   *  recorded answer being changed included. */
+  readonly sharedDraft?: SharedDraft;
   /** How the list of who this box's write is delivered to names itself and each of them, where
    *  the host has words of its own (the issue page's box): its accessible name, and each target
    *  by its name rather than its address. With none, the list is "Mention targets" and each
@@ -226,7 +396,8 @@ export function MentionField({
     readonly nameOf: (target: string) => string;
   };
   /** This box's row of the writing list, for the write it is making now: whether a party picked
-   *  in it is told (`delivers`). */
+   *  in it is told (`delivers`), and what the picker says of a role nobody holds, which a comment
+   *  of the issue keeps its mention for (`pickerWordsFor`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -246,14 +417,31 @@ export function MentionField({
   // The inline fit already reads its height on input. Give that fit to the list below it so a
   // wrap re-places the active row, while typing at the same height does no placement work.
   const [inlineHeight, setInlineHeight] = useState(0);
+  /** The inline box's last fit (`fitToText`): its natural minimum height, and the text and the
+   *  width it was fitted at. */
+  const inlineFit = useRef({ minimum: 0, text: "", width: 0 });
+  /** Fits an inline box, which grows with its text without a cap. Text only added at the width of
+   *  the last fit grows the box from where it stands. The width is the box's own, which a
+   *  scrollbar taking room inside it leaves as it is. */
+  const fitInline = useCallback((node: HTMLTextAreaElement) => {
+    const last = inlineFit.current;
+    const width = node.offsetWidth;
+    const grown = width === last.width && onlyAdded(last.text, node.value);
+    last.minimum = fitToText(node, last.minimum, Number.POSITIVE_INFINITY, grown);
+    last.text = node.value;
+    last.width = width;
+    setInlineHeight(Number.parseFloat(node.style.height));
+  }, []);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
    *  replaces, which a host following block spans maps them through (`followEdit`). */
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
     undefined
   );
   const listboxId = useId();
-  const descriptionId = useId();
   const delivered = writing.delivers;
+  // What a stopped role's row says is what this write does with its mention, read off the box's
+  // own row of the writing list, so no host chooses it apart from the write it makes.
+  const words = pickerWordsFor(pickerWords ?? REF_PICKER_DEFAULT_WORDS, writing);
   const picker = useRefPicker({
     caret,
     delivers: delivered,
@@ -261,7 +449,7 @@ export function MentionField({
     issueKey,
     project,
     text: body,
-    words: pickerWords,
+    words,
   });
   /** Who this box's write is delivered to, read from the text the reader can see
    *  (`draftParties`): a box whose write delivers nothing names nobody, whatever it cites. */
@@ -280,30 +468,52 @@ export function MentionField({
   useEffect(() => {
     onPickerOpenChange?.(open);
   }, [onPickerOpenChange, open]);
-  const pendingPick = useRef<{ readonly text: string; readonly caret: number } | undefined>(
+  /** The caret a pick owes the box, held from the pick to the commit that draws the pick's text
+   *  into the box, with the watch that tells whether the reader acted in between. */
+  const owedCaret = useRef<{ acted: AbortController; caret: number; text: string } | undefined>(
     undefined
   );
-  // Restore the caret after React writes the new value, before the reader can type again.
-  useLayoutEffect(() => {
-    const after = pendingPick.current;
-    const node = element.current;
-    if (after === undefined || node === null || body !== after.text) return;
-    pendingPick.current = undefined;
-    node.focus();
-    node.setSelectionRange(after.caret, after.caret);
-  }, [body]);
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
-   *  the field writes it. A party's pick writes the link that names it, which is what the body
-   *  is read for; nothing is recorded beside the words. */
+   *  the field writes it as a native edit of the browser's (`replaceInTextarea`), which fires
+   *  `input`, so the box's own undo history records it as one step, and which reaches the host as
+   *  any edit does (`changed`). A party's pick writes the link that names it, which is what the
+   *  body is read for; nothing is recorded beside the words. Where the browser makes no such edit,
+   *  the field writes the same splice itself (`applyInsertion`), noted as an edit of the box's own
+   *  (`replaceInTextareaOrNote`), which the history takes as one step too. */
   const takePick = (insertion: RefPickerInsertion) => {
-    const current = element.current?.value ?? body;
-    const after = applyInsertion(current, insertion);
-    pendingPick.current = after;
+    const node = element.current;
+    const { end, start, text } = insertion;
+    if (replaceInTextareaOrNote(node, start, end, text) !== "unavailable") return;
+    const after = applyInsertion(node?.value ?? body, insertion);
     setCaret(after.caret);
+    // The host's write of the pick's text into the box moves the box's caret to the end of that
+    // text, so the caret this pick owes is set by the layout effect below, in the commit that
+    // draws the text, before the browser handles another event: a key typed straight after the
+    // pick lands right after it. A host that draws the text in a later commit leaves the reader
+    // time to act first (`READER_ACTS`): a reader who pressed elsewhere, or typed, meanwhile has
+    // put the focus and the caret where they want them, and keeps them there. A newer pick owes
+    // its own caret in place of an older one's.
+    owedCaret.current?.acted.abort();
+    owedCaret.current = { acted: abortOnReaderAct(), caret: after.caret, text: after.text };
     onChange({ body: after.text });
   };
+  useLayoutEffect(() => {
+    const owed = owedCaret.current;
+    if (owed === undefined || owed.text !== body) return;
+    owedCaret.current = undefined;
+    if (!claimUnacted(owed.acted)) return;
+    element.current?.focus();
+    element.current?.setSelectionRange(owed.caret, owed.caret);
+  }, [body]);
+  // The box's undo history, which looks at the box after the caret a pick owes is put back.
+  const attachHistory = useTextareaHistory({
+    draft: sharedDraft === undefined ? undefined : sharedDraftKey(sharedDraft),
+    value: body,
+    write: (text) => onChange({ body: text }),
+  });
   const changed = (value: string, selectionStart: number | null) => {
-    pendingPick.current = undefined;
+    owedCaret.current?.acted.abort();
+    owedCaret.current = undefined;
     const pending = pendingTextEdit.current;
     pendingTextEdit.current = undefined;
     onChange({ body: value, inputType: pending?.inputType, range: pending?.range });
@@ -340,56 +550,73 @@ export function MentionField({
   // The body field records each edit from the browser's own `beforeinput`: its type, which tells
   // `mapSpans` a cut or a paste, and the range it replaces. React's `onBeforeInput` is the
   // `textInput` event, which carries no type and which no deletion or cut fires.
-  const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
-    element.current = node;
-    if (node === null) return;
-    const recordEdit = (input: InputEvent) => {
-      let start = node.selectionStart;
-      let end = node.selectionEnd;
-      if (start === end && input.inputType === "deleteContentBackward")
-        start = Math.max(0, start - 1);
-      if (start === end && input.inputType === "deleteContentForward")
-        end = Math.min(node.value.length, end + 1);
-      pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
-    };
-    const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
-    node.addEventListener("beforeinput", recordEdit);
-    node.addEventListener("keydown", pickerKeyDown);
-    return () => {
-      cancelListTabExit(node);
-      node.removeEventListener("beforeinput", recordEdit);
-      node.removeEventListener("keydown", pickerKeyDown);
-      element.current = null;
-    };
-  }, []);
+  const bodyFieldRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      element.current = node;
+      if (node === null) return;
+      attachHistory(node);
+      const recordEdit = (input: InputEvent) => {
+        let start = node.selectionStart;
+        let end = node.selectionEnd;
+        if (start === end && input.inputType === "deleteContentBackward")
+          start = Math.max(0, start - 1);
+        if (start === end && input.inputType === "deleteContentForward")
+          end = Math.min(node.value.length, end + 1);
+        pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
+      };
+      const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
+      node.addEventListener("beforeinput", recordEdit);
+      node.addEventListener("keydown", pickerKeyDown);
+      return () => {
+        cancelListTabExit(node);
+        node.removeEventListener("beforeinput", recordEdit);
+        node.removeEventListener("keydown", pickerKeyDown);
+        attachHistory(null);
+        element.current = null;
+      };
+    },
+    [attachHistory]
+  );
 
-  // A fit holds for the width it was measured at: on a phone the issue page's line gives the box
-  // its whole width while it holds the focus and shares it with Send once the focus leaves, so a
-  // draft fitted while focused takes more lines after. The box is fitted again whenever its width
-  // changes; the fit's own change of height leaves the width as it is, so it does not loop.
+  // A fit holds for the width and the typeface it was measured in: on a phone the issue page's
+  // line gives the box its whole width while it holds the focus and shares it with Send once the
+  // focus leaves, so a draft fitted while focused takes more lines after, and an inline box
+  // narrowed with its page takes more lines too. The page's typeface arrives after the first
+  // frame and can wrap the text again with no change of the box's width, and a box below its cap
+  // hides its overflow, so a line it then needs would be cut off. So the box is fitted again on
+  // both (`watchFit`).
   const lookLineMinimum = useRef(0);
+  /** The text the look box held at its last fit. */
+  const lookLineText = useRef("");
   useLayoutEffect(() => {
     lookLineMinimum.current = 0;
     const node = element.current;
-    if (look === undefined || node === null || typeof ResizeObserver === "undefined") return;
-    let width = node.clientWidth;
-    const widths = new ResizeObserver(() => {
-      if (node.clientWidth === width) return;
-      width = node.clientWidth;
-      lookLineMinimum.current = fitLookLine(node);
+    if ((look === undefined && !inline) || node === null) return;
+    return watchFit(node, () => {
+      if (look === undefined) fitInline(node);
+      else lookLineMinimum.current = fitToText(node);
     });
-    widths.observe(node);
-    return () => widths.disconnect();
-  }, [look]);
+  }, [fitInline, inline, look]);
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
-  // the host's own writes. A width or look change discards the previous minimum above.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
+  // the host's own writes. A width or look change discards the previous minimum above. The body
+  // is the trigger; the box is read as it stands.
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
-    lookLineMinimum.current = fitLookLine(node, lookLineMinimum.current);
+    const grown = onlyAdded(lookLineText.current, node.value);
+    lookLineText.current = node.value;
+    lookLineMinimum.current = fitToText(node, lookLineMinimum.current, LOOK_LINE_MAX, grown);
   }, [body, look]);
+
+  // An inline box is fitted on input. Text it is handed otherwise - a draft restored as it
+  // mounts, a host's write - is fitted here as it lands, so a restored draft's second line is not
+  // cut off until the next key; typed text, which the input fitted, is not fitted again.
+  useLayoutEffect(() => {
+    const node = element.current;
+    if (!inline || look !== undefined || node === null) return;
+    if (node.value !== inlineFit.current.text) fitInline(node);
+  }, [body, fitInline, inline, look]);
 
   return (
     <>
@@ -403,11 +630,7 @@ export function MentionField({
         <textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
-          aria-describedby={
-            [...(description === undefined ? [] : [descriptionId]), ...(describedBy ?? [])].join(
-              " "
-            ) || undefined
-          }
+          aria-describedby={describedBy?.join(" ") || undefined}
           aria-disabled={held || undefined}
           aria-label={label}
           className={
@@ -421,13 +644,7 @@ export function MentionField({
           onDrop={onDrop}
           onInput={
             inline && look === undefined
-              ? (event: SyntheticEvent<HTMLTextAreaElement>) => {
-                  const node = event.currentTarget;
-                  node.style.height = "auto";
-                  const height = node.scrollHeight;
-                  node.style.height = `${height}px`;
-                  setInlineHeight(height);
-                }
+              ? (event: SyntheticEvent<HTMLTextAreaElement>) => fitInline(event.currentTarget)
               : undefined
           }
           // The list closes with the box the reader leaves. A row of it keeps the focus here
@@ -441,7 +658,12 @@ export function MentionField({
             setFocused(true);
             onFocus?.();
           }}
-          onKeyDown={onKeyDown}
+          onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+            onKeyDown?.(event);
+            // An open picker stops the keys it takes on its own listener, so a newline key that
+            // reaches here is the box's, picker or no picker.
+            textareaListNewline(event, event.currentTarget, newlineKey);
+          }}
           onPaste={onPaste}
           // Every caret move, not only an edit: the picker reads the door from the text around
           // the caret, so a reader who clicks or arrows back into a `[[` they typed earlier
@@ -484,7 +706,7 @@ export function MentionField({
           layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
           onTake={takePick}
           picker={picker}
-          words={pickerWords}
+          words={words}
         />
       ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
@@ -492,14 +714,9 @@ export function MentionField({
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
         <div className="order-last min-w-0 basis-full">
-          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={words} />
         </div>
       ) : null}
-      {description === undefined ? null : (
-        <p className="sr-only" id={descriptionId}>
-          {description}
-        </p>
-      )}
     </>
   );
 }

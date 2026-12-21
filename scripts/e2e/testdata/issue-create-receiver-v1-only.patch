@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -84,6 +84,15 @@
+@@ -88,6 +88,15 @@
  		s.writeHandlerError(w, r, err)
  		return
  	}
@@ -9,21 +9,19 @@
 +		s.writeAuthenticationError(w, r, err)
 +		return
 +	}
-+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
++	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, strings.TrimSpace(input.Project)); err != nil {
 +		s.writeHandlerError(w, r, err)
 +		return
 +	}
- 	s.createIssueFrom(w, r, input)
+ 	s.createIssueFrom(w, r, input, nil)
  }
  
-@@ -97,10 +106,6 @@
- 		s.writeAuthenticationError(w, r, err)
- 		return
- 	}
--	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
--		s.writeHandlerError(w, r, err)
--		return
+@@ -115,8 +124,2 @@
+ 	input.Project = strings.TrimSpace(input.Project)
+-	if outage == nil {
+-		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
+-			s.writeHandlerError(w, r, err)
+-			return
+-		}
 -	}
- 	actor := caller.actor
- 	blockers, err := normalizeIssueBlockers(input.BlockedBy)
- 	if err != nil {
+ 	if outage != nil && !s.callerIsProjectDaemon(r, input.Project) {

@@ -31,16 +31,16 @@ func TestTheChildHeldUnderAnAcceptedRootIsHandedOverWhenTheRootCloses(t *testing
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, testCore)
 	root, child, held := "LEGION-208", "LEGION-209", "LEGION-210"
 	rootKey, childKey := root, child
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro",
-		Rank: "U", LastDispatchSeq: 1})
+		Rank: "U", LastDispatchSeq: 1}, phase.Merging)
 	// The child between them finished, as a tree's children do before their root is accepted.
-	seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 7,
-		Status: "done", Rank: "V1", LastDispatchSeq: 1})
+		Status: "done", Rank: "V1", LastDispatchSeq: 1}, phase.Done)
 	// The issue a person moved to todo under that finished child while the root was accepted.
 	seedIssue(t, pool, record.Issue{Key: held, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &childKey, Project: "LEGION", Title: "held", Phase: phase.Admitted, Generation: 7,
@@ -103,12 +103,12 @@ func TestTheChildHeldUnderAnAcceptedRootIsHandedOverWhenAPersonClosesItByHand(t 
 			ctx := context.Background()
 			now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-				Clock: func() time.Time { return now }}, nil)
+				Clock: func() time.Time { return now }}, nil, testCore)
 			root, held := "LEGION-208", "LEGION-210"
 			rootKey := root
-			seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Project: "LEGION", Title: "root", Phase: standing.Phase, Hold: standing.Hold, Generation: 7,
-				Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1})
+				Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1}, standing.Phase)
 			// The issue a person moved to todo under the root while it was accepted, held at admitted.
 			seedIssue(t, pool, record.Issue{Key: held, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "held", Phase: phase.Admitted, Generation: 7,

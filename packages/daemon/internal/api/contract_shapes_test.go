@@ -407,7 +407,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 // carries every word of that field, which arrived with the block at repositoriesLiveContract
 // (answers.go's liveCacheStates). The intake's open give-ups list one record of each reason, so
 // `intakeGiveUps.newest.*.reason` carries every word, where populatedState's three records carry
-// three of the five.
+// three of the six.
 //
 // Its settings are the maximal kubernetes file with a sandbox block that sets every member but
 // `type` (sandboxSettingsBlock), which no other body carries: populatedState's and pausedState's
@@ -428,7 +428,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		"integrating", phase.Done, phase.Held}
 	causeWords := []supervise.FailureCause{supervise.CauseLaunchRefused, supervise.CauseDied,
 		supervise.CauseNeverRegistered, supervise.CauseStalePlugin, supervise.CausePromptRetiresExhausted,
-		supervise.CauseProviderError, supervise.CauseCyberPolicy, supervise.CauseUnrecorded}
+		supervise.CauseProviderError, supervise.CauseCyberPolicy, supervise.CauseAssignedHeadMoved, supervise.CauseUnrecorded}
 	updateWords := []UpdateState{UpdateStateNone, UpdateStateOpen, UpdateStateAsked, UpdateStateAnswered}
 	mergeWords := []record.MergeState{record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
 		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
@@ -455,7 +455,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		record.ArchitectSlowBeforeGate}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
-		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast}
+		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
 
 	// claimView is a claim that failed with cause, whose pending cause is the next word of the
 	// list and whose held task was queued for taskPhase: every key of a failure and of a held
@@ -798,13 +798,14 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		AnswerProjectResume: {roots: typesOf(ProjectResumeResponse{}), bodies: []any{ProjectResumeResponse{
 			Pause: ended, Released: 3,
 		}}},
-		// The plan-register golden's own value (TestOwnerPlanRouteGoldens): one task with the
-		// steps its block names, running at its first step, the implementer's.
+		// The plan-register golden's own value (TestOwnerPlanRouteGoldens): the first version of a
+		// plan of one task, which it adds, with the steps its block names and no need, running at
+		// its first step, the implementer's.
 		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
 			ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
 			Version:    4,
 			Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
-		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}})}}},
+		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})}}},
 		// The replay golden's own value (goldenIntakeReplay, TestIntakeReplayAnswerGolden).
 		AnswerIntakeReplay: {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},
 		// The discard golden's own value (goldenIntakeDiscard, TestIntakeDiscardAnswerGolden).
@@ -1178,9 +1179,9 @@ func (k callerKind) askedBody(t *testing.T, handler http.Handler, target string,
 // this, hold and write the same set.
 //
 // The state and the record come from the routes that answer them: this package's own test server
-// answers both with no credential of any kind, so each body goes through the whole of
-// writeAnswerFrom — contractsFor over the caller's own request and the claims of the state's own
-// snapshot, shapeAnswer, and the one writer.
+// is asked for both with the operator's bearer (asked), which chooses no shape, so each body goes
+// through the whole of writeAnswerFrom — contractsFor over the caller's own request and the claims
+// of the state's own snapshot, shapeAnswer, and the one writer.
 //
 // Every other answer goes through shapeAnswer at the pair contractsFor gives a request built like
 // the caller's own, from its address and with its header, and with the claims its writer hands
@@ -1315,8 +1316,8 @@ func typedAt(row TypedSetting, contract int) bool {
 }
 
 // stateHandlers serves each state fixture and its claims. Only completion-bearing shape states
-// gain durable claim, issue and retro inputs (completionShapeRecords) for the claimed record route.
-// Ordinary fixtures retain their unclaimed requests and identities.
+// gain durable claim, issue, run and retro inputs (completionShapeRecords) for the claimed record
+// route. Ordinary fixtures retain their unclaimed requests and identities.
 func stateHandlers(t *testing.T, states []State, claims []supervise.Claim) []http.Handler {
 	t.Helper()
 	handlers := make([]http.Handler, len(states))
@@ -1474,6 +1475,64 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
 	shapeGate(t, packageEntryFixtures)
+}
+
+// A worker's last turn start arrived with contract 86. Both the served state and its frozen
+// record omit it at 85 and carry it at 86. The issue-record answer, which arrived at 193, serves
+// and records the same field. The fixture includes the daemon's recorded working claim of
+// LEGION-207, so the route reads a real timestamp rather than an empty optional field.
+func TestWorkerLastTurnStartArrivesAtContract86(t *testing.T) {
+	const statePath = "issues.*.workers.*.claim.lastTurnStart"
+	const recordPath = "workers.*.claim.lastTurnStart"
+	records := loadContractShapes(t)
+	for _, caller := range callerKinds {
+		t.Run(caller.name, func(t *testing.T) {
+			served := servedShapes(t, caller)
+			for _, tc := range []struct {
+				contract int
+				answer   AnswerID
+				path     string
+				want     bool
+			}{
+				{85, AnswerState, statePath, false},
+				{86, AnswerState, statePath, true},
+			} {
+				key := shapeKey{contract: tc.contract, answer: tc.answer}
+				actual, ok := served[key]
+				if !ok {
+					t.Fatalf("contract %d, %s: caller served no answer", tc.contract, tc.answer)
+				}
+				record, ok := records[key]
+				if !ok {
+					t.Fatalf("contract %d, %s: no frozen record", tc.contract, tc.answer)
+				}
+				if got := slices.Contains(actual.paths, tc.path); got != tc.want {
+					t.Errorf("contract %d, %s: served %q = %t, want %t", tc.contract, tc.answer, tc.path, got, tc.want)
+				}
+				if got := slices.Contains(record.KeyPaths, tc.path); got != tc.want {
+					t.Errorf("contract %d, %s: record describes %q = %t, want %t", tc.contract, tc.answer, tc.path, got, tc.want)
+				}
+			}
+			// A missing contract-86 key is the original fault. The gate must name it.
+			key := shapeKey{contract: 86, answer: AnswerState}
+			broken := records[key]
+			broken.KeyPaths = slices.DeleteFunc(slices.Clone(broken.KeyPaths), func(path string) bool { return path == statePath })
+			if problems := shapeProblems(key, served[key], broken); !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.Contains(problem, statePath)
+			}) {
+				t.Fatalf("removing %q from contract 86 produced %v, want the gate to name the missing key", statePath, problems)
+			}
+			if caller.reaches(193) {
+				key = shapeKey{contract: 193, answer: AnswerIssueRecord}
+				actual, servedOK := served[key]
+				record, recorded := records[key]
+				if !servedOK || !recorded || !slices.Contains(actual.paths, recordPath) || !slices.Contains(record.KeyPaths, recordPath) {
+					t.Errorf("contract 193, issue-record: served=%t recorded=%t, paths=%v, record=%v; want %q in both",
+						servedOK, recorded, actual.paths, record.KeyPaths, recordPath)
+				}
+			}
+		})
+	}
 }
 
 // shapeGate is the case above over the registry in use, its entries' fixtures read from dir:

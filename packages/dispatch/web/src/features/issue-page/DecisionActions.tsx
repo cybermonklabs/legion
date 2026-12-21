@@ -9,11 +9,11 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
-import type { Artifact, DecisionEntry, DisplayTree, IssueDecisions } from "../../api/types";
+import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   focusBorder,
   pageFailedText,
@@ -34,11 +34,11 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import {
   anchorBlock,
   anchorQuote,
+  applyDecisionKeep,
   changeSubject,
   changeWordsOf,
   changeWrite,
   decisionBlockId,
-  keptDecisions,
 } from "../decision-card/change-anchor";
 import {
   fieldAfterChangeError,
@@ -50,6 +50,7 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -247,14 +248,7 @@ function DecisionControls({
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
       const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
-      if (kept === null) {
-        void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
-        return;
-      }
-      // The Keep is of the text this node showed, which the server took (`keptDecisions`).
-      queryClient.setQueryData<IssueDecisions>(decisionsKey, (view) =>
-        keptDecisions(view, kept, decision)
-      );
+      applyDecisionKeep(queryClient, decisionsKey, kept, decision);
     },
   });
   // The decision's one Change write: a comment of the issue, anchored to the decision's own
@@ -503,6 +497,7 @@ function ChangeComposer({
   // anchored to the document's own words (`quote`), which the server matches. Until the
   // projection answers, the form quotes those words.
   const { reads: quoteReads, text: quoted } = usePlainHeadline(block, undefined, {
+    taskComments: EMPTY_CUT,
     source,
     surface: "decision-change-quote",
   });
@@ -554,6 +549,7 @@ function ChangeComposer({
         label={CONTROL_LABELS.your_change}
         labelClassName={`block text-xs ${tones.muted}`}
         onChange={(change) => onBody(change.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event)}
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
       />

@@ -3,7 +3,10 @@ package remotecache_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -19,9 +22,9 @@ import (
 	"time"
 )
 
-// These native fixture processes communicate over real sockets. The cache stand-in reads its S3
-// settings and its credential environment as bazel-remote does, and refuses to listen when they
-// would not reach the bucket straight over HTTPS with the session's credentials. It writes what
+// These native fixture processes communicate over real sockets. The cache stand-in reads its R2
+// settings and its key from its environment as bazel-remote does, and refuses to listen when they
+// would not reach the R2 bucket straight over HTTPS with the job's key. It writes what
 // it read into its --dir as observed.json, so a test reads what the process received, not a
 // printed copy of the expected arguments; no file it writes holds a private value.
 func TestMain(m *testing.M) {
@@ -58,14 +61,52 @@ func inheritedListener(fd int) (net.Listener, error) {
 }
 
 // observed is what the cache stand-in read at its start: only facts that hold no private value.
+// Target is the bucket its endpoint, bucket and region name: r2, the R2 bucket of baseEnv; empty,
+// any other. Credentials is the credential its environment holds: key, the R2 key of baseEnv with
+// no session token; empty, any other. SecretInArguments is whether a part of that key is on its
+// command line.
 type observed struct {
-	Prefix      string `json:"prefix"`
-	Endpoint    string `json:"endpoint"`
-	HTTPS       bool   `json:"https"`
-	Proxy       bool   `json:"proxy"`
-	Auth        bool   `json:"auth"`
-	Uploaders   string `json:"uploaders"`
-	ACDepsCheck bool   `json:"ac_deps_check"`
+	Prefix            string `json:"prefix"`
+	Target            string `json:"target"`
+	HTTPS             bool   `json:"https"`
+	Proxy             bool   `json:"proxy"`
+	Credentials       string `json:"credentials"`
+	SecretInArguments bool   `json:"secret_in_arguments"`
+	Uploaders         string `json:"uploaders"`
+	ACDepsCheck       bool   `json:"ac_deps_check"`
+	StorageMode       string `json:"storage_mode"`
+}
+
+// The R2 settings baseEnv gives: the endpoint holds the account id, so it and the bucket are private.
+const (
+	fixtureR2Endpoint = "fixture-account.r2.example"
+	fixtureR2Bucket   = "fixture-r2-bucket"
+)
+
+func target(a map[string]string) string {
+	if a["--s3.endpoint"] == fixtureR2Endpoint && a["--s3.bucket"] == fixtureR2Bucket && a["--s3.region"] == "auto" {
+		return "r2"
+	}
+	return ""
+}
+
+func credentials() string {
+	key, secret, token := os.Getenv("BAZEL_REMOTE_S3_ACCESS_KEY_ID"), os.Getenv("BAZEL_REMOTE_S3_SECRET_ACCESS_KEY"), os.Getenv("BAZEL_REMOTE_S3_SESSION_TOKEN")
+	if key == fixtureCredential("r2access") && secret == fixtureCredential("r2secret") && token == "" {
+		return "key"
+	}
+	return ""
+}
+
+func secretInArguments() bool {
+	for _, arg := range os.Args[1:] {
+		for _, kind := range []string{"r2access", "r2secret"} {
+			if strings.Contains(arg, fixtureCredential(kind)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func helper(mode string) error {
@@ -88,15 +129,15 @@ func helper(mode string) error {
 	_, plain := a["--s3.disable_ssl"]
 	_, noDepsCheck := a["--disable_grpc_ac_deps_check"]
 	seen := observed{
-		Prefix:   strings.Trim(a["--s3.prefix"], "/"),
-		Endpoint: a["--s3.endpoint"],
-		HTTPS:    !plain,
-		Proxy:    os.Getenv("HTTP_PROXY") != "" || os.Getenv("http_proxy") != "" || os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "",
-		Auth: os.Getenv("BAZEL_REMOTE_S3_ACCESS_KEY_ID") == fixtureCredential("access") &&
-			os.Getenv("BAZEL_REMOTE_S3_SECRET_ACCESS_KEY") == fixtureCredential("secret") &&
-			os.Getenv("BAZEL_REMOTE_S3_SESSION_TOKEN") == fixtureCredential("session"),
-		Uploaders:   a["--num_uploaders"],
-		ACDepsCheck: !noDepsCheck,
+		Prefix:            strings.Trim(a["--s3.prefix"], "/"),
+		Target:            target(a),
+		HTTPS:             !plain,
+		Proxy:             os.Getenv("HTTP_PROXY") != "" || os.Getenv("http_proxy") != "" || os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "",
+		Credentials:       credentials(),
+		SecretInArguments: secretInArguments(),
+		Uploaders:         a["--num_uploaders"],
+		ACDepsCheck:       !noDepsCheck,
+		StorageMode:       a["--storage_mode"],
 	}
 	if err := os.MkdirAll(a["--dir"], 0o700); err != nil {
 		return err
@@ -108,8 +149,8 @@ func helper(mode string) error {
 	if err := os.WriteFile(filepath.Join(a["--dir"], "observed.json"), record, 0o600); err != nil {
 		return err
 	}
-	if !seen.HTTPS || seen.Proxy || !seen.Auth {
-		return fmt.Errorf("the cache would not reach S3 straight over HTTPS with the session's credentials")
+	if !seen.HTTPS || seen.Proxy || seen.Target == "" || seen.Credentials == "" || seen.SecretInArguments {
+		return fmt.Errorf("the cache would not reach its bucket straight over HTTPS with credentials from its environment")
 	}
 	grpc, err := inheritedListener(3)
 	if err != nil {
@@ -154,10 +195,11 @@ func fixtureCredential(kind string) string {
 	return strings.Repeat(kind, 8)
 }
 
-// setupRC is the ~/.bazelrc that setup-bazel's first step writes before the cache starts: the
-// start adds its lines after these and changes none of them.
-const setupRC = "common --repository_cache=/tmp/legion-bazel/repository-cache\ncommon --disk_cache=/tmp/legion-bazel/disk-cache\n"
+// setupRC stands for the ~/.bazelrc that setup-bazel's first step writes before the cache starts
+// (home-rc.sh), by one of its lines: the start adds its lines after them and changes none of them.
+const setupRC = "common --repository_cache=/tmp/legion-bazel/repository-cache\n"
 
+// baseEnv is a job of this repository with the four R2 settings.
 func baseEnv(t *testing.T) map[string]string {
 	t.Helper()
 	dir := t.TempDir()
@@ -167,14 +209,31 @@ func baseEnv(t *testing.T) map[string]string {
 	return map[string]string{
 		"HOME": dir, "RUNNER_TEMP": dir, "GITHUB_OUTPUT": filepath.Join(dir, "output"),
 		"BUILDS": "true", "REPOSITORY": "example/legion", "HEAD_REPOSITORY": "example/legion",
-		"LEGION_CACHE_BUCKET": "fixture-bucket", "LEGION_CACHE_REGION": "us-east-1", "LEGION_CACHE_ROLE": "fixture-role",
-		"AWS_ACCESS_KEY_ID": fixtureCredential("access"), "AWS_SECRET_ACCESS_KEY": fixtureCredential("secret"), "AWS_SESSION_TOKEN": fixtureCredential("session"),
+		"LEGION_CACHE_R2_ENDPOINT": fixtureR2Endpoint, "LEGION_CACHE_R2_BUCKET": fixtureR2Bucket,
+		"LEGION_CACHE_R2_ACCESS_KEY_ID": fixtureCredential("r2access"), "LEGION_CACHE_R2_SECRET_ACCESS_KEY": fixtureCredential("r2secret"),
 		"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/7/merge", "BAZEL_REMOTE_WAIT_SECONDS": "2",
 		// No proxy from the environment that runs the test: the stand-in reads each spelling.
 		"HTTP_PROXY": "", "http_proxy": "", "HTTPS_PROXY": "", "https_proxy": "",
 		// No drain bound from the environment that runs the test: drainEnv sets the drain tests' own.
 		"BAZEL_REMOTE_DRAIN_SECONDS": "",
 	}
+}
+
+var r2Settings = []string{"LEGION_CACHE_R2_ENDPOINT", "LEGION_CACHE_R2_BUCKET", "LEGION_CACHE_R2_ACCESS_KEY_ID", "LEGION_CACHE_R2_SECRET_ACCESS_KEY"}
+
+// s3Settings is settings that name an S3 bucket, a role and a session, which no part of the cache
+// reads: the cache is in R2 or nowhere.
+var s3Settings = map[string]string{
+	"LEGION_CACHE_BUCKET": "fixture-s3-bucket", "LEGION_CACHE_REGION": "us-east-1", "LEGION_CACHE_ROLE": "fixture-role",
+	"AWS_ACCESS_KEY_ID": fixtureCredential("access"), "AWS_SECRET_ACCESS_KEY": fixtureCredential("secret"), "AWS_SESSION_TOKEN": fixtureCredential("session"),
+	"LEGION_CACHE_BACKEND": "aws",
+}
+
+// private is every value no output, ~/.bazelrc or stand-in record may hold.
+var private = []string{
+	fixtureR2Endpoint, fixtureR2Bucket, fixtureCredential("r2access"), fixtureCredential("r2secret"),
+	"fixture-s3-bucket", "fixture-role", fixtureCredential("access"), fixtureCredential("secret"), fixtureCredential("session"),
+	fixtureCredential("inherited"),
 }
 
 func command(t *testing.T, env map[string]string, files []*os.File, args ...string) (string, int) {
@@ -253,33 +312,42 @@ func warnedCounts(t *testing.T, out string) []int {
 	return counts
 }
 
-// A fork, a job that builds nothing and every missing identifier start no cache and fail nothing;
-// a BUILDS that is neither true nor false is a caller's mistake.
-func TestDecideForkAndEveryMissingIdentifier(t *testing.T) {
+// A fork, a job that builds nothing and a job with no R2 setting start no cache, warn nothing and
+// fail nothing; a BUILDS that is neither true nor false is a caller's mistake. Settings that name
+// an S3 bucket, its role and a session choose nothing: with no R2 setting beside them the job runs
+// uncached, and with all four it uses R2.
+func TestDecideForkAndEveryMissingSetting(t *testing.T) {
 	for _, c := range []struct {
 		name, want string
+		s3         bool
 		code       int
 	}{
-		{"", "use=true\n", 0},
-		{"LEGION_CACHE_BUCKET", "use=false\n", 0},
-		{"LEGION_CACHE_REGION", "use=false\n", 0},
-		{"LEGION_CACHE_ROLE", "use=false\n", 0},
-		{"fork", "use=false\n", 0},
-		{"no-build", "use=false\n", 0},
-		{"unknown-build", "", 2},
+		{"every r2 setting", "use=true\n", false, 0},
+		{"every r2 setting and s3 settings", "use=true\n", true, 0},
+		{"no r2 setting", "use=false\n", false, 0},
+		{"s3 settings and no r2 setting", "use=false\n", true, 0},
+		{"fork", "use=false\n", true, 0},
+		{"no-build", "use=false\n", false, 0},
+		{"unknown-build", "", false, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := baseEnv(t)
+			if c.s3 {
+				for name, value := range s3Settings {
+					env[name] = value
+				}
+			}
 			switch c.name {
-			case "":
+			case "no r2 setting", "s3 settings and no r2 setting":
+				for _, name := range r2Settings {
+					env[name] = ""
+				}
 			case "fork":
 				env["HEAD_REPOSITORY"] = "someone/legion"
 			case "no-build":
 				env["BUILDS"] = "false"
 			case "unknown-build":
 				env["BUILDS"] = "maybe"
-			default:
-				env[c.name] = ""
 			}
 			out, code := command(t, env, nil, "decide")
 			got, _ := os.ReadFile(env["GITHUB_OUTPUT"])
@@ -289,15 +357,48 @@ func TestDecideForkAndEveryMissingIdentifier(t *testing.T) {
 			if len(warnings(out)) != 0 {
 				t.Fatalf("decision warned: %q", out)
 			}
-			if strings.Contains(out, "fixture-bucket") || strings.Contains(out, "fixture-role") {
-				t.Fatal("decision disclosed an identifier")
+			for _, value := range private {
+				if strings.Contains(out, value) {
+					t.Fatal("decision disclosed a private value")
+				}
 			}
 		})
 	}
 }
 
+// A job with only some of the four R2 settings warns with the names of those that are empty, uses
+// no cache and fails nothing, whatever S3 settings it has beside them.
+func TestDecideNeedsEveryR2Setting(t *testing.T) {
+	for _, empty := range r2Settings {
+		for _, s3 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s empty, s3 settings %t", empty, s3), func(t *testing.T) {
+				env := baseEnv(t)
+				env[empty] = ""
+				if s3 {
+					for name, value := range s3Settings {
+						env[name] = value
+					}
+				}
+				out, code := command(t, env, nil, "decide")
+				got, _ := os.ReadFile(env["GITHUB_OUTPUT"])
+				if code != 0 || string(got) != "use=false\n" {
+					t.Fatalf("exit %d, GITHUB_OUTPUT %q, output %q; want exit 0 and %q", code, got, out, "use=false\n")
+				}
+				if w := warnings(out); len(w) != 1 || !strings.Contains(w[0], empty) {
+					t.Fatalf("warnings %q, want one that names %s", w, empty)
+				}
+				for _, value := range private {
+					if strings.Contains(out, value) {
+						t.Fatal("decision disclosed a private value")
+					}
+				}
+			})
+		}
+	}
+}
+
 // Every run of this repository that builds or tests uses the cache, whatever its event and ref:
-// no list of refs narrows it, as the role's trust keeps none.
+// no list of refs narrows it, since the one R2 key serves every run that receives it.
 func TestDecideAdmitsEveryRunOfThisRepository(t *testing.T) {
 	for _, c := range []struct{ event, ref string }{
 		{"pull_request", "refs/pull/7/merge"},
@@ -320,55 +421,42 @@ func TestDecideAdmitsEveryRunOfThisRepository(t *testing.T) {
 			if w := warnings(out); len(w) != 0 {
 				t.Fatalf("an admitted run warned: %q", w)
 			}
-			if strings.Contains(out, "fixture-bucket") || strings.Contains(out, "fixture-role") {
-				t.Fatal("decision disclosed an identifier")
+			for _, value := range private {
+				if strings.Contains(out, value) {
+					t.Fatal("decision disclosed a private value")
+				}
 			}
 		})
 	}
 }
 
-// The output records the credential action's outcome, not the decision. A sign-in that did not
-// succeed fails setup.
-func TestSignInSucceedsOrFailsSetup(t *testing.T) {
+// The start runs bazel-remote against the R2 bucket with its key in the environment, no session
+// token, region auto and zstd storage, whatever S3 settings or session token the job's environment
+// also holds. Bazel sends and reads uncompressed blobs: bazel-remote runs on the runner, so
+// compressing between them saves no byte to the bucket.
+func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 	for _, c := range []struct {
-		name, outcome, use string
-		code               int
+		event, ref, prefix string
+		s3, token          bool
 	}{
-		{"success", "success", "true", 0},
-		{"failure", "failure", "false", 1},
-		{"cancelled", "cancelled", "false", 1},
-		{"skipped", "skipped", "false", 1},
+		{"pull_request", "refs/pull/7/merge", "", false, false},
+		{"pull_request", "refs/pull/7/merge", "", true, false},
+		{"pull_request", "refs/pull/7/merge", "", false, true},
+		{"workflow_dispatch", "refs/heads/scratch/probe", "scratch", false, false},
+		{"workflow_dispatch", "refs/tags/scratch/probe", "scratch", false, false},
+		{"merge_group", "refs/heads/gh-readonly-queue/main/probe", "", false, false},
+		{"workflow_dispatch", "refs/heads/legion/INFRA-0000", "", false, false},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s%s/s3 settings %t/inherited token %t", c.event, c.ref, c.s3, c.token), func(t *testing.T) {
 			env := baseEnv(t)
-			env["SIGN_IN_OUTCOME"] = c.outcome
-			out, code := command(t, env, nil, "signed-in")
-			if code != c.code || read(t, env["GITHUB_OUTPUT"]) != "use="+c.use+"\n" {
-				t.Fatalf("exit %d, output %q", code, out)
+			if c.s3 {
+				for name, value := range s3Settings {
+					env[name] = value
+				}
 			}
-			if c.code != 0 && !strings.Contains(out, "::error::") {
-				t.Fatalf("a failed sign-in made no error annotation: %q", out)
+			if c.token {
+				env["BAZEL_REMOTE_S3_SESSION_TOKEN"] = fixtureCredential("inherited")
 			}
-			if len(warnings(out)) != 0 {
-				t.Fatalf("sign-in warned: %q", out)
-			}
-			if rc := read(t, filepath.Join(env["HOME"], ".bazelrc")); rc != setupRC {
-				t.Fatalf("sign-in outcome configured the cache: %q", rc)
-			}
-		})
-	}
-}
-
-func TestStartReachesS3OverHTTPSWithNoProxy(t *testing.T) {
-	for _, c := range []struct{ event, ref, prefix string }{
-		{"pull_request", "refs/pull/7/merge", ""},
-		{"workflow_dispatch", "refs/heads/scratch/probe", "scratch"},
-		{"workflow_dispatch", "refs/tags/scratch/probe", "scratch"},
-		{"merge_group", "refs/heads/gh-readonly-queue/main/probe", ""},
-		{"workflow_dispatch", "refs/heads/legion/INFRA-0000", ""},
-	} {
-		t.Run(c.event+c.ref, func(t *testing.T) {
-			env := baseEnv(t)
 			env["GITHUB_EVENT_NAME"], env["GITHUB_REF"] = c.event, c.ref
 			env["GITHUB_REF_NAME"] = strings.TrimPrefix(strings.TrimPrefix(c.ref, "refs/heads/"), "refs/tags/")
 			fd, addr := reserve(t)
@@ -384,7 +472,7 @@ func TestStartReachesS3OverHTTPSWithNoProxy(t *testing.T) {
 			if err := json.Unmarshal([]byte(record), &got); err != nil {
 				t.Fatalf("the cache's start was not observed: %v", err)
 			}
-			want := observed{Prefix: c.prefix, Endpoint: "s3.us-east-1.amazonaws.com", HTTPS: true, Auth: true, Uploaders: "16", ACDepsCheck: true}
+			want := observed{Prefix: c.prefix, Target: "r2", HTTPS: true, Credentials: "key", Uploaders: "16", ACDepsCheck: true, StorageMode: "zstd"}
 			if got != want {
 				t.Fatalf("the cache started with %+v, want %+v", got, want)
 			}
@@ -392,22 +480,27 @@ func TestStartReachesS3OverHTTPSWithNoProxy(t *testing.T) {
 			if !strings.HasPrefix(rc, setupRC) {
 				t.Errorf("the start changed setup-bazel's own lines of ~/.bazelrc:\n%s", rc)
 			}
+			if strings.Contains(rc, "--remote_cache_compression") {
+				t.Errorf("~/.bazelrc has Bazel compress the blobs it sends bazel-remote on the runner:\n%s", rc)
+			}
 			for _, option := range []string{
 				"--remote_cache=grpc://" + addr,
 				"--remote_upload_local_results=true",
 				"--remote_download_regex=.*testlogs/.*",
 				"--remote_local_fallback",
 				"--incompatible_remote_local_fallback_for_remote_cache",
-				"--remote_timeout=10s",
-				"--remote_retries=1",
+				"--remote_timeout=120s",
+				"--remote_retries=3",
 				"--remote_retry_max_delay=1s",
 				"--experimental_circuit_breaker_strategy=failure",
 				"--experimental_remote_failure_rate_threshold=10",
 				"--experimental_remote_failure_window_interval=60s",
 				"--experimental_remote_min_call_count_to_compute_failure_rate=10",
+				"--remote_max_connections=1",
+				"--remote_max_concurrency_per_connection=100",
 			} {
 				if !strings.Contains(rc, "common "+option+"\n") {
-					t.Errorf("missing read/write or fallback setting %s", option)
+					t.Errorf("missing read/write, fallback or concurrency setting %s", option)
 				}
 			}
 			// Bazel's defaults stay: top-level downloads, and 5 retries of a command that lost an input.
@@ -422,8 +515,8 @@ func TestStartReachesS3OverHTTPSWithNoProxy(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid")); !os.IsNotExist(err) {
 				t.Fatal("owned cache process state remains")
 			}
-			for _, private := range []string{"fixture-bucket", "fixture-role", fixtureCredential("access"), fixtureCredential("secret"), fixtureCredential("session")} {
-				if strings.Contains(out+rc+record, private) {
+			for _, value := range private {
+				if strings.Contains(out+rc+record, value) {
 					t.Fatal("public output disclosed a private value")
 				}
 			}
@@ -431,8 +524,15 @@ func TestStartReachesS3OverHTTPSWithNoProxy(t *testing.T) {
 	}
 }
 
+// A start that cannot reach a working bazel-remote fails and leaves Bazel unconfigured. A start
+// with an R2 setting empty is refused before bazel-remote starts: the stand-in that would start is
+// a working one, which records its start.
 func TestStartupFailuresKeepNoRemoteConfiguration(t *testing.T) {
-	for _, mode := range []string{"exit", "silent", "occupied", "missing-credentials"} {
+	modes := []string{"exit", "silent", "occupied"}
+	for _, name := range r2Settings {
+		modes = append(modes, "missing "+name)
+	}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			env := baseEnv(t)
 			fd, addr := reserve(t)
@@ -443,8 +543,10 @@ func TestStartupFailuresKeepNoRemoteConfiguration(t *testing.T) {
 			if mode == "silent" {
 				cache = wrapper(t, "silent")
 			}
-			if mode == "missing-credentials" {
-				env["AWS_SESSION_TOKEN"] = ""
+			missing, refused := strings.CutPrefix(mode, "missing ")
+			if refused {
+				cache = wrapper(t, "cache")
+				env[missing] = ""
 			}
 			if mode == "occupied" {
 				ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -457,6 +559,15 @@ func TestStartupFailuresKeepNoRemoteConfiguration(t *testing.T) {
 			out, code := command(t, env, []*os.File{fd}, "start", cache, "2.6.4")
 			if code == 0 {
 				t.Fatalf("startup failure passed: %s", out)
+			}
+			if refused {
+				message := "needs " + missing + ", which is empty"
+				if code != 2 || !strings.Contains(out, message) {
+					t.Fatalf("exit %d, output %q; want exit 2 naming %q", code, out, message)
+				}
+				if _, err := os.Stat(filepath.Join(env["RUNNER_TEMP"], "bazel-remote", "observed.json")); !os.IsNotExist(err) {
+					t.Fatal("bazel-remote started before the refusal")
+				}
 			}
 			if rc := read(t, filepath.Join(env["HOME"], ".bazelrc")); rc != setupRC {
 				t.Fatalf("failed startup configured Bazel:\n%s", rc)
@@ -498,23 +609,118 @@ func TestForcedShutdownFailsStopAndStillEndsTheCache(t *testing.T) {
 		t.Fatalf("stop exit %d, want failure after forcing the owned cache to stop: %s", code, out)
 	}
 	data, err := os.ReadFile("/proc/" + identity[0] + "/stat")
-	if err == nil {
-		_, rest, ok := strings.Cut(string(data), ") ")
-		fields := strings.Fields(rest)
-		if !ok || len(fields) < 20 || fields[19] == identity[1] && fields[0] != "Z" {
-			t.Fatal("owned bazel-remote process is still running after stop")
-		}
-	} else if !os.IsNotExist(err) {
+	gone, err := ended(data, err, identity[1])
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !gone {
+		t.Fatal("owned bazel-remote process is still running after stop")
 	}
 	if _, err := os.Stat(filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid")); !os.IsNotExist(err) {
 		t.Fatal("stop left bazel-remote process state")
 	}
 }
 
+// statFields is the fields of a /proc/<pid>/stat line after the command name, cut at its last ") "
+// as remote-cache.sh's process_stamp cuts it, since the name may itself hold ") ".
+func statFields(stat string) ([]string, bool) {
+	i := strings.LastIndex(stat, ") ")
+	if i < 0 {
+		return nil, false
+	}
+	fields := strings.Fields(stat[i+2:])
+	return fields, len(fields) >= 20
+}
+
+// ended reports whether a read of a process's /proc stat file, its data or the error of its open
+// or read, shows that the process with start time stamp has ended. A reap that overlaps the read
+// makes the open or the read answer ESRCH, or the line show state X, the reap's own.
+func ended(data []byte, err error, stamp string) (bool, error) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	fields, ok := statFields(string(data))
+	if !ok {
+		return false, fmt.Errorf("unreadable /proc stat: %q", data)
+	}
+	return fields[0] == "Z" || fields[0] == "X" || fields[19] != stamp, nil
+}
+
+func TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded(t *testing.T) {
+	exited := func(t *testing.T) *exec.Cmd {
+		t.Helper()
+		cmd := exec.Command("true")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	t.Run("the open", func(t *testing.T) {
+		cmd := exited(t)
+		dir, err := os.Open(fmt.Sprintf("/proc/%d", cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		fd, err := syscall.Openat(int(dir.Fd()), "stat", syscall.O_RDONLY, 0)
+		if err == nil {
+			_ = syscall.Close(fd)
+		}
+		if !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("the open of a reaped process's stat answered %v, want ESRCH", err)
+		}
+		if gone, err := ended(nil, err, "any"); err != nil || !gone {
+			t.Fatalf("an open that answered ESRCH: ended %v, %v; want ended", gone, err)
+		}
+	})
+	t.Run("the read", func(t *testing.T) {
+		cmd := exited(t)
+		stat, err := os.Open(fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stat.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(stat)
+		if !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("the read of a reaped process's stat answered %v, want ESRCH", err)
+		}
+		if gone, err := ended(data, err, "any"); err != nil || !gone {
+			t.Fatalf("a read that answered ESRCH: ended %v, %v; want ended", gone, err)
+		}
+	})
+	pid, stamp := running(t)
+	live := read(t, fmt.Sprintf("/proc/%d/stat", pid))
+	cut := strings.LastIndex(live, ") ") + 2
+	t.Run("state X", func(t *testing.T) {
+		reaping := live[:cut] + "X" + live[strings.IndexByte(live[cut:], ' ')+cut:]
+		if gone, err := ended([]byte(reaping), nil, stamp); err != nil || !gone {
+			t.Fatalf("a line in state X: ended %v, %v; want ended", gone, err)
+		}
+	})
+	t.Run("a live process", func(t *testing.T) {
+		if gone, err := ended([]byte(live), nil, stamp); err != nil || gone {
+			t.Fatalf("a live process with its own start time: ended %v, %v; want running", gone, err)
+		}
+		if gone, err := ended([]byte(live), nil, "another-start-time"); err != nil || !gone {
+			t.Fatalf("a live process with another start time: ended %v, %v; want ended", gone, err)
+		}
+	})
+}
+
 // The drain reads bazel-remote's own log. Each line below is one bazel-remote 2.6.4 writes, after
 // Go's log prefix: its gRPC server's lines for the blobs Bazel writes, its S3 client's line for
 // each upload and download (bucket, object key, status), and its line for an upload it drops.
+// In zstd storage mode, the one the start sets, its S3 client keys a CAS blob under cas.v2/ and an
+// action result under ac/ (cache/s3proxy's objectKeyV2), and its lines name the R2 bucket.
 // Nothing here runs the pinned binary (.github/ci-tools.yaml's bazel-remote rows), so a version
 // that writes other lines passes these tests: run the drain over a real log of that version first.
 
@@ -533,12 +739,14 @@ func written(hash string) string {
 	return logLine("GRPC BYTESTREAM WRITE COMPLETED: uploads/6f0e2f3a-0000-4000-8000-000000000000/blobs/%s/123", hash)
 }
 
+// object is the key bazel-remote's S3 client gives a blob: [<prefix>/]<kind>/<first two digits>/<hash>,
+// with kind ac or cas.v2.
 func object(prefix, kind, hash string) string {
 	return prefix + kind + "/" + hash[:2] + "/" + hash
 }
 
 func uploaded(prefix, kind, hash string) string {
-	return logLine("S3 UPLOAD fixture-bucket %s OK", object(prefix, kind, hash))
+	return logLine("S3 UPLOAD "+fixtureR2Bucket+" %s OK", object(prefix, kind, hash))
 }
 
 const dropped = "2026/12/10 06:00:00 too many uploads queued\n"
@@ -576,8 +784,8 @@ func running(t *testing.T) (int, string) {
 		_ = cmd.Wait()
 	})
 	stat := read(t, fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid))
-	fields := strings.Fields(stat[strings.LastIndex(stat, ") ")+2:])
-	if len(fields) < 20 {
+	fields, ok := statFields(stat)
+	if !ok {
 		t.Fatalf("unreadable /proc stat: %q", stat)
 	}
 	return cmd.Process.Pid, fields[19]
@@ -606,12 +814,12 @@ func TestDrainReturnsAtOnceWhenEveryAcceptedUploadIsShownComplete(t *testing.T) 
 		logLine("GRPC AC PUT %s OK", action) +
 		logLine("GRPC AC PUT %s Blob size 5 too large", digest(10)) +
 		written(digest(1)) +
-		uploaded("", "cas", digest(1)) +
-		uploaded("scratch/", "cas", zstd) +
+		uploaded("", "cas.v2", digest(1)) +
+		uploaded("scratch/", "cas.v2", zstd) +
 		// Already in the bucket: bazel-remote fetched it before Bazel wrote it again.
-		logLine("S3 DOWNLOAD fixture-bucket %s OK", object("", "cas", put)) +
+		logLine("S3 DOWNLOAD "+fixtureR2Bucket+" %s OK", object("", "cas.v2", put)) +
 		uploaded("", "ac", action) +
-		logLine("S3 DOWNLOAD fixture-bucket %s NOT FOUND", object("", "ac", digest(11)))
+		logLine("S3 DOWNLOAD "+fixtureR2Bucket+" %s NOT FOUND", object("", "ac", digest(11)))
 	env := drainEnv(t, pid, stamp, log)
 	out, code, took := drain(t, env)
 	if code != 0 || len(warnings(out)) != 0 {
@@ -619,6 +827,13 @@ func TestDrainReturnsAtOnceWhenEveryAcceptedUploadIsShownComplete(t *testing.T) 
 	}
 	if got := hitCounts(t, out); got != [3]int{} {
 		t.Fatalf("hits %v from a log that read no action cache entry, want none: %q", got, out)
+	}
+	if got, want := uploadCounts(t, out), []int{4, 4, 0, 0, 0}; !slices.Equal(got, want) {
+		t.Fatalf("uploads accepted, stored, pending, failed, dropped %v, want %v: %q", got, want, out)
+	}
+	// No bazel-remote directory to size the one download from: it counts, unread.
+	if got, want := downloadCounts(t, out), [3]int{1, 0, 1}; got != want {
+		t.Fatalf("downloads, bytes, unread %v, want %v: %q", got, want, out)
 	}
 	if took > 5*time.Second {
 		t.Fatalf("the drain waited %s for uploads that were all complete", took)
@@ -630,7 +845,7 @@ func TestDrainReturnsAtOnceWhenEveryAcceptedUploadIsShownComplete(t *testing.T) 
 // success well before the bound shows it read the line written after 250 ms.
 func TestDrainWaitsForTheLastUploadWhileBazelRemoteRuns(t *testing.T) {
 	pid, stamp := running(t)
-	log := written(digest(1)) + logLine("GRPC AC PUT %s OK", digest(2)) + uploaded("", "cas", digest(1))
+	log := written(digest(1)) + logLine("GRPC AC PUT %s OK", digest(2)) + uploaded("", "cas.v2", digest(1))
 	env := drainEnv(t, pid, stamp, log)
 	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "10"
 	path := filepath.Join(env["RUNNER_TEMP"], "bazel-remote.log")
@@ -664,7 +879,7 @@ func TestDrainWaitsForTheLastUploadWhileBazelRemoteRuns(t *testing.T) {
 func TestDrainCountsDroppedUploadsWithoutWaitingForThem(t *testing.T) {
 	pid, stamp := running(t)
 	log := written(digest(1)) + written(digest(2)) + logLine("GRPC CAS PUT %s OK", digest(3)) +
-		dropped + dropped + uploaded("", "cas", digest(1))
+		dropped + dropped + uploaded("", "cas.v2", digest(1))
 	env := drainEnv(t, pid, stamp, log)
 	out, code, took := drain(t, env)
 	if code != 0 {
@@ -673,27 +888,30 @@ func TestDrainCountsDroppedUploadsWithoutWaitingForThem(t *testing.T) {
 	if took > 5*time.Second {
 		t.Fatalf("the drain waited %s for uploads bazel-remote dropped", took)
 	}
+	if got, want := uploadCounts(t, out), []int{3, 1, 0, 0, 2}; !slices.Equal(got, want) {
+		t.Fatalf("uploads accepted, stored, pending, failed, dropped %v, want %v: %q", got, want, out)
+	}
 	// The counts: uploads not shown finished, the bound in seconds, failed uploads and drops.
 	if got, want := warnedCounts(t, out), []int{0, 30, 0, 2}; !slices.Equal(got, want) {
 		t.Fatalf("warning counts %v, want %v: %q", got, want, out)
 	}
-	if strings.Contains(out, "fixture-bucket") {
+	if strings.Contains(out, fixtureR2Bucket) {
 		t.Fatal("the drain printed a line of the private log")
 	}
 }
 
-// An upload that S3 refused finishes, so the drain does not wait for it, and it is not stored, so
-// the drain warns with it counted as failed: an expired session or a refused write loses the
-// upload. A blob that a later upload stored, or that the bucket already held, did not fail.
+// An upload that the bucket refused finishes, so the drain does not wait for it, and it is not
+// stored, so the drain warns with it counted as failed: a refused write loses the upload. A blob
+// that a later upload stored, or that the bucket already held, did not fail.
 func TestDrainCountsFailedUploads(t *testing.T) {
 	pid, stamp := running(t)
 	refused, retried, held := digest(31), digest(32), digest(33)
 	log := written(refused) + logLine("GRPC CAS PUT %s OK", retried) + logLine("GRPC AC PUT %s OK", held) +
-		logLine("S3 UPLOAD fixture-bucket %s The provided token has expired.", object("", "cas", refused)) +
-		logLine("S3 UPLOAD fixture-bucket %s Access Denied.", object("", "cas", retried)) +
-		uploaded("", "cas", retried) +
-		logLine("S3 UPLOAD fixture-bucket %s Access Denied.", object("", "ac", held)) +
-		logLine("S3 DOWNLOAD fixture-bucket %s OK", object("", "ac", held))
+		logLine("S3 UPLOAD "+fixtureR2Bucket+" %s Access Denied.", object("", "cas.v2", refused)) +
+		logLine("S3 UPLOAD "+fixtureR2Bucket+" %s Access Denied.", object("", "cas.v2", retried)) +
+		uploaded("", "cas.v2", retried) +
+		logLine("S3 UPLOAD "+fixtureR2Bucket+" %s Access Denied.", object("", "ac", held)) +
+		logLine("S3 DOWNLOAD "+fixtureR2Bucket+" %s OK", object("", "ac", held))
 	env := drainEnv(t, pid, stamp, log)
 	out, code, took := drain(t, env)
 	if code != 0 {
@@ -705,7 +923,10 @@ func TestDrainCountsFailedUploads(t *testing.T) {
 	if got, want := warnedCounts(t, out), []int{0, 30, 1, 0}; !slices.Equal(got, want) {
 		t.Fatalf("warning counts %v, want %v: %q", got, want, out)
 	}
-	if strings.Contains(out, "fixture-bucket") {
+	if got, want := uploadCounts(t, out), []int{3, 2, 0, 1, 0}; !slices.Equal(got, want) {
+		t.Fatalf("uploads accepted, stored, pending, failed, dropped %v, want %v: %q", got, want, out)
+	}
+	if strings.Contains(out, fixtureR2Bucket) {
 		t.Fatal("the drain printed a line of the private log")
 	}
 }
@@ -715,7 +936,7 @@ func TestDrainCountsFailedUploads(t *testing.T) {
 // SECONDS, so a bound of 2 waits more than 1 s and not much more than 2 s.
 func TestDrainWarnsAtItsBoundAndNeverFails(t *testing.T) {
 	log := logLine("GRPC CAS PUT %s OK", digest(1)) + logLine("GRPC AC PUT %s OK", digest(2)) +
-		logLine("S3 DOWNLOAD fixture-bucket %s NOT FOUND", object("", "cas", digest(1)))
+		logLine("S3 DOWNLOAD "+fixtureR2Bucket+" %s NOT FOUND", object("", "cas.v2", digest(1)))
 	for _, c := range []struct {
 		name, seconds string
 		running       bool
@@ -746,7 +967,7 @@ func TestDrainWarnsAtItsBoundAndNeverFails(t *testing.T) {
 			if got, want := warnedCounts(t, out), []int{2, seconds, 0, 0}; !slices.Equal(got, want) {
 				t.Fatalf("warning counts %v, want %v: %q", got, want, out)
 			}
-			if strings.Contains(out, "fixture-bucket") {
+			if strings.Contains(out, fixtureR2Bucket) {
 				t.Fatal("the drain printed a line of the private log")
 			}
 		})
@@ -792,19 +1013,19 @@ func TestDrainWithNoBazelRemoteReturnsAtOnce(t *testing.T) {
 	}
 }
 
-// hitCounts is the build, test and unread counts of the one remote-cache-hits line in out.
-func hitCounts(t *testing.T, out string) [3]int {
+// lineInts is the counts of the one line in out that pattern matches, one a group.
+func lineInts(t *testing.T, out, pattern string) []int {
 	t.Helper()
 	var counts [][]string
 	for _, line := range strings.Split(out, "\n") {
-		if m := regexp.MustCompile(`^setup-bazel remote-cache-hits: build=(\d+) test=(\d+) unread=(\d+)$`).FindStringSubmatch(line); m != nil {
+		if m := regexp.MustCompile(pattern).FindStringSubmatch(line); m != nil {
 			counts = append(counts, m[1:])
 		}
 	}
 	if len(counts) != 1 {
-		t.Fatalf("%d remote-cache-hits lines in %q, want one", len(counts), out)
+		t.Fatalf("%d lines matching %s in %q, want one", len(counts), pattern, out)
 	}
-	var got [3]int
+	got := make([]int, len(counts[0]))
 	for i, digits := range counts[0] {
 		n, err := strconv.Atoi(digits)
 		if err != nil {
@@ -813,6 +1034,32 @@ func hitCounts(t *testing.T, out string) [3]int {
 		got[i] = n
 	}
 	return got
+}
+
+// lineCounts is the three counts of the one line in out that pattern matches.
+func lineCounts(t *testing.T, out, pattern string) [3]int {
+	t.Helper()
+	return [3]int(lineInts(t, out, pattern))
+}
+
+// uploadCounts is the accepted, stored, pending, failed and dropped counts of the one
+// remote-cache-uploads line in out.
+func uploadCounts(t *testing.T, out string) []int {
+	t.Helper()
+	return lineInts(t, out, `^setup-bazel remote-cache-uploads: accepted=(\d+) stored=(\d+) pending=(\d+) failed=(\d+) dropped=(\d+)$`)
+}
+
+// hitCounts is the build, test and unread counts of the one remote-cache-hits line in out.
+func hitCounts(t *testing.T, out string) [3]int {
+	t.Helper()
+	return lineCounts(t, out, `^setup-bazel remote-cache-hits: build=(\d+) test=(\d+) unread=(\d+)$`)
+}
+
+// downloadCounts is the downloads, bytes and unread counts of the one remote-cache-s3-downloads
+// line in out.
+func downloadCounts(t *testing.T, out string) [3]int {
+	t.Helper()
+	return lineCounts(t, out, `^setup-bazel remote-cache-s3-downloads: downloads=(\d+) bytes=(\d+) unread=(\d+)$`)
 }
 
 // entry puts an action cache entry in bazel-remote's directory as bazel-remote keeps one it served,
@@ -857,7 +1104,68 @@ func TestDrainCountsTheJobsRemoteHits(t *testing.T) {
 	if got, want := hitCounts(t, out), [3]int{2, 1, 1}; got != want {
 		t.Fatalf("hits build, test, unread %v, want %v: %q", got, want, out)
 	}
-	if strings.Contains(out, "fixture-bucket") {
+	if strings.Contains(out, fixtureR2Bucket) {
+		t.Fatal("the drain printed a line of the private log")
+	}
+}
+
+// cached puts a file of size bytes at rel in bazel-remote's directory, as bazel-remote keeps an
+// object it downloaded. The file is sparse, so a size of gigabytes takes no disk.
+func cached(t *testing.T, env map[string]string, rel string, size int64) {
+	t.Helper()
+	path := filepath.Join(env["RUNNER_TEMP"], "bazel-remote", rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The drain prints what the job downloaded from the bucket: each S3 DOWNLOAD line that ends OK is
+// one GET, of the object bazel-remote then keeps in its directory byte for byte, a CAS blob at
+// cas.v2/<first two digits>/<hash>-<size>-<random> and an action cache entry at
+// ac.v2/<first two digits>/<hash>-<random>. It counts the GETs, sums the apparent sizes of their
+// objects, and counts as unread a GET whose object the directory no longer holds. A download that
+// found nothing, a lookup, an upload, a blob the job wrote and an entry of the other kind with the
+// same hash are not counted.
+func TestDrainCountsTheBytesTheJobDownloaded(t *testing.T) {
+	pid, stamp := running(t)
+	blob, large, twice, action, scratch, gone, missing, wrote := digest(41), digest(42), digest(43), digest(44), digest(45), digest(46), digest(47), digest(48)
+	download := func(prefix, kind, hash, status string) string {
+		return logLine("S3 DOWNLOAD "+fixtureR2Bucket+" %s %s", object(prefix, kind, hash), status)
+	}
+	log := download("", "cas.v2", blob, "OK") +
+		download("", "cas.v2", large, "OK") +
+		// Two lookups at once that both missed bazel-remote's directory: two GETs.
+		download("", "cas.v2", twice, "OK") +
+		download("", "cas.v2", twice, "OK") +
+		download("", "ac", action, "OK") +
+		download("scratch/", "cas.v2", scratch, "OK") +
+		download("", "cas.v2", gone, "OK") +
+		download("", "cas.v2", missing, "NOT FOUND") +
+		logLine("S3 CONTAINS "+fixtureR2Bucket+" %s OK", object("", "cas.v2", missing)) +
+		written(wrote) + uploaded("", "cas.v2", wrote)
+	env := drainEnv(t, pid, stamp, log)
+	cached(t, env, "cas.v2/"+blob[:2]+"/"+blob+"-120-123456789", 120)
+	cached(t, env, "cas.v2/"+large[:2]+"/"+large+"-9000000000-223456789", 5<<30)
+	cached(t, env, "cas.v2/"+twice[:2]+"/"+twice+"-40-323456789", 31)
+	cached(t, env, "ac.v2/"+action[:2]+"/"+action+"-423456789", 77)
+	cached(t, env, "cas.v2/"+scratch[:2]+"/"+scratch+"-10-523456789", 9)
+	cached(t, env, "cas.v2/"+wrote[:2]+"/"+wrote+"-1000-623456789", 800)
+	// An action cache entry with the hash of the CAS blob the directory no longer holds.
+	cached(t, env, "ac.v2/"+gone[:2]+"/"+gone+"-723456789", 1000)
+	out, code, _ := drain(t, env)
+	if code != 0 || len(warnings(out)) != 0 {
+		t.Fatalf("exit %d, output %q; want a success with no warning", code, out)
+	}
+	if got, want := downloadCounts(t, out), [3]int{7, 120 + 5<<30 + 2*31 + 77 + 9, 1}; got != want {
+		t.Fatalf("downloads, bytes, unread %v, want %v: %q", got, want, out)
+	}
+	if strings.Contains(out, fixtureR2Bucket) {
 		t.Fatal("the drain printed a line of the private log")
 	}
 }

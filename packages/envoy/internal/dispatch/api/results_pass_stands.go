@@ -85,6 +85,12 @@ func (p passRoles) any() bool {
 // head is the newest, and a pass at any of them is no pass that stands. A check that compared with
 // nothing because there is no pull request and no branch answers no: there is nothing for a pass
 // to stand at, and that is a fact about the work rather than a failed read.
+//
+// A `before_merge` check a failed discovery of a result commit's pull requests could extend
+// (comparison.unread, headBases) answers unknown for model.PassStandsReasonReadFailed, whatever it
+// would answer of the heads it names: the pull request the discovery missed may be a head a pass
+// must stand at. Where it names subjects, each keeps the state its own results give it
+// (eachSubjectStands); where it names none, the discovery may have missed the one it would name.
 func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
 	if compared.live {
 		return liveResultStands(check, compared)
@@ -92,14 +98,21 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 	if check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch {
 		return newestResultStands(check, compared)
 	}
-	if compared.reason == model.ReasonRepositoryUnreadable {
+	switch compared.reason {
+	case model.ReasonNotYetDue, model.ReasonNoPullRequestOnBranches:
+		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
+	case model.ReasonRepositoryUnreadable:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}
 	}
 	if named, ok := compared.namedCommit(); ok && check.When == docs.CheckWhenBeforeMerge {
 		return namedCommitStands(check, compared, named, passAndFailCommits(check))
 	}
-	if (len(compared.subjects) == 0 && check.CI != nil && check.CI.State == model.CIStateUnread) || compared.unordered {
-		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+	if (len(compared.subjects) == 0 && (compared.unread != "" || check.CI != nil && check.CI.State == model.CIStateUnread)) || compared.unordered {
+		reason := model.PassStandsReasonReadFailed
+		if compared.unread == "" && !compared.unordered {
+			reason = unreadReason(check.CI)
+		}
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: reason}
 	}
 	conflicted := passAndFailCommits(check)
 	if check.When == docs.CheckWhenBeforeMerge && len(compared.subjects) > 0 {
@@ -144,7 +157,7 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 // Results is empty. A read at one commit places each result at that commit or at another
 // (commitStands), so no pass there is held up by a commit Dispatch could not place. A check CI
 // proves is read at the named commit in each repository where that commit heads an open or a
-// merged pull request among the check's rows (ciHeadsOf), each read in compared.ci, which, like
+// merged pull request among the check's rows (issueCIHeads), each read in compared.ci, which, like
 // the results derived for the check, holds the check's own heads alone. Where any of those reads
 // did not answer (unread), the commit is unknown for model.PassStandsReasonReadFailed with no
 // result named, whichever head comes first: the run that read missed may be a fail, and a fail in
@@ -157,11 +170,22 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 // rows hold no open or merged pull request head at all: Dispatch read no run there, and only
 // recorded results decide it. The runs of heads at other commits do not decide it, though a run at
 // the same commit in another repository among the check's heads counts there as at any head.
+//
+// A head whose `ci` the window's snapshot could not decide (ciCaseSnapshotUndecided) leaves the
+// commit unknown for snapshot_undecided instead, unless another head's read there failed.
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
+	reason := ""
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
-			return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+			// A read that failed decides over a run the snapshot could not decide, whichever
+			// head comes first.
+			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
+				break
+			}
 		}
+	}
+	if reason != "" {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: reason}
 	}
 	subject := subjectState(check, basis, conflicted, check.CI)
 	stands := displaymodel.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles, NoRole: subject.NoRole, Results: subject.Results}
@@ -171,15 +195,34 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	return stands
 }
 
+// passStandsReasonSnapshotUndecided is why a check is unknown at a commit where the merge window's
+// snapshot, the gate's evidence (ciSnapshotEvidence), decides no run of it: unread, as a failed
+// read is, so no pass there stands and a run in another repository at that commit can still fail
+// it, but no read failed, so the gate keeps the results read (gateResultsOf). Only the gate's read
+// at a head holds a snapshot, so no route serves this reason.
+const passStandsReasonSnapshotUndecided = "snapshot_undecided"
+
+// unreadReason is the reason an unread `ci` leaves a check or a subject unknown for:
+// snapshot_undecided where the window's snapshot decided no run (ciCaseSnapshotUndecided), and
+// read_failed for every other unread read.
+func unreadReason(ci *model.CheckCI) string {
+	if ci != nil && ci.Case == ciCaseSnapshotUndecided {
+		return passStandsReasonSnapshotUndecided
+	}
+	return model.PassStandsReasonReadFailed
+}
+
 // eachSubjectStands is passStandsOf for a `before_merge` check compared with heads: yes only
 // where a pass stands at each subject; no where one subject holds only a fail or nothing; unknown
-// where none is no and one is unknown (R7), or where a branch head could not be read, or where a
-// pass is held up only by a commit Dispatch could not place. Every answer names each subject's
-// state. A yes names a role only where each subject names it (R6), in the order of the first
-// subject: two roles that passed at two heads are no role that passed at each. An unknown answer
-// takes the reason model.PassStandsReasonPassAndFail where any subject holds a pass and a fail at
-// its commit, whatever the order of the subjects, and a no takes no reason: a subject's
-// read_failed is the subject's alone.
+// where none is no and one is unknown (R7), or where a pass is held up only by a commit Dispatch
+// could not place. Every answer names each subject's state. A yes names a role only where each
+// subject names it (R6), in the order of the first subject: two roles that passed at two heads
+// are no role that passed at each. An unknown answer takes the reason
+// model.PassStandsReasonPassAndFail where any subject holds a pass and a fail at its commit,
+// whatever the order of the subjects, and a no takes no reason: a subject's read_failed is the
+// subject's alone. A failed discovery of the check's heads (comparison.unread) leaves every
+// answer but that pass and fail unknown for model.PassStandsReasonReadFailed, a yes and a no
+// alike, since it may have missed a subject; each subject keeps its own state.
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
@@ -200,12 +243,13 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 	placedNowhere := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		return result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown
 	})
-	// A head Dispatch could not read is a subject whose state is unknown, so every subject it
-	// read passing is not yet a yes; and a pass held up only by a commit Dispatch could not place
-	// may stand at that head, so a no for want of a pass is not yet a no.
+	// A failed discovery may have missed a subject, so no answer the subjects give stands; and a
+	// pass held up only by a commit Dispatch could not place may stand at a head, so a no for want
+	// of a pass is not yet a no.
 	switch {
-	case stands.Answer == model.PassStandsYes && compared.unread != "",
-		stands.Answer == model.PassStandsNo && placedNowhere:
+	case compared.unread != "" && stands.Reason != model.PassStandsReasonPassAndFail:
+		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonReadFailed
+	case stands.Answer == model.PassStandsNo && placedNowhere:
 		stands.Answer, stands.Reason = model.PassStandsUnknown, ""
 	}
 	if stands.Answer != model.PassStandsYes {
@@ -263,7 +307,7 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, conflic
 		return state
 	}
 	if ci != nil && ci.State == model.CIStateUnread {
-		state.Answer, state.Reason = model.PassStandsUnknown, model.PassSubjectReasonReadFailed
+		state.Answer, state.Reason = model.PassStandsUnknown, unreadReason(ci)
 		return state
 	}
 	newestFail := ""
@@ -336,8 +380,14 @@ func passAndFailCommits(check displaymodel.CheckBlock) map[string]bool {
 }
 
 // newestResultStands reads branch results newest first. The first result that counts decides,
-// unless a result Dispatch could not place precedes it, or both verdicts count at its commit.
+// unless a result Dispatch could not place precedes it, or both verdicts count at its commit. A
+// comparison a failed discovery may have missed the issue's first merge of (comparison.mergeUnread)
+// answers unknown for read_failed whatever its results say, also where it holds none: the missed
+// merge may change where every result stands.
 func newestResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+	if compared.mergeUnread != "" {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+	}
 	switch compared.reason {
 	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "read_failed"}
@@ -378,9 +428,15 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 }
 
 // liveResultStands reads only the current deploy's interval. Unlike a code check, a live
-// check's newest verdict decides even when both verdicts were recorded at that build.
+// check's newest verdict decides even when both verdicts were recorded at that build. A
+// comparison a failed discovery may have missed the issue's first merge of (comparison.mergeUnread)
+// answers unknown for read_failed, as newestResultStands does.
 func liveResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
 	answer := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Deploy: compared.deploy}
+	if compared.mergeUnread != "" {
+		answer.Reason = model.PassStandsReasonReadFailed
+		return answer
+	}
 	switch compared.reason {
 	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
 		answer.Reason = "read_failed"

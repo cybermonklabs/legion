@@ -16,11 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -37,9 +37,9 @@ type StoreDrive struct {
 	// Name is the drive as a failure names it: the site it drives, and what it drives that site
 	// over where the test drives one site twice.
 	Name string
-	// Sites are the sites of the register of the store's writers (lockstep.StoreWriteCallSites)
-	// whose real code the drive runs: the site Name names, and every listed site that one runs in
-	// turn.
+	// Sites are the sites of the register of the store's writers
+	// (graphstoretest.StoreWriteCallSites) whose real code the drive runs: the site Name names, and
+	// every listed site that one runs in turn.
 	Sites []string
 	// Database is the database the drive writes, which its tuples are read off.
 	Database *store.Store
@@ -65,7 +65,7 @@ var ImportedDrives func(*testing.T) []StoreDrive
 // passes; and on every site a drive says it runs that the register does not list.
 func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
 	t.Helper()
-	listed := lockstep.StoreWriteCallSites()
+	listed := graphstoretest.StoreWriteCallSites()
 	driven := map[string][]string{}
 	for _, drive := range drives {
 		for _, site := range drive.Sites {
@@ -74,13 +74,13 @@ func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
 	}
 	for _, site := range slices.Sorted(maps.Keys(listed)) {
 		if len(driven[site]) == 0 {
-			t.Errorf("the register of the store's writers (lockstep.StoreWriteCallSites) lists %s, and no drive of this test runs it: drive its real code here and read off graph_tuples what it appends, so a kind it appends cannot go uncounted",
+			t.Errorf("the register of the store's writers (graphstoretest.StoreWriteCallSites) lists %s, and no drive of this test runs it: drive its real code here and read off graph_tuples what it appends, so a kind it appends cannot go uncounted",
 				site)
 		}
 	}
 	for _, site := range slices.Sorted(maps.Keys(driven)) {
 		if _, ok := listed[site]; !ok {
-			t.Errorf("%s says it runs %s, which the register of the store's writers (lockstep.StoreWriteCallSites) does not list",
+			t.Errorf("%s says it runs %s, which the register of the store's writers (graphstoretest.StoreWriteCallSites) does not list",
 				strings.Join(driven[site], " and "), site)
 		}
 	}
@@ -435,12 +435,11 @@ const (
 	seedCommentsDrive  = "cmd/dispatch-seed/write_items.go#writeComments"
 )
 
-// seedScale is the scale the seed runs at: the smallest of those tried at which it runs whole,
-// writing four issues, eight documents, sixteen asks with their followers and seventy-four
-// comments, the asks and the comments each in one batch (cmd/dispatch-seed's batchItems). Every
-// count of its data set is at least one at any scale (its scaled), but below this the seed fails:
-// at 0.000175, 0.00015 and 0.0001 its report reads a parent with no children and exits 1, and at
-// 0.000001, with one issue, its issue links index past the issues it has.
+// seedScale is the scale the seed runs at, the one these drives were measured on: it writes four
+// issues, eight documents, sixteen asks with their followers and seventy-four comments, the asks
+// and the comments each in one batch (cmd/dispatch-seed's batchItems). At this scale every count
+// of its data set, the Legion history's among them, is at least one, and the command refuses a
+// scale below its minScale, 0.0001.
 const seedScale = "0.0002"
 
 // seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.

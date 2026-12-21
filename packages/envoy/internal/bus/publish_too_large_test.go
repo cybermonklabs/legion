@@ -91,7 +91,9 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 // max payload in the words of the publish's own refusal, sending nothing. The bound is exact: an
 // envelope whose JSON is the max payload to the byte is not refused, and one byte more is. The
 // JSON is what counts, not the payload's length: a payload of '<', which the encoding writes as
-// six bytes each (\u003c), is refused though the payload alone is a quarter of the bound. A client
+// six bytes each (\u003c), is refused though the payload alone is a quarter of the bound. An
+// envelope stored under a Nats-Msg-Id (envelopeMsgID) is measured with that header, so the rows
+// that weigh the JSON alone carry neither an event id nor a dedupe key naming their event. A client
 // that has not connected yet knows no max payload and refuses nothing, leaving the publish to
 // answer for itself. A cached limit left below the server's refuses nothing by itself: an envelope
 // within the server's limit is let through, and one past it is refused naming the server's limit,
@@ -108,7 +110,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	maxPayload := int(client.Conn.MaxPayload())
 	envelope := func(payload string) contracts.Envelope {
 		return contracts.Envelope{
-			EventID:        "event",
+			EventID:        "",
 			Source:         "agent",
 			SourceEventID:  "source-event",
 			Topic:          "notifications.team.too-large",
@@ -165,39 +167,96 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		t.Fatalf("the publish of the envelope one byte past the bound answered %v, want the check's own refusal %q", published, checked)
 	}
 
-	// An envelope whose dedupe key names its event is stored under a Nats-Msg-Id (publishJetStream),
-	// and the send weighs that header with the data (checkEnvelopePayload), so the check counts it
-	// too: the bound is still exact with the header, and an envelope whose JSON alone fits is refused
-	// when the header takes it past, in the same words as its publish's refusal.
-	t.Run("an envelope stored under a Nats-Msg-Id", func(t *testing.T) {
-		minted := func(payload string) contracts.Envelope {
+	// An envelope stored under a Nats-Msg-Id (envelopeMsgID: its dedupe key and topic where the key
+	// names its event, else its event id and topic) carries that header, and the send weighs it with
+	// the data (checkEnvelopePayload), so the check counts it too: the bound is still exact with the
+	// header, and an envelope whose JSON alone fits is refused when the header takes it past, in the
+	// same words as its publish's refusal.
+	for _, stored := range []struct {
+		name string
+		// mint is the row's envelope around payload, earns reports whether it takes the row's
+		// id, and id is the Nats-Msg-Id the row expects it stored under.
+		mint  func(payload string) contracts.Envelope
+		earns func(contracts.Envelope) bool
+		id    func(contracts.Envelope) string
+	}{
+		{"an envelope whose dedupe key names its event", func(payload string) contracts.Envelope {
 			item := envelope(payload)
 			item.DedupeKey = "publish." + strings.Repeat("0123456789abcdef", 2)
 			return item
+		}, contracts.DedupeKeyNamesTheUpstreamEvent, func(item contracts.Envelope) string { return ForwardMsgID(item.DedupeKey, item.Topic) }},
+		{"an envelope with an event id under a key its caller chose", func(payload string) contracts.Envelope {
+			item := envelope(payload)
+			item.EventID = "event"
+			return item
+		}, func(item contracts.Envelope) bool { return !contracts.DedupeKeyNamesTheUpstreamEvent(item) }, func(item contracts.Envelope) string { return ForwardMsgID(item.EventID, item.Topic) }},
+	} {
+		t.Run(stored.name+", stored under a Nats-Msg-Id", func(t *testing.T) {
+			minted := stored.mint
+			if !stored.earns(minted("p")) {
+				t.Fatalf("UNKNOWN: the envelope %+v does not take the row's Nats-Msg-Id", minted("p"))
+			}
+			header := envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{stored.id(minted("p"))}}})
+			fill := maxPayload - header - (encodedSize(minted("p")) - 1)
+			atBound, pastBound := minted(strings.Repeat("p", fill)), minted(strings.Repeat("p", fill+1))
+			if size := encodedSize(pastBound); size > maxPayload {
+				t.Fatalf("UNKNOWN: the envelope one byte past the bound with its header encodes alone to %d bytes, past the max payload, %d", size, maxPayload)
+			}
+			sentBefore := client.Conn.Stats().OutMsgs
+			if err := client.TooLargeToPublish(ctx, atBound); err != nil {
+				t.Fatalf("an envelope of exactly the max payload with its Nats-Msg-Id header was refused: %v", err)
+			}
+			checked := client.TooLargeToPublish(ctx, pastBound)
+			says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
+			if !errors.Is(checked, ErrTooLarge) || !strings.Contains(fmt.Sprint(checked), says) {
+				t.Fatalf("an envelope past the max payload only with its Nats-Msg-Id header: %v, want an ErrTooLarge saying %q", checked, says)
+			}
+			if sent := client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
+				t.Fatalf("the size checks sent %d messages, want none", sent)
+			}
+			if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
+				t.Fatalf("the publish of the envelope past the bound with its header answered %v, want the check's own refusal %q", published, checked)
+			}
+		})
+	}
+
+	// An envelope the listener's routes publish under the message id of its own dedupe key (a
+	// request that names its key) carries that longer id, and TooLargeToPublishByKey measures it:
+	// the bound is exact with that header, and the envelope one byte past it, which the shorter
+	// event-id measure lets through, is refused in the words of its by-key publish's refusal.
+	t.Run("an envelope with an event id under a key its caller chose, published by its key", func(t *testing.T) {
+		minted := func(payload string) contracts.Envelope {
+			item := envelope(payload)
+			item.EventID = "event"
+			return item
 		}
-		if !contracts.DedupeKeyNamesTheUpstreamEvent(minted("p")) {
-			t.Fatalf("UNKNOWN: the minted dedupe key %q earns no Nats-Msg-Id", minted("p").DedupeKey)
+		if contracts.DedupeKeyNamesTheUpstreamEvent(minted("p")) {
+			t.Fatalf("UNKNOWN: the envelope %+v names its event, so its id is already the dedupe key's", minted("p"))
 		}
-		header := envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(minted("p").DedupeKey, minted("p").Topic)}}})
-		fill := maxPayload - header - (encodedSize(minted("p")) - 1)
+		byKey := envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(minted("p").DedupeKey, minted("p").Topic)}}})
+		byEvent := envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(minted("p").EventID, minted("p").Topic)}}})
+		if byKey <= byEvent {
+			t.Fatalf("UNKNOWN: the by-key header weighs %d bytes, not more than the event-id header's %d", byKey, byEvent)
+		}
+		fill := maxPayload - byKey - (encodedSize(minted("p")) - 1)
 		atBound, pastBound := minted(strings.Repeat("p", fill)), minted(strings.Repeat("p", fill+1))
-		if size := encodedSize(pastBound); size > maxPayload {
-			t.Fatalf("UNKNOWN: the envelope one byte past the bound with its header encodes alone to %d bytes, past the max payload, %d", size, maxPayload)
-		}
 		sentBefore := client.Conn.Stats().OutMsgs
-		if err := client.TooLargeToPublish(ctx, atBound); err != nil {
-			t.Fatalf("an envelope of exactly the max payload with its Nats-Msg-Id header was refused: %v", err)
+		if err := client.TooLargeToPublishByKey(ctx, atBound); err != nil {
+			t.Fatalf("an envelope of exactly the max payload with its by-key Nats-Msg-Id header was refused: %v", err)
 		}
-		checked := client.TooLargeToPublish(ctx, pastBound)
+		if err := client.TooLargeToPublish(ctx, pastBound); err != nil {
+			t.Fatalf("UNKNOWN: the event-id measure refused the envelope one byte past the by-key bound: %v", err)
+		}
+		checked := client.TooLargeToPublishByKey(ctx, pastBound)
 		says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
-		if !errors.Is(checked, ErrTooLarge) || !strings.Contains(fmt.Sprint(checked), says) {
-			t.Fatalf("an envelope past the max payload only with its Nats-Msg-Id header: %v, want an ErrTooLarge saying %q", checked, says)
+		if !errors.Is(checked, ErrTooLarge) || !errors.Is(checked, ErrRefused) || !strings.Contains(fmt.Sprint(checked), says) {
+			t.Fatalf("an envelope past the max payload only with its by-key Nats-Msg-Id header: %v, want an ErrRefused naming ErrTooLarge saying %q", checked, says)
 		}
 		if sent := client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
 			t.Fatalf("the size checks sent %d messages, want none", sent)
 		}
-		if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
-			t.Fatalf("the publish of the envelope past the bound with its header answered %v, want the check's own refusal %q", published, checked)
+		if _, published := client.PublishAckByKeyOn(ctx, pastBound, true); published == nil || published.Error() != checked.Error() {
+			t.Fatalf("the by-key publish of the envelope past the bound answered %v, want the check's own refusal %q", published, checked)
 		}
 	})
 

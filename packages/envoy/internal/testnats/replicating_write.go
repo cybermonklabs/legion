@@ -3,15 +3,18 @@
 package testnats
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // wrongLastSequenceReplicated is JetStream's wrong last sequence as the leader of a stream of more
@@ -79,6 +82,17 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 // (a Create that lost reads the key back, and that read can wait out its JetStream MaxWait). The
 // hold returns only once the leader answers a write of subject with 10164, so the next write meets
 // the held one.
+//
+// A follower that hears no heartbeat while the routes are frozen campaigns at a later term. The
+// raced write's answer still comes from the hold's leader, at the hold's term, since nothing of
+// the campaign reaches that leader before the thaw; but once the routes thaw, the leader steps
+// down, the held write may be lost, and another member may take the lead, where a later write of
+// the test, sent through the leader's member, then needs a route. So the release fails the test
+// by name when the held write draws no answer within readWait of a change of the lead
+// (leaderChange), and when, once it is answered, member leader no longer leads the stream; a
+// change after which the held write landed and the same member leads again is only logged. The
+// probe fails by name when member leader's own copy stops leading, the one change that keeps the
+// probe from being answered.
 func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) func() {
 	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
@@ -99,7 +113,21 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	if err != nil {
 		t.Fatalf("read the last message of %s in %s: %v", subject, stream, err)
 	}
-
+	// The term member leader leads the stream's Raft group at as the hold begins: a copy at a later
+	// term is a follower that campaigned while the routes were frozen (leaderChange).
+	group := info.Cluster.RaftGroup
+	led := c.raftGroup(leader, group)
+	if led == nil || led.State != natsserver.Leader.String() {
+		t.Fatalf("member %s, which stream %s named its leader, no longer leads its Raft group %s as the hold begins: %+v", info.Cluster.Leader, stream, group, led)
+	}
+	term := led.Term
+	leads := func() bool {
+		g := c.raftGroup(leader, group)
+		return g != nil && g.State == natsserver.Leader.String()
+	}
+	moved := func(what string) string {
+		return fmt.Sprintf("the lead of stream %s changed while the hold of %s froze the cluster's routes, past term %d, at which %s led it as the hold began: %s", stream, subject, term, info.Cluster.Leader, what)
+	}
 	thaws := make([]func(), 0, len(c.routes))
 	for _, route := range c.routes {
 		thaws = append(thaws, route.freeze())
@@ -132,6 +160,8 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 		once.Do(func() {
 			thaw()
 			var refused error
+			var changedAt time.Time
+			lost := false
 			until(t, boundOf(t), fmt.Sprintf("the held write of %s in %s to be answered once released", subject, stream), func() (string, bool) {
 				select {
 				case <-ack.Ok():
@@ -139,14 +169,45 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 				case refused = <-ack.Err():
 					return fmt.Sprintf("refused: %v", refused), true
 				default:
+				}
+				change := c.leaderChange(group, term)
+				if change == "" {
 					return "no answer yet", false
 				}
+				if changedAt.IsZero() {
+					changedAt = time.Now()
+				}
+				lost = time.Since(changedAt) > readWait
+				return "no answer yet, and the lead changed: " + change, lost
 			})
+			if lost {
+				t.Errorf("%s", moved(fmt.Sprintf("%s, and the held write drew no answer within %s of it: it may be lost", c.leaderChange(group, term), readWait)))
+				return
+			}
+			if c.leaderChange(group, term) != "" {
+				// The answer can come before member leader has heard of the later term (its copy
+				// committed the write at the old one): it learns of it from the campaign's vote
+				// request, released by the same thaw, and then steps down and campaigns. So who
+				// leads is judged once member leader's own copy is past term and names a leader,
+				// or once readWait has passed.
+				c.settledPast(t, group, leader, term)
+			}
+			if !leads() {
+				answer := "acknowledged"
+				if refused != nil {
+					answer = fmt.Sprintf("refused: %v", refused)
+				}
+				t.Errorf("%s", moved(fmt.Sprintf("%s, and member %s no longer leads it, so a later write of the test through its member needs a route (the held write was %s)", c.leaderChange(group, term), info.Cluster.Leader, answer)))
+				return
+			}
 			if refused != nil {
 				t.Errorf("the held write of %s in %s did not land: %v", subject, stream, refused)
 				return
 			}
-			c.awaitApplied(t, stream, info.Cluster.RaftGroup, leader)
+			if change := c.leaderChange(group, term); change != "" {
+				t.Logf("testnats: the held write of %s landed and %s leads stream %s again, after a change of its lead while the routes were frozen: %s", subject, info.Cluster.Leader, stream, change)
+			}
+			c.awaitApplied(t, stream, group, leader)
 		})
 	}
 	t.Cleanup(release)
@@ -157,6 +218,9 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	// server's own fact (until, testDeadline). A hold whose wait reaches that end is released by the
 	// cleanup registered above.
 	until(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
+		if !leads() {
+			t.Fatalf("%s", moved(fmt.Sprintf("member %s stopped leading it before it held the write in process (%s)", info.Cluster.Leader, c.leaderChange(group, term))))
+		}
 		_, err := js.Publish(subject, last.Data, natsgo.ExpectLastSequencePerSubject(last.Sequence+1), natsgo.AckWait(readWait))
 		return err, errors.Is(err, wrongLastSequenceReplicated)
 	})
@@ -201,22 +265,7 @@ func (c *Cluster) AwaitReplicated(t testing.TB, stream string) {
 // stream (Server.Raftz).
 func (c *Cluster) awaitApplied(t testing.TB, stream, group string, leader int) {
 	t.Helper()
-	raft := func(i int) *natsserver.RaftzGroup {
-		srv := c.Servers[i].natsServer()
-		if srv == nil {
-			return nil
-		}
-		status := srv.Raftz(&natsserver.RaftzOptions{AccountFilter: natsserver.DEFAULT_GLOBAL_ACCOUNT, GroupFilter: group})
-		if status == nil {
-			return nil
-		}
-		for _, groups := range *status {
-			if g, ok := groups[group]; ok {
-				return &g
-			}
-		}
-		return nil
-	}
+	raft := func(i int) *natsserver.RaftzGroup { return c.raftGroup(i, group) }
 	led := raft(leader)
 	if led == nil {
 		t.Errorf("member %s holds no Raft group %s of stream %s", c.Name(leader), group, stream)
@@ -233,6 +282,50 @@ func (c *Cluster) awaitApplied(t testing.TB, stream, group string, leader int) {
 			return reading, c.Servers[i].natsServer() == nil || g != nil && g.Applied >= led.Committed
 		})
 	}
+}
+
+// raftGroup is member i's copy of the Raft group named group of a stream of the global account,
+// as the member lists it (Server.Raftz), or nil for a member that is not running or lists no such
+// group.
+func (c *Cluster) raftGroup(i int, group string) *natsserver.RaftzGroup {
+	srv := c.Servers[i].natsServer()
+	if srv == nil {
+		return nil
+	}
+	status := srv.Raftz(&natsserver.RaftzOptions{AccountFilter: natsserver.DEFAULT_GLOBAL_ACCOUNT, GroupFilter: group})
+	if status == nil {
+		return nil
+	}
+	for _, groups := range *status {
+		if g, ok := groups[group]; ok {
+			return &g
+		}
+	}
+	return nil
+}
+
+// leaderChange says how the lead of the Raft group named group has changed since a leader led it
+// at term: "member <name> lists it at term <n>, led by <leader>" for the first running member
+// whose copy is at a later term, a candidate's included, or "" while none is.
+func (c *Cluster) leaderChange(group string, term uint64) string {
+	for i := range c.Servers {
+		if g := c.raftGroup(i, group); g != nil && g.Term > term {
+			return fmt.Sprintf("member %s lists it at term %d, led by %q", c.Name(i), g.Term, g.Leader)
+		}
+	}
+	return ""
+}
+
+// settledPast waits, for readWait at most, until member i's copy of the Raft group named group is
+// past term and names a leader: once a copy has campaigned past term, member i settles on the
+// group's new term after an election, and who leads the group is then known to member i.
+func (c *Cluster) settledPast(t testing.TB, group string, i int, term uint64) {
+	t.Helper()
+	end := time.Now().Add(readWait)
+	until(t, boundOf(t), fmt.Sprintf("member %s to settle the lead of Raft group %s past term %d", c.Name(i), group, term), func() (string, bool) {
+		g := c.raftGroup(i, group)
+		return fmt.Sprintf("%+v", g), g != nil && g.Term > term && g.Leader != "" || !time.Now().Before(end)
+	})
 }
 
 // RacedKeyValue is a handle of a bucket of more than one copy on a cluster whose next conditional
@@ -296,7 +389,7 @@ func (kv *RacedKeyValue) race(key string, write func() error) error {
 	release := kv.cluster.HoldReplicatingWrite(kv.t, "KV_"+bucket, "$KV."+bucket+"."+key)
 	err := write()
 	release()
-	if !errors.Is(err, wrongLastSequenceReplicated) {
+	if !replicatedWrongLastSequence(err) {
 		kv.t.Errorf("the write of %s raced against a write still being replicated was answered %v, want the replicated stream's wrong last sequence, 10164", key, err)
 	}
 	kv.mu.Lock()
@@ -323,4 +416,47 @@ func (kv *RacedKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error {
 
 func (kv *RacedKeyValue) Purge(key string, opts ...natsgo.DeleteOpt) error {
 	return kv.race(key, func() error { return kv.KeyValue.Purge(key, opts...) })
+}
+
+// replicatedWrongLastSequence reports whether err is the replicated stream's wrong last sequence,
+// 10164, as the legacy handle answers it (nats.APIError) or as the jetstream handle does
+// (jetstream.APIError).
+func replicatedWrongLastSequence(err error) bool {
+	var api *jetstream.APIError
+	return errors.Is(err, wrongLastSequenceReplicated) ||
+		errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant
+}
+
+// Watching wraps inner, the bucket's jetstream handle, so that its conditional writes race as the
+// legacy handle's do and count with them: a write given its caller's context
+// (bus.KeyValue.CreateWithin, UpdateWithin, DeleteWithin) goes through the jetstream handle, so a
+// test installs both (bus.NewKeyValue(raced, raced.Watching(inner), streams)).
+func (kv *RacedKeyValue) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &racedJetStream{KeyValue: inner, raced: kv}
+}
+
+// racedJetStream is RacedKeyValue's jetstream twin.
+type racedJetStream struct {
+	jetstream.KeyValue
+	raced *RacedKeyValue
+}
+
+func (j *racedJetStream) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	var revision uint64
+	err := j.raced.race(key, func() (err error) { revision, err = j.KeyValue.Create(ctx, key, value, opts...); return err })
+	return revision, err
+}
+
+func (j *racedJetStream) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	var revision uint64
+	err := j.raced.race(key, func() (err error) { revision, err = j.KeyValue.Update(ctx, key, value, last); return err })
+	return revision, err
+}
+
+func (j *racedJetStream) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	return j.raced.race(key, func() error { return j.KeyValue.Delete(ctx, key, opts...) })
+}
+
+func (j *racedJetStream) Purge(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	return j.raced.race(key, func() error { return j.KeyValue.Purge(ctx, key, opts...) })
 }

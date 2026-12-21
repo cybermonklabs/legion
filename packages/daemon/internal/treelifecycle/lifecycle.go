@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -69,7 +70,7 @@ func (staleEpochError) Unwrap() error { return ErrEpochStale }
 // lifecycle operation takes this lock too; pg_advisory_xact_lock is re-entrant in the fact
 // transaction and is released with it.
 func Serialize(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))"); err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyApplyFact); err != nil {
 		return fmt.Errorf("serialize tree lifecycle: %w", err)
 	}
 	return nil
@@ -270,7 +271,9 @@ func ReserveCleanup(ctx context.Context, tx pgx.Tx, project, tree string, author
 
 // CheckReservation proves the physical cleanup caller holds the current reservation epoch. It takes
 // the shared serializer before the lifecycle row, as every lifecycle operation does. The authority
-// was checked when the reservation was taken through its own entry point; the epoch names it.
+// was checked when the reservation was taken through its own entry point; the epoch names it. A
+// reservation whose cleanup has confirmed answers ErrLifecycleClosed, and so does one whose tree
+// has since opened a later epoch: Open opens one only after the cleanup confirmed.
 func CheckReservation(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint64) error {
 	if epoch == 0 {
 		return fmt.Errorf("check cleanup reservation of tree %s: unbound lifecycle epoch", tree)
@@ -282,7 +285,10 @@ func CheckReservation(ctx context.Context, tx pgx.Tx, project, tree string, epoc
 	if err != nil {
 		return fmt.Errorf("check cleanup reservation of tree %s: %w", tree, err)
 	}
-	if lifecycle.Epoch != epoch || !lifecycle.CleanupStarted || !lifecycle.CleanupConfirmedAt.IsZero() {
+	switch {
+	case lifecycle.Epoch > epoch, lifecycle.Epoch == epoch && !lifecycle.CleanupConfirmedAt.IsZero():
+		return fmt.Errorf("check cleanup reservation of tree %s at epoch %d: %w", tree, epoch, ErrLifecycleClosed)
+	case lifecycle.Epoch != epoch || !lifecycle.CleanupStarted:
 		return fmt.Errorf("check cleanup reservation of tree %s: reservation is not current", tree)
 	}
 	return nil

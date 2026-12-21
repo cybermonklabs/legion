@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -12,6 +13,11 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { resolveModSocketPath } from "../hooks/mod-protocol"
+import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
+import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
+import { modSocketScratch } from "./mod-socket-scratch"
+import { buildPlugin } from "./plugin-build"
 import {
   exerciseRealTakeRetention,
   expectReference,
@@ -39,8 +45,8 @@ import { recordedTakes } from "./recorded-takes"
 // The session has an isolated HOME and CLAUDE_CONFIG_DIR, and one stand-in is both its Messages
 // endpoint (`ANTHROPIC_BASE_URL`) and Dispatch (`DISPATCH_URL`), whose
 // answers route serves a list each case changes between moments. LEGION_TEST_CLAUDE names the
-// binary: the version the repository's .claude-code-pin pins, which CI installs
-// (.github/actions/install-claude-code). A run without one skips, except on GitHub Actions, where a
+// binary: the version the repository's .claude-code-pin pins, the declared claude tool of
+// bun_test_alone (bazel/tools/defs.bzl). A run without one skips, except on GitHub Actions, where a
 // skip would hide the only run of the check (GITHUB_ACTIONS, not CI: agent harnesses on the devbox
 // export CI=true).
 const claude = process.env["LEGION_TEST_CLAUDE"]
@@ -64,17 +70,12 @@ const binary = (): string => {
   return claude
 }
 
-const packageRoot = resolve(import.meta.dir, "..")
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
 const makeRoot = temporaryDirectories("claude-reference")
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
-  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--out", plugin], {
-    cwd: packageRoot,
-    stderr: "pipe",
-  })
-  if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  buildPlugin(plugin)
 })
 /** What a case waits for at most: a process's exit, or a turn's result line. */
 const WAIT_MS = 60_000
@@ -589,6 +590,7 @@ test.skipIf(skipped)(
 test.skipIf(skipped)(
   "compaction: after `/compact` in stream-json, the next Messages request carries the list",
   async () => {
+    useRowGuard(WAIT_MS * 4)
     const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the compaction.", 30)
     setup.standin.list = [first]
@@ -661,7 +663,26 @@ describe("over NATS", () => {
     setup.standin.reference = routes
     setup.env["ENVOY_URL"] = setup.standin.base
     setup.env["ENVOY_NATS_URL"] = natsUrl()
+    // With Envoy on, Claude Code's mod polls this session's server, and a headless Claude Code
+    // starts a turn queued behind another, and exits, only once the poll in flight comes back:
+    // up to 5 s at the default hold, several times a row (`MOD_POLL_HOLD_VARIABLE`). 250 ms is
+    // the mod's own shortest poll pass (`POLL_FLOOR_MS` in `hooks/mod.ts`).
+    setup.env[MOD_POLL_HOLD_VARIABLE] = "250"
     return { ...setup, routes }
+  }
+
+  /** A session whose `CLAUDE_CONFIG_DIR` is too deep for the mod's socket and whose home's
+   *  `.claude` holds it, with no run directory: a Legion pane under tmux whose state directory and
+   *  claim token together pass 54 bytes. */
+  async function deepConfigSetUp(): Promise<RealClaudeSetup> {
+    const setup = await realSetUp()
+    const home = await modSocketScratch("claude-home-", "HOME")
+    cleanup.push(() => rm(home, { recursive: true, force: true }))
+    const config = join(setup.root, "c".repeat(64))
+    await mkdir(config, { recursive: true })
+    setup.env["CLAUDE_CONFIG_DIR"] = config
+    setup.env["HOME"] = home
+    return { ...setup, pluginData: join(config, "plugins", "data", "claude-envoy-inline") }
   }
 
   async function transcriptOf(setup: ClaudeSetup): Promise<string> {
@@ -1145,6 +1166,9 @@ describe("over NATS", () => {
     async () => {
       const began = performance.now()
       const setup = await realSetUp()
+      // The row waits for the still-running notice, which the router sends once the command has
+      // run `COMMAND_WAITING_MS`, 10 s, unless the variable names a shorter wait.
+      setup.env[COMMAND_WAITING_VARIABLE] = "500"
       const keep = preservedItems(setup.session)
       setup.routes.items = keep
       const host = streamSession(setup, ["--session-id", setup.session])
@@ -1339,6 +1363,52 @@ describe("over NATS", () => {
       expect(newestReference(absent.body), "released Claude: the response at main's list").toBe(
         newestReference(flagged.body),
       )
+    },
+  )
+
+  // The socket path under such a `CLAUDE_CONFIG_DIR` passes the bound, so the link goes under the
+  // home's `.claude`, where the mod looks too: the router gets the mod's row of a person's Send.
+  test.skipIf(skipped)(
+    "real mod link: a configuration directory too deep for the socket links under the home, and a NATS Send's row reaches the router",
+    async () => {
+      const setup = await deepConfigSetUp()
+      expect(setup.env["XDG_RUNTIME_DIR"]).toBeUndefined()
+      expect(
+        resolveModSocketPath(setup.session, {
+          CLAUDE_CONFIG_DIR: setup.env["CLAUDE_CONFIG_DIR"],
+        }).refusal,
+      ).toContain("100 bytes")
+      const host = streamSession(setup, ["--session-id", setup.session])
+      await host.turn("Establish the deep configuration's session.")
+      // Before the barrier turn: a mod that never links then fails this wait by name, rather than
+      // as a held barrier turn that ends only when `WAIT_MS` kills Claude Code.
+      await modConnected(setup)
+      const send = personMessage("DEEP-CONFIG-SEND")
+      setup.routes.register(send)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const frame = relay.hold(send)
+      const held = Promise.withResolvers<readonly Block[]>()
+      cleanup.push(async () => {
+        held.resolve([{ type: "text", text: "Case ended." }])
+      })
+      setup.standin.respond = (request) =>
+        carries(request, "Deep configuration barrier.")
+          ? held.promise
+          : [{ type: "text", text: "Noted." }]
+      const turn = host.turn("Deep configuration barrier.")
+      await until("the deep configuration barrier's provider payload", () =>
+        setup.standin.messages.find((request) => carries(request, "Deep configuration barrier.")),
+      )
+      await frame.release()
+      // As in the same-id resume row: the take record is the row the mod reported, and Claude
+      // Code writes that row to the transcript once the turn goes on past the held reply.
+      const written = await terminalRowTake(setup, send.id)
+      held.resolve([{ type: "text", text: "Read the Send." }])
+      const transcript = await transcriptOf(setup)
+      const sendRow = await claudeUserTake(transcript, send.body)
+      expect(sendRow["uuid"]).toBe(written.row)
+      await turn
+      await host.end()
     },
   )
 })

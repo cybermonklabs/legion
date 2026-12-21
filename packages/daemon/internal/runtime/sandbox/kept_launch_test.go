@@ -126,7 +126,7 @@ func TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow(t *t
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
 	}
 	pod := g.pod(loc.Sandbox.Name)
-	for _, volume := range []string{agentSecretsTokenVolume, roleVolume(agentSecretsKeyVolume, claim.RoleTester)} {
+	for _, volume := range []string{agentSecretsTokenVolume, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester)} {
 		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
 			t.Errorf("the replaced pod carries no %s, which the configuration enrols every pod it builds with", volume)
 		}
@@ -426,7 +426,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		if want := []roundAsk{{token: workerToken, pod: old}}; !slices.Equal(asked, want) {
 			t.Errorf("the launch asked the daemon %+v, want %+v", asked, want)
 		}
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
 		if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != old || s.Annotations[displacedAnnotation] != old {
 			t.Errorf("the Sandbox names %q replaced by its round and %q displaced, want %s for both: the replacement is the round's own",
 				s.Annotations[roundDisplacedAnnotation], s.Annotations[displacedAnnotation], old)

@@ -12,17 +12,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -138,6 +134,9 @@ func (f *askScopeFixture) blockAsk(t *testing.T, doc string) (id, blockID, markd
 	if written.Code != http.StatusOK {
 		t.Fatalf("write question block %s: status=%d body=%s", blockID, written.Code, written.Body.String())
 	}
+	// The edit's own transaction owes the settlement that indexes the block, so the inbox is read
+	// once that settlement has run rather than polled while it runs.
+	awaitSettled(t, f.database, doc)
 	awaitIndexedAskBlock(t, f.handler, doc, blockID, question)
 	return blockAskID(t, f.handler, f.issue, blockID), blockID, markdown
 }
@@ -617,55 +616,18 @@ var askScopeTable = map[string][5]askScopeCell{
 	},
 }
 
-// ruledAskTypes are the ask.* types of the two rule maps of textversions/rules.go (versionRules and
-// unchangingTypes), which between them hold every type Dispatch writes, read out of that source so
-// a type added there is one this test demands a row of.
-func ruledAskTypes(t *testing.T) []string {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "../textversions/rules.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse textversions/rules.go: %v", err)
-	}
-	maps := map[string]bool{"versionRules": false, "unchangingTypes": false}
+// ruledAskTypes are the ask.* types of contracts.DispatchEventTypes, every event type Dispatch
+// writes, so a type added there is one this test demands a row of. They are the ask.* types of the
+// two rule maps of textversions/rules.go (versionRules and unchangingTypes):
+// TestEveryEventTypeIsSortedForTheKeywordFill (internal/dispatch/textversions/inventory_test.go)
+// holds each type of the list to exactly one of the maps, and neither map to a type the list lacks.
+func ruledAskTypes() []string {
 	var types []string
-	ast.Inspect(file, func(node ast.Node) bool {
-		spec, ok := node.(*ast.ValueSpec)
-		if !ok || len(spec.Names) != 1 || len(spec.Values) != 1 {
-			return true
-		}
-		if _, wanted := maps[spec.Names[0].Name]; !wanted {
-			return true
-		}
-		literal, ok := spec.Values[0].(*ast.CompositeLit)
-		if !ok {
-			t.Fatalf("textversions/rules.go: %s is not a map literal", spec.Names[0].Name)
-		}
-		maps[spec.Names[0].Name] = true
-		for _, element := range literal.Elts {
-			pair, ok := element.(*ast.KeyValueExpr)
-			if !ok {
-				continue
-			}
-			key, ok := pair.Key.(*ast.BasicLit)
-			if !ok || key.Kind != token.STRING {
-				continue
-			}
-			value, err := strconv.Unquote(key.Value)
-			if err != nil {
-				t.Fatalf("textversions/rules.go: unquote %s: %v", key.Value, err)
-			}
-			if strings.HasPrefix(value, "ask.") {
-				types = append(types, value)
-			}
-		}
-		return false
-	})
-	for name, found := range maps {
-		if !found {
-			t.Fatalf("textversions/rules.go holds no map %s", name)
+	for _, eventType := range contracts.DispatchEventTypes {
+		if strings.HasPrefix(eventType, "ask.") {
+			types = append(types, eventType)
 		}
 	}
-	sort.Strings(types)
 	return types
 }
 
@@ -741,7 +703,7 @@ func requireScopeID(t *testing.T, members map[string]json.RawMessage, want, what
 // the same id, and a keyed repeat answers the bytes it kept.
 func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	t.Parallel()
-	ruled := ruledAskTypes(t)
+	ruled := ruledAskTypes()
 	t.Run("every ask type of the rules has a row", func(t *testing.T) {
 		for _, eventType := range ruled {
 			if _, held := askScopeTable[eventType]; !held {
@@ -750,7 +712,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		}
 		for eventType, cells := range askScopeTable {
 			if !slices.Contains(ruled, eventType) {
-				t.Errorf("the table holds %s, which neither rule map of textversions/rules.go names", eventType)
+				t.Errorf("the table holds %s, which contracts.DispatchEventTypes, and so neither rule map of textversions/rules.go, names", eventType)
 			}
 			for index, cell := range cells {
 				if (len(cell.yes) == 0) == (cell.no == "") {

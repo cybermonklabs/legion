@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -316,7 +317,8 @@ func raceInterestWrites(t *testing.T, registry *store.Registry, spared int64) {
 	stopped.Stop()
 	left := new(atomic.Int64)
 	left.Store(spared)
-	raced := bus.NewKeyValue(racedInterestKV{KeyValue: current.Legacy(), spared: left}, current.WatchHandle(), current.Streams())
+	racing := racedInterestKV{KeyValue: current.Legacy(), spared: left}
+	raced := bus.NewKeyValue(racing, watchHandleFor(racing, current.WatchHandle()), current.Streams())
 	replacement := kvwatch.New("interest registry", raced, feedsNothing{})
 	watcher.Set(reflect.ValueOf(replacement))
 	t.Cleanup(replacement.Stop)
@@ -336,9 +338,15 @@ type racedRoleKV struct {
 }
 
 func (kv racedRoleKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	kv.race(key)
+	return kv.KeyValue.Update(key, value, last)
+}
+
+// race stores another session's claim of key, ahead of a claim's update through this handle or
+// its jetstream twin.
+func (kv racedRoleKV) race(key string) {
 	claim := fmt.Sprintf(`{"holder_session_id":"ses_racer","claimed_at":%d}`, time.Now().UnixMilli())
 	_, _ = kv.KeyValue.Put(key, []byte(claim))
-	return kv.KeyValue.Update(key, value, last)
 }
 
 // A registration write that loses its compare-and-set on every attempt is a transient failure: the
@@ -348,10 +356,14 @@ func (kv racedRoleKV) Update(key string, value []byte, last uint64) (uint64, err
 // answers as its 503). A Legion pane's claim reads any 503 of a role set as the listener asking it
 // to claim again, by its status alone (listenerAskedToClaimAgain,
 // packages/pi-shared/src/legion-claim-core.ts). The session bucket still holds the other writer's
-// value, and the role is claimed by nobody: the claim is written only after the registration.
+// value, and the role is claimed by nobody: the claim is written only after the registration. The
+// route runs on a clock that stands still (onStillClock), so its budget never ends the writes
+// before they have lost every race, however slow the machine: on the wall clock a loaded runner
+// spent the budget first, and the answer named the deadline, not the conflict.
 func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	t.Parallel()
 	_, observer := trailingListeners(t)
+	onStillClock(observer, clocktest.New(time.Now()))
 	if err := observer.sessions.Put("ses_raced", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register ses_raced: %v", err)
 	}
@@ -398,7 +410,10 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 // subscribe's entry write, an unsubscribe's removal, and a role set's claimant refresh, its claim's
 // interest merge and the removal that rolls that merge back, each into one of these errors, and
 // hand writeBusUnavailable one: writeBusUnavailable gives writeNATSError such an error with a
-// message of its own under the prefix, and that message is kept whole, the prefix said once.
+// message of its own under the prefix, and that message is kept whole, the prefix said once. Each
+// subtest's pod runs on a clock that stands still (onStillClock), so a route's budget never ends
+// its writes before they have lost: on the wall clock a loaded runner spent the subscribe's 5 s
+// budget first, and the answer named the deadline, not the lost write.
 func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) {
 	t.Parallel()
 	// busOutage fails the test unless recorder holds a 503 with Retry-After: 1 whose error opens
@@ -426,6 +441,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	registered := func(t *testing.T) *listenerDeps {
 		t.Helper()
 		_, d := trailingListeners(t)
+		onStillClock(d, clocktest.New(time.Now()))
 		if err := d.sessions.Put("ses_raced", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 			t.Fatalf("register ses_raced: %v", err)
 		}
@@ -446,12 +462,14 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		// A registration asks for the session's own consumer, so the pod serves session consumers.
 		d.consumers = setupSessionConsumers(t, d.client)
 		raceSessionWrites(t, d.consumers, d.sessions)
+		onStillClock(d, clocktest.New(time.Now()))
 		busOutage(t, post(subscribeHandler(d, "test-machine", logger), "/v1/interests/subscribe",
 			`{"session_id":"ses_raced","topics":["notifications.team.example"],"dir":"/work","delivery":{"consumer":true,"epoch":"e"}}`),
 			session.ErrWriteConflict)
 	})
 	t.Run("unsubscribe/ErrInterestTopicsNotRemoved", func(t *testing.T) {
 		_, d := trailingListeners(t)
+		onStillClock(d, clocktest.New(time.Now()))
 		subscribed(t, d, "notifications.team.kept", "notifications.team.leaving")
 		raceInterestWrites(t, d.registry, 0)
 		routes := http.NewServeMux()

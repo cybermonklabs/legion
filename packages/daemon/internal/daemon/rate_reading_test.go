@@ -521,6 +521,8 @@ type rateLine struct {
 	GraphQLLimit   *int              `json:"graphql_limit"`
 	GraphQLReset   string            `json:"graphql_reset"`
 	GraphQLOwn     map[string]int    `json:"graphql_own"`
+	PointsOwn      map[string]int    `json:"graphql_points_own"`
+	PointsBound    map[string]int    `json:"graphql_points_bound"`
 }
 
 // rateLines is the reading lines of logs, a JSON log, in their order, each line of the log parsed
@@ -602,7 +604,7 @@ func checkErrorLineAt(t *testing.T, line rateLine, want string, beforeReset bool
 	if !strings.Contains(line.Error, want) || line.BeforeReset != beforeReset {
 		t.Errorf("installation %s's line = %+v, want an error naming %q and before_reset %t", line.InstallationID, line, want, beforeReset)
 	}
-	if line.CoreUsed != nil || line.GraphQLUsed != nil || line.CoreOwn != nil || line.GraphQLOwn != nil {
+	if line.CoreUsed != nil || line.GraphQLUsed != nil || line.CoreOwn != nil || line.GraphQLOwn != nil || line.PointsOwn != nil || line.PointsBound != nil {
 		t.Errorf("installation %s's failed line = %+v, want no counter", line.InstallationID, line)
 	}
 }
@@ -614,7 +616,9 @@ func checkErrorLineAt(t *testing.T, line rateLine, want string, beforeReset bool
 // answered them, and the daemon's own calls on each counter by caller kind: the outbox's two REST
 // calls and one GraphQL call on acme's installation before the reading (the bot user its mint read,
 // a pull request read), and the reading's own two REST calls on each installation (its first
-// repository and the workflows read), the second pass reading only the workflows again. GET
+// repository and the workflows read), the second pass reading only the workflows again. The
+// outbox's query is the first GraphQL answer of acme's window, so its line bounds the outbox's
+// GraphQL points by the used count GitHub answered it with and measures none. GET
 // /rate_limit counts for nothing. The review App is on a token_command, holds no key, and is not
 // read, which the reading says once. The pass after the first is due BeforeReset before the core
 // counter's reset, and its lines, read in that counter's last minute, say so. Each line carries the
@@ -703,14 +707,21 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 				t.Errorf("pass %d's line for installation %s says permissions %v, want the list's %v", pass+1, installation.id, line.Permissions, installation.permissions)
 			}
 			wantCore, wantGraphQL := map[string]int{"rate_reading": 2 + pass}, map[string]int{}
+			wantBound := map[string]int{}
 			if installation.id == "77" {
-				wantCore["outbox"], wantGraphQL["outbox"] = 2, 1
+				wantCore["outbox"], wantGraphQL["outbox"], wantBound["outbox"] = 2, 1, graphQLUsed("77")
 			}
 			if !maps.Equal(line.CoreOwn, wantCore) || line.CoreOwn == nil {
 				t.Errorf("pass %d's core_own of installation %s = %v, want %v", pass+1, installation.id, line.CoreOwn, wantCore)
 			}
 			if !maps.Equal(line.GraphQLOwn, wantGraphQL) || line.GraphQLOwn == nil {
 				t.Errorf("pass %d's graphql_own of installation %s = %v, want %v", pass+1, installation.id, line.GraphQLOwn, wantGraphQL)
+			}
+			if len(line.PointsOwn) != 0 || line.PointsOwn == nil {
+				t.Errorf("pass %d's graphql_points_own of installation %s = %v, want present and empty", pass+1, installation.id, line.PointsOwn)
+			}
+			if !maps.Equal(line.PointsBound, wantBound) || line.PointsBound == nil {
+				t.Errorf("pass %d's graphql_points_bound of installation %s = %v, want %v", pass+1, installation.id, line.PointsBound, wantBound)
 			}
 		}
 	}
@@ -1335,6 +1346,68 @@ func (a rateReadCalls) ListInstallations(ctx context.Context, role appauth.AppRo
 
 func (a rateReadCalls) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return a.mint(ctx, role, owner)
+}
+
+// Every listed installation is read even if no project repository or live issue names it.
+func TestRateReadingReadsEveryListedInstallationWithoutProjectRepositories(t *testing.T) {
+	// Not parallel: newRateRig installs the process-wide REST transport.
+	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
+	globex := rateInstallation{id: "79", owner: "globex", repository: "globex/gadgets"}
+	github := rateStandIn(t, acme, globex)
+	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
+
+	for range 2 {
+		rig.reader.pass(context.Background())
+	}
+
+	lines := rateLines(t, rig.logs.String())
+	if !slices.Equal(lineIDs(lines), []string{"77", "79", "77", "79"}) {
+		t.Fatalf("the passes wrote lines for %v, want both installations on each pass", lineIDs(lines))
+	}
+	for i, installation := range []rateInstallation{acme, globex, acme, globex} {
+		checkReadLine(t, github, lines[i], installation)
+	}
+	for _, installation := range []rateInstallation{acme, globex} {
+		if calls := github.callsTo(installation.id, "/rate_limit"); calls != 2 {
+			t.Errorf("installation %s had %d rate-limit reads, want one per pass", installation.id, calls)
+		}
+	}
+}
+
+// The first pass starts without waiting for the project's live records.
+func TestTheFirstRateReadingStartsWithoutLiveRepositories(t *testing.T) {
+	t.Parallel()
+	listed := make(chan appauth.AppRole, 1)
+	source := rateReadCalls{list: func(_ context.Context, role appauth.AppRole) (appauth.AppInstallations, error) {
+		select {
+		case listed <- role:
+		default:
+		}
+		return appauth.AppInstallations{Slug: "example-app"}, nil
+	}}
+	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
+	var logs testlog.Buffer
+	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", slog.New(slog.NewJSONHandler(&logs, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		reader.run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case role := <-listed:
+		if role != appauth.Implement {
+			t.Errorf("the first installation list used %s, want the implement App", role)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the reader did not list installations without a live-records read")
+	}
 }
 
 // A cancelled reader starts no list at all, so stopping a daemon makes no new GitHub work.

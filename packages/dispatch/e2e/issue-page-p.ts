@@ -578,11 +578,13 @@ interface HeaderReading {
  * The header's band and the lines drawn in it. A line is a run of drawn text: every text node of
  * the page inside the band and inside the header's own column, one box per line the text wraps
  * to, and a form control's value as a box of its own font size at the control's middle, since a
- * select draws its value without a text node. Boxes that overlap vertically are one line. Text a
- * box of at most a pixel clips away, or that is invisible or transparent, is not drawn. Null when
- * the page draws no header or no view row.
+ * select draws its value without a text node. Each box is cut by each box that clips it in the
+ * browser, so text partly inside a clip counts only its visible part, and boxes whose cut parts
+ * overlap vertically are one line. Text wholly outside a clip, in a clipping box of at most a
+ * pixel, invisible, or inside a transparent box is not drawn. Null when the page draws no header
+ * or no view row.
  */
-function headerReading(page: Page): Promise<HeaderReading | null> {
+export function headerReading(page: Page): Promise<HeaderReading | null> {
   return page.evaluate(() => {
     const root = document.querySelector("[data-issue-page]");
     const header = root?.querySelector("header[data-issue-header]") ?? null;
@@ -598,19 +600,102 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
     };
     const top = column.top;
     const bottom = row.getBoundingClientRect().top;
-    const inBand = (box: DOMRect): boolean =>
-      box.width > 0 &&
-      box.height > 0 &&
+    interface Box {
+      readonly bottom: number;
+      readonly left: number;
+      readonly right: number;
+      readonly top: number;
+    }
+    const inBand = (box: Box): boolean =>
+      box.right > box.left &&
+      box.bottom > box.top &&
       box.bottom > top &&
       box.top < bottom &&
       box.right > column.left &&
       box.left < column.right;
-    const drawn = (element: Element): boolean => {
+    const open: Box = { bottom: Infinity, left: -Infinity, right: Infinity, top: -Infinity };
+    const cut = (rect: Box, clip: Box): Box => ({
+      bottom: Math.min(rect.bottom, clip.bottom),
+      left: Math.max(rect.left, clip.left),
+      right: Math.min(rect.right, clip.right),
+      top: Math.max(rect.top, clip.top),
+    });
+    // The clips follow the browser's rules, as `e2e/foot-probe.ts`'s `clipOf` reads them: a box
+    // clips what it holds to its padding box on each axis whose overflow is not `visible`, but an
+    // inline, `contents` or table-row box takes no overflow, and the root's overflow (the body's
+    // where the root's is `visible`) clips the screen, which holds the band. A box is held by its
+    // parent, but an absolute one by the nearest box that is positioned or holds a fixed one, and
+    // a fixed one by the nearest box that holds a fixed one, else by the screen; so an
+    // `overflow: hidden` box that does not hold a box leaves it drawn.
+    const rootStyle = getComputedStyle(document.documentElement);
+    const screenClips = new Set<Element>([document.documentElement]);
+    if (rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible") {
+      screenClips.add(document.body);
+    }
+    const holdsFixed = (style: CSSStyleDeclaration): boolean =>
+      [
+        style.transform,
+        style.translate,
+        style.rotate,
+        style.scale,
+        style.perspective,
+        style.filter,
+        style.backdropFilter,
+      ].some((value) => value !== "none") ||
+      /layout|paint|strict|content/.test(style.contain) ||
+      /size/.test(style.containerType) ||
+      /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
+    // The part of the screen `box` leaves what it holds, or null where a box that clips it is at
+    // most a pixel. Each box is read once a reading.
+    const rooms = new Map<Element, Box | null>();
+    const roomIn = (box: Element): Box | null => {
+      if (rooms.has(box)) return rooms.get(box) ?? null;
+      const style = getComputedStyle(box);
+      const clipsX = style.overflowX !== "visible";
+      const clipsY = style.overflowY !== "visible";
+      let room = roomOf(box);
+      if (
+        room !== null &&
+        (clipsX || clipsY) &&
+        box instanceof HTMLElement &&
+        !screenClips.has(box) &&
+        !/^(inline|contents)$|^table-(row|column|header|footer)/.test(style.display)
+      ) {
+        const { height, left, top, width } = box.getBoundingClientRect();
+        const x = left + box.clientLeft;
+        const y = top + box.clientTop;
+        room =
+          width <= 1 || height <= 1
+            ? null
+            : cut(room, {
+                bottom: clipsY ? y + box.clientHeight : Infinity,
+                left: clipsX ? x : -Infinity,
+                right: clipsX ? x + box.clientWidth : Infinity,
+                top: clipsY ? y : -Infinity,
+              });
+      }
+      rooms.set(box, room);
+      return room;
+    };
+    // The room `element`'s own box is drawn in: that of the box that holds it.
+    const roomOf = (element: Element): Box | null => {
+      const { position } = getComputedStyle(element);
+      let holder = element.parentElement;
+      if (position === "absolute" || position === "fixed") {
+        while (holder !== null) {
+          const style = getComputedStyle(holder);
+          if (holdsFixed(style) || (position === "absolute" && style.position !== "static")) break;
+          holder = holder.parentElement;
+        }
+      }
+      return holder === null ? open : roomIn(holder);
+    };
+    // Visibility is inherited, so an element's own value holds its ancestors'; opacity is not,
+    // and a transparent box hides all it holds in the DOM, whatever holds its boxes.
+    const shown = (element: Element): boolean => {
+      if (getComputedStyle(element).visibility !== "visible") return false;
       for (let at: Element | null = element; at !== null; at = at.parentElement) {
-        const style = getComputedStyle(at);
-        if (style.visibility !== "visible" || style.opacity === "0") return false;
-        const box = at.getBoundingClientRect();
-        if (style.overflow !== "visible" && (box.width <= 1 || box.height <= 1)) return false;
+        if (getComputedStyle(at).opacity === "0") return false;
       }
       return true;
     };
@@ -620,18 +705,23 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
       const content = node.textContent ?? "";
       const element = node.parentElement;
       if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
+      const room = shown(element) ? roomIn(element) : null;
+      if (room === null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      const boxes = [...range.getClientRects()].filter(inBand);
-      if (boxes.length === 0 || !drawn(element)) continue;
+      const rects = [...range.getClientRects()];
+      const boxes = rects.map((rect) => cut(rect, room)).filter(inBand);
+      if (boxes.length === 0) continue;
       // A text that wraps is one box per line; each line is given the characters drawn in it,
       // so a failure names the words of each line rather than the whole text on each.
-      const words = boxes.length === 1 ? [content] : boxes.map(() => "");
-      for (let at = 0; boxes.length > 1 && at < content.length; at += 1) {
+      const words = rects.length === 1 ? [content] : boxes.map(() => "");
+      for (let at = 0; rects.length > 1 && at < content.length; at += 1) {
         range.setStart(node, at);
         range.setEnd(node, at + 1);
-        const glyph = range.getClientRects()[0];
-        if (glyph === undefined) continue;
+        const rect = range.getClientRects()[0];
+        if (rect === undefined) continue;
+        const glyph = cut(rect, room);
+        if (!inBand(glyph)) continue;
         const line = boxes.findIndex(
           (box) => glyph.top >= box.top - 1 && glyph.bottom <= box.bottom + 1
         );
@@ -643,15 +733,21 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
       });
     }
     for (const control of root.querySelectorAll("select, input:not([type='hidden']), textarea")) {
+      const room = shown(control) ? roomIn(control) : null;
+      if (room === null) continue;
       const box = control.getBoundingClientRect();
-      if (!inBand(box) || !drawn(control)) continue;
       const size = Number.parseFloat(getComputedStyle(control).fontSize);
       const middle = (box.top + box.bottom) / 2;
+      const kept = cut(
+        { bottom: middle + size / 2, left: box.left, right: box.right, top: middle - size / 2 },
+        room
+      );
+      if (!inBand(kept)) continue;
       const text =
         control instanceof HTMLSelectElement
           ? (control.selectedOptions[0]?.textContent ?? "").trim()
           : (control as HTMLInputElement).value;
-      pieces.push({ bottom: middle + size / 2, left: box.left, text, top: middle - size / 2 });
+      pieces.push({ bottom: kept.bottom, left: kept.left, text, top: kept.top });
     }
     pieces.sort((a, b) => a.top - b.top);
     const lines: (typeof pieces)[] = [];
@@ -679,13 +775,85 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
 }
 
 /**
+ * Attaches the header's labels row as `headerReading` meets it: `<name>.json` holds each label's
+ * text rectangles and the boxes of the ancestors that clip it, the reading and the label count's
+ * geometry, and `<name>.png` the page. A caller attaches it just before it asserts a limit, so a
+ * failure there carries the state the reader read.
+ */
+export async function attachHeaderLabels(page: Page, name: string): Promise<void> {
+  const geometry = await page.evaluate(() => {
+    const root = document.querySelector("[data-issue-page]");
+    const header = root?.querySelector("header[data-issue-header]") ?? null;
+    const row = root?.querySelector("[data-filter-row]") ?? null;
+    const labels = header?.querySelector('[data-testid="issue-header-labels"]') ?? null;
+    if (header === null || row === null || labels === null) {
+      throw new Error("the header draws no labels or no view row");
+    }
+    const style = getComputedStyle(labels);
+    return {
+      band: {
+        bottom: row.getBoundingClientRect().top,
+        parts: [...header.children].map((part) => part.getBoundingClientRect().toJSON()),
+      },
+      labels: {
+        box: labels.getBoundingClientRect().toJSON(),
+        chips: [...labels.querySelectorAll("[data-header-label]")].map((chip) => {
+          const clips: {
+            box: DOMRectInit;
+            element: string;
+            overflowX: string;
+            overflowY: string;
+          }[] = [];
+          for (let at: Element | null = chip; at !== null; at = at.parentElement) {
+            const clipping = getComputedStyle(at);
+            if (clipping.overflowX === "visible" && clipping.overflowY === "visible") continue;
+            clips.push({
+              box: at.getBoundingClientRect().toJSON(),
+              element: at.getAttribute("data-testid") ?? at.tagName,
+              overflowX: clipping.overflowX,
+              overflowY: clipping.overflowY,
+            });
+          }
+          const range = document.createRange();
+          range.selectNodeContents(chip);
+          return {
+            box: chip.getBoundingClientRect().toJSON(),
+            clips,
+            rects: [...range.getClientRects()].map((rect) => rect.toJSON()),
+            text: chip.textContent,
+          };
+        }),
+        overflowX: style.overflowX,
+        overflowY: style.overflowY,
+      },
+    };
+  });
+  await test.info().attach(`${name}.json`, {
+    body: JSON.stringify(
+      {
+        geometry,
+        reading: await headerReading(page),
+        labelsAgainstTheCount: await labelsAgainstTheCount(page),
+      },
+      null,
+      2
+    ),
+    contentType: "application/json",
+  });
+  await test.info().attach(`${name}.png`, {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+}
+
+/**
  * The header's height limit at `width`: at 1440 px 3 lines and 130 px, and 4 lines and 130 px
  * where the issue's project gates two steps, since the header then draws one approval entry for
  * each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
  * 8 lines and 250 px while no approval request waits on the reader and 9 lines and 280 px while
  * one does. No other width has a limit.
  */
-function headerLimit(
+export function headerLimit(
   width: number,
   requestWaiting: boolean,
   gatedSteps: number
@@ -902,36 +1070,52 @@ export function holdLabelsAtTheirChips(page: Page): Promise<void> {
   });
 }
 
-/** A title of `lines` lines at the header's width: words added until the heading, drawn whole,
- *  takes that many lines of its own line height. */
-export async function titleOfLines(page: Page, lines: number): Promise<string> {
-  const words = ["The", "header", "keeps", "the", "press", "that", "ends", "a", "title", "edit"];
-  let title = "Edit";
-  for (let index = 0; index < 400; index += 1) {
-    title = `${title} ${words[index % words.length]}`;
-    // The caller waits for the header drawn first, and each call lays out and measures its own
-    // hidden copy within the call.
-    const drawn = await page.evaluate((text) => {
-      const heading = document.querySelector<HTMLElement>(
-        "[data-issue-page] [data-issue-header] h1"
-      );
-      if (heading === null) return 0;
-      const probe = heading.cloneNode() as HTMLElement;
-      probe.textContent = text;
-      probe.style.display = "block";
-      probe.style.webkitLineClamp = "unset";
-      probe.style.width = `${heading.getBoundingClientRect().width}px`;
-      probe.style.position = "absolute";
-      probe.style.visibility = "hidden";
-      heading.parentElement?.append(probe);
+/** For each count of `lines`, the first title that takes that many lines at the header's width:
+ *  words added until the heading, drawn whole, takes that many lines of its own line height. One
+ *  page function adds the words and measures each title on one hidden copy of the heading, laid
+ *  out at the heading's width, so a word costs a layout and no round trip, and every count is
+ *  read off the same walk of titles. It waits for the document's fonts first, so a title is
+ *  measured in the face the header draws it in and not in the fallback a typeface still loading
+ *  leaves. The caller waits for the header drawn first. */
+export function titlesOfLines(page: Page, lines: readonly number[]): Promise<string[]> {
+  return page.evaluate(async (lines) => {
+    await document.fonts.ready;
+    const heading = document.querySelector<HTMLElement>("[data-issue-page] [data-issue-header] h1");
+    if (heading === null) throw new Error("the header draws no title");
+    const words = ["The", "header", "keeps", "the", "press", "that", "ends", "a", "title", "edit"];
+    const probe = heading.cloneNode() as HTMLElement;
+    probe.style.display = "block";
+    probe.style.webkitLineClamp = "unset";
+    probe.style.width = `${heading.getBoundingClientRect().width}px`;
+    probe.style.position = "absolute";
+    probe.style.visibility = "hidden";
+    heading.parentElement?.append(probe);
+    const wanted = new Set(lines);
+    const found = new Map<number, string>();
+    try {
       const lineHeight = Number.parseFloat(getComputedStyle(probe).lineHeight);
-      const count = Math.round((probe.getBoundingClientRect().height - 2) / lineHeight);
+      let title = "Edit";
+      for (let index = 0; index < 400 && found.size < wanted.size; index += 1) {
+        title = `${title} ${words[index % words.length]}`;
+        probe.textContent = title;
+        const drawn = Math.round((probe.getBoundingClientRect().height - 2) / lineHeight);
+        if (wanted.has(drawn) && !found.has(drawn)) found.set(drawn, title);
+      }
+    } finally {
       probe.remove();
-      return count;
-    }, title);
-    if (drawn === lines) return title;
-  }
-  throw new Error(`no title takes ${lines} lines`);
+    }
+    return lines.map((count) => {
+      const title = found.get(count);
+      if (title === undefined) throw new Error(`no title takes ${count} lines`);
+      return title;
+    });
+  }, lines);
+}
+
+/** The first title that takes `lines` lines at the header's width (`titlesOfLines`). */
+export async function titleOfLines(page: Page, lines: number): Promise<string> {
+  const [title] = await titlesOfLines(page, [lines]);
+  return title;
 }
 
 /** The page's clipboard, as `holdClipboard` replaces it. */

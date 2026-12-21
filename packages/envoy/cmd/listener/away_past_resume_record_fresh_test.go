@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -45,7 +44,7 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 		t.Fatalf("purge the expired resume record: %v", err)
 	}
 	kept := before.store(t, "notifications.github.acme.widgets.pr.3370.review")
-	if _, err := consumernames.CreateSessionBucket(context.Background(), before.harness.client.Conn, 1,
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), before.harness.client.Conn, bus.ConnRequester{Conn: before.harness.client.Conn}, 1,
 		consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: kept + 1}); err != nil {
 		t.Fatalf("create the selection bucket at the cutover: %v", err)
 	}

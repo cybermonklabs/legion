@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The check run every ci_check of these tests names, and the negative control a check CI proves
@@ -35,7 +37,37 @@ func ciCheckBlock(id, attributes string) string {
 
 // ciCheckRefusal is the message a write is refused with when check id breaks rule.
 func ciCheckRefusal(id, rule string) string {
-	return "check " + id + ` (ci_check "` + ciCheckRun + `"): ` + rule
+	return ciCheckRefusalOf(id, ciCheckRun, rule)
+}
+
+// ciCheckRefusalOf is the message a write is refused with when check id, carrying the ci_check
+// value, breaks rule.
+func ciCheckRefusalOf(id, value, rule string) string {
+	return "check " + id + ` (ci_check "` + value + `"): ` + rule
+}
+
+// ciCheckSelfDependentRule is the message of the rule a ci_check naming merge-bot or merge-window
+// breaks.
+const ciCheckSelfDependentRule = "ci_check names merge-bot or merge-window, which proves no check: its run waits on the decision it would gate"
+
+// ciCheckSelfDependentBreaks is a check whose ci_check names the merge bot's or the merge window's
+// run and that keeps every other rule: its ci_check, and its attributes as markdown writes them and
+// as a retype sets them.
+var ciCheckSelfDependentBreaks = []struct {
+	ciCheck    string
+	markdown   string
+	attributes map[string]any
+}{
+	{
+		ciCheck:    contracts.MergeBotCheck,
+		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + contracts.MergeBotCheck + `"`,
+		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": contracts.MergeBotCheck},
+	},
+	{
+		ciCheck:    contracts.MergeWindowCheck,
+		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + contracts.MergeWindowCheck + `"`,
+		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": contracts.MergeWindowCheck},
+	},
 }
 
 // ciCheckBreaks is each rule a check carrying ci_check can break while no result is recorded
@@ -87,8 +119,9 @@ func applyOp(t *testing.T, handler http.Handler, artifactID string, op map[strin
 // Each rule a check carrying ci_check keeps is refused on every route that writes a document, 400
 // INVALID_CI_CHECK naming the block and the rule, never INVALID_OP on the edit route: an issue
 // whose spec holds it, a new document, a replacement, an inserted block, a retype setting its
-// attributes and a rebuild from markdown. Nothing of a refused write is stored, and a check that
-// keeps every rule is written and reads back with its ci_check.
+// attributes and a rebuild from markdown. A ci_check naming merge-bot or merge-window is refused
+// the same way. Nothing of a refused write is stored, and a check that keeps every rule is written
+// and reads back with its ci_check.
 func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -97,30 +130,41 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	id := verification.Artifact.ID
 	before := documentMarkdown(t, handler, id)
 
+	refusesEveryWrite := func(t *testing.T, markdown string, attributes map[string]any, refusal func(blockID string) string) {
+		t.Helper()
+		added := before + "\n" + ciCheckBlock("c2", markdown)
+		want := refusal("c2")
+		expectRefusal(t, "an issue whose spec holds it", createIssueRequest(t, handler, map[string]any{
+			"project": "CIC", "title": "Refused", "spec": ciCheckBlock("c2", markdown),
+		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+		expectRefusal(t, "a new document holding it", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			"name": "other.md", "content": ciCheckBlock("c2", markdown),
+		}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+		expectRefusal(t, "a replacement adding it", uploadVerification(t, handler, issue.Key, added),
+			http.StatusBadRequest, "INVALID_CI_CHECK", want)
+		expectRefusal(t, "an inserted block", applyOp(t, handler, id, map[string]any{
+			"op": "insert", "after": "end", "markdown": ciCheckBlock("c2", markdown),
+		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+		expectRefusal(t, "a retype setting its attributes", applyOp(t, handler, id, map[string]any{
+			"op": "retype", "block": "c1", "type": "check", "attributes": attributes,
+		}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
+		broken.failNextLoad(id)
+		expectRefusal(t, "a rebuild from markdown", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+			map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+		if after := documentMarkdown(t, handler, id); after != before {
+			t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
+		}
+	}
 	for _, test := range ciCheckBreaks {
 		t.Run(test.name, func(t *testing.T) {
-			added := before + "\n" + ciCheckBlock("c2", test.markdown)
-			want := ciCheckRefusal("c2", test.rule)
-			expectRefusal(t, "an issue whose spec holds it", createIssueRequest(t, handler, map[string]any{
-				"project": "CIC", "title": "Refused", "spec": ciCheckBlock("c2", test.markdown),
-			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			expectRefusal(t, "a new document holding it", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-				"name": "other.md", "content": ciCheckBlock("c2", test.markdown),
-			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			expectRefusal(t, "a replacement adding it", uploadVerification(t, handler, issue.Key, added),
-				http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			expectRefusal(t, "an inserted block", applyOp(t, handler, id, map[string]any{
-				"op": "insert", "after": "end", "markdown": ciCheckBlock("c2", test.markdown),
-			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			expectRefusal(t, "a retype setting its attributes", applyOp(t, handler, id, map[string]any{
-				"op": "retype", "block": "c1", "type": "check", "attributes": test.attributes,
-			}), http.StatusBadRequest, "INVALID_CI_CHECK", ciCheckRefusal("c1", test.rule))
-			broken.failNextLoad(id)
-			expectRefusal(t, "a rebuild from markdown", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
-				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			if after := documentMarkdown(t, handler, id); after != before {
-				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
-			}
+			refusesEveryWrite(t, test.markdown, test.attributes, func(blockID string) string { return ciCheckRefusal(blockID, test.rule) })
+		})
+	}
+	for _, test := range ciCheckSelfDependentBreaks {
+		t.Run("a ci_check of "+test.ciCheck, func(t *testing.T) {
+			refusesEveryWrite(t, test.markdown, test.attributes, func(blockID string) string {
+				return ciCheckRefusalOf(blockID, test.ciCheck, ciCheckSelfDependentRule)
+			})
 		})
 	}
 
@@ -131,6 +175,48 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	}
 	if check := checkOf(t, readResults(t, handler, issue.Key), "c2"); check.CICheck != ciCheckRun {
 		t.Fatalf("the written check reads back %+v, want ci_check %q", check, ciCheckRun)
+	}
+}
+
+// A check whose ci_check names ci-ok, the verdict over every job of a run, is refused on every
+// route that writes a document, 400 INVALID_CI_CHECK naming the block and the rule, and nothing of
+// the refused write is stored: the same routes as TestEveryDocumentWriteRefusesACICheckThatBreaksARule.
+func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
+	t.Parallel()
+	handler, _, broken := newBrokenTestServer(t)
+	issue := createInteractionIssue(t, handler, "CIOK", "CI checks naming ci-ok", "A spec\n")
+	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
+	id := verification.Artifact.ID
+	before := documentMarkdown(t, handler, id)
+	const rule = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
+	for _, ciOK := range []string{"ci-ok", "ci-ok (dispatch)"} {
+		t.Run(ciOK, func(t *testing.T) {
+			markdown := `negative_control="` + ciCheckNegativeControl + `" ci_check="` + ciOK + `"`
+			added := before + "\n" + ciCheckBlock("c2", markdown)
+			refusal := func(block string) string { return "check " + block + ` (ci_check "` + ciOK + `"): ` + rule }
+			want := refusal("c2")
+			expectRefusal(t, "an issue whose spec holds it", createIssueRequest(t, handler, map[string]any{
+				"project": "CIOK", "title": "Refused", "spec": ciCheckBlock("c2", markdown),
+			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			expectRefusal(t, "a new document holding it", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+				"name": "other.md", "content": ciCheckBlock("c2", markdown),
+			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			expectRefusal(t, "a replacement adding it", uploadVerification(t, handler, issue.Key, added),
+				http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			expectRefusal(t, "an inserted block", applyOp(t, handler, id, map[string]any{
+				"op": "insert", "after": "end", "markdown": ciCheckBlock("c2", markdown),
+			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			expectRefusal(t, "a retype setting its attributes", applyOp(t, handler, id, map[string]any{
+				"op": "retype", "block": "c1", "type": "check",
+				"attributes": map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": ciOK},
+			}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
+			broken.failNextLoad(id)
+			expectRefusal(t, "a rebuild from markdown", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			if after := documentMarkdown(t, handler, id); after != before {
+				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
+			}
+		})
 	}
 }
 
@@ -266,9 +352,10 @@ func ciCheckRefusalEvents(t *testing.T, handler http.Handler, issueKey string) [
 
 // A browser peer's write is never refused, so the room's settlement refuses it: each check block
 // the peer wrote with a ci_check that breaks a rule - a run, a when of after_merge, no negative
-// control, and a result already recorded against it - reads back without its ci_check, and one
-// block.invalid names the block, the rule and block_type check. A check keeping every rule keeps
-// its ci_check. A second settlement, after the peer edits elsewhere, repairs nothing again.
+// control, a result already recorded against it, and a ci_check naming merge-bot or merge-window -
+// reads back without its ci_check, and one block.invalid names the block, the rule and block_type
+// check. A check keeping every rule keeps its ci_check. A second settlement, after the peer edits
+// elsewhere, repairs nothing again.
 func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)
@@ -285,6 +372,11 @@ func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 		written = append(written, ciCheckBlock(blockID, test.markdown))
 		want = append(want, ciCheckRefusalEvent{BlockID: blockID, Reason: test.rule, BlockType: "check"})
 	}
+	for index, test := range ciCheckSelfDependentBreaks {
+		blockID := "c" + string(rune('6'+index))
+		written = append(written, ciCheckBlock(blockID, test.markdown))
+		want = append(want, ciCheckRefusalEvent{BlockID: blockID, Reason: ciCheckSelfDependentRule, BlockType: "check"})
+	}
 	written = append(written, ciCheckBlock("c5", ciCheckKept))
 	writeBrowserDocument(t, documents, id, strings.Join(written, "\n"))
 
@@ -297,7 +389,7 @@ func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 			t.Fatalf("%s: block.invalid events = %+v, want %+v", stage, got, want)
 		}
 		read := readResults(t, handler, issue.Key)
-		for _, blockID := range []string{"c1", "c2", "c3", "c4"} {
+		for _, blockID := range []string{"c1", "c2", "c3", "c4", "c6", "c7"} {
 			if check := checkOf(t, read, blockID); check.CICheck != "" {
 				t.Fatalf("%s: %s reads %+v, want it without its ci_check", stage, blockID, check)
 			}
@@ -318,12 +410,9 @@ func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 // The repository every valid ci_repo of these tests names, as markdown writes it.
 const ciRepoWidgets = `ci_repo="acme/widgets"`
 
-// The two rules of ci_repo, each as a refusal and a block.invalid name it: a check carrying
-// ci_repo carries ci_check, and its ci_repo is one GitHub repository.
-const (
-	ciRepoRuleCICheck    = "ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check"
-	ciRepoRuleRepository = "ci_repo names one GitHub repository as owner/repo"
-)
+// Repository applicability is independent of CI derivation; only the repository grammar
+// can make ci_repo invalid.
+const ciRepoRuleRepository = "ci_repo names one GitHub repository as owner/repo"
 
 // ciRepoRefusal is the message a write is refused with when check id, carrying the ci_repo repo,
 // breaks rule.
@@ -331,10 +420,7 @@ func ciRepoRefusal(id, repo, rule string) string {
 	return "check " + id + ` (ci_repo "` + repo + `"): ` + rule
 }
 
-// ciRepoBreaks is each way a check carrying ci_repo breaks a rule of ci_repo: its ci_repo, its
-// attributes as markdown writes them and as a retype sets them, and the rule's message. The first
-// carries no ci_check; each other carries one that keeps every rule beside a ci_repo that is not
-// one owner/repo.
+// ciRepoBreaks is invalid repository applicability, beside otherwise valid CI derivation.
 var ciRepoBreaks = []struct {
 	name       string
 	repo       string
@@ -342,13 +428,6 @@ var ciRepoBreaks = []struct {
 	attributes map[string]any
 	rule       string
 }{
-	{
-		name:       "no ci_check",
-		repo:       "acme/widgets",
-		markdown:   ciCheckOrdinary + " " + ciRepoWidgets,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_repo": "acme/widgets"},
-		rule:       ciRepoRuleCICheck,
-	},
 	{
 		name:       "an owner alone",
 		repo:       "acme",
@@ -375,18 +454,15 @@ var ciRepoBreaks = []struct {
 // Each rule of ci_repo is refused on every route that writes a document, as each rule of a check
 // CI proves is (TestEveryDocumentWriteRefusesACICheckThatBreaksARule): 400 INVALID_CI_CHECK
 // naming the block, its ci_repo and the rule. Nothing of a refused write is stored, and a check
-// whose ci_check and ci_repo keep every rule is written and reads back with its ci_repo as
-// written. The writes run under the next release's manifest, which creates ci_repo, and the read
-// after this build's own is put back, so the test holds both builds alike.
+// whose ci_check and ci_repo keep every rule reads back under this build's own manifest.
 func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
 	issue := createInteractionIssue(t, handler, "CIP", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
 	id := verification.Artifact.ID
 	before := documentMarkdown(t, handler, id)
 
-	restore := useTheNextReleasesManifest(t)
 	for _, test := range ciRepoBreaks {
 		t.Run(test.name, func(t *testing.T) {
 			added := before + "\n" + ciCheckBlock("c2", test.markdown)
@@ -419,7 +495,6 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	}); response.Code != http.StatusOK {
 		t.Fatalf("insert a check whose ci_check and ci_repo keep every rule: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	restore()
 
 	checks := servedCheckMembers(t, handler, issue.Key)
 	requireCheckMember(t, checks, "c2", "ci_repo", `"acme/widgets"`)
@@ -427,72 +502,53 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	requireCheckMember(t, checks, "c1", "ci_repo", "")
 }
 
-// This build reads ci_repo and creates it only from the next version, so a write that puts one
-// into a document that holds none is refused as markdown it cannot write yet, and nothing is
-// stored. A document the next release's build wrote ci_repo into stays editable here: an edit
-// elsewhere is written and the check keeps its ci_repo. This build holds the rules of ci_repo in
-// such a document: a retype that takes the check's ci_check away and a replacement that makes its
-// ci_repo no repository are each refused 400 INVALID_CI_CHECK naming the block and its ci_repo,
-// and nothing of them is stored.
+// This build creates ci_repo in a document that holds none. The repository scope survives edits
+// beside the check and removal of CI derivation, while a malformed repository stays refused.
 func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "CIT", "CI repositories", "A spec\n")
-	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "Intro.\n\n"+ciCheckBlock("c1", ciCheckKept))
+	issue := createInteractionIssue(t, handler, "CIT", "Check repositories", "A spec\n")
+	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		"Intro.\n\n"+ciCheckBlock("c1", ciCheckKept))
 	id := verification.Artifact.ID
 	before := documentMarkdown(t, handler, id)
 	withRepo := before + "\n" + ciCheckBlock("c2", ciCheckKept+" "+ciRepoWidgets)
-
-	requireMarkdownRefused(t, uploadVerification(t, handler, issue.Key, withRepo), "a replacement adding ci_repo to a document that holds none",
-		`this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`)
-	if after := documentMarkdown(t, handler, id); after != before {
-		t.Fatalf("verification.md after the refused replacement = %q, want %q unchanged", after, before)
-	}
-
-	restore := useTheNextReleasesManifest(t)
 	if response := uploadVerification(t, handler, issue.Key, withRepo); response.Code != http.StatusCreated {
-		t.Fatalf("the next release's build adding ci_repo: status=%d body=%s, want 201", response.Code, response.Body.String())
+		t.Fatalf("this build adding ci_repo to a document that holds none: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
-	restore()
-
 	if response := applyOp(t, handler, id, map[string]any{"op": "replace", "find": "Intro.", "with": "Introduction."}); response.Code != http.StatusOK {
-		t.Fatalf("an edit beside the check carrying ci_repo: status=%d body=%s, want 200", response.Code, response.Body.String())
+		t.Fatalf("edit beside scoped check: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if response := applyOp(t, handler, id, map[string]any{
+		"op": "retype", "block": "c2", "type": "check",
+		"attributes": map[string]any{"run": "Read the source head.", "negative_control": ciCheckNegativeControl, "ci_repo": "acme/widgets"},
+	}); response.Code != http.StatusOK {
+		t.Fatalf("remove CI derivation while retaining applicability: status=%d body=%s", response.Code, response.Body.String())
 	}
 	held := documentMarkdown(t, handler, id)
-	if !strings.Contains(held, "Introduction.") || !strings.Contains(held, ciRepoWidgets) {
-		t.Fatalf("verification.md after the edit = %q, want the edit beside c2's ci_repo", held)
+	if !strings.Contains(held, "Introduction.") {
+		t.Fatalf("the unrelated edit was lost: %s", held)
 	}
 	requireCheckMember(t, servedCheckMembers(t, handler, issue.Key), "c2", "ci_repo", `"acme/widgets"`)
-
-	expectRefusal(t, "a retype taking the check's ci_check away", applyOp(t, handler, id, map[string]any{
-		"op": "retype", "block": "c2", "type": "check",
-		"attributes": map[string]any{"negative_control": ciCheckNegativeControl, "ci_repo": "acme/widgets"},
-	}), http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c2", "acme/widgets", ciRepoRuleCICheck))
+	requireCheckMember(t, servedCheckMembers(t, handler, issue.Key), "c2", "ci_check", "")
 	expectRefusal(t, "a replacement making ci_repo no repository",
 		uploadVerification(t, handler, issue.Key, strings.Replace(held, ciRepoWidgets, `ci_repo="acme"`, 1)),
 		http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c2", "acme", ciRepoRuleRepository))
 	if after := documentMarkdown(t, handler, id); after != held {
-		t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, held)
+		t.Fatalf("a refused write changed the document: %q, want %q", after, held)
 	}
 }
 
-// A browser peer's write is never refused, so the room's settlement holds the checks it writes to
-// the rules of ci_repo too: a check carrying ci_repo and no ci_check, and one whose ci_check keeps
-// every rule beside a ci_repo that is no repository, each read back without their ci_repo, the
-// second keeping its ci_check; a check whose ci_check breaks a rule loses its ci_repo with its
-// ci_check, though that ci_repo names one repository. One block.invalid names each block, the
-// rule it broke and block_type check. A check whose ci_check and ci_repo keep every rule keeps
-// both. The peer writes under the next release's manifest, which creates ci_repo; the reads, and
-// the second settlement after the peer edits elsewhere, run under this build's own, and that
-// settlement repairs nothing again.
+// Settlement validates repository scope independently: an ordinary check keeps its valid
+// scope, a malformed repository is removed, and removing broken CI derivation leaves
+// valid scope intact. A second settlement repairs nothing again.
 func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "CIU", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
 	id := verification.Artifact.ID
 	want := []ciCheckRefusalEvent{
-		{BlockID: "c1", Reason: ciRepoRuleCICheck, BlockType: "check"},
 		{BlockID: "c2", Reason: ciRepoRuleRepository, BlockType: "check"},
 		{BlockID: "c3", Reason: ciCheckBreaks[0].rule, BlockType: "check"},
 	}
@@ -508,20 +564,20 @@ func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 			t.Fatalf("%s: block.invalid events = %+v, want %+v", stage, got, want)
 		}
 		checks := servedCheckMembers(t, handler, issue.Key)
-		for _, blockID := range []string{"c1", "c2", "c3"} {
-			requireCheckMember(t, checks, blockID, "ci_repo", "")
+		requireCheckMember(t, checks, "c2", "ci_repo", "")
+		for _, blockID := range []string{"c1", "c3"} {
+			requireCheckMember(t, checks, blockID, "ci_repo", `"acme/widgets"`)
 		}
 		requireCheckMember(t, checks, "c1", "ci_check", "")
 		requireCheckMember(t, checks, "c2", "ci_check", `"`+ciCheckRun+`"`)
 		requireCheckMember(t, checks, "c3", "ci_check", "")
 		requireCheckMember(t, checks, "c4", "ci_check", `"`+ciCheckRun+`"`)
 		requireCheckMember(t, checks, "c4", "ci_repo", `"acme/widgets"`)
-		if text := documentMarkdown(t, handler, id); strings.Count(text, "ci_repo=") != 1 || strings.Count(text, "ci_check=") != 2 {
-			t.Fatalf("%s: verification.md = %q, want c4's ci_repo alone, and the ci_check of c2 and c4", stage, text)
+		if text := documentMarkdown(t, handler, id); strings.Count(text, "ci_repo=") != 3 || strings.Count(text, "ci_check=") != 2 {
+			t.Fatalf("%s: verification.md = %q, want c1, c3 and c4 scoped, and c2 and c4 CI-derived", stage, text)
 		}
 	}
 
-	restore := useTheNextReleasesManifest(t)
 	writeBrowserDocument(t, documents, id, strings.Join([]string{
 		ciCheckBlock("c1", ciCheckOrdinary+" "+ciRepoWidgets),
 		ciCheckBlock("c2", ciCheckKept+` ci_repo="acme"`),
@@ -529,7 +585,6 @@ func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 		ciCheckBlock("c4", ciCheckKept+" "+ciRepoWidgets),
 	}, "\n"))
 	settle("the browser's write")
-	restore()
 	assertSettled("the browser's write settled")
 
 	writeBrowserDocument(t, documents, id, documentMarkdown(t, handler, id)+"\nLater.\n")

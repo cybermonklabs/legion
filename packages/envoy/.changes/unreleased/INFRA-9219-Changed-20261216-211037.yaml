@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's check states settler no longer runs a pass each second while nothing is owed. It runs a
+  pass at start, on each notification of `dispatch_check_states_owed`, after each LISTEN of the
+  process's shared listener that succeeds (the pass that settles a mark whose notification reached
+  no process while the listener had no connection), and at the earliest due time of a mark held for
+  later; with nothing due and no mark held for later it holds no timer and reads nothing. A mark
+  that falls due while a pass runs earns the next pass. Migration
+  `20261216210824_check_states_owed_notify_later` makes each mark the settler leaves for later
+  notify the channel at its commit, whichever build leaves it, so every process's settler sets its
+  timer to that due time.
+time: 2026-12-16T21:10:37Z
+custom:
+  Issue: INFRA-9219

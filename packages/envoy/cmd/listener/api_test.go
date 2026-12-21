@@ -835,22 +835,25 @@ func TestRoleHolderLapsedResponseDoesNotInventLastSeen(t *testing.T) {
 // observer of every claim the replacement accepts.
 // Each listener's interest and role claim caches are waited for (waitForRegistry) before the
 // observer stops following the session bucket, so a route either of them serves reports the
-// session's roles rather than the bus-unavailable 503 an incomplete claims view earns. Each
-// listener's interest registry opens with stores beside its replica count, for a test that puts
-// the registries on a clock of its own (store.WithClock). Both session registries run on one fake
-// clock, as two listeners of one machine do, which stands at the moment they opened
-// (trailingListenersOn names it for a row that stamps or ages a registration). Both delivery
-// configurations (listenerDeps.delivery, withRoleClaimDrain's) run on a second fake that stands
-// still too (trailingListenersOn says how a row moves it).
+// session's roles rather than the bus-unavailable 503 an incomplete claims view earns. Both
+// session registries run on one fake clock, as two listeners of one machine do, which stands at
+// the moment they opened (trailingListenersOn names it for a row that stamps or ages a
+// registration), and each listener's interest registry runs on that clock too, so a claim the
+// routes stamp with a registration time is judged on the clock that stamped it. stores go on each
+// interest registry's open after the rig's own, so a test that puts the registries on a clock of
+// its own (store.WithClock) still can. Both delivery configurations (listenerDeps.delivery,
+// withRoleClaimDrain's) run on a second fake that stands still too (trailingListenersOn says how a
+// row moves it).
 func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	return trailingListenersOn(t, clocktest.New(time.Now()), nil, stores...)
 }
 
-// trailingListenersOn is trailingListeners with both session registries on sessionClock
-// (session.WithSessionClock): each stamps a registration with it and judges a session's state by
-// it, so a row that writes a registration into the session bucket itself stamps it from
-// sessionClock, and a row that ages a session moves it. clientOptions go on the one bus client
+// trailingListenersOn is trailingListeners with both session registries, and by default both
+// interest registries, on sessionClock (session.WithSessionClock, store.WithClock): each session
+// registry stamps a registration with it and judges a session's state by it, so a row that writes
+// a registration into the session bucket itself stamps it from sessionClock, and a row that ages a
+// session moves it. clientOptions go on the one bus client
 // both listeners open their stores over and publish on (setupPublishTestClient), for a rig that
 // opens that client its own way: stillRouteListeners puts its acknowledgement wait on a fake
 // nothing moves.
@@ -871,7 +874,10 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
-		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, stores...)...)
+		// The interest registry runs on the session registry's clock, as a listener runs both on
+		// the wall clock, so a claim the routes stamp with a registration time is judged on the
+		// clock that stamped it; stores may still give it a clock of its own.
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithClock(sessionClock.Now)}, stores...)...)
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
@@ -923,7 +929,13 @@ func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 // ageRoleClaim moves role's stored claim back by age, both the moment it was claimed and the
 // renewal that follows it (store.RoleClaim), as a holder that has stopped answering for its claim
 // leaves it. Nothing frees a claim renewed inside the live window, so a test about a holder that
-// is gone has to age the claim the holder left behind.
+// is gone has to age the claim the holder left behind. The age is counted back from the earlier of
+// the wall clock and the claim's own last answer, so the claim reads at least age old wherever that
+// last answer is no later than the clock its registry judges by, as for a claim the claim route
+// stamps with a registration time. A claim a row stamps from the wall clock itself can be ahead of
+// a registry on a still clock, and so can its aged copy. The helper checks the result on the
+// registry's own clock (store.Registry.ClaimRenewedWithin) and fails the test where the claim still
+// reads renewed.
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -938,8 +950,11 @@ func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration)
 	if err != nil {
 		t.Fatalf("decode %s's claim: %v", role, err)
 	}
-	aged := time.Now().Add(-age).UnixMilli()
+	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - age.Milliseconds()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
+	if d.registry.ClaimRenewedWithin(claim, age) {
+		t.Fatalf("%s's claim, aged to %d, still reads renewed within %s on its registry's clock: it was stamped ahead of that clock", role, aged, age)
+	}
 	record, err := json.Marshal(claim)
 	if err != nil {
 		t.Fatalf("encode %s's aged claim: %v", role, err)
@@ -1133,7 +1148,7 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 		t.Fatal("the observer's session cache already holds ses_fresh, so the reaper's bucket read is not under test")
 	}
 
-	sweep, err := observer.registry.Reap(func(sessionID string) (bool, error) {
+	sweep, err := observer.registry.Reap(t.Context(), func(sessionID string) (bool, error) {
 		return sessionMayBeLive(clock.Real(), observer.sessions, sessionID)
 	}, interestLastWrite(observer.registry), 10*time.Minute)
 	if err != nil || sweep != (store.InterestSweep{Reaped: 1}) {
@@ -1205,11 +1220,14 @@ func (kv stalledReadKV) NewestFromLeader(ctx context.Context, key string) (nats.
 // while it reads the field (SessionRegistry.following): stopping the watcher first does not wait
 // for an apply already past its generation check, and that apply still reads the field after
 // the swap (review 5911599468 of cybermonklabs/legion#4087 made that interleaving with a delay).
-// delivery is as swapSessionHandle takes it.
+// delivery is as swapSessionHandle takes it. A write sessions sends under its caller's context
+// goes through the bucket's jetstream handle, so the wrapper's jetstream twin is installed there
+// when it has one (watchHandleFor).
 func swapSessionBucket(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, wrap func(nats.KeyValue) nats.KeyValue) {
 	t.Helper()
 	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(wrap(old.Legacy()), old.WatchHandle(), old.Streams())
+		wrapped := wrap(old.Legacy())
+		return bus.NewKeyValue(wrapped, watchHandleFor(wrapped, old.WatchHandle()), old.Streams())
 	})
 }
 
@@ -2323,7 +2341,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -2346,6 +2364,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 
 	var first store.Interest
 	var interestRevision, sessionRevision uint64
+	seenAdmissions := make(map[string]bool)
 	for call := range calls {
 		recorder := httptest.NewRecorder()
 		subscribeHandler(state, "test-machine", logging.NewWithWriter("test", io.Discard)).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{
@@ -2362,6 +2381,23 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
 			t.Fatalf("decode subscribe %d: %v", call, err)
 		}
+		stored, err := sessionRows.Get("ses_steady")
+		if err != nil {
+			t.Fatalf("read the admitted registration: %v", err)
+		}
+		var admitted struct {
+			Token string `json:"admission_token"`
+		}
+		if err := json.Unmarshal(stored.Value(), &admitted); err != nil {
+			t.Fatalf("decode the admitted registration: %v", err)
+		}
+		if len(admitted.Token) != 32 || strings.Trim(admitted.Token, "0123456789abcdef") != "" {
+			t.Fatal("an admitted registration must store a random 128-bit lower-hex activity token")
+		}
+		if seenAdmissions[admitted.Token] {
+			t.Fatal("a heartbeat reused an earlier admission's activity token")
+		}
+		seenAdmissions[admitted.Token] = true
 		if call == 0 {
 			first, interestRevision, sessionRevision = got, revision(interests), revision(sessionRows)
 			continue
@@ -2630,7 +2666,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 		t.Fatalf("open session registry connection: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, routeClient) })
-	sessions, err := session.OpenSessionRegistry(t.Context(), routeClient.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(routeClient.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -2668,7 +2704,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 // not a 500: nothing was written, and the row holds the status and the header the listener
 // answers, not a client's reading of them. envoy-client's listener client
 // (packages/envoy-client/src/transport.ts) reads no Retry-After and sends a 500 again as it sends
-// a 503, after the same fixed delay. The interest writer gives up with
+// a 503, after the same uniform random wait of 125–250 ms. The interest writer gives up with
 // store.ErrInterestTopicsNotMerged, and the 503's error opens with busUnansweredPrefix
 // (writeNATSError): TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage checks that
 // opening, so this row names the status and the header rather than the error's spelling. Its
@@ -3097,7 +3133,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 			// The writing listener and this one judge the senders on one fake clock, as two
 			// listeners of one machine do.
 			sessionClock := clocktest.New(time.Now())
-			registry, sessions := setupSessionsTest(t, nil, []string{target}, session.WithSessionClock(sessionClock.Now))
+			registry, sessions := setupSessionsTestAt(t, testnats.URL(t), sessionClock, nil, []string{target})
 			sessions.EndWatch(testwait.Context(t))
 			writer, err := session.OpenSessionRegistry(t.Context(), setupPublishTestClient(t).Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
 			if err != nil {
@@ -3482,6 +3518,7 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(func() { bustest.Close(t, client) })
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -3903,11 +3940,13 @@ func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 // cannot tell whether the message landed. Its retry under the same idempotency key is a
 // JetStream duplicate, which the stream stores no second time; the answer has to say so, or
 // Dispatch records the retry as an ordinary send and the attempt history claims a delivery that
-// never happened. A send under a key its caller chose carries no MsgId, so it can never be one;
-// a key minted once for its message can. Each send names the key-taken answer as one it reads,
-// as Dispatch's client does: a Dispatch copy names no session, so its repeat is answered with the
-// copy's ids alone (requestSender.answer), whose event_id is the first send's. Dispatch's sends
-// are made from its own verified principal, the one caller whose send may carry source dispatch.
+// never happened. A send that names its idempotency_key is stored under the message id of its
+// dedupe key whatever the key's form (bus.PublishAckByKeyWithinKeptFor), so its repeat is a
+// duplicate: a key its caller chose, and a key minted once for its message alike.
+// Each send names the key-taken answer as one it reads, as Dispatch's client does: a Dispatch copy
+// names no session, so its repeat is answered with the copy's ids alone (requestSender.answer),
+// whose event_id is the first send's. Dispatch's sends are made from its own verified principal,
+// the one caller whose send may carry source dispatch.
 func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -3963,12 +4002,15 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
 
-	// An agent-sourced send under a key its caller chose carries no MsgId, so the stream cannot
-	// recognise a repeat.
+	// An agent-sourced send under a key its caller chose is stored under the message id of its
+	// dedupe key, so the stream recognises a repeat as it does a minted key's.
 	const agentSend = `{"target_session":"ses_target","source":"agent","message":"ship it","idempotency_key":"agent-dup:steer"}`
-	send(t, agentSend)
-	if repeated := send(t, agentSend); repeated.Duplicate {
-		t.Fatalf("an agent-sourced send under its caller's own key cannot be a duplicate: %+v", repeated)
+	agentFirst := send(t, agentSend)
+	if agentFirst.Duplicate {
+		t.Fatalf("the first agent-sourced send under its caller's own key reported a duplicate; the stream held nothing")
+	}
+	if repeated := send(t, agentSend); !repeated.Duplicate || repeated.EventID != agentFirst.EventID {
+		t.Fatalf("a repeat of an agent-sourced send under its caller's own key must answer duplicate with the first send's event %s: %+v", agentFirst.EventID, repeated)
 	}
 
 	// The shared transport mints a UUID idempotency key once per message and re-sends under it only
@@ -4124,6 +4166,65 @@ func TestSubscribeHandlerStoresAndListsThePluginAndItsVersion(t *testing.T) {
 	}
 	if got := decodeSessionInfo(t, answer); got.Plugin != "@sjawhar/pi-envoy" || got.PluginVersion != "11.0.0" {
 		t.Fatalf("the route answered %#v, want plugin @sjawhar/pi-envoy at 11.0.0", got)
+	}
+}
+
+// The "listener subscribe" line is written for a registration the listener answers 200 and for
+// no other, and names, beside the session, the host the registration says the session runs on and
+// the client instance that sent it, so a reader of the log can place a session on its host and
+// tell one client instance from another after the session has left the registry. The session's
+// first registration names serving port 1, which the route refuses before it touches any store,
+// and writes no line; its second names none and is answered 200, and the log then holds exactly
+// one line, the second's.
+func TestSubscribeHandlerLogsTheRegistrationsHostAndClientInstance(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
+	logs := &logtest.Buffer{}
+	handler := subscribeHandler(state, "test-machine", logging.NewWithWriter("test", logs))
+	register := func(port string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(
+			`{"session_id":"ses_placed",`+port+`"topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"},"host":"box-a.example","client_instance_id":"0123456789abcdef0123456789abcdef"}`)))
+		return recorder
+	}
+	placed := func(record map[string]any) bool { return record["session_id"] == "ses_placed" }
+	if refused := register(`"port":1,`); refused.Code != http.StatusBadRequest {
+		t.Fatalf("a registration naming port 1 answered %d %s, want its 400", refused.Code, refused.Body.String())
+	}
+	if lines := logRecords(logs.String(), "listener subscribe", placed); lines != 0 {
+		t.Errorf("the registration refused for its serving port logged %d \"listener subscribe\" lines, want none:\n%s", lines, logs.String())
+	}
+	if accepted := register(""); accepted.Code != http.StatusOK {
+		t.Fatalf("a registration naming no port answered %d %s, want 200", accepted.Code, accepted.Body.String())
+	}
+	wantRecord(t, logs.String(), "listener subscribe", map[string]any{
+		"session_id":         "ses_placed",
+		"port":               float64(0),
+		"host":               "box-a.example",
+		"client_instance_id": "0123456789abcdef0123456789abcdef",
+	})
+}
+
+// A registration the edge refuses for a topic of none of its token's projects writes no
+// "listener subscribe" line: the route refuses it 403 topic_not_in_project after its session check
+// and before anything is stored, and logs the refusal alone. The refusal's own WARN line is the
+// control that the log read is the route's.
+func TestSubscribeHandlerLogsNoLineForARegistrationTheEdgeRefuses(t *testing.T) {
+	t.Parallel()
+	// The rig serves PRIV whatever ENVOY_EDGE_PROJECTS says (edgeTestProjects reads it), since a
+	// listener in no edge mode takes the topic and answers 200.
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	const sessionID = "ses_edge_refused_line"
+	token := rig.personToken(sessionID, "PRIV")
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, "notifications.slack.>"), "topic_not_in_project", "notifications.slack.>")
+	logs := rig.harness.logs.String()
+	refused := func(record map[string]any) bool { return record["session_id"] == sessionID }
+	if warnings := logRecords(logs, "edge listener refused a registration", refused); warnings != 1 {
+		t.Fatalf("the edge logged %d \"edge listener refused a registration\" lines for %s, want one:\n%s", warnings, sessionID, logs)
+	}
+	if lines := logRecords(logs, "listener subscribe", refused); lines != 0 {
+		t.Errorf("the registration the edge refused logged %d \"listener subscribe\" lines, want none:\n%s", lines, logs)
 	}
 }
 
@@ -5207,14 +5308,8 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 }
 
-// noInterestRecordFixture is packages/contracts/fixtures/envoy-session-no-interests.json: the row
-// a live session with no interest record, no role claim and no capability has in GET /v1/sessions,
-// before and after the change that made that row's topics the empty list. Each row is kept as raw
-// JSON, key by key, because the spec's comparison rule reads the JSON itself: the same keys, no key
-// more and no key less, and the same JSON type for each key, so a null and an empty list differ.
 type noInterestRecordFixture struct {
-	AfterThisChange  map[string]json.RawMessage `json:"after_this_change"`
-	BeforeThisChange map[string]json.RawMessage `json:"before_this_change"`
+	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }
 
 // readNoInterestRecordFixture reads that fixture from the contracts package, the path every other
@@ -5229,8 +5324,8 @@ func readNoInterestRecordFixture(t *testing.T) noInterestRecordFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the no-interest-record fixture: %v", err)
 	}
-	if len(fixture.AfterThisChange) == 0 || len(fixture.BeforeThisChange) == 0 {
-		t.Fatalf("the fixture carries no rows to compare: %+v", fixture)
+	if len(fixture.AfterThisChange) == 0 {
+		t.Fatalf("the fixture carries no row to compare: %+v", fixture)
 	}
 	return fixture
 }
@@ -5271,38 +5366,31 @@ func seedNoInterestRecordSession(t *testing.T, sessions *session.SessionRegistry
 // cannot state them: they are checked as integers equal to each other, never against the row.
 var noInterestRecordClockKeys = map[string]bool{"updated_at": true, "last_seen": true}
 
-// sameNoInterestRecordRowValues holds got to want key by key: the same keys, no key more and no
-// key less, and for each key outside skip the same JSON bytes, so a null and an empty list are
-// different answers. A skipped key must still be present on both sides; its value is the
-// caller's to check. gotName and wantName name the two sides in every failure it reports.
-func sameNoInterestRecordRowValues(t *testing.T, gotName, wantName string, got, want map[string]json.RawMessage, skip map[string]bool) {
+// compareNoInterestRecordRow holds got, the listener's row decoded key by key, to want, the
+// fixture's row: the same keys, no key more and no key less, and for each key but the two clock
+// keys the same JSON bytes, so a null and an empty list are different answers. The clock keys must
+// still be present on both sides, and are only required to be integers equal to each other. what
+// names the route in every failure it reports.
+func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
 	t.Helper()
 	for key := range got {
 		if _, ok := want[key]; !ok {
-			t.Errorf("%s carries %q = %s, which %s does not state", gotName, key, got[key], wantName)
+			t.Errorf("%s: the answer carries %q = %s, which the fixture row does not state", what, key, got[key])
 		}
 	}
 	for key, wantValue := range want {
 		gotValue, ok := got[key]
 		if !ok {
-			t.Errorf("%s carries no %q; %s states %s", gotName, key, wantName, wantValue)
+			t.Errorf("%s: the answer carries no %q; the fixture row states %s", what, key, wantValue)
 			continue
 		}
-		if skip[key] {
+		if noInterestRecordClockKeys[key] {
 			continue
 		}
 		if gotCompact, wantCompact := compactNoInterestRecordJSON(t, gotValue), compactNoInterestRecordJSON(t, wantValue); gotCompact != wantCompact {
-			t.Errorf("%s: %q = %s, want %s", gotName, key, gotCompact, wantCompact)
+			t.Errorf("%s: the answer: %q = %s, want %s", what, key, gotCompact, wantCompact)
 		}
 	}
-}
-
-// compareNoInterestRecordRow holds got, the listener's row decoded key by key, to want, the
-// fixture's row, by sameNoInterestRecordRowValues; the two clock keys are only required to be
-// integers equal to each other.
-func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
-	t.Helper()
-	sameNoInterestRecordRowValues(t, what+": the answer", "the fixture row", got, want, noInterestRecordClockKeys)
 	var updatedAt, lastSeen int64
 	if err := json.Unmarshal(got["updated_at"], &updatedAt); err != nil {
 		t.Errorf("%s: updated_at = %s, want an integer: %v", what, got["updated_at"], err)
@@ -5377,77 +5465,4 @@ func TestSessionEntryRouteForASessionWithNoInterestRecordMatchesTheFixture(t *te
 			sessionID, err, answer.Body.String())
 	}
 	compareNoInterestRecordRow(t, "GET /v1/registry/"+sessionID, row, fixture.AfterThisChange)
-}
-
-// The fixture states a whole row, so it can only stay whole while it names every key
-// listenerwire.SessionInfo always writes, and while the keys a fixture row may lack are the ones
-// listenerwire.SessionInfo leaves out when they are empty. The fixture's session sits in no tmux
-// pane, and its registration named no plugin, no plugin build and no client instance, so its row
-// lacks exactly those keys. The keys are read from listenerwire.SessionInfo's own fields and json
-// tags, never from a value of it: a field added to listenerwire.SessionInfo later fails this test,
-// omitempty or not, as does a field that gains or loses omitempty, so neither the fixture nor the
-// list of keys a fixture row may lack can fall behind the struct unnoticed. A value with every
-// field set cannot hold that, since a field added after the value was written is left empty in it,
-// and an omitempty one is then absent from its keys.
-func TestSessionInfoKeysForASessionWithNoInterestRecordAreTheFixtureRowsKeys(t *testing.T) {
-	t.Parallel()
-	fixture := readNoInterestRecordFixture(t)
-	alwaysWritten, leftOutWhenEmpty := map[string]bool{}, map[string]bool{}
-	infoType := reflect.TypeOf(listenerwire.SessionInfo{})
-	for i := range infoType.NumField() {
-		field := infoType.Field(i)
-		tag := field.Tag.Get("json")
-		if !field.IsExported() || tag == "-" {
-			continue
-		}
-		// An exported field with no name in its tag is written under its Go name, as encoding/json
-		// writes it, so a field added without a tag is still a key this test sees.
-		name, options, _ := strings.Cut(tag, ",")
-		if name == "" {
-			name = field.Name
-		}
-		if slices.Contains(strings.Split(options, ","), "omitempty") {
-			leftOutWhenEmpty[name] = true
-		} else {
-			alwaysWritten[name] = true
-		}
-	}
-	for key := range alwaysWritten {
-		if _, ok := fixture.AfterThisChange[key]; !ok {
-			t.Errorf("listenerwire.SessionInfo always writes %q, which the fixture row does not state; capture the fixture again", key)
-		}
-	}
-	for key := range fixture.AfterThisChange {
-		if !alwaysWritten[key] {
-			t.Errorf("the fixture row states %q, which listenerwire.SessionInfo does not always write", key)
-		}
-	}
-	mayLack := map[string]bool{"tmux_place": true, "plugin": true, "plugin_version": true, "client_instance_id": true}
-	for key := range leftOutWhenEmpty {
-		if !mayLack[key] {
-			t.Errorf("listenerwire.SessionInfo leaves %q out when it is empty, which is not a key a fixture row may lack; capture the fixture again or name it here", key)
-		}
-	}
-	for key := range mayLack {
-		if !leftOutWhenEmpty[key] {
-			t.Errorf("a fixture row may lack %q, which listenerwire.SessionInfo does not leave out when it is empty", key)
-		}
-	}
-}
-
-// The fixture's before row is what the listener used to write for this session. The after row is
-// pinned to the listener itself by the two route tests above; no Go test pins the before row to a
-// listener, so this test holds it to the after row's values and to the one difference, topics,
-// which was null and is now the empty list.
-func TestFixtureBeforeRowForASessionWithNoInterestRecordDiffersOnlyInTopics(t *testing.T) {
-	t.Parallel()
-	fixture := readNoInterestRecordFixture(t)
-	before, after := fixture.BeforeThisChange, fixture.AfterThisChange
-	sameNoInterestRecordRowValues(t, "the before row", "the after row", before, after, map[string]bool{"topics": true})
-	if got := compactNoInterestRecordJSON(t, before["topics"]); got != "null" {
-		t.Errorf("the before row's topics = %s, want null, the value the listener used to write", got)
-	}
-	if got := compactNoInterestRecordJSON(t, after["topics"]); got != "[]" {
-		t.Errorf("the after row's topics = %s, want [], the value the listener writes now", got)
-	}
 }

@@ -177,11 +177,11 @@ func (r *subArchitectLive) seed() {
 	r.board.show(r.tree, "in_progress")
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.tree, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.tree, Project: r.cfg.Project,
 			Title: r.tree, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A",
 			LastDispatchSeq: r.seq, HandedOver: true,
-		}); err != nil {
+		}, phase.Planning); err != nil {
 			return err
 		}
 		if err := r.admit(ctx, tx, r.tree); err != nil {
@@ -455,14 +455,25 @@ func (r *subArchitectLive) failureStep() {
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
 	task = planner.awaitPrompt(1)
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
+	// A pass straddling the synthetic hour would count it as work and defer the next owed
+	// admission pass for two hours. The daemon's fact turn includes its pass-report hook.
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
+	defer cancel()
+	r.built.mu.Lock()
+	pool := r.built.store.Pool()
+	r.built.mu.Unlock()
+	release, err := pool.FactTurn(ctx)
+	if err != nil {
+		t.Fatalf("take the daemon's fact turn before advancing its clock: %v", err)
+	}
 	r.clock.pass(subArchitectClockLag)
+	release()
 	r.note("advanced the daemon's clock by one hour to wall time; the next phase start can retry %s without clearing its failure history", architect)
-	handoff := r.board.handoff(c, "plan", planner.session)
 	mark = len(r.rt.Calls())
-	if status, failure := planner.complete("planned", handoff); status != http.StatusOK {
+	if status, failure := planner.complete("planned", handoffReport(c, planner.session, "plan")); status != http.StatusOK {
 		t.Fatalf("the planner's completion of %s = %d %s %s, want 200", c, status, failure.Code, failure.Error)
 	}
-	r.note("drove POST /legion/v1/handoff/complete of %s's planner naming its plan record %s: 200", c, handoff)
+	r.note("drove POST /legion/v1/handoff/complete of %s's planner with its plan report: 200", c)
 	r.waitFor(c+" in implementing", c, func(got api.Issue) bool { return got.Phase == phase.Implementing })
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
@@ -996,13 +1007,13 @@ func (c *subArchitectSession) grant() string {
 	return granted.GrantID
 }
 
-// complete reports this role's completion of the phase it works, from the turn it is in, naming
-// version 1 of handoffID, a handoff record this claim's session wrote, as the `legion` tool's
-// handoff_complete does: the status and, for any answer but 200, the refusal.
-func (c *subArchitectSession) complete(summary, handoffID string) (int, api.Failure) {
+// complete reports this role's completion of the phase it works, from the turn it is in, carrying
+// report, the phase's handoff report, as the `legion` tool's handoff_complete does: the status and,
+// for any answer but 200, the refusal.
+func (c *subArchitectSession) complete(summary, report string) (int, api.Failure) {
 	c.r.t.Helper()
 	return c.r.answer(c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete",
-		api.HandoffCompleteRequest{GrantID: c.grant(), Summary: summary, HandoffID: handoffID, HandoffVersion: 1}, false))
+		api.HandoffCompleteRequest{GrantID: c.grant(), Summary: summary, Report: report}, false))
 }
 
 // linkedDispatch is the run's Dispatch as the daemon reads it: the package's board (liveDispatch),

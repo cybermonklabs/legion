@@ -13,6 +13,7 @@ import (
 // and a group set at its zero values still writes each of its keys. The issuer fields are on every
 // answer, the starting one too, null when not set.
 func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
+	t.Parallel()
 	completedAt, age, read, unread, cutover := "2026-11-19T00:00:00Z", 0.5, true, false, ""
 	full := listenerwire.Health{
 		Bucket:               "envoy_sessions",
@@ -23,6 +24,7 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		Error:                "durable consumer unavailable: refused",
 		Google:               &unread,
 		Key:                  "envoy.bucket",
+		MissingBuckets:       []string{"envoy_known_sessions"},
 		DurableLag:           &listenerwire.DurableLag{},
 		OIDC:                 &read,
 		Reason:               "cutover not done",
@@ -54,6 +56,7 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		"error":                  `"durable consumer unavailable: refused"`,
 		"google":                 `false`,
 		"key":                    `"envoy.bucket"`,
+		"missing_buckets":        `["envoy_known_sessions"]`,
 		"num_ack_pending":        `0`,
 		"num_pending":            `0`,
 		"oidc":                   `true`,
@@ -87,5 +90,18 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 	}
 	if starting, _ := json.Marshal(listenerwire.Health{Status: listenerwire.HealthStarting}); string(starting) != `{"google":null,"oidc":null,"status":"starting"}` {
 		t.Fatalf("the starting answer is %s, want {\"google\":null,\"oidc\":null,\"status\":\"starting\"}", starting)
+	}
+	// A consumer decodes the starting reason without a service-local health type. Checks
+	// that do not apply stay null, and the reason survives another encoding of the value.
+	const waiting = `{"error":"waiting for NATS stores","google":null,"oidc":null,"status":"starting"}`
+	var consumer listenerwire.Health
+	if err := json.Unmarshal([]byte(waiting), &consumer); err != nil {
+		t.Fatalf("decode the starting answer: %v", err)
+	}
+	if consumer.Status != listenerwire.HealthStarting || consumer.Error != "waiting for NATS stores" || consumer.Google != nil || consumer.OIDC != nil {
+		t.Fatalf("the consumer lost the starting reason or null checks: %+v", consumer)
+	}
+	if starting, err := json.Marshal(consumer); err != nil || string(starting) != waiting {
+		t.Fatalf("the consumer writes %s, %v; want %s", starting, err, waiting)
 	}
 }

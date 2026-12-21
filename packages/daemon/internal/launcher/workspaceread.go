@@ -24,7 +24,7 @@ import (
 // a left pod with no live claim, only after a read of the issue workspace found nothing that
 // origin does not hold, and it reads the issue workspace through the pod's launcher wherever no
 // role's shim reads it because no role process runs, or to verify the ordinary issue workspace when
-// a legacy or unrecorded-contract reviewer's shim answers clean (internal/runtime/sandbox's
+// a legacy or unrecorded-contract built-in reviewer's shim answers clean (internal/runtime/sandbox's
 // WorkspaceWork). The launcher runs there for the pod's whole
 // life, and its working directory is the issue's workspace (internal/runtime/sandbox's
 // rolesDirLauncher, WorkingDir). It makes the read a shim makes, the working copy of each task of
@@ -373,10 +373,11 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 	if err := requireLaunched("workspace-read", microVM); err != nil {
 		return err
 	}
-	home, err := containWorkspaceRead(cover, dir, microVM)
+	home, release, err := containWorkspaceRead(cover, dir, microVM)
 	if err != nil {
 		return fmt.Errorf("workspace-read: %w", err)
 	}
+	defer release()
 	answer := workspaceReadAnswer{AllHeads: allHeads}
 	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, issue, home, budget, allHeads, mergedHeads)
 	if err != nil {

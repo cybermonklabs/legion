@@ -13,12 +13,14 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -159,7 +161,8 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 
 	m = &Machine{
 		Store:             st,
-		Policy:            appCurrent(t, local, apps...),
+		Persons:           &enroll.Service{},
+		Policy:            appCurrent(t, local, st, apps...),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
@@ -174,16 +177,16 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 
 // appCurrent is the live policy of local with fixtureService registered and, for each of apps, a
 // profile of that github-app secret's own name; with none, a deployment with no profiles file.
-func appCurrent(t testing.TB, local *memory.Store, apps ...string) *policy.Current {
+func appCurrent(t testing.TB, local *memory.Store, st *store.Store, apps ...string) *policy.Current {
 	t.Helper()
 	if len(apps) == 0 {
-		return policytest.Current(t, local, fixtureService)
+		return policytest.BoundCurrent(t, local, st, fixtureService)
 	}
 	profiles := make([]string, len(apps))
 	for i, app := range apps {
 		profiles[i] = policytest.AppProfile(app)
 	}
-	return policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(profiles...), fixtureService)
+	return policytest.BoundProfiled(t, local, st, policytest.ProfilesFile(profiles...), fixtureService)
 }
 
 // signRequest signs an agent_secret request object over names, ready for Machine.Create.
@@ -587,6 +590,7 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 2}
 	count := &secretstoretest.Counting{Store: fixtureStore(m)}
 	loader := policytest.Loader(count, fixtureService) // the fixture's services, as newFixture registers them
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -599,6 +603,46 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	}
 	if got := count.Describes.Load(); got != 2 {
 		t.Fatalf("Describe calls = %d, want 2 (the burst); the third miss must skip the reread", got)
+	}
+}
+
+// optionsDescriber is Store with the ReadOptions of each Describe recorded.
+type optionsDescriber struct {
+	secretstore.Store
+	mu   sync.Mutex
+	seen []secretstore.ReadOptions
+}
+
+func (d *optionsDescriber) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	d.mu.Lock()
+	d.seen = append(d.seen, opts)
+	d.mu.Unlock()
+	return d.Store.Describe(ctx, id, opts)
+}
+
+// TestAMissRereadLetsTheStoreAnswerItsLastList pins that the miss path rereads a name the
+// live policy does not serve through policy.Current.RefreshUnserved: its Describe carries
+// FromLastList, so a store that keeps to a request budget answers it from its last List rather
+// than spend a request on each session's ask (onepassword.Store.Describe), and a name created
+// since the last reload is still served from a store that asks its service.
+func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	described := &optionsDescriber{Store: fixtureStore(m)}
+	cur, err := policy.NewCurrent(t.Context(), policytest.Bind(policytest.Loader(described, fixtureService), m.Store), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Policy = cur
+	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
+	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
+	if err != nil || req.State != "granted" {
+		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want granted through the miss path's reread", req, err)
+	}
+	described.mu.Lock()
+	defer described.mu.Unlock()
+	if len(described.seen) != 1 || !described.seen[0].FromLastList {
+		t.Fatalf("the miss path asked Describe with %+v; want one Describe with FromLastList", described.seen)
 	}
 }
 
@@ -637,6 +681,7 @@ func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	loader := policytest.Loader(abandoningDescriber{Store: fixtureStore(m), cancel: cancel}, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -676,6 +721,7 @@ func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -1518,7 +1564,7 @@ func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	var asked [][]string
 	machine.Minters = map[string]Minter{
@@ -1554,7 +1600,7 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	// The account policytest.TypeValue's google-service-account value names.
 	const account = "robot-1@acme-deployment.iam.gserviceaccount.com"

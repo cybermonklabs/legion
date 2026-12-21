@@ -21,8 +21,9 @@ import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
 import { watchWrites } from "./keyed-writes";
+import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
-import { clearIssueCreator, resetDatabase } from "./seed";
+import { clearIssueCreator } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -95,7 +96,7 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     await page.getByRole("button", { name: "Board" }).click();
     // Done is a collapsed rail by default: it counts the closed card until the edges are shown.
     await expect(page.getByRole("region", { name: "Done (collapsed)" })).toContainText("1");
-    await page.getByRole("button", { name: "Show Icebox & Done" }).click();
+    await page.getByRole("button", { name: "Show Icebox and Done" }).click();
     const done = page.getByRole("region", { name: "Done" });
     await expect(
       done.getByRole("article", { name: `${issue.key} Close from the header` })

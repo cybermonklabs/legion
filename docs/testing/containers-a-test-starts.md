@@ -11,13 +11,15 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
 
 - A test binary that starts itself again as a helper process links no testcontainers-go.
   That library's package init reads every process on the machine, which cost 7.6 to 11.5 s and 600 to 910 MB of allocation at each start of `internal/daemon`'s test binary on a box that ran 13,000 to 20,000 processes, and the binary pays it at each of its starts.
-  Such a test drives its container through the docker CLI, with `--cpus` and `--memory` on `docker create`, as `packages/daemon/internal/testnats/container.go` does, whose reaper removes the containers of a test binary that is killed before it removes them.
-  It publishes and dials on the machine of the daemon the docker CLI itself resolves (`docker context inspect`), so the order in which `DOCKER_HOST`, `DOCKER_CONTEXT` and the current context win is the CLI's, not a copy of it.
+  Such a test drives its container through the docker CLI, with `--cpus` and `--memory` on `docker create`.
   `TestThisTestBinaryLinksNoTestcontainers` in the daemon's `cmd/legion` and `internal/daemon` calls `internal/testbinary`'s `LinksNoTestcontainers`, which fails when the library is linked again;
   `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to the same rule in CI and names the import chain.
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
-  set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`).
-  The fixture dials its ports there and publishes them on every interface of the host, as testcontainers-go does for the envoy module's tests under the same variable.
+  for the envoy module's testcontainers tests, set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`), where testcontainers-go dials their ports.
+  No override serves the NATS server of `packages/envoy-client/test/nats-server.ts`: it runs on the Docker daemon's network (`--network host`), so a test that starts it needs a Docker that shares the test's network namespace, such as a rootful Docker on the same Linux machine, as CI and the dev boxes have, and in a developer container on the host's socket its start fails and names that namespace.
+  The daemon's NATS fixture (`packages/daemon/internal/testnats`) takes its pool from the target's `nats_jetstream` service, a `rules_itest` service that runs the nats-server release Bazel declares and needs no Docker; only a test of a published release itself starts a container, through the Testcontainers NATS module in one helper process per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which links the library so the self-starting test binary does not ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
+  The event store's fixture (`packages/envoy/internal/dispatch/telemetry/telemetrytest`) does the same for the self-starting test binaries of `cmd/dispatch` and `cmd/listener`: one helper process per test binary, `packages/envoy/internal/eventstoreimage`, which the target holds in its `data` and names in `TELEMETRY_STORE_IMAGE_HELPER`, runs the store's ClickHouse, NATS server and reader and the Postgres Dispatch boots on (`telemetrytest.DispatchDatabaseURL`), and removes them when the test binary ends.
+  Both helper commands serve one lifecycle, `packages/envoy/internal/containerhelper`.
 
 - In a script, `docker run` takes `--cpus` and `--memory` before the image.
   A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.

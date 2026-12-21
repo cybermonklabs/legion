@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The tree of the test below (dispatch://INFRA-3178, the plan's list L2): a root and one child. The
@@ -118,6 +119,10 @@ func (d *issueLogDispatch) IssueRow(context.Context, string) (dispatch.Issue, er
 		ResolvedRepo: "acme/widgets", LastSeq: last.seq}, nil
 }
 
+func (d *issueLogDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, status string) (dispatch.Issue, error) {
 	if write := d.onWrite; write != nil {
 		d.onWrite = nil
@@ -177,7 +182,7 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 10, "LEGION", quietLogger())
 	parent := ownerMoveRoot
 	for _, issue := range []record.Issue{
@@ -215,7 +220,7 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 	logs := &testlog.Buffer{}
 	return &ownerMoveRig{t: t, pool: pool, records: records, engine: engine, admission: admission, dispatch: fake, logs: logs, applied: 1,
 		runner: &outbox{pool: pool, records: records, dispatch: fake, handlers: []intake.Handler{engine, admission},
-			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}}
+			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 
 // write is session's write of status on the child: its event joins the log, and every event the
@@ -323,6 +328,14 @@ func (r *ownerMoveRig) daemonWritesAfter(seq int64) []string {
 // over the move is named as the write, before the record that took its event back.
 func (r *ownerMoveRig) holds(status string, move int64) {
 	r.t.Helper()
+	r.holdsRecorded(status, status, move)
+}
+
+// holdsRecorded is holds where the record reads recorded at phase done, not the owner's status:
+// an owner's move out of done on a closed child whose record holds no merge keeps the record's
+// status done, since only a person's backlog confirms that the work never merged (D17).
+func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
+	r.t.Helper()
 	if writes := r.daemonWritesAfter(move); len(writes) != 0 {
 		r.t.Fatalf("the daemon wrote %v on the child after the owner's move, want nothing: Dispatch ends at %s, and the owner's moves end at %s",
 			writes, r.dispatch.last().status, status)
@@ -331,8 +344,8 @@ func (r *ownerMoveRig) holds(status string, move int64) {
 		r.t.Fatalf("Dispatch ends with the child at %s, want the owner's %s", shown, status)
 	}
 	child := storedIssueOf(r.t, context.Background(), r.pool, r.records, ownerMoveChild)
-	if child.Phase != phase.Done || child.Status != status {
-		r.t.Fatalf("the child's record = phase %s, status %s, want the owner's %s at phase done", child.Phase, child.Status, status)
+	if child.Phase != phase.Done || child.Status != recorded {
+		r.t.Fatalf("the child's record = phase %s, status %s, want %s at phase done", child.Phase, child.Status, recorded)
 	}
 	for _, write := range r.statusWritesLeft() {
 		if write.Status != status {
@@ -395,8 +408,8 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 				if err != nil {
 					return err
 				}
-				child.Phase, child.Status = phase.Testing, "testing"
-				if err := r.records.PutIssue(ctx, tx, *child); err != nil {
+				child.Status = "testing"
+				if _, err := seedIssueAt(ctx, tx, r.records, *child, phase.Testing); err != nil {
 					return err
 				}
 				queued, err := record.NewOutboxRow(ownerMoveChild, record.OrdinaryStatusWrite("testing", "in_progress", ""), time.Now())
@@ -445,7 +458,10 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			var move int64
 			r.inFlight(false, &move, record.DoneStatus, "backlog")
 			r.run()
-			r.holds("backlog", move)
+			// The owner's done closed the child, and its record holds no merge: the owner's backlog
+			// after it keeps the record closed at done (D17: a non-person's backlog cannot bypass the
+			// next closed-history decision), while Dispatch shows the owner's backlog.
+			r.holdsRecorded("backlog", record.DoneStatus, move)
 			r.yielded(move)
 		}},
 		{"row 7: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {

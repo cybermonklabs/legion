@@ -26,20 +26,20 @@ number on the first line of the daemon's `legion version --contracts`) and loads
 omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion
 ```
 
-Both plugins release from one commit, with the same version, and the gate refuses a pair whose
-interface versions differ, so upgrade them together. A daemon on the Kubernetes runtime needs no
-install on the daemon host for its pods: the worker image carries both, packed from the same
-checkout as the `legion` binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and
-installs each into its `legion` profile (`packages/daemon/docker/worker.Dockerfile`,
+The two plugins have separate version lines, and the gate refuses a pair whose interface versions
+differ, so upgrade them together. A daemon on the Kubernetes runtime needs no install on the daemon
+host for its pods: the worker image carries both, packed from the same checkout as the `legion`
+binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and a pod loads each by path as an
+explicit extension, linked into no profile (`packages/daemon/docker/worker.Dockerfile`,
 `docs/kubernetes.md`). The operator's own machine, where `legion controller start` runs the
-controller, installs both the same way.
+controller, installs both the same way as the daemon's profile.
 
 ## Published package
 
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-retro` and
+`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-retro` and
 `legion-stalled-work`), the pinned community packages under `node_modules/`, and
 the task agents in one canonical `agents/` directory.
 Agents declare their model as a role the operator maps (`docs/kubernetes.md`, "Model roles").

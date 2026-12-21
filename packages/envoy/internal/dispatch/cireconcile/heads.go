@@ -1,10 +1,13 @@
 package cireconcile
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"fmt"
+	"strconv"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -13,9 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// maxPages bounds one listing's pages, so a read can never go on for ever: an answer GitHub keeps
-// reporting full past this many pages is read as a failed listing. A hundred pages is ten thousand
-// objects of one listing, far past any head's check runs.
+// maxPages bounds a head's check or status listing. A next page past it fails the listing.
 const maxPages = 100
 
 // Writer is the CI record store a read writes through: the listener's bucket bound by
@@ -24,38 +25,69 @@ const maxPages = 100
 // Reconciler is its caller's to choose; *cistore.Writer satisfies it. Its three record calls
 // answer whether what they wrote changed the head's record, which is how a pass knows a record to
 // count, and RecordRuns writes every check run of one head in one compare-and-swap (recordRuns).
-// ReadHead is what the pass asks before it reads a head and after, and CarriesHead answers that
-// read's Carriage alone; ReadMarks is what the pass asks as it begins, to tell the listener it runs
-// beside (Pass). VerifyRequests,
-// MarkVerified and DoneVerifying are the verify loop's answer to a listener holding a settlement
-// until a GitHub read, and ReadRequests and DoneReading its answer to a listener holding a head on
-// a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify).
+// CarriesHead is what the pass asks before it reads a head and after, and what checkExpired asks
+// of a stamped head: whether the head's records carry it on by itself, read under every case
+// spelling of the repository's name within one RecordWait. Its answer is the effective one
+// (cistore's Writer.CarriesHead), which can leave uncarried a head one record carries, and names
+// the stop of a stopped record under the asked key. ReadHead reads the record under the one key the
+// pass's writes go to, before them and after them, for the repair log (noteRepair), and the start
+// read's records (readStart), each judged alone (cistore's HeadRecord); ReadMarks is what the pass
+// asks as it begins, to tell the listener it runs beside (Pass). HasRecord is whether the bucket
+// holds a record of a head at all, and when its newest key was put, and MaxAge how long after its
+// latest put the bucket keeps a key: from the two the pass keeps when a head's record expires
+// (ci_record_expires_at, checkExpired), and a head whose record is gone marks its issues
+// (markHead). VerifyRequests, MarkVerified and DoneVerifying answer a listener holding a
+// settlement until a GitHub read; MarkHeld tells that listener its request is held on a check
+// suite GitHub still runs, so the listener logs no ERROR for it. RetireVerify stops an obsolete
+// request's episode without answering it, and ClearVerifyStop restores a stopped head proved
+// current after a whole read.
+// ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost or
+// a workflow run waiting for approval (Reconciler.Verify).
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
 	ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error)
+	HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error)
+	MaxAge() (time.Duration, error)
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
+	MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
+	RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error)
+	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)
 	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
 	DoneReading(context.Context, contracts.CIHead, uint64) error
 }
 
-// headRecord and bucketMarks are what the Writer's ReadHead and ReadMarks answer (cistore's
-// HeadRecord and Marks). These boundary aliases keep cistore's package import in heads.go beside
-// Writer, so pass.go and start.go stay inside the boundary linter's allow list
-// (packages/envoy/.golangci-boundaries.yml) without widening it.
+// headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and
+// CarriesHead answer (cistore's HeadRecord, Marks and Carriage), and the two functions below read
+// cistore's retirement outcomes and stream refusal. These boundary helpers keep cistore's package
+// import in heads.go beside Writer, so pass.go, start.go and verify.go stay inside the boundary
+// linter's allow list (packages/envoy/.golangci-boundaries.yml) without widening it.
 type (
-	headRecord  = cistore.HeadRecord
-	bucketMarks = cistore.Marks
+	headRecord   = cistore.HeadRecord
+	bucketMarks  = cistore.Marks
+	headCarriage = cistore.Carriage
 )
 
-// object is one GitHub check run, check suite or commit status as its listing answers it, the
-// shape contracts.GithubCIObservation or contracts.GithubStatusObservation maps.
-type object = map[string]any
+func retirementEndsEpisode(outcome cistore.Retirement) bool {
+	return outcome == cistore.RetirementStopped || outcome == cistore.RetirementEnded
+}
+
+func retirementAnswered(outcome cistore.Retirement) bool {
+	return outcome == cistore.RetirementAnswered
+}
+
+func retirementStopped(outcome cistore.Retirement) bool {
+	return outcome == cistore.RetirementStopped
+}
+
+func streamChanged(err error) bool {
+	return cistore.IsStreamChanged(err)
+}
 
 // pullHead is one pull request's head, as a read takes it: the installation token and the shared
 // scope its reads are budgeted under, the owner and name GitHub itself gives the repository, and
@@ -83,35 +115,15 @@ func (h pullHead) repository() string {
 	return h.owner + "/" + h.repo
 }
 
-// errTooManyPages ends a listing GitHub keeps reporting full (maxPages).
-var errTooManyPages = fmt.Errorf("the listing did not end within %d pages", maxPages)
-
-// readList reads one listing of a head whole: page 1, and while the last page read came back full,
-// the page after it. It stops at the first page that is not full. Every read is unconditional: a
-// head is read when an event or a listener says its record may be behind GitHub, which is the one
-// thing an ETag kept from an earlier read could not say. It counts each request among the REST
-// reads of c, which the pace is left between.
-func readList(ctx context.Context, r *Reconciler, c *counts, read func(ctx context.Context, page int) (githubapp.ObjectPage, error)) ([]object, error) {
-	var items []object
-	for number := 1; number <= maxPages; number++ {
-		r.pace(ctx, c)
-		c.restRequests++
-		answer, err := read(ctx, number)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, answer.Objects...)
-		if !answer.Full {
-			return items, nil
-		}
-	}
-	return nil, errTooManyPages
-}
+// errTooManyPages is the listing cap that the verify loop handles as a final refusal.
+const errTooManyPages = githubapp.PageLimitError(maxPages)
 
 // headAnswer is what GitHub answered for one head read whole: its check runs and check suites,
 // and its commit statuses where the read took them and GitHub answered them.
 type headAnswer struct {
-	runs, suites, statuses []object
+	runs     []github.CheckRun
+	suites   []github.CheckSuite
+	statuses []github.RepoStatus
 }
 
 // readWhole reads head from GitHub whole -- every page of its check runs and its check suites,
@@ -123,24 +135,22 @@ type headAnswer struct {
 func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (headAnswer, error) {
 	var answer headAnswer
 	var err error
-	answer.runs, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
-		return r.GitHub.CommitCheckRuns(ctx, head.token, head.owner, head.repo, head.sha, page, "")
-	})
+	before := func() {
+		r.pace(ctx, c)
+		c.restRequests++
+	}
+	answer.runs, err = r.GitHub.CommitCheckRuns(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)
 	if err != nil {
 		return headAnswer{}, err
 	}
-	answer.suites, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
-		return r.GitHub.CommitCheckSuites(ctx, head.token, head.owner, head.repo, head.sha, page, "")
-	})
+	answer.suites, err = r.GitHub.CommitCheckSuites(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)
 	if err != nil {
 		return headAnswer{}, err
 	}
 	if !head.statuses {
 		return answer, nil
 	}
-	answer.statuses, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
-		return r.GitHub.CommitStatuses(ctx, head.token, head.owner, head.repo, head.sha, page, "")
-	})
+	answer.statuses, err = r.GitHub.CommitStatuses(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)
 	if err != nil {
 		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
 			return headAnswer{}, err
@@ -152,8 +162,8 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 }
 
 // statusesUnread names at WARN a head whose commit statuses a read took none of, with cause, the
-// error of the REST read of the listing. packages/envoy/cmd/dispatch/README.md ("CI reconcile")
-// gives operators the line with these four fields; slog writes cause as its Error() text. It
+// error of the REST read of the listing. docs/site/src/content/docs/dispatch/server/ci-reconcile.md
+// names the line, which carries these four fields; slog writes cause as its Error() text. It
 // notes the failed read on the attempt ctx carries (githubreads): the statuses of a head whose
 // token holds Commit statuses are part of the read the deployment configured, and the read gave
 // them up.
@@ -184,14 +194,14 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 }
 
 // recordStatuses writes each commit status GitHub answered whose state the record keeps. A pending
-// status maps to no observation (contracts.GithubStatusObservation) and is not recorded, so a
+// status maps to no observation (contracts.NormalizeStatusObservation) and is not recorded, so a
 // context that stays pending holds no head back. A status named legion-verdict is an
 // ordinary status, not a verdict check run. The store reports refused statuses as no
 // change and no error, so a write error here is one a later read can retry.
-func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
+func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool) {
 	ok = true
-	for _, raw := range items {
-		observation, mapped := contracts.GithubStatusObservation(raw, head.owner, head.repo, head.number, head.sha)
+	for i := range items {
+		observation, mapped := githubRepoStatusObservation(&items[i], head.owner, head.repo, head.number, head.sha)
 		if !mapped {
 			continue
 		}
@@ -216,8 +226,7 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // the others, would leave a record of finished checks alone, and the listener would settle a head
 // whose CI GitHub is still running: a settlement that claims the head done. The record's own
 // ordering keeps such a write from taking a head back from what it holds: a queued or running run
-// never replaces the same run finished, nor a newer run of its name (cistore's applyCheckRun), so a
-// read re-arms a settled head only for a run GitHub holds unfinished as the newest of its name.
+// never replaces the same run finished, nor a newer run of its name (cistore's applyCheckRun).
 //
 // The runs are one write, so they land together or not at all: a write that fails never leaves
 // the record holding some of the head's runs without the rest -- a passed run without the failed
@@ -225,10 +234,10 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // settle as a head greener, or further along, than GitHub holds it. A write past the record's
 // bound is refused whole, and cistore writes the record marked Overflowed, so the head never
 // settles (refused).
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
 	runs := make([]contracts.CIObservation, 0, len(items))
-	for _, raw := range items {
-		observation, mapped := contracts.GithubCIObservation("check_run", raw, head.owner, head.repo, head.number)
+	for i := range items {
+		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || !r.recordVerdict(observation, head) {
 			continue
 		}
@@ -250,10 +259,10 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 // recordSuites writes completed suites whose App can hold a head. An unfinished suite already
 // holds the head (suiteHolds). Suites of other Apps add no CI result, and recording one on
 // completion would re-arm a settled head. Check runs themselves still come from every App.
-func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
+func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []github.CheckSuite) (changedRecord, ok bool) {
 	ok = true
-	for _, raw := range items {
-		observation, mapped := contracts.GithubCIObservation("check_suite", raw, head.owner, head.repo, head.number)
+	for i := range items {
+		observation, mapped := githubCheckSuiteObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || observation.Status != "completed" ||
 			!contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
 			continue
@@ -305,4 +314,45 @@ func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pul
 // no error, and records nothing of it.
 func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
+}
+
+func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {
+	return contracts.NormalizeCIObservation(contracts.CIObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),
+		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
+		CheckRunID: uint64(run.GetID()), URL: run.GetHTMLURL(),
+		ObservedAt: restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
+		StartedAt:  restGitHubTime(run.StartedAt),
+	}, true)
+}
+
+func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number string) (contracts.CIObservation, bool) {
+	return contracts.NormalizeCIObservation(contracts.CIObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: suite.GetHeadSHA(), AppID: restGitHubID(suite.App.GetID()),
+		Status: suite.GetStatus(), Conclusion: suite.GetConclusion(), SuiteID: restGitHubID(suite.GetID()),
+		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0,
+		ObservedAt:              restGitHubTime(suite.UpdatedAt),
+	}, false)
+}
+
+func githubRepoStatusObservation(status *github.RepoStatus, owner, repo, number, sha string) (contracts.StatusObservation, bool) {
+	return contracts.NormalizeStatusObservation(contracts.StatusObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: sha,
+		Context: status.GetContext(), State: status.GetState(),
+		CreatedAt: restGitHubTime(status.CreatedAt), URL: status.GetTargetURL(), Description: status.GetDescription(),
+	})
+}
+
+func restGitHubID(id int64) string {
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatInt(id, 10)
+}
+
+func restGitHubTime(at *github.Timestamp) string {
+	if at == nil {
+		return ""
+	}
+	return at.Format(time.RFC3339Nano)
 }

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Tests for `worker-image-keep-tag.sh`: non-release runs keep any image the commit's tag names;
 # only release builds verify main's attestation and the release version before keeping it.
-# (.github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names).
 #
 # Each case runs the real script with a stand-in `docker` and a stand-in `gh` first on PATH.
 #
@@ -47,7 +46,7 @@
 # NO CASE REACHES THE NETWORK: every case is the stand-ins and the script.
 #
 # Run from anywhere: .github/scripts/worker-image-keep-tag.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:worker_image_keep_tag_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

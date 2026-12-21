@@ -434,7 +434,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"meaning", func() error {
-			_, err := empty.runMeaningSearch(ctx, parameters, queryVector())
+			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
 			return err
 		}},
 		{"related", func() error {
@@ -495,6 +495,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	}
 	present := []targetCase{
 		{target: "/api/v1/search?q=" + word, everyVaultItem: true},
+		{target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true},
 		{target: "/api/v1/search?q=" + word + "&keywords_only=true"},
 		{target: "/api/v1/search?q=" + word + "&project=VAULT"},
 		{target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},

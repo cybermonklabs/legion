@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // hubRig is a delivery hub on the API test server: the handler a test writes through, the store
@@ -464,15 +465,41 @@ func (r *hubRig) requireNothingSent(t *testing.T, conn *fakeLiveConn, after stri
 // waitFreshnessHeard waits until the freshness the hub has heard matches, which what names. The
 // hub applies a delivery_freshness notification and sends the frame a changed verdict needs in one
 // hold of its lock (applyFreshness), so once it has heard one, every frame that notification sends
-// is queued on the open conns.
+// is queued on the open conns. Only a reading that does not match is copied into a snapshot, which
+// a give-up prints; the reading that matches returns a zero one, which nothing reads.
 func (r *hubRig) waitFreshnessHeard(t *testing.T, what string, matches func(deliveryFreshnessHeard) bool) {
 	t.Helper()
-	testwait.Until(t, what, func() (deliveryFreshnessHeard, bool) {
+	testwait.Until(t, what, func() (deliveryFreshnessSnapshot, bool) {
 		r.hub.mu.Lock()
 		defer r.hub.mu.Unlock()
 		heard := r.hub.generation.fresh
-		return heard, matches(heard)
+		if matches(heard) {
+			return deliveryFreshnessSnapshot{}, true
+		}
+		return snapshotFreshness(heard), false
 	})
+}
+
+// deliveryFreshnessSnapshot is the freshness reading the wait hands testwait: the times and the
+// error behind deliveryFreshnessHeard's unexported pointers, copied under the hub's lock, so a
+// give-up prints them as text. Describe prints those pointers as their addresses.
+type deliveryFreshnessSnapshot struct {
+	lastEventAt, lastReconcileAt, lastError string
+	unfetchable                             int
+}
+
+func snapshotFreshness(heard deliveryFreshnessHeard) deliveryFreshnessSnapshot {
+	snapshot := deliveryFreshnessSnapshot{lastEventAt: "<nil>", lastReconcileAt: "<nil>", lastError: "<nil>", unfetchable: heard.unfetchable}
+	if heard.lastEventAt != nil {
+		snapshot.lastEventAt = heard.lastEventAt.String()
+	}
+	if heard.lastReconcileAt != nil {
+		snapshot.lastReconcileAt = heard.lastReconcileAt.String()
+	}
+	if heard.lastError != nil {
+		snapshot.lastError = *heard.lastError
+	}
+	return snapshot
 }
 
 // reconciledAt matches the freshness of a reconcile pass recorded at or after at. Postgres keeps
@@ -673,19 +700,6 @@ func (c *fakeLiveConn) eventNext(t *testing.T, database *store.Store, what strin
 	return horizontest.WaitInProcess(t, what, c.frames, database).frame
 }
 
-// none fails when the conn is sent a frame within within, a span on the wall clock. A row on a clock
-// standing still proves an absence from the hub's state instead (requireNothingSent,
-// requireNothingSentPastQuiet).
-func (c *fakeLiveConn) none(t *testing.T, within time.Duration, after string) {
-	t.Helper()
-	select {
-	case sent := <-c.frames:
-		raw, _ := json.Marshal(sent.frame)
-		t.Fatalf("after %s, a frame nobody should be sent: %s", after, raw)
-	case <-time.After(within):
-	}
-}
-
 // empty fails when the conn holds a frame. Its caller has waited for the fact that would have
 // sent one, the hub owing nothing (hubRig.requireNothingSent) or its having heard a notification
 // (hubRig.waitFreshnessHeard), and every frame is queued before that fact holds, so a frame here
@@ -848,7 +862,7 @@ func upsertDeploy(t *testing.T, database *store.Store, id int64, head, done time
 	}); err != nil {
 		t.Fatalf("upsert deploy run %d: %v", id, err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, []delivery.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: id, Name: "release / release", StartedAt: &head, CompletedAt: &done, Conclusion: &jobSuccess},
 	}, true); err != nil {
 		t.Fatalf("upsert deploy run %d's job: %v", id, err)
@@ -954,7 +968,7 @@ func applyLiveDelta(t *testing.T, kind string, held json.RawMessage, delta Deliv
 	return raw
 }
 
-// truncateChanges empties the delivery change log and restarts its numbering, as e2e/seed.ts:150's
+// truncateChanges empties the delivery change log and restarts its numbering, as e2e/reset.ts's
 // reset does.
 func truncateChanges(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -995,7 +1009,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert the running deploy: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, []delivery.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started},
 	}, false); err != nil {
 		t.Fatalf("upsert the running production job: %v", err)
@@ -1017,7 +1031,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	// does): those pull requests ship.
 	done := now.Add(-3 * time.Hour)
 	success := delivery.DeliveryJobConclusionSuccess
-	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, []delivery.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started, CompletedAt: &done, Conclusion: &success},
 	}, false); err != nil {
 		t.Fatalf("finish the production job: %v", err)
@@ -1216,13 +1230,13 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 
 // The hub's cursor decides where the first subscribe's snapshot stands, and nothing of the hub
 // runs until that subscribe starts its generation (deliveryHub.Subscribe), so the cursor is read
-// after the prune below and stands on a kept change, with no catch-up racing it (INFRA-1077). A
+// after the prune below and stands on a kept change, with no catch-up racing it. A
 // catch-up that found its own cursor row gone would read the log as reset (catchUpChanges); a
 // recompute that read across a reset keeps no change position (recompute); and the snapshot would
 // then stand at 0, before the oldest kept change, so the second resume below would be answered
 // with a snapshot of its own rather than with the nothing this test is about. The listener here
 // reaches no connection, so every catch-up is this test's own, and one of them runs inside the
-// first recompute's read, which is the order CI took.
+// first recompute's read.
 func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	t.Parallel()
 	var drove sync.Once
@@ -1741,11 +1755,10 @@ func freshUnownedP0(t *testing.T, handler http.Handler, body json.RawMessage) ma
 
 // TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView: each write that moves the unowned P0
 // list reaches every timeline and measures view as one delta each, landing on GET /measures. The
-// list holds an issue with no priority of its own whose parent is P0
-// (dispatch://INFRA-5793/spec#b-j-inherit), so a child filed under the P0 joins it, the parent's
-// lowering to P1 takes the child off, and its raising to P0 again brings the child back. Each of
-// those steps reads a fresh GET first, so a build that reads the child's own priority alone fails
-// there by name rather than wait for a delta it never sends.
+// list holds an issue with no priority of its own whose parent is P0, so a child filed under the P0
+// joins it, the parent's lowering to P1 takes the child off, and its raising to P0 again brings the
+// child back. Each of those steps reads a fresh GET first, so a build that reads the child's own
+// priority alone fails there by name rather than wait for a delta it never sends.
 func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -1856,7 +1869,7 @@ func appendHubEvent(t *testing.T, rig *hubRig, event model.Event) model.Event {
 // is what Broker.Append writes: one QueueAppend on a batch of its own.
 func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) model.Event {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -1900,7 +1913,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	// the reset is left for a move after it to answer.
 	rig.settlePastQuiet(t)
 
-	// The event log restarts at id 1, as e2e/seed.ts:20 and :150 reset it; then a title the view
+	// The event log restarts at id 1, as e2e/reset.ts resets it; then a title the view
 	// names changes, its event (id 1) below the relay's cursor.
 	firstReset := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
@@ -2487,8 +2500,8 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 }
 
 // handOverRounds is how many generations TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber
-// ends during the hand-over. Against a g.feeds with one slot, ten runs of the test on 2026-11-16
-// all failed, leaking in 10 of the 18 rounds they made: about the half the intake's select gives.
+// ends during the hand-over. Against a g.feeds with one slot, the intake's select gives a leak
+// about half the time.
 // At a half, twenty rounds all miss a leak once in about a million runs.
 const handOverRounds = 20
 
@@ -3229,7 +3242,7 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	if err := delivery.RecordReconcileSuccess(t.Context(), rig.database.Pool, passed); err != nil {
 		t.Fatalf("record the pass: %v", err)
 	}
-	rig.waitFreshnessHeard(t, "the hub to hear the reconcile pass", reconciledAt(passed))
+	rig.waitFreshnessHeard(t, "the hub to hear the reconcile pass recorded at "+passed.UTC().Format(time.RFC3339Nano), reconciledAt(passed))
 	rig.requireNothingSentPastQuiet(t, conn, "a reconcile pass that found nothing new")
 }
 
@@ -3538,7 +3551,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 		{Repo: "acme/widgets", RunID: 102, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobFailure},
 		{Repo: "acme/widgets", RunID: 102, Name: "release / release", Conclusion: &jobSkipped},
 	}
-	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, jobs, true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, nil, jobs, true); err != nil {
 		t.Fatalf("upsert run 102's jobs: %v", err)
 	}
 	// A pull request of another repository, merged before the window: a change to it recomputes
@@ -3555,7 +3568,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	rig.settlePastQuiet(t)
 
 	// The pass writes the first-listed job and pull request again as they were.
-	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, jobs[:1], true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, nil, jobs[:1], true); err != nil {
 		t.Fatalf("upsert run 102's first job again: %v", err)
 	}
 	upsertPR(t, rig.database, prs[0])

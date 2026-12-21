@@ -45,6 +45,10 @@ type standIn struct {
 	unsettled chan struct{}
 	// got is every request the stand-in got, in order, a lost one and its retry each counted.
 	got []recorded
+	// refusesForcedChoice answers a Messages request whose tool_choice forces tool use ("any"
+	// or one named tool) with a 400 and takes no reply, as Anthropic answers it on the models
+	// that refuse forced tool use.
+	refusesForcedChoice bool
 }
 
 // reply is one response a stand-in gives: an SSE stream, or an error status with a body, or none
@@ -115,6 +119,31 @@ func (s *standIn) holding(held chan struct{}) *standIn {
 	return s
 }
 
+// refusingForcedToolUse makes the stand-in answer a forced tool choice with a 400
+// (standIn.refusesForcedChoice).
+func (s *standIn) refusingForcedToolUse() *standIn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusesForcedChoice = true
+	return s
+}
+
+// forcedChoiceRefused is Anthropic's answer to a forced tool choice on a model that refuses one.
+var forcedChoiceRefused = reply{
+	status: http.StatusBadRequest,
+	body:   []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice forces tool use, which this model does not support"}}`),
+}
+
+// forcesToolUse is whether a Messages request body's tool_choice forces tool use.
+func forcesToolUse(body []byte) bool {
+	var request struct {
+		ToolChoice struct {
+			Type string `json:"type"`
+		} `json:"tool_choice"`
+	}
+	return json.Unmarshal(body, &request) == nil && (request.ToolChoice.Type == "any" || request.ToolChoice.Type == "tool")
+}
+
 func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
@@ -142,6 +171,8 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	var next reply
 	taken := false
 	switch {
+	case s.refusesForcedChoice && forcesToolUse(body):
+		next = forcedChoiceRefused
 	case s.every != nil:
 		next = *s.every
 	case len(s.replies) > 0:
@@ -194,14 +225,17 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 		return
 	}
+	if next.status != 0 && next.status != http.StatusOK {
+		w.Header().Set("Content-Type", "application/json")
+	} else {
+		w.Header().Set("Content-Type", "text/event-stream")
+	}
+	// A row's own headers come last, so a row can answer a 2xx under another content type.
 	for k, v := range next.headers {
 		w.Header().Set(k, v)
 	}
 	if next.status != 0 && next.status != http.StatusOK {
-		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(next.status)
-	} else {
-		w.Header().Set("Content-Type", "text/event-stream")
 	}
 	// The flush puts the answer on the connection now, so a connection that broke under it is
 	// a write error here rather than one the server meets after the handler has returned.
@@ -486,13 +520,19 @@ func chatDelta(delta map[string]any, finish any) []any {
 // arrives in deltas and that stops for finishReason, with the usage chunk the stream is asked
 // for and the [DONE] line that ends it.
 func chatStream(finishReason string, usage chatUsage, deltas ...string) reply {
+	return chatStreamOf(finishReason, usage.object(), deltas...)
+}
+
+// chatStreamOf is chatStream with the usage chunk carrying usage as it is, which a row writes
+// as the raw JSON a provider sends.
+func chatStreamOf(finishReason string, usage any, deltas ...string) reply {
 	var w sseWriter
 	w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))
 	for _, delta := range deltas {
 		w.event("chunk", chatChunk(chatDelta(map[string]any{"content": delta}, nil), nil))
 	}
 	w.event("chunk", chatChunk(chatDelta(map[string]any{}, finishReason), nil))
-	w.event("chunk", chatChunk([]any{}, usage.object()))
+	w.event("chunk", chatChunk([]any{}, usage))
 	fmt.Fprint(&w, "data: [DONE]\n\n")
 	return reply{body: w.Bytes()}
 }
