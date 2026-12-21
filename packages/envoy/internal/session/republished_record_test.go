@@ -700,7 +700,8 @@ func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T
 	// names the option of each call); no row here judges an age.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
 	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	const none, noKey = "ses_clear_none", "ses_clear_no_key"
 	prior, own, _, err := r.PutClearingGap(ctx, none, "edge-a", true, []string{"PRIV"})
 	if err != nil {
