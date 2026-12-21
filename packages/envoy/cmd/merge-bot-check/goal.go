@@ -220,7 +220,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	// The walk ends at the boundary, or with none at a commit committed goalWalkFloor before the week
 	// before's start; the commits below it are not recorded.
 	floor := r.From.Add(-goalWeek - goalWalkFloor)
-	boundary := r.From.Add(-goalWeek - goalBoundarySlack)
 	for i := range r.MainHistory.Commits {
 		commit := &r.MainHistory.Commits[i]
 		if commit.CommittedAt.Before(floor) {
@@ -236,7 +235,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			continue
 		}
 		commit.Pulls, commit.PullsRead = pulls, true
-		if commit.mergedBefore(boundary) {
+		if goalWalkStops(r, *commit) {
 			r.MainHistory.Commits = r.MainHistory.Commits[:i+1]
 			break
 		}
@@ -357,7 +356,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	landings, _, _ := goalLandings(r)
 	for _, landing := range landings {
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
-		read := func() error {
+		readLandingEvidence := func() error {
 			if pubErr != nil {
 				return fmt.Errorf("the main records cannot be read: %w", pubErr)
 			}
@@ -400,7 +399,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			}
 			return nil
 		}
-		if err := read(); err != nil {
+		if err := readLandingEvidence(); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
