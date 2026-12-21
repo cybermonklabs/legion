@@ -211,15 +211,19 @@ func countSearchWindows(ctx context.Context, pool *store.Pool) ([]copyKindCount,
 	return out, nil
 }
 
+// scanDistribution reads valueSQL's v: its count and its quantiles, each the nearest-rank value of
+// the set (percentile_disc). A copy holds each clone value m times, and a nearest rank lands on the
+// same value of the set at any m, where percentile_cont's rank q(n-1) moves toward the top as n
+// grows: with one issue far above the rest, a faithful copy's p99 is far above its clone's.
 func scanDistribution(ctx context.Context, pool *store.Pool, label, valueSQL string, args ...any) (copyDistribution, error) {
 	q := `
 		with vals as (` + valueSQL + `)
 		select
 			count(*)::bigint,
-			coalesce(percentile_cont(0.50) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.90) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.95) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.99) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.50) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.90) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.95) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.99) within group (order by v), 0)::float8,
 			coalesce(max(v), 0)::float8
 		from vals
 	`

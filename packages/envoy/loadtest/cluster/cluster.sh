@@ -381,13 +381,16 @@
 #       --background-multiple M (1 to 100; it needs --phase-duration T, --embed-pending N and a copy
 #       of --layout split)
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
-#       it: step 0 waits for the embedding queue to come down to N pending rows (at least 1000) and
-#       reads each loop's count B (loadgen background -phase before); step 1 drains each loop the
-#       phase feeds by the server's own path, each within its bound, 15 minutes in all (-phase
-#       drain); step 2 scales dispatch-worker to 0 and reads R (-phase held); step 3 replays the
-#       mix's writes for T at --mix-hour, each sent M times at its offset to a different replica
-#       (loadgen run -phase-copies M, with the merges driver under --merges-per-day), and, with
-#       --webhook-rates, each delivery M times (loadgen webhooks -phase-copies M), into
+#       it: step 0 drains the copy's compaction debt once, one read of each owed document through
+#       Dispatch, within twice the time its first minute's rate gives the debt, then waits for the
+#       embedding queue to come down to N pending rows (above 1000), and reads each loop's count B
+#       (loadgen background -phase before); step 1 drains each loop the phase feeds by the server's
+#       own path, each within its bound, 15 minutes in all, the coverage counts' rows at or below
+#       the largest id at its start (-phase drain); step 2 scales dispatch-worker to 0 and reads R
+#       (-phase held); step 3 replays the mix's writes for T at --mix-hour, each sent M times at its
+#       offset to a different replica (loadgen run -phase-copies M, with the merges driver under
+#       --merges-per-day), and, with --webhook-rates, each delivery M times (loadgen webhooks
+#       -phase-copies M), into
 #       <step>/phase/; step 4 scales every other Dispatch Deployment to 0 at once, recording each
 #       pod's first poll (each second) that finds it gone, then back to its replicas; step 5 raises
 #       each re-mark loop by M × max(B, R) − R and step 6 counts the start (-phase start -before
@@ -529,8 +532,9 @@
 #       image, or --dispatch-commit's image) is then applied in its place and started on the seed,
 #       its migrate step first, so that step runs on a database the older build's migrations made.
 #       --seed refuses the dump's flags, --database cloudsql, --reuse-copy, and copy's --multiple,
-#       --baseline-*, --private-projects, --recovery-point and --run-start, by name, before
-#       anything is created; the claim is up's --pg-volume (default 100Gi).
+#       --baseline-*, --private-projects, --recovery-point and --run-start, by name, and a
+#       --background-multiple above --seed-multiple (the phase writes each item to that many
+#       replicas), before anything is created; the claim is up's --pg-volume (default 100Gi).
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
@@ -1029,17 +1033,23 @@ RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35
 # in-cluster section documents it -- the pod's ServiceAccount token, no gh/GitHub/Google credential,
 # the head's image by digest, the baked loadgen, no checker, and --fleet-image for fleet builds.
 IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
-# die_context: in-cluster, the Job's log is the run's one record, since the run's directory goes
-# with the Job's pod, so a stop that names a file of the run prints that file's last lines too.
+# die_context: in-cluster, the Job's log is the run's one record, since the run's directory and the
+# runner pod go with the Job's pod, so a stop that names a file of the run prints that file's last
+# lines too, and one that names a log in the runner pod reads that log's last lines from the pod.
 if [ -n "$IN_CLUSTER" ]; then
   die_context() {
     local word words
     read -ra words <<<"$1"
     for word in "${words[@]}"; do
       while [[ $word == *[\;,:.\)] ]]; do word=${word%?}; done
-      [ -f "$word" ] || continue
-      printf '%s: the last 40 lines of %s:\n' "${0##*/}" "$word" >&2
-      tail -n 40 -- "$word" >&2 || true
+      if [ -f "$word" ]; then
+        printf '%s: the last 40 lines of %s:\n' "${0##*/}" "$word" >&2
+        tail -n 40 -- "$word" >&2 || true
+      elif [[ $word == /work/*.log && -n "$RUNNER_POD" ]]; then
+        printf '%s: the last 40 lines of %s in the runner pod:\n' "${0##*/}" "$word" >&2
+        kube_read exec "$RUNNER_POD" -c runner -- tail -n 40 -- "$word" >&2 2>/dev/null ||
+          printf '%s: (kubectl could not read it)\n' "${0##*/}" >&2
+      fi
     done
   }
 fi
@@ -1174,6 +1184,9 @@ READY_SECONDS=900
 # replay-mix's background work (loadgen background): the bound on each count, the start's and the
 # end's, and each of the pre-window phase's.
 BACKGROUND_SECONDS=3600
+# Step 0's count holds the setup wait on the copy's compaction debt, whose own bound is read from
+# the debt and its first minute's rate, so the runner job's wait is longer than the others'.
+BACKGROUND_BEFORE_SECONDS=14400
 # The pre-window phase's files in a step, as loadgen judge-input reads them (background_report.go):
 # the counts of steps 0 and 2, the base, phase.json and the webhook sender's record.
 BACKGROUND_BEFORE_FILE=background-before.json
@@ -1245,7 +1258,7 @@ STUB_LEGION_DIR=/work/stub-legion
 # The bound on the Legion stand-in's first answer, in tries 3 s apart, and the person who names it
 # in each project's Legion setting, signed in through the sign-in stand-in as the runner's people are.
 STUB_LEGION_TRIES=40
-STUB_LEGION_ACTOR=loadgen-legion
+STUB_LEGION_ACTOR='loadgen-legion'
 # The copy's file store: loadgen stub-file-store in the runner pod behind the Service storage
 # (manifests/stub-file-store.yaml), which up starts on every run before any Dispatch pod, on the
 # answer time --file-store-no-record states; its port, the bucket dispatch.yaml names, the throwaway
@@ -2256,12 +2269,13 @@ RUNNER_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secr
 # replay-mix's loadgen run and its pg-statements). It claims the directory $secrets names, reads
 # the two API tokens of replay_api_tokens into dispatch-token and listener-token, and composes the
 # run's database's DSN into pg-url from the runner's own env (DSN_HOST, DSN_PORT, DSN_USER,
-# DSN_PASSWORD and DSN_SSLMODE, as copy does), the password single-quoted as pgdsn reads it.
+# DSN_PASSWORD and DSN_SSLMODE, as copy does) as a postgres:// URL, the user and the password
+# percent-encoded byte by byte, since loadgen's -pg-file readers take a URL alone (parsePG).
 # loadgen is given their -token-file, -listener-token-file and -pg-file forms (endpoints). No
 # credential is an argument of any process: the tokens come on standard input and the DSN parts
-# from env, and sh builtins alone (read, printf) touch them.
-# shellcheck disable=SC2016,SC1003 # expanded by the runner's sh; the esc() single-quote escaping is deliberate
-REPLAY_RUN_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; esc() { printf %s "$1" | sed -e '"'"'s/\\/\\\\/g'"'"' -e "s/'"'"'/\\\\'"'"'/g"; }; (umask 077 && for f in dispatch-token listener-token; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done && printf "host='"'"'%s'"'"' port='"'"'%s'"'"' user='"'"'%s'"'"' password='"'"'%s'"'"' dbname=dispatch sslmode=%s\n" "$(esc "$DSN_HOST")" "$(esc "$DSN_PORT")" "$(esc "$DSN_USER")" "$(esc "$DSN_PASSWORD")" "$DSN_SSLMODE" >"$secrets/pg-url") || { rm -rf -- "$secrets"; exit 1; }'
+# from env, sh builtins (read, printf) hand them on, and od, tr and sed read them on a pipe.
+# shellcheck disable=SC2016 # expanded by the runner's sh
+REPLAY_RUN_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; enc() { printf %s "$1" | od -An -tx1 -v | tr -d '"'"' \n'"'"' | sed '"'"'s/../%&/g'"'"'; }; (umask 077 && for f in dispatch-token listener-token; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done && printf "postgres://%s:%s@%s:%s/dispatch?sslmode=%s\n" "$(enc "$DSN_USER")" "$(enc "$DSN_PASSWORD")" "$DSN_HOST" "$DSN_PORT" "$DSN_SSLMODE" >"$secrets/pg-url") || { rm -rf -- "$secrets"; exit 1; }'
 
 # RUNNER_SECRETS_CLEANUP: the traps of the runner sh that waits on a job given credentials: its
 # EXIT removes the directory $secrets names, and a HUP, INT or TERM exits through that EXIT, which
@@ -3873,16 +3887,18 @@ COPY_RANK_DB=dispatch_rank
 
 # COPY_DSN_ENV_PREFIX: the runner sh's lines that compose the DSN of database DSN_DBNAME (dispatch
 # when unset) from the runner's own env (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD, DSN_SSLMODE,
-# manifests/runner.yaml) into a mode-600 file "$f", the password single-quoted as pgdsn reads it
-# (\ -> \\, ' -> \'). The scripts below append their loadgen call, which reads "$f" through
-# -dsn-file or -pg-file. A quoted heredoc keeps the lines literal; the trailing newline is dropped
-# so the appended call's leading one is the only break.
+# manifests/runner.yaml) into a mode-600 file "$f" as a postgres:// URL, the user and the password
+# percent-encoded byte by byte (od reads them on a pipe from the builtin printf, so neither is an
+# argument of any process). The scripts below append their loadgen call, which reads "$f" through
+# -dsn-file (pgx's parser, which takes a URL or keyword/value) or -pg-file (parsePG, a URL alone).
+# A quoted heredoc keeps the lines literal; the trailing newline is dropped so the appended call's
+# leading one is the only break.
 # shellcheck disable=SC2016 # expanded by the runner's sh
 read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
-esc() { printf %s "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"; }
+enc() { printf %s "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'; }
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
-printf %s "host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=${DSN_DBNAME:-dispatch} sslmode=$DSN_SSLMODE" >"$f"
+printf %s "postgres://$(enc "$DSN_USER"):$(enc "$DSN_PASSWORD")@$DSN_HOST:$DSN_PORT/${DSN_DBNAME:-dispatch}?sslmode=$DSN_SSLMODE" >"$f"
 PREFIX
 COPY_DSN_ENV_PREFIX=${COPY_DSN_ENV_PREFIX%$'\n'}
 
@@ -3891,6 +3907,9 @@ COPY_DSN_ENV_PREFIX=${COPY_DSN_ENV_PREFIX%$'\n'}
 # pod is -target incluster in the run's namespace, and a database outside the pod is -target
 # cloudsql with the instance up named (the runner's DSN_INSTANCE), the production address the guard
 # refuses and the instance prefix it requires. "$f" and $DSN_INSTANCE are the runner sh's own.
+# The in-cluster guard holds Service postgres to the run that holds the lock; the runner pod mounts
+# no ServiceAccount token, so this shell reads the Service's run label and the lock's run id from
+# Kubernetes and the guard takes them as -service-run and -lock-run.
 copy_load_state() {
   if [ "$(state '.database // "incluster"')" = cloudsql ]; then
     CS_PROD_ADDRESS=$(state .cloudsql.prod_address)
@@ -3899,9 +3918,18 @@ copy_load_state() {
     COPY_TARGET='-target cloudsql -dsn-file "$f" -instance "$DSN_INSTANCE" -prod-address '"$CS_PROD_ADDRESS"' -instance-prefix '"$CS_INSTANCE_PREFIX"
     COPY_TARGET_NOTE="-target cloudsql, instance $(state .cloudsql.instance), prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX"
   else
+    local service_run lock lock_run v
+    service_run=$(kube get service postgres -o 'jsonpath={.metadata.labels.dispatch-loadtest/run}') ||
+      die "copy: kubectl could not read the run label of Service postgres in $NS"
+    lock=$(kube_lock_get)
+    lock_run=$(jq -r '.data.run // ""' <<<"$lock")
+    for v in "$service_run" "$lock_run"; do
+      [[ $v =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
+        die "copy: Service postgres's run label ('$service_run') and the lock $LOCK's run id ('$lock_run') in $NS must each be a run id"
+    done
     # shellcheck disable=SC2016 # $f is the runner's sh variable
-    COPY_TARGET='-target incluster -dsn-file "$f" -namespace '"$NS"
-    COPY_TARGET_NOTE="-target incluster, the copy's Postgres pod"
+    COPY_TARGET='-target incluster -dsn-file "$f" -namespace '"$NS"' -service-run '"$service_run"' -lock-run '"$lock_run"
+    COPY_TARGET_NOTE="-target incluster, the copy's Postgres pod, Service run label $service_run, lock run $lock_run"
   fi
 }
 
@@ -7090,12 +7118,12 @@ stub_broker_start() {
 # time of the day, so the stand-in answers after a stated fallback (--file-store-latency, else
 # loadgen's), and WHY states why. openssl makes the file store's throwaway service account.
 legion_file_store_opts() {
-  local file=${OPT[legion-sample]:-} why=${OPT[file-store-no-record]:-} latency=${OPT[file-store-latency]:-} size
-  if [ -n "$file" ]; then
-    [ -f "$file" ] || die "up: --legion-sample '$file' is not a file"
-    size=$(wc -c <"$file") || die "up: could not read --legion-sample '$file'"
+  local sample=${OPT[legion-sample]:-} why=${OPT[file-store-no-record]:-} latency=${OPT[file-store-latency]:-} size
+  if [ -n "$sample" ]; then
+    [ -f "$sample" ] || die "up: --legion-sample '$sample' is not a file"
+    size=$(wc -c <"$sample") || die "up: could not read --legion-sample '$sample'"
     ((size <= 1048576)) ||
-      die "up: --legion-sample '$file' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in a ConfigMap"
+      die "up: --legion-sample '$sample' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in a ConfigMap"
   fi
   [ -n "$why" ] ||
     die "up: --file-store-no-record WHY is required: production's record of its file store's bucket holds no answer time of the named day, so the copy's file store answers after a stated fallback, and WHY states why"
@@ -7142,7 +7170,9 @@ stub_legion_tokens_apply() {
 
 # github_fake_start: for a run that names the GitHub fake, before the copy's Dispatch starts, so its
 # first call to GitHub reaches the fake: the copy's pull request heads at its multiple (loadgen
-# pr-heads in the runner, which lists every head in seeded-heads.json and writes none twice), then
+# pr-heads in the runner, which lists every head in seeded-heads.json and writes none twice, and
+# on the copy of a seed, which holds none, first writes one for each clone issue in production's
+# merge window repositories, so the window below has them), then
 # the fake's Deployment and Service, serving an installation for each owner of those heads'
 # repositories, and reading the copy's open and merged heads from the copy's database at its start
 # (-pg-file, the DSN its pod composes from the run's address and login), from which it answers each
@@ -7157,7 +7187,7 @@ github_fake_start() {
   local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes=""
   note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json")
+  script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
   copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
   mkdir -p -- "$RUN_DIR/tmp"
   runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"
@@ -7809,8 +7839,9 @@ replay_mix_check_opts() {
     valid duration "${OPT[phase-duration]}" || die "$cmd: --phase-duration '${OPT[phase-duration]}' is not a whole number of s, m or h"
     [ -n "${OPT[embed-pending]:-}" ] ||
       die "$cmd: --background-multiple needs --embed-pending <n>: the pending rows step 0 brings the embedding queue down to before it reads each loop's count B"
-    [[ ${OPT[embed-pending]} =~ ^[1-9][0-9]{3,8}$ ]] ||
-      die "$cmd: --embed-pending '${OPT[embed-pending]}' is not a whole number of at least 1000: the raise of the embedding queue needs a standing backlog of 1,000 rows or more"
+    if ! [[ ${OPT[embed-pending]} =~ ^[1-9][0-9]{3,8}$ ]] || ((OPT[embed-pending] <= 1000)); then
+      die "$cmd: --embed-pending '${OPT[embed-pending]}' is not a whole number above 1000: the raise of the embedding queue needs a standing backlog of 1,000 rows or more, and step 0 reads the queue between that floor and this target"
+    fi
   else
     for f in phase-duration embed-pending background-base; do
       [ -z "${OPT[$f]:-}" ] || die "$cmd: --$f belongs to --background-multiple: the pre-window phase reads it"
@@ -8586,23 +8617,28 @@ replay_background() {
 
 # replay_phase_count NAME PHASE: one count of the pre-window phase of replay-mix NAME, loadgen
 # background -phase PHASE -multiple M in the runner on the copy's DSN (runner_start -C, which also
-# gives the copy's Dispatch token) and its NATS, into <step>/background-PHASE.json: before (step 0,
-# once the embedding queue has come down to --embed-pending), drain (step 1, through the copy's
-# Dispatch), held (step 2) or start (steps 5 and 6, the raise from the before and held files). Any
-# exit but 0 stops the run, naming the phase and its log's last lines, which name each loop at
-# fault.
+# gives the copy's Dispatch token) and its NATS, into <step>/background-PHASE.json: before (step 0:
+# the setup wait that drains the copy's compaction debt through the copy's Dispatch, its api pods
+# recorded, then once the embedding queue has come down to --embed-pending), drain (step 1, through
+# the copy's Dispatch), held (step 2) or start (steps 5 and 6, the raise from the before and held
+# files). Any exit but 0 stops the run, naming the phase and its log's last lines, which name each
+# loop at fault.
 replay_phase_count() {
-  local name=$1 phase=$2 job=background-$2-$1 step=/work/steps/$1 rc args=()
+  local name=$1 phase=$2 job=background-$2-$1 step=/work/steps/$1 rc args=() wait=$BACKGROUND_SECONDS pods=0 d n
   endpoints "$job"
   case $phase in
-    before) args=(-embed-pending "${OPT[embed-pending]}") ;;
+    before)
+      while read -r d n; do [ "$d" = "$DISPATCH_WORKER" ] || pods=$((pods + n)); done < <(dispatch_replicas)
+      args=(-url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token" -api-pods "$pods" -embed-pending "${OPT[embed-pending]}")
+      wait=$BACKGROUND_BEFORE_SECONDS
+      ;;
     drain) args=(-url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token") ;;
     start) args=(-before "$step/$BACKGROUND_BEFORE_FILE" -held "$step/$BACKGROUND_HELD_FILE") ;;
   esac
   note "replay-mix $name: the pre-window phase's count at $phase (loadgen background -phase $phase -multiple ${OPT[background-multiple]})"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "${OPT[background-multiple]}" ${args[@]+"${args[@]}"} \
     -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
-  rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
+  rc=$(runner_wait "$job" "$wait" "$RUN_DIR/steps/$name")
   [ "$rc" = 0 ] ||
     die "replay-mix $name: the pre-window phase stopped at its count at $phase: loadgen background -phase $phase ended with $rc: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
 }
@@ -8633,13 +8669,13 @@ replay_webhooks_start() {
 # the job writes once the listener has taken every session; a job that ends first, or writes none
 # within PR_SUBSCRIBERS_TRIES polls, stops the run, naming its log.
 replay_pr_subscribers_start() {
-  local name=$1 job=pr-subscribers-$1 try rc="" multiple=()
-  [ -z "${OPT[background-multiple]:-}" ] || multiple=(-multiple "${OPT[background-multiple]}")
+  local name=$1 job=pr-subscribers-$1 try rc="" multiple_flag=()
+  [ -z "${OPT[background-multiple]:-}" ] || multiple_flag=(-multiple "${OPT[background-multiple]}")
   endpoints "$job"
-  note "replay-mix $name: subscribing the copy's sessions to production's peak of subscribed pull requests on the seeded heads (loadgen pr-subscribers${multiple[*]:+ ${multiple[*]}})"
+  note "replay-mix $name: subscribing the copy's sessions to production's peak of subscribed pull requests on the seeded heads (loadgen pr-subscribers${multiple_flag[*]:+ ${multiple_flag[*]}})"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen pr-subscribers -listener "http://listener.$NS.svc:9020" \
     -listener-token-file "$JOB_SECRETS/listener-token" -nats "nats://nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" \
-    -copy "$COPY_DIR/copy.json" ${multiple[@]+"${multiple[@]}"} -out "/work/steps/$name/$PR_SUBSCRIBERS_FILE"
+    -copy "$COPY_DIR/copy.json" ${multiple_flag[@]+"${multiple_flag[@]}"} -out "/work/steps/$name/$PR_SUBSCRIBERS_FILE"
   for ((try = 0; try < PR_SUBSCRIBERS_TRIES; try++)); do
     if kube_read exec "$RUNNER_POD" -c runner -- test -s "/work/steps/$name/$PR_SUBSCRIBERS_FILE" >/dev/null 2>&1; then
       note "replay-mix $name: loadgen pr-subscribers holds its sessions ($RUN_DIR/steps/$name/$PR_SUBSCRIBERS_FILE once collected)"
@@ -9435,6 +9471,8 @@ cmd_tenfold() {
       die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point or --run-start"
     seed_multiple=${seed_multiple:-1}
     [[ $seed_multiple =~ ^[1-9][0-9]*$ ]] || die "tenfold: --seed-multiple '$seed_multiple' is not a whole number >= 1"
+    [[ ! ${OPT[background-multiple]:-} =~ ^[0-9]+$ ]] || ((OPT[background-multiple] <= seed_multiple)) ||
+      die "tenfold: --background-multiple ${OPT[background-multiple]} writes each phase item to that many replicas, and --seed copies the seed at --seed-multiple $seed_multiple; give a --seed-multiple of at least ${OPT[background-multiple]}"
     [ -z "$seed_image" ] || valid image "$seed_image" ||
       die "tenfold: --seed-image '$seed_image' is not registry/repository@sha256:<digest>"
     OPT[multiple]=$seed_multiple

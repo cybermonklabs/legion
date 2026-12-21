@@ -59,9 +59,12 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	}
 	before := loops(backgroundPhaseBefore, 10, 1500, 30)
 	before.Embedding = &backgroundEmbedding{Pending: 1500, Embedded: 20000}
+	before.CompactionDebt = &backgroundDebt{OwedAtStart: 2272, Read: 2272, AfterMinute: 2180, RatePerSecond: 1.53, BoundSeconds: 2970, WaitedSeconds: 1500, APIPods: 3}
 	writeStepJSON(t, filepath.Join(step, backgroundBeforeFile), before)
+	mark, written := int64(5150), int64(130)
 	writeStepJSON(t, filepath.Join(step, backgroundDrainFile), backgroundFile{Phase: backgroundPhaseDrain, Multiple: 10, At: writesStart,
-		Drained: []backgroundDrained{{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30}}})
+		Drained: []backgroundDrained{{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30},
+			{Loop: "search coverage counts", How: "a fold takes every delta row", BoundSeconds: 120, WaitedSeconds: 10, OwedAtStart: 2, Mark: &mark, WrittenDuring: &written}}})
 	writeStepJSON(t, filepath.Join(step, backgroundHeldFile), loops(backgroundPhaseHeld, 10, 1600, 0))
 	writeStepJSON(t, filepath.Join(step, backgroundBaseFile), loops(backgroundPhaseStart, 1, 1650, 200))
 	start := loops(backgroundPhaseStart, 10, 16100, 2000)
@@ -97,11 +100,12 @@ func prewindowProcs(ws time.Time) ([]dispatchProcess, windowSeries) {
 }
 
 // TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops: the Background work section of a run
-// whose phase ran gives M, T and the phase's rate from its writes, step 0's target and the
-// embedding queue at steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and
-// base with start over base, step 1's drains, each pod's stop after the phase's last write (the
-// sender's, which came after the writes' arrivals ended), both senders' rates and sources, and the
-// readings of events committed before the window.
+// whose phase ran gives M, T and the phase's rate from its writes, step 0's setup wait on the
+// compaction debt, its target and the embedding queue at steps 0 and 5, the stub embedder's answer
+// time, each loop's B, R, start and base with start over base, step 1's drains with a marked
+// drain's mark, each pod's stop after the phase's last write (the sender's, which came after the
+// writes' arrivals ended), both senders' rates and sources, and the readings of events committed
+// before the window.
 func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 	step, ws, start := prewindowStep(t)
 	procs, window := prewindowProcs(ws)
@@ -119,6 +123,8 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 	got := b.String()
 	for _, want := range []string{
 		"Multiple 10. T 10m: step 3's writes ran 600 s, 9000 writes (every copy counted), 15.00 a second.",
+		"Step 0's setup wait drained the copy's compaction debt: 2272 documents owed at its start, 2272 read through Dispatch (0 refused), 2180 left after its first minute, 1.53 a second on 3 api pods, 0 after 1500 s of its 2970 s bound.",
+		"search coverage counts drained the 2 rows at or below id 5150, the largest at step 1's start; 130 rows were written past it during step 1.",
 		"Step 0 waited for the embedding queue to come down to 1500 pending rows. The stub embedder's answer time, as state.json records it: drawn from a sample, p50 0.21 s, p95 0.48 s, of 4000 answers on 2026-11-30, from Cloud Logging, Dispatch's embeddings calls.",
 		"Embedding queue at step 0: 1500 pending, 20000 embedded.",
 		"Embedding queue at step 5, before the raise: 1700 pending, 20000 embedded.",

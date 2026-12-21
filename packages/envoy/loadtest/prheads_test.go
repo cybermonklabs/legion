@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -19,12 +20,9 @@ import (
 // them, replica r of PRH-n being PRH-(n + r*10).
 const prHeadsSourceIssues = 10
 
-// writePRHeadsFixture writes project PRH as a copy at multiple holds it: the clone's ten issues
-// and each replica's ten, and the heads the copy keeps once (its global rule), each attributed to
-// a clone issue: PRH-1 an open head, PRH-2 a merged and a closed one, PRH-3 a closed one, PRH-4 an
-// open and a merged one, PRH-5 to PRH-10 none, and one merged head attributed to no issue. One
-// head carries attribution_complete false, a column only some builds hold.
-func writePRHeadsFixture(t *testing.T, tx pgx.Tx, multiple int) {
+// writePRHeadsIssues writes project PRH as a copy at multiple holds it: the clone's ten issues and
+// each replica's ten.
+func writePRHeadsIssues(t *testing.T, tx pgx.Tx, multiple int) {
 	t.Helper()
 	ctx := context.Background()
 	for _, stmt := range []string{
@@ -45,6 +43,17 @@ func writePRHeadsFixture(t *testing.T, tx pgx.Tx, multiple int) {
 			t.Fatalf("insert PRH-%d: %v", n, err)
 		}
 	}
+}
+
+// writePRHeadsFixture writes writePRHeadsIssues' project and the heads the copy keeps once (its
+// global rule), each attributed to a clone issue: PRH-1 an open head, PRH-2 a merged and a closed
+// one, PRH-3 a closed one, PRH-4 an open and a merged one, PRH-5 to PRH-10 none, and one merged head
+// attributed to no issue. One head carries attribution_complete false, a column only some builds
+// hold.
+func writePRHeadsFixture(t *testing.T, tx pgx.Tx, multiple int) {
+	t.Helper()
+	ctx := context.Background()
+	writePRHeadsIssues(t, tx, multiple)
 	for _, h := range []struct {
 		repo   string
 		number int
@@ -202,5 +211,96 @@ func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 				t.Errorf("a second seed wrote %d and lists %d heads, want 0 written and the same %d", again.Written, len(again.Heads), 7*multiple)
 			}
 		})
+	}
+}
+
+// A seed holds no pull request head, since no GitHub intake ran on it, so the copy of a seed gets
+// its clone heads before the replica seed: one for each clone issue, in the named repositories in
+// turn, six of each ten open, three merged and one closed, at no githubfake.HeadSHA, which would
+// mark the copy seeded already. The replica seed then holds them at the multiple, and a copy that
+// already holds heads gets none. A copy with no head at all lists [] rather than null.
+func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const multiple = 2
+	repos := []string{"acme/widgets", "acme/gears"}
+	spans := []copyProjectSpan{{Project: "PRH", Issues: prHeadsSourceIssues}}
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsIssues(t, tx, multiple)
+
+	empty, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, multiple, sample)
+	if err != nil {
+		t.Fatalf("seed of a copy with no head: %v", err)
+	}
+	if b, err := json.Marshal(empty); err != nil || !strings.Contains(string(b), `"heads":[]`) {
+		t.Errorf("a copy with no head lists %s (%v), want heads []", b, err)
+	}
+	if _, err := writeSeedCloneHeads(ctx, tx, spans, nil); err == nil {
+		t.Error("a seed's copy with no -seed-repos got clone heads, want a refusal naming -seed-repos")
+	}
+
+	clone, err := writeSeedCloneHeads(ctx, tx, spans, repos)
+	if err != nil {
+		t.Fatalf("clone heads: %v", err)
+	}
+	if clone != prHeadsSourceIssues {
+		t.Errorf("wrote %d clone heads, want one for each of the %d clone issues", clone, prHeadsSourceIssues)
+	}
+	rows, err := tx.Query(ctx, `select issue_key, repo, number, head_sha, state from pull_request_heads order by issue_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type cloneHead struct {
+		issue, repo, sha, state string
+		number                  int
+	}
+	heads, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (cloneHead, error) {
+		var h cloneHead
+		return h, r.Scan(&h.issue, &h.repo, &h.number, &h.sha, &h.state)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byIssue := map[string]cloneHead{}
+	byRepo := map[string]int{}
+	byState := map[string]int{}
+	for _, h := range heads {
+		byIssue[h.issue] = h
+		byRepo[h.repo]++
+		byState[h.state]++
+		if h.sha == githubfake.HeadSHA(h.repo, h.number) {
+			t.Errorf("clone head %s#%d is at githubfake.HeadSHA, which marks a replica head", h.repo, h.number)
+		}
+	}
+	if len(byIssue) != prHeadsSourceIssues || byIssue["PRH-11"] != (cloneHead{}) {
+		t.Errorf("clone heads are on %d issues (PRH-11's: %+v), want one on each of PRH-1 to PRH-10 and none on a replica issue", len(byIssue), byIssue["PRH-11"])
+	}
+	if byRepo["acme/widgets"] != 5 || byRepo["acme/gears"] != 5 || byIssue["PRH-1"].repo != "acme/widgets" || byIssue["PRH-2"].repo != "acme/gears" {
+		t.Errorf("clone heads by repository %v (PRH-1 in %s, PRH-2 in %s), want 5 each, in turn from acme/widgets", byRepo, byIssue["PRH-1"].repo, byIssue["PRH-2"].repo)
+	}
+	if byState["open"] != 6 || byState["merged"] != 3 || byState["closed"] != 1 || byIssue["PRH-10"].state != "closed" || byIssue["PRH-7"].state != "merged" {
+		t.Errorf("clone heads by state %v (PRH-7 %s, PRH-10 %s), want 6 open, 3 merged (PRH-7 to PRH-9) and 1 closed (PRH-10)", byState, byIssue["PRH-7"].state, byIssue["PRH-10"].state)
+	}
+
+	seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, multiple, sample)
+	if err != nil {
+		t.Fatalf("replica seed: %v", err)
+	}
+	if seeded.Written != prHeadsSourceIssues || len(seeded.Heads) != prHeadsSourceIssues*multiple {
+		t.Errorf("the replica seed wrote %d and lists %d heads, want %d and %d", seeded.Written, len(seeded.Heads), prHeadsSourceIssues, prHeadsSourceIssues*multiple)
+	}
+	if got := readPRHeadShares(t, tx); got.issuesWithOpenOrMerged != 9*multiple {
+		t.Errorf("%d issues hold an open or merged head, want %d", got.issuesWithOpenOrMerged, 9*multiple)
+	}
+	if again, err := writeSeedCloneHeads(ctx, tx, spans, repos); err != nil || again != 0 {
+		t.Errorf("clone heads on a copy that holds heads: wrote %d (%v), want 0", again, err)
 	}
 }

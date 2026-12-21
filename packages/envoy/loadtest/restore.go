@@ -54,12 +54,13 @@ var restoreMaskedColumns = []string{
 	"people.refresh_token",
 }
 
-// restorePasskeyTable and restorePasskeyColumn are the masked table and column a dump holds once a
-// migration creates the table.
-const (
-	restorePasskeyTable  = "passkey_links"
-	restorePasskeyColumn = "passkey_links.token_sha256"
-)
+// restoreTableMaskedColumns are, by masked table, the masked columns a dump holds once a migration
+// creates the table, which it names exactly when it holds that table's rows: push_deliveries is
+// dumped as structure with no rows, so its endpoint comes with push_subscriptions'.
+var restoreTableMaskedColumns = map[string][]string{
+	"passkey_links":      {"passkey_links.token_sha256"},
+	"push_subscriptions": {"push_deliveries.endpoint", "push_subscriptions.auth", "push_subscriptions.endpoint", "push_subscriptions.p256dh"},
+}
 
 // restoreSections are the pg_restore sections a load step may name.
 var restoreSections = []string{"pre-data", "data", "post-data"}
@@ -244,11 +245,14 @@ func (m *dumpManifest) holdsTable(table string) bool {
 }
 
 // checkMaskedColumns refuses masked columns other than the masking decision's set:
-// restoreMaskedColumns, and restorePasskeyColumn exactly when the dump holds restorePasskeyTable.
+// restoreMaskedColumns, and each table's restoreTableMaskedColumns exactly when the dump holds
+// that table.
 func (m *dumpManifest) checkMaskedColumns() error {
 	want := slices.Clone(restoreMaskedColumns)
-	if m.holdsTable(restorePasskeyTable) {
-		want = append(want, restorePasskeyColumn)
+	for table, columns := range restoreTableMaskedColumns {
+		if m.holdsTable(table) {
+			want = append(want, columns...)
+		}
 	}
 	slices.Sort(want)
 	got := slices.Clone(m.MaskedColumns)

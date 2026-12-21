@@ -1,0 +1,287 @@
+name: Loadtest Image
+
+# The load test's image, from the commit of each run of release-envoy-listener.yaml: that workflow
+# calls this file, so its triggers and its concurrency group are this file's.
+# why: .github/ci-notes/loadtest-image.md#why-a-workflow-the-listener-release-calls
+on:
+  workflow_call:
+
+# Every job declares its own permissions. The build jobs hold no write scope and no secret, and end
+# in a tripwire; the push, index and attestation jobs hold the credentials and run no dependency
+# code.
+# why: .github/ci-notes/loadtest-image.md#why-the-workflow-level-permissions-are-empty-and-the-two-kinds-of-job
+permissions: {}
+
+jobs:
+  # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
+  ref:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      main: ${{ steps.ref.outputs.main }}
+    steps:
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
+          echo "main=$main" >> "$GITHUB_OUTPUT"
+
+  # The image the push, index and attestation jobs name, derived here because they may run no
+  # script to derive it.
+  # why: .github/ci-notes/loadtest-image.md#what-the-image-job-derives-and-why-it-is-a-build-job
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.read.outputs.image }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          envoy=$(.github/scripts/repo-paths.sh envoy_image)
+          echo "image=${envoy%/*}/loadtest" >> "$GITHUB_OUTPUT"
+      - &tripwire
+        name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  # One leg per platform, on a runner of its architecture; each builds and smoke-tests the image and
+  # hands it over as an OCI archive, which loadtest_push pushes on main.
+  # why: .github/ci-notes/loadtest-image.md#the-loadtest-image-and-its-smoke-test
+  loadtest_docker:
+    name: loadtest docker (${{ matrix.arch }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      OCI_ARCHIVE: loadtest
+      OCI_ARTIFACT: loadtest-image-oci
+      IMAGE_ARTIFACT: loadtest-image-digest
+      LOADTEST_SMOKE_IMAGE: legion-loadtest-smoke:${{ github.sha }}
+    steps:
+      - *checkout
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          cleanup: false
+          # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
+          # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).
+          # why: .github/ci-notes/release-envoy-listener.md#why-the-builder-sets-provenance-add-gha-to-false-and-its-image
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Build the loadtest image the smoke test runs against
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env: &build_env
+          # why: .github/ci-notes/release-envoy-listener.md#what-modemin-provenance-attaches-and-what-the-two-env-settings-drop
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/Dockerfile
+          target: loadtest
+          load: true
+          provenance: false
+          build-args: LEGION_COMMIT=${{ github.sha }}
+          tags: ${{ env.LOADTEST_SMOKE_IMAGE }}
+      - name: Image smoke test
+        run: .github/scripts/check-loadtest-image.sh "$LOADTEST_SMOKE_IMAGE"
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env: *build_env
+        with:
+          context: .
+          file: packages/envoy/docker/Dockerfile
+          target: loadtest
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: LEGION_COMMIT=${{ github.sha }}
+      - name: Record the archive's digest
+        env:
+          ARCHIVE: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+        run: |
+          digest=$(tar -xOf "$ARCHIVE" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end')
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$ARCHIVE's index.json names no single sha256 manifest"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      # Neither artifact is named legion-envoy-*, which the caller's release_publish downloads into
+      # the release's assets.
+      # why: .github/ci-notes/loadtest-image.md#why-a-workflow-the-listener-release-calls
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.IMAGE_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          if-no-files-found: error
+      - *tripwire
+
+  # Pushes each leg's archive by its digest, with no tag, on main alone. A branch's image is pushed
+  # by image-candidate.yaml once the caller's run has ended.
+  # why: .github/ci-notes/loadtest-image.md#the-push-the-index-and-the-attestation
+  loadtest_push:
+    name: loadtest push (${{ matrix.arch }})
+    # image and ref as well as loadtest_docker: this job holds packages: write, so it runs no script
+    # to derive the image, and `needs` is not transitive.
+    needs: [loadtest_docker, image, ref]
+    if: needs.ref.outputs.main == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.image.outputs.image }}
+      OCI_ARCHIVE: loadtest
+      OCI_ARTIFACT: loadtest-image-oci
+      IMAGE_ARTIFACT: loadtest-image-digest
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ env.IMAGE_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/oci
+      - &login
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # skopeo, the runner image's own, pushes the archive's bytes as they are to the digest its leg
+      # recorded, and refuses a digest the archive's manifest does not have; the registry's copy is
+      # then read back and hashed.
+      - name: Push the archive by its digest
+        env:
+          ARCHIVE: ${{ runner.temp }}/oci/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/digests/*)
+          hex=${files[0]##*/}
+          if [ "${#files[@]}" -ne 1 ] || [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::$IMAGE expected one sha256 digest from its build leg, found ${#files[@]} file(s)"
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          for attempt in 1 2 3; do
+            if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
+          if [ "${pushed%% *}" != "$hex" ]; then
+            echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex"
+            exit 1
+          fi
+
+  # Joins the legs' images into the loadtest:<sha> index. Its inputs come from the docker legs,
+  # which ran dependency code, so it checks each digest it reads or writes.
+  # why: .github/ci-notes/loadtest-image.md#the-push-the-index-and-the-attestation
+  loadtest_index:
+    needs: [loadtest_push, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.image.outputs.image }}
+      IMAGE_ARTIFACT: loadtest-image-digest
+      SHA: ${{ github.sha }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ${{ env.IMAGE_ARTIFACT }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - *login
+      # Read the resulting digest from imagetools, not from a tag another run can move.
+      - name: Create the image index
+        id: index
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/digests/*)
+          sources=()
+          if [ "${#files[@]}" -ne 2 ]; then
+            echo "::error::$IMAGE expected 2 digests from the docker legs, found ${#files[@]}"
+            exit 1
+          fi
+          for file in "${files[@]}"; do
+            hex=${file##*/}
+            if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$IMAGE got an invalid sha256 digest from a docker leg"
+              exit 1
+            fi
+            sources+=("$IMAGE@sha256:$hex")
+          done
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
+            --tag "$IMAGE:$SHA" "${sources[@]}"
+          digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE"
+            exit 1
+          fi
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools inspect "$IMAGE@$digest"
+
+  # GitHub's attestation of the index, whose certificate names this file.
+  # why: .github/ci-notes/loadtest-image.md#what-the-attestation-names-and-how-to-verify-it
+  loadtest_attest:
+    needs: [loadtest_index, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
+    # write stores the attestation with GitHub.
+    permissions:
+      id-token: write
+      attestations: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.image.outputs.image }}
+          subject-digest: ${{ needs.loadtest_index.outputs.digest }}

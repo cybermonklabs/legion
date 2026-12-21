@@ -277,6 +277,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
         "//packages/envoy/internal/dispatch/boardrank:all_files",
+        "//packages/envoy/internal/dispatch/bootwork:all_files",
         "//packages/envoy/internal/dispatch/brokertokens:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
@@ -578,6 +579,7 @@ filegroup(
         "//packages/envoy/loadtest/githubfake:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/loadtest/natsmem:all_files",
+        "//packages/envoy/loadtest/signin:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
@@ -827,6 +829,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:context_files",
         "//packages/envoy/internal/dispatch/benchtime:context_files",
         "//packages/envoy/internal/dispatch/boardrank:context_files",
+        "//packages/envoy/internal/dispatch/bootwork:context_files",
         "//packages/envoy/internal/dispatch/brokertokens:context_files",
         "//packages/envoy/internal/dispatch/bytelru:context_files",
         "//packages/envoy/internal/dispatch/cipher:context_files",
@@ -1128,6 +1131,7 @@ filegroup(
         "//packages/envoy/loadtest/githubfake:context_files",
         "//packages/envoy/loadtest/listenerclient:context_files",
         "//packages/envoy/loadtest/natsmem:context_files",
+        "//packages/envoy/loadtest/signin:context_files",
         "//packages/envoy/lockwaittest:context_files",
         "//packages/envoy/mergegroupcancel:context_files",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:context_files",
@@ -1174,7 +1178,8 @@ filegroup(
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
 # for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
+# //packages/envoy/internal/bus and loadtest_test of //packages/envoy/loadtest, which read the
+# module path from it.
 # keep
 exports_files(
     ["go.mod"],
@@ -1182,6 +1187,7 @@ exports_files(
         "//:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -2229,6 +2235,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/boardrank",
+        "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/cipher",
@@ -2524,6 +2531,7 @@ go_srcs(
         "//packages/envoy/loadtest/githubfake",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/loadtest/natsmem",
+        "//packages/envoy/loadtest/signin",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/mergegroupcancel",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest",
@@ -2749,6 +2757,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:go_files",
         "//packages/envoy/internal/dispatch/benchtime:go_files",
         "//packages/envoy/internal/dispatch/boardrank:go_files",
+        "//packages/envoy/internal/dispatch/bootwork:go_files",
         "//packages/envoy/internal/dispatch/brokertokens:go_files",
         "//packages/envoy/internal/dispatch/bytelru:go_files",
         "//packages/envoy/internal/dispatch/cipher:go_files",
@@ -3050,6 +3059,7 @@ filegroup(
         "//packages/envoy/loadtest/githubfake:go_files",
         "//packages/envoy/loadtest/listenerclient:go_files",
         "//packages/envoy/loadtest/natsmem:go_files",
+        "//packages/envoy/loadtest/signin:go_files",
         "//packages/envoy/lockwaittest:go_files",
         "//packages/envoy/mergegroupcancel:go_files",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:go_files",

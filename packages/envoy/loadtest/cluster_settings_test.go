@@ -473,7 +473,7 @@ var copyRenders = sync.OnceValues(func() (map[string]copyRendered, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	image := "ghcr.io/cybermonklabs/legion/envoy@sha256:" + strings.Repeat("7", 64)
 	hex := strings.Repeat("ab", 32)
 	up := filepath.Join(dir, "up.json")

@@ -610,16 +610,16 @@ func sizingRunOf(in judgeInput) *sizingRun {
 	add := func(condition string, met bool, detail string) {
 		r.Conditions = append(r.Conditions, sizingCondition{Condition: condition, Met: met, Detail: detail})
 	}
-	switch c := in.Copy; {
-	case c == nil:
+	switch c := in.Copy; c {
+	case nil:
 		add(sizingDataTenfold, false, "the step holds no "+copyRecordFile)
 	default:
 		r.CopyMultiple, r.CopyMultipleRule = c.Multiple, c.MultipleRule
 		add(sizingDataTenfold, c.Multiple == 10 || c.MultipleRule == copyRuleSmallestMultiple,
 			fmt.Sprintf("the copy's multiple is %d, %s", c.Multiple, cmp.Or(c.MultipleRule, "by no rule copy.json names")))
 	}
-	switch l := in.Load; {
-	case l == nil:
+	switch l := in.Load; l {
+	case nil:
 		add(sizingLoadTenfold, false, "the run drove no saved mix")
 		add(sizingPeakHour, false, "the run drove no saved mix")
 	default:
@@ -636,8 +636,8 @@ func sizingRunOf(in judgeInput) *sizingRun {
 			fmt.Sprintf("the window is %s of -mix-hour %s, the busiest hour of the lines the replay offers %02d:00Z",
 				time.Duration(l.WindowSeconds*float64(time.Second)).Round(time.Second), cmp.Or(l.MixHour, "unnamed"), l.BusiestHour))
 	}
-	switch b := in.Background.Start; {
-	case b == nil:
+	switch b := in.Background.Start; b {
+	case nil:
 		add(sizingBackgroundTenfold, false, "the step holds no "+backgroundStartFile)
 	default:
 		r.BackgroundMultiple = new(b.Multiple)
@@ -733,28 +733,6 @@ func parseCPUQuantity(q string) (float64, error) {
 	if milli, ok := strings.CutSuffix(q, "m"); ok {
 		v, err := strconv.ParseFloat(milli, 64)
 		return v / 1000, err
-	}
-	return strconv.ParseFloat(q, 64)
-}
-
-// memoryQuantitySuffixes are the Kubernetes memory quantity suffixes and their multipliers, the
-// two-letter binary ones before the one-letter decimal ones they end in.
-var memoryQuantitySuffixes = []struct {
-	suffix string
-	factor float64
-}{
-	{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40},
-	{"k", 1e3}, {"K", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12},
-}
-
-// parseMemoryQuantity reads a Kubernetes memory quantity in bytes.
-func parseMemoryQuantity(q string) (float64, error) {
-	q = strings.TrimSpace(q)
-	for _, s := range memoryQuantitySuffixes {
-		if n, ok := strings.CutSuffix(q, s.suffix); ok {
-			v, err := strconv.ParseFloat(n, 64)
-			return v * s.factor, err
-		}
 	}
 	return strconv.ParseFloat(q, 64)
 }

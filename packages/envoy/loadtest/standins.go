@@ -325,23 +325,28 @@ func countStandIn(handler http.Handler, lg *log.Logger, keyOf func(*http.Request
 			c.serve(w)
 			return
 		}
-		recorder := &standInStatus{ResponseWriter: w, status: http.StatusOK}
+		recorder := &standInStatus{ResponseWriter: w, settle: func(status int) { c.count(r, status) }}
 		handler.ServeHTTP(recorder, r)
-		key := c.keyOf(r)
-		c.mu.Lock()
-		count, ok := c.counts[key]
-		if !ok {
-			count = new([2]atomic.Int64)
-			c.counts[key] = count
-		}
-		c.mu.Unlock()
-		if recorder.status < http.StatusBadRequest {
-			count[0].Add(1)
-			return
-		}
-		count[1].Add(1)
-		c.lg.Printf("refused %s %s (%s): HTTP %d", r.Method, r.URL.Path, key, recorder.status)
+		recorder.settleOnce(http.StatusOK)
 	})
+}
+
+// count adds one answer, or one refusal, logged with its request, to r's key.
+func (c *standInCounts) count(r *http.Request, status int) {
+	key := c.keyOf(r)
+	c.mu.Lock()
+	count, ok := c.counts[key]
+	if !ok {
+		count = new([2]atomic.Int64)
+		c.counts[key] = count
+	}
+	c.mu.Unlock()
+	if status < http.StatusBadRequest {
+		count[0].Add(1)
+		return
+	}
+	count[1].Add(1)
+	c.lg.Printf("refused %s %s (%s): HTTP %d", r.Method, r.URL.Path, key, status)
 }
 
 func (c *standInCounts) serve(w http.ResponseWriter) {
@@ -355,22 +360,29 @@ func (c *standInCounts) serve(w http.ResponseWriter) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-// standInStatus is a response writer that keeps the status its handler wrote.
+// standInStatus is a response writer that counts its answer by the status its handler sends,
+// once, before any byte of the answer reaches the client: a client that has read an answer then
+// reads counts that hold it.
 type standInStatus struct {
 	http.ResponseWriter
-	status int
-	wrote  bool
+	settle  func(status int)
+	settled bool
+}
+
+func (s *standInStatus) settleOnce(status int) {
+	if !s.settled {
+		s.settled = true
+		s.settle(status)
+	}
 }
 
 func (s *standInStatus) WriteHeader(status int) {
-	if !s.wrote {
-		s.status, s.wrote = status, true
-	}
+	s.settleOnce(status)
 	s.ResponseWriter.WriteHeader(status)
 }
 
 func (s *standInStatus) Write(b []byte) (int, error) {
-	s.wrote = true
+	s.settleOnce(http.StatusOK)
 	return s.ResponseWriter.Write(b)
 }
 

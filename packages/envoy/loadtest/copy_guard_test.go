@@ -118,7 +118,9 @@ func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
 // TestTheInClusterTargetMustBeTheCopysOwnPostgres proves that -target incluster refuses any DSN
 // whose host is not the copy's own namespace Postgres Service, any Service whose
 // dispatch-loadtest/run label does not match the dispatch-loadtest-lock ConfigMap, and any
-// database outside {dispatch, dispatch_seed, dispatch_rank, postgres, template0, template1}.
+// database outside {dispatch, dispatch_seed, dispatch_rank, postgres, template0, template1}. The
+// labels -service-run and -lock-run hand it, from a pod that mounts no ServiceAccount token, are
+// held to the same rule, and one of the two alone is refused.
 func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 	ctx := context.Background()
 
@@ -226,6 +228,32 @@ func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 		}
 		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: badProbe}); err == nil || !strings.Contains(err.Error(), "broker") {
 			t.Fatalf("expected disallowed database refusal, got: %v", err)
+		}
+	})
+
+	t.Run("holds the labels -service-run and -lock-run hand it to the same rule", func(t *testing.T) {
+		dsn := "postgres://dispatch:secret@postgres.loadtest-ns.svc:5432/dispatch?sslmode=disable"
+		for _, c := range []struct {
+			serviceRun, lockRun, refusal string
+		}{
+			{"run-20261202-a", "run-20261202-a", ""},
+			{"run-other", "run-20261202-a", "does not match lock"},
+			{"run-20261202-a", "", "-service-run and -lock-run"},
+			{"", "run-20261202-a", "-service-run and -lock-run"},
+		} {
+			tgt, err := buildCopyTargetFromConfig(copyCLIConfig{target: "incluster", namespace: "loadtest-ns", pgService: "postgres", serviceRun: c.serviceRun, lockRun: c.lockRun}, dsn)
+			if err == nil {
+				_, err = copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: cleanProbe})
+			}
+			if c.refusal == "" && err != nil {
+				t.Errorf("-service-run %q -lock-run %q: expected pass, got %v", c.serviceRun, c.lockRun, err)
+			}
+			if c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal)) {
+				t.Errorf("-service-run %q -lock-run %q: expected a refusal naming %q, got %v", c.serviceRun, c.lockRun, c.refusal, err)
+			}
+		}
+		if _, err := buildCopyTargetFromConfig(copyCLIConfig{target: "cloudsql", instance: "loadtest-clone-001", prodAddress: "192.0.2.10", instancePrefix: "loadtest-clone-", serviceRun: "run-20261202-a", lockRun: "run-20261202-a"}, "postgres://dispatch:secret@198.51.100.20:5432/dispatch"); err == nil || !strings.Contains(err.Error(), "-target incluster") {
+			t.Errorf("-target cloudsql took -service-run and -lock-run, or refused them without naming -target incluster: %v", err)
 		}
 	})
 }

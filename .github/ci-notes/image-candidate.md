@@ -62,7 +62,8 @@ The loadtest and intake receiver rows carry `optional: true`.
 This default-branch workflow also reads successful runs from branches whose release workflow
 predates either image, so an absent archive alone must not fail those older branches.
 A run holds loadtest archives only when its branch holds the Dockerfile's loadtest stage and the
-loadtest legs of release-envoy-listener.yaml (pull request #6800, dispatch://INFRA-7159).
+loadtest legs, which release-envoy-listener.yaml runs through its call of
+.github/workflows/loadtest-image.yaml.
 Likewise, it holds receiver archives only when its branch has `intake_receiver_docker` and the
 receiver Dockerfile.
 Before its download, a marked leg reads the run's artifact names through the API with `actions: read`.
@@ -70,8 +71,9 @@ When no name starts with the row's artifact and a hyphen, the pattern its downlo
 writes to the run summary that the run held no archive of that artifact, skips the download,
 login and push, and ends `success`.
 The skip hides no missing archive from a successful branch build that has these legs:
-`intake_receiver_docker` and the loadtest build legs have no job-level `if:`, and their
-`upload_archive` step sets `if-no-files-found: error`.
+`intake_receiver_docker`, the loadtest build legs and release-envoy-listener.yaml's job `loadtest`
+that calls them have no job-level `if:`, and each leg's archive upload sets
+`if-no-files-found: error`.
 A run with some but not `legs` archives is downloaded and still fails at the push's count.
 The original Envoy and merge-window rows remain required; skipping those absent archives would
 hide a run that lost an image it was required to build.

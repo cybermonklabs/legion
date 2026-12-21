@@ -32,6 +32,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
         "//packages/envoy/internal/dispatch/boardrank:all_files",
+        "//packages/envoy/internal/dispatch/bootwork:all_files",
         "//packages/envoy/internal/dispatch/brokertokens:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",

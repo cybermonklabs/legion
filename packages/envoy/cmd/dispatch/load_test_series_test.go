@@ -404,7 +404,7 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	event, err := broker.Append(ctx, tx, model.Event{
 		Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.PriorityEventPayload{ID: "stamped-after-the-wait", Change: model.PriorityChanged},

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -229,6 +230,108 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	}
 }
 
+// Step 1 drains the coverage counts' rows at or below the largest id at its start: rows the
+// embedder writes during the step are its standing work, not the step's, so a table it keeps
+// writing to still drains, and the drain records its mark and the rows written past it.
+func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	c.exec(t, `insert into search_coverage_deltas (kind, model, matched, dead, items)
+		select 'issue', 'm', true, false, 1 from generate_series(1, 3)`)
+	var mark int64
+	if err := c.database.Pool.QueryRow(ctx, `select max(id) from search_coverage_deltas`).Scan(&mark); err != nil {
+		t.Fatal(err)
+	}
+	conn := openBackgroundConn(t, c)
+	// Each poll's wait is a fold of every row there is, followed by one row the embedder writes.
+	foldAndWrite := func(ctx context.Context, _ time.Duration) bool {
+		if _, err := c.database.Pool.Exec(ctx, `delete from search_coverage_deltas`); err != nil {
+			t.Error(err)
+		}
+		if _, err := c.database.Pool.Exec(ctx, `insert into search_coverage_deltas (kind, model, matched, dead, items) values ('issue', 'm', true, false, 1)`); err != nil {
+			t.Error(err)
+		}
+		return true
+	}
+	drains := map[string]phaseDrain{}
+	for name, d := range phaseDrains {
+		d.bound = 300 * time.Millisecond
+		drains[name] = d
+	}
+	drained, err := drainPhaseLoops(ctx, conn, c.js, drains, 50*time.Millisecond, func(context.Context, string) error { return nil }, foldAndWrite)
+	if err != nil {
+		t.Fatalf("step 1 with the embedder writing a delta row at each poll answered %v, want the rows of its start drained", err)
+	}
+	for _, d := range drained {
+		if d.Loop != "search coverage counts" {
+			continue
+		}
+		if d.OwedAtStart != 3 || d.Left != 0 || d.Mark == nil || *d.Mark != mark || d.WrittenDuring == nil || *d.WrittenDuring != 1 {
+			t.Errorf("step 1's drain of the coverage counts is %+v (mark %v, written %v), want 3 owed at its start, 0 left, mark %d and 1 row written past it", d, d.Mark, d.WrittenDuring, mark)
+		}
+		return
+	}
+	t.Error("step 1 recorded no drain of the search coverage counts")
+}
+
+// Step 0's setup wait reads each document of the copy's compaction debt once, reads the rate its
+// first minute drains, and waits for the debt to reach 0 within twice the time that rate gives
+// it; a first minute that drains none, and a debt that slows past its bound, stop it naming the
+// numbers.
+func TestStepZeroDrainsTheCompactionDebtWithinTheBoundItsFirstMinuteGives(t *testing.T) {
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	conn := openBackgroundConn(t, c)
+	owe := func(n int) {
+		c.exec(t, `delete from doc_compaction_owed`)
+		c.exec(t, `insert into doc_compaction_owed (artifact_id) select gen_random_uuid() from generate_series(1, $1)`, n)
+	}
+	var reads atomic.Int64
+	reader := func(context.Context, string) error { reads.Add(1); return nil }
+	// The server's compaction, on a clock of the test's: every poll moves the clock 5 s, and each
+	// poll whose number fold answers true compacts one owed document.
+	clocked := func(fold func(poll int) bool) (func() time.Time, func(context.Context, time.Duration) bool) {
+		at, poll := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC), 0
+		return func() time.Time { return at }, func(ctx context.Context, d time.Duration) bool {
+			at, poll = at.Add(d), poll+1
+			if fold(poll) {
+				if _, err := c.database.Pool.Exec(ctx, `delete from doc_compaction_owed where artifact_id = (select artifact_id from doc_compaction_owed limit 1)`); err != nil {
+					t.Error(err)
+				}
+			}
+			return true
+		}
+	}
+
+	owe(10)
+	now, sleep := clocked(func(poll int) bool { return poll%2 == 0 })
+	debt, err := drainCompactionDebt(ctx, conn, reader, 3, 5*time.Second, now, sleep)
+	if err != nil {
+		t.Fatalf("a debt that drains one document every 10 s answered %v", err)
+	}
+	want := backgroundDebt{OwedAtStart: 10, Read: 10, AfterMinute: 4, RatePerSecond: 0.1, BoundSeconds: 200, WaitedSeconds: 100, APIPods: 3}
+	if *debt != want || reads.Load() != 10 {
+		t.Errorf("the wait recorded %+v after %d reads, want %+v after 10", *debt, reads.Load(), want)
+	}
+
+	owe(10)
+	now, sleep = clocked(func(int) bool { return false })
+	if _, err := drainCompactionDebt(ctx, conn, reader, 1, 5*time.Second, now, sleep); err == nil || !strings.Contains(err.Error(), "drained none of the 10 documents") {
+		t.Errorf("a first minute that drains none answered %v, want a stop naming the debt", err)
+	}
+
+	owe(30)
+	now, sleep = clocked(func(poll int) bool { return poll <= 12 })
+	if _, err := drainCompactionDebt(ctx, conn, reader, 1, 5*time.Second, now, sleep); err == nil || !strings.Contains(err.Error(), "18 of the 30 documents owed at its start left after 305 s, past its bound of 300 s") {
+		t.Errorf("a debt that stops draining after its first minute answered %v, want a stop naming what is left and the bound", err)
+	}
+
+	owe(0)
+	if debt, err := drainCompactionDebt(ctx, conn, reader, 1, 5*time.Second, now, sleep); err != nil || debt.OwedAtStart != 0 || debt.BoundSeconds != 0 {
+		t.Errorf("a copy with no debt answered %+v, %v; want nothing owed and no wait", debt, err)
+	}
+}
+
 func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
@@ -266,6 +369,9 @@ func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 	}
 	if err := runBackground([]string{"-pg-file", c.pgFile, "-phase", backgroundPhaseHeld, "-embed-pending", "2000", "-out", filepath.Join(c.dir, "x.json")}); err == nil {
 		t.Error("-embed-pending was taken at a phase other than step 0")
+	}
+	if err := runBackground([]string{"-pg-file", c.pgFile, "-phase", backgroundPhaseBefore, "-embed-pending", "1000", "-embed-wait", "1ms", "-out", filepath.Join(c.dir, "x.json")}); err == nil || !strings.Contains(err.Error(), "is not above -embed-floor 1000") {
+		t.Errorf("-embed-pending at its floor gave %v, want a refusal naming the floor", err)
 	}
 }
 

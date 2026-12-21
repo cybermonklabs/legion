@@ -291,9 +291,9 @@ func TestProbeCountsNothingWhenTheServerHidesTheOtherProject(t *testing.T) {
 	}
 }
 
-// TestProbeCountsAForeignFrameOnItsSocket: the probe subscribes the all-events socket as probe-a
-// before it writes PROBEB's in-window events, and the head delivers the PROBEB frame to probe-a's
-// socket, which the probe counts as a foreign event.
+// TestProbeCountsAForeignFrameOnItsSocket: the probe writes PROBEB's in-window events once its
+// all-events subscription as probe-a has started (its events_start), and the head delivers the
+// PROBEB frame to probe-a's socket, which the probe counts as a foreign event.
 func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
 	_, srv, pr := newProbeServer(t)
 	p := newTestProbe(t, probeModeOne, srv, pr)

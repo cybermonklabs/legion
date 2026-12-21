@@ -143,11 +143,12 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
-# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
-# steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
-# names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
-# workflow.
+# Scope: the three release workflows, loadtest-image.yaml, which release-envoy-listener.yaml calls
+# for the loadtest image, dispatch-grant-backfill.yaml, which puts a file on releases already
+# published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with steps,
+# not reusable workflow calls such as release.yaml's worker_image: a called workflow's jobs are
+# read where WORKFLOWS lists its file. Rule 4 reads the job it names. Rule 5 reads every job's
+# `if:`, steps or not. Rule 9 reads every job of a workflow_run workflow.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it as //.github/scripts:check_release_credentials, and its tests as
@@ -193,6 +194,7 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
+LOADTEST = Path(".github/workflows/loadtest-image.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
@@ -229,7 +231,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, LOADTEST, INFRA, BACKFILL, CANDIDATE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,

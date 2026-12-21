@@ -485,7 +485,7 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		var answer oauthwire.Introspection
 		if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
 			t.Fatal(err)
@@ -510,7 +510,7 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	var counts map[string]standInServed
 	if err := json.NewDecoder(response.Body).Decode(&counts); err != nil {
 		t.Fatal(err)

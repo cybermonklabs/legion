@@ -251,11 +251,20 @@ func readingsBeforeWindow(procs []dispatchProcess, window windowSeries, ws, we t
 	return r
 }
 
+// debtOf is step 0's setup wait on the compaction debt as the before file records it, or nil.
+func debtOf(before *backgroundFile) *backgroundDebt {
+	if before == nil {
+		return nil
+	}
+	return before.CompactionDebt
+}
+
 // renderPrewindowMarkdown appends the pre-window phase to the Background work section: M, T and the
-// phase's rate, step 0's target and the embedding queue at steps 0 and 5, the stub embedder's answer
-// time, each loop's B, R, start and end counts with its base and its start over its base, step 1's
-// drains, each pod's stop after the phase's last write, and the readings of events committed before
-// the window; or, with no phase, that the run raised nothing before its window.
+// phase's rate, step 0's setup wait on the compaction debt, its target and the embedding queue at
+// steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and end counts with its
+// base and its start over its base, step 1's drains with each mark, each pod's stop after the
+// phase's last write, and the readings of events committed before the window; or, with no phase,
+// that the run raised nothing before its window.
 func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	p := bg.Prewindow
 	fmt.Fprint(b, "\n### Pre-window phase\n\n")
@@ -267,6 +276,12 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprintf(b, "Multiple %d. T %s: step 3's writes ran %.0f s, %d writes (every copy counted), %.2f a second.\n", p.Multiple, p.Duration, p.WritesSeconds, p.Writes, p.WritesPerSecond)
 	if p.Merges != nil {
 		fmt.Fprintf(b, "The merges driver published %d merges at %g a day, each %d times.\n", p.Merges.Merges, p.Merges.PerDay, max(p.Merges.Copies, 1))
+	}
+	if d := debtOf(p.Before); d == nil {
+		fmt.Fprint(b, "Step 0 ran no setup wait on the copy's compaction debt.\n")
+	} else {
+		fmt.Fprintf(b, "Step 0's setup wait drained the copy's compaction debt: %d documents owed at its start, %d read through Dispatch (%d refused), %d left after its first minute, %.2f a second on %d api pods, 0 after %.0f s of its %.0f s bound.\n",
+			d.OwedAtStart, d.Read, d.ReadFailed, d.AfterMinute, d.RatePerSecond, d.APIPods, d.WaitedSeconds, d.BoundSeconds)
 	}
 	fmt.Fprintf(b, "Step 0 waited for the embedding queue to come down to %d pending rows. %s\n", p.EmbedPending, stubEmbedSentence(p.StubEmbed))
 	if p.Before != nil && p.Before.Embedding != nil {
@@ -301,6 +316,11 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 		for _, d := range p.Drain.Drained {
 			fmt.Fprintf(b, "| %s | %d | %d | %.0f s | %.0f s | %s |\n", d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, strings.ReplaceAll(d.How, "|", "\\|"))
+		}
+		for _, d := range p.Drain.Drained {
+			if d.Mark != nil && d.WrittenDuring != nil {
+				fmt.Fprintf(b, "\n%s drained the %d rows at or below id %d, the largest at step 1's start; %d rows were written past it during step 1.\n", d.Loop, d.OwedAtStart, *d.Mark, *d.WrittenDuring)
+			}
 		}
 	}
 	fmt.Fprintf(b, "\nStep 4 stopped every api and rooms pod at once. The phase's last write is taken at %s (the end of its writes' arrivals or the sender's last delivery), and each stop at the first poll that found the pod gone, so each time is no shorter than the pod's own.\n\n", p.LastWrite.UTC().Format(time.RFC3339))

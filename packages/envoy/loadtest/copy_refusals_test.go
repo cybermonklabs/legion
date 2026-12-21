@@ -12,8 +12,10 @@ import (
 
 // TestTheCopyRefusesATableNoRuleNames adds a table no copy rule names to a migrated database, and
 // a project's partition of meaning_vectors, which the server makes at run time
-// (store.EnsureMeaningVectorPartitions) and whose rows its partitioned table's rule covers. The
-// copy names the first and not the partition, and refuses before it scrubs or multiplies anything.
+// (store.EnsureMeaningVectorPartitions) and whose rows its partitioned table's rule covers, on a
+// database seed-finish has finished, which holds the load test's own commit-time table
+// (commit-trigger.sql). The copy names the first alone, and refuses before it scrubs or
+// multiplies anything.
 func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -28,6 +30,9 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	var made bool
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.' || quote_ident($1)) is not null`, partition).Scan(&made); err != nil || !made {
 		t.Fatalf("the server made no partition %s of meaning_vectors (err %v), so the test reads none", partition, err)
+	}
+	if _, err := database.Pool.Exec(ctx, commitTriggerSQL); err != nil {
+		t.Fatalf("install the commit-time trigger as seed-finish does: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `create table copy_unruled_widgets (id integer primary key, name text)`); err != nil {
 		t.Fatal(err)

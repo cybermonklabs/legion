@@ -626,7 +626,7 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 			// A hole correlate fills is drawn with the item that holds it from the copy's own
 			// index of such items (a block from its document's), not from this table's ids.
 			correlated := mixCorrelationOf(route.Pattern, mixReadQueries[name]).fills(hole)
-			if table.Table != "" && hole != "room" && !(hole == "id" && stated) && !correlated {
+			if table.Table != "" && hole != "room" && (hole != "id" || !stated) && !correlated {
 				if s := planServerMix(t, serverRoutesMix([]dispatchapi.MountedRoute{route}, 1)); s.entry(name) != nil {
 					reads = append(reads, idHoleRead{route: route, hole: hole, table: table, kindTable: kindTable})
 				}

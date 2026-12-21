@@ -389,7 +389,7 @@ func BenchmarkAfterCommitTracer(b *testing.B) {
 	if err != nil {
 		b.Fatalf("connect: %v", err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	tracer := commitHooks{}
 	b.Run("a statement with no hook", func(b *testing.B) {
 		start := pgx.TraceQueryStartData{SQL: "select 1"}
@@ -403,7 +403,7 @@ func BenchmarkAfterCommitTracer(b *testing.B) {
 		if _, err := conn.Exec(ctx, "begin"); err != nil {
 			b.Fatalf("begin: %v", err)
 		}
-		defer conn.Exec(ctx, "rollback")
+		defer func() { _, _ = conn.Exec(ctx, "rollback") }()
 		hook := NewCommitHook("benchmark", func(context.Context, *pgx.Conn, []int64) error { return nil })
 		start := pgx.TraceQueryStartData{SQL: "commit"}
 		end := pgx.TraceQueryEndData{CommandTag: pgconn.NewCommandTag("COMMIT")}

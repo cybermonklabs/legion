@@ -370,6 +370,7 @@ On the cluster copy, `cluster.sh up --github-fake sample|0 --github-fake-image <
 With it, the copy also runs production's merge window for the repositories it holds, whose conflict questions `loadgen stub-merge-window` answers, and the copy's listener runs production's GitHub route with `ENVOY_CI_VERIFY=on` and a throwaway webhook secret kept in state.json.
 
 The copy keeps each pull request head once, so `loadgen pr-heads` writes each replica issue's heads as its source issue holds them, at the shas the fake answers, into *seeded-heads.json*.
+On the copy of a seed, which holds none, `-seed-repos` first gives each clone issue one.
 The fake (`-pg-file`) reads the copy's open and merged heads from its database at its start, lists each repository's open pull requests at their heads, and finds the merged ones in a search of merged pull requests.
 With `--ci-revisions-seed`, `loadgen ci-revisions-seed` then publishes each head's CI revision with the check runs the fake answers, waits until Dispatch has taken every one, and reads the results of a sample of the heads' issues back.
 
