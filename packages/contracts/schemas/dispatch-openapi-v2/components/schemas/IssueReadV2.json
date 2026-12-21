@@ -223,6 +223,16 @@
         "string"
       ]
     },
+    "start_wait": {
+      "enum": [
+        "daemon_not_configured",
+        "daemon_unreachable",
+        "dependency",
+        "capacity",
+        "awaiting_daemon"
+      ],
+      "type": "string"
+    },
     "status": {
       "type": "string"
     },

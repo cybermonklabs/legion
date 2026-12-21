@@ -856,7 +856,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.Title != nil {
 		set("title", *input.Title)
 	}
-	if input.Status != nil {
+	writeStatus := input.Status != nil
+	if checkStatusRights && status == "todo" && !statusChanged && before.Parent != nil && call.writeID == "" {
+		// A replay is not another start request. A marked write still owes its receipt event.
+		managed, err := legionManagedStatus(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		writeStatus = !managed
+	}
+	if writeStatus {
 		args = append(args, status)
 		placeholder := "$" + strconv.Itoa(len(args))
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")

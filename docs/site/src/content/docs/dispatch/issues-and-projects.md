@@ -81,11 +81,12 @@ A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
 In a listed project, a child runs in Legion if it or a same-project ancestor carries the `legion` label.
 The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
+Repeating Todo on a child already in Todo does not start another run.
 Dispatch refuses other agent moves, whether they target one child or include children in a cascade.
 Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
 The daemon still records its own lifecycle and completion.
 Removing the `legion` label from any issue also needs a person or the project's controller.
-To see why a Todo child has not started, read the `legion.start_wait` field of `GET /api/v2/issues/{key}?include=legion`.
+To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 
 Before the page closes an issue with an open child, it asks Dispatch what the close would do,
 even in a project that does not enforce the rule. If the close needs no confirmation, the page

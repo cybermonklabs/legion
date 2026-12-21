@@ -258,13 +258,11 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			response := rig.asPerson(t, http.MethodGet, "/api/v2/issues/"+child+"?include=legion", nil)
 			requireTaken(t, "read the issue", response, http.StatusOK)
 			got := decodeBody[struct {
-				Status string `json:"status"`
-				Legion struct {
-					StartWait string `json:"start_wait"`
-				} `json:"legion"`
+				Status    string `json:"status"`
+				StartWait string `json:"start_wait"`
 			}](t, response)
-			if got.Status != "todo" || got.Legion.StartWait != want {
-				t.Errorf("read of %s: status=%s start_wait=%q, want todo and %q; %s", child, got.Status, got.Legion.StartWait, want, response.Body.String())
+			if got.Status != "todo" || got.StartWait != want {
+				t.Errorf("read of %s: status=%s start_wait=%q, want todo and %q; %s", child, got.Status, got.StartWait, want, response.Body.String())
 			}
 		}
 		expectStartWait("daemon_not_configured")

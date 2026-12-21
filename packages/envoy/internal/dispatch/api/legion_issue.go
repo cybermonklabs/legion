@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -65,9 +66,7 @@ type legionIssueResponse struct {
 	// rise is how an open page learns of a run, since a run's write appends no event. It is in the
 	// GET body as well as the live one, so the two are one body.
 	RunsRevision int64 `json:"runs_revision"`
-	// StartWait names what holds a Todo child that has not been observed starting; absent once
-	// its daemon reports work and on issues outside the child-status rule.
-	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,awaiting_daemon"`
+	startWait    string
 }
 
 // legionIssueState is the state of an issue the daemon records, each value read through the one
@@ -144,7 +143,7 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	answer, err := s.readLegionIssue(r.Context(), r.PathValue("key"))
+	answer, err := s.readLegionIssue(r.Context(), r.PathValue("key"), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -170,16 +169,14 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //     the board's header reads) and the issue's state (legion.ReadIssue, which reads the issue's
 //     rows and the project's admission row and no other issue's);
 //   - in every case, the runs' revision (workflowstore.IssueRunsRevision).
-func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueResponse, error) {
+func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.Issue) (legionIssueResponse, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return legionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
 	answer := legionIssueResponse{Issue: key}
-	var status string
-	var parent *string
-	if err := tx.QueryRow(ctx, `select project_key, status, parent_key from issues where key = $1`, key).Scan(&answer.Project, &status, &parent); err != nil {
+	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return legionIssueResponse{}, errorf(apicode.NotFound, "not found")
 		}
@@ -206,14 +203,15 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 		}
 		answer.State = legionIssueStateOf(key, current)
 	}
-	if status == "todo" && parent != nil && s.deps.ParentStatusRule.holds(answer.Project) &&
+	if detail != nil && detail.Status == "todo" && detail.Parent != nil && s.deps.ParentStatusRule.holds(answer.Project) &&
 		(!current.Recorded || (current.State.Phase == legion.PhaseAdmitted && current.State.Slot == nil)) {
-		managed, err := legionManagedStatus(ctx, tx, key)
+		var managed bool
+		err := tx.QueryRow(ctx, legionManagedStatusOfRowSQL, detail.Parent, detail.Labels, detail.Project).Scan(&managed)
 		if err != nil {
 			return legionIssueResponse{}, err
 		}
 		if managed {
-			answer.StartWait = childStartWait(&answer, current.Admission)
+			answer.startWait = childStartWait(&answer, current.Admission)
 		}
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
@@ -225,7 +223,8 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 	return answer, nil
 }
 
-const childStartWaitText = " For a Todo child in a listed Legion tree, start_wait names what keeps it from starting, " +
+const childStartWaitText = " For a Todo child in a listed Legion tree, include=legion also returns start_wait " +
+	"alongside the issue's status. It names what keeps the child from starting, " +
 	"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency, " +
 	"capacity (in the daemon's waiting line), or awaiting_daemon (no start or wait reported yet)."
 

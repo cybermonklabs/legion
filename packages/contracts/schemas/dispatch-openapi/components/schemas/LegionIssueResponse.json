@@ -23,16 +23,6 @@
       "format": "int64",
       "type": "integer"
     },
-    "start_wait": {
-      "enum": [
-        "daemon_not_configured",
-        "daemon_unreachable",
-        "dependency",
-        "capacity",
-        "awaiting_daemon"
-      ],
-      "type": "string"
-    },
     "state": {
       "anyOf": [
         {
