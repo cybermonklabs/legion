@@ -220,7 +220,10 @@
 # open-docs-judge with the target, writes REPORT.md and exits with the judge's status, and a step
 # or a replay starts the drive after its reset and before loadgen run and stops it after the load
 # and before the stored-order check, a miss being a step failure of kind open_docs; collect packs
-# the phase open-docs and its curves leave the drive's steps out.
+# the phase open-docs and its curves leave the drive's steps out; (kk) zstd_compress fetches the
+# zstandard wheel in a uv call of its own on /dev/null, then compresses its stream with uv run
+# --offline, and a fetch that fails or outlasts its bound ends it naming the wheel, with no
+# compression run and its stream unread.
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits)
@@ -1353,8 +1356,26 @@ EOF
 
 cat >"$bin/uv" <<'EOF'
 #!/usr/bin/env bash
-# The fake uv: zstd_compress's `uv run ... python3 -c ...` passes its input through.
-cat
+# The fake uv: each call is a line in FAKE_DIR/uv.log, its arguments and then "stdin=null" when its
+# standard input is /dev/null or "stdin=stream" when it is not. A call without --offline fetches
+# first: FAKE_UV_FETCH=fail fails that fetch as uv does, before it reads any input, and
+# FAKE_UV_FETCH=stall holds it for 20 s, far past the stalled case's bound, so a fetch with no bound
+# fails that case in seconds. Then a python3 -c program that compresses (zstd_compress's) passes its
+# input through, and any other program reads nothing.
+if [ /dev/stdin -ef /dev/null ]; then stdin=null; else stdin=stream; fi
+printf '%s stdin=%s\n' "$*" "$stdin" >>"$FAKE_DIR/uv.log"
+if [[ " $* " != *" --offline "* ]]; then
+  case ${FAKE_UV_FETCH:-} in
+    fail)
+      echo 'error: Failed to fetch: https://pypi.org/simple/zstandard/' >&2
+      exit 2
+      ;;
+    stall) exec sleep 20 ;;
+  esac
+fi
+case ${!#} in
+  *copy_stream*) exec cat ;;
+esac
 EOF
 
 cat >"$bin/dispatch" <<'EOF'
@@ -1486,7 +1507,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
-  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT
+  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH
 # The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -4558,6 +4579,43 @@ pass "the heartbeat stops once no command of its run is alive, so an abandoned r
     fail "stored-order.json of a summary line without unchecked is $(jq -c '{documents, clean, unchecked}' "$tmp/so-plain.json")"
 )
 pass "stored_order_summary reads a summary line that ends with unchecked=N, and one without it"
+
+# ---- (kk) zstd_compress's fetch of the zstandard wheel ----------------------------------------------
+
+# Only the stalled fetch runs under a 1 s bound; the passing and the failing fetch keep cluster.sh's
+# own bound, so a fake uv that starts late cannot fail them.
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  printf 'the tar stream' >"$tmp/zstd-in"
+  : >"$fake/uv.log"
+  got=$(zstd_compress <"$tmp/zstd-in") || fail "zstd_compress failed with a fetch that passed"
+  [ "$got" = 'the tar stream' ] || fail "zstd_compress's compression was not given the stream: it wrote '$got'"
+  mapfile -t uv_calls <"$fake/uv.log"
+  { ((${#uv_calls[@]} == 2)) &&
+    [[ ${uv_calls[0]} == "run "* && ${uv_calls[0]} == *" --with zstandard==0.23.0 "* && ${uv_calls[0]} != *" --offline "* && ${uv_calls[0]} == *" stdin=null" ]] &&
+    [[ ${uv_calls[1]} == "run "* && ${uv_calls[1]} == *" --with zstandard==0.23.0 "* && ${uv_calls[1]} == *" --offline "* && ${uv_calls[1]} == *" stdin=stream" ]]; } ||
+    fail "zstd_compress's uv calls are not the fetch on /dev/null, then the --offline compression of the stream: $(cat "$fake/uv.log")"
+  for how in fail stall; do
+    case $how in
+      fail) bound=$ZSTD_FETCH_SECONDS want="fetching zstandard==0.23.0 into uv's cache failed: uv exited 2 (its words above)" ;;
+      stall) bound=1 want="fetching zstandard==0.23.0 into uv's cache failed: it did not end within 1 s" ;;
+    esac
+    : >"$fake/uv.log"
+    rc=0
+    { ZSTD_FETCH_SECONDS=$bound FAKE_UV_FETCH=$how zstd_compress >"$tmp/zstd-out" 2>"$tmp/zstd-err" || rc=$?; rest=$(cat); } <"$tmp/zstd-in"
+    ((rc != 0)) || fail "zstd_compress whose fetch ${how}s exited 0"
+    grep -qF -- "$want" "$tmp/zstd-err" || fail "zstd_compress whose fetch ${how}s does not say: $want: $(cat "$tmp/zstd-err")"
+    [ ! -s "$tmp/zstd-out" ] || fail "zstd_compress whose fetch ${how}s wrote output: $(cat "$tmp/zstd-out")"
+    [ "$rest" = 'the tar stream' ] || fail "zstd_compress whose fetch ${how}s read its stream: the reader after it got '$rest'"
+    # The bound can end a late-starting fake before it logs its call, so the log holds at most the
+    # fetch; what the case refuses is any other call, such as the compression.
+    mapfile -t uv_calls <"$fake/uv.log"
+    { ((${#uv_calls[@]} <= 1)) && [[ ${uv_calls[0]-" stdin=null"} != *" --offline "* && ${uv_calls[0]-" stdin=null"} == *" stdin=null" ]]; } ||
+      fail "zstd_compress whose fetch ${how}s made a uv call other than the fetch on /dev/null: $(cat "$fake/uv.log")"
+  done
+)
+pass "zstd_compress fetches the zstandard wheel in a uv call of its own on /dev/null, then compresses its stream with uv run --offline; a fetch that fails or outlasts its bound ends it naming the wheel, with no compression run and its stream unread"
 }
 
 part_daemons() {

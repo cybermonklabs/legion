@@ -84,6 +84,7 @@ docs/kubernetes/the-tools-a-roles-own-work-needs.md	no
 docs/kubernetes/the-ways-back-a-rollback-runs.md	no
 docs/kubernetes/trust-model-the-provisioning-token.md	no
 docs/kubernetes/upgrading-a-deployment-with-running-trees.md	no
+docs/kubernetes/watchman-in-the-pod.md	no
 docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md	no
 docs/kubernetes/who-reads-the-state.md	no
 docs/kubernetes/worker-image.md	no
@@ -2088,6 +2089,7 @@ docs/testing/a-file-a-test-runs.md	no
 docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md	no
 docs/testing/a-go-test-that-opens-a-nats-client.md	no
 docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md	no
+docs/testing/a-go-tests-time-and-cpu-profile.md	no
 docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md	no
 docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md	no
 docs/testing/a-test-databases-teardown-waits-for-its-binary.md	no
@@ -2214,8 +2216,11 @@ docs/rollbacks/20261208231848_step_run_waits.md	no
 docs/rollbacks/20261209072212_children_wait_owner.md	no
 docs/rollbacks/20261210084214_legacy_reviewer_runs.md	no
 docs/rollbacks/20261211171401_saved_start_pull.md	no
+docs/rollbacks/20261213032308_outbox_lifecycle_pause_indexes.md	no
 docs/rollbacks/20261213172834_claim_pod_replacement_hold.md	no
 docs/rollbacks/20261214111712_newest_next_change.md	no
+docs/rollbacks/20261217084901_submitted_reviews.md	no
+docs/rollbacks/20261217084902_phase_handoff_report.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md	no
 sha256:f4ab97f63c94a4ba1b7764cc31c8f1f7ec0bc5fa059ddd2bde24602778d08d7a	no
 sha256:a1efaa27df4d2678214f4f16e116cbe4377371a808a4965edfdc539df41ea159	no

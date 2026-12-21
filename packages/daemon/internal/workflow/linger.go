@@ -447,10 +447,9 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 // endTasks ends each task of issue's run where it stands, in the state a leave at status gives it,
 // with the phase to (moveTask on each task's scope, leaveState), at the place the task stands
 // (Walk.Place), whether to is done or verifying, on the scopes read on issue as the caller passes
-// it, and gives issue the running steps and the own state the last move left (moveTask, which
-// reads that state from every task of the plan as the moves leave them: to's own once each task
-// is done or left). A leave ends its tasks here (endTaskWithLeave), and so does the end of a next
-// change with no pull request (endChange).
+// it. A bulk end replaces any earlier verifying with the state the caller requested, regardless
+// of which task moves last. The last move reads that state from every task as the moves leave
+// them (moveTask): to's own once each task is done or left.
 func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
@@ -458,6 +457,7 @@ func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, t
 	}
 	for i := range scopes {
 		s := &scopes[i]
+		s.issue.OwnState = record.IssueStateNone
 		if err := e.moveTask(ctx, tx, s, to, s.walk.Place, leaveState(s.walk, status)); err != nil {
 			return err
 		}
@@ -1027,11 +1027,12 @@ func InWorkflow(issue record.Issue) bool {
 // of the retro the root's own close starts or keeps (plan.agent, where plan is of a retro), and the
 // worker of each open production check of a member whose work does not run again. Each keeps its
 // turn, its session and its issue's pod, so no IssueSuspend is written for an issue with a spared
-// claim. The retro's end writes it (finishRetroAfterClose), and so does the close of the issue's
-// last open check (checkClosed). Of the claims it spares, the root's own are told that the phase
-// work of a turn they are in stops (tellKeptTurns, with by, who moved the root): each retro's agent
-// as a retro's agent, and each checking worker as the checking worker; a member's issue did not
-// close, so its claims are told nothing.
+// claim. The retro's report or bound stops its agent and writes it (finishRetroAfterClose), and the
+// close of the issue's last open check stops its worker and writes it (checkClosed). Of the claims
+// it spares, the root's own are told that the phase work of a turn they are in stops
+// (tellKeptTurns, with by, who moved the root): each retro's agent as a retro's agent, and each
+// checking worker as the checking worker; a member's issue did not close, so its claims are told
+// nothing.
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
