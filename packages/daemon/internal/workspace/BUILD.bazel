@@ -90,6 +90,7 @@ go_test(
         "realtools_test.go",
         "removals_links_test.go",
         "review_ancestry_test.go",
+        "review_deep_probe_test.go",
         "review_object_test.go",
         "reviewclone_test.go",
         "sharedclone_test.go",

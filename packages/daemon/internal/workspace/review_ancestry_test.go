@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
@@ -178,80 +177,53 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	}
 }
 
-// reviewListingRunner changes the candidate commits Git returns to the verified ancestry walk.
-type reviewListingRunner struct {
-	Runner
-	edit   func(lines []string) []string
-	edited int
-}
-
-func (r *reviewListingRunner) Run(ctx context.Context, command Command) (Result, error) {
-	result, err := r.Runner.Run(ctx, command)
-	if err != nil || !slices.Contains(command.Argv, "--missing=print") {
-		return result, err
-	}
-	lines := strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n")
-	if edited := r.edit(slices.Clone(lines)); !slices.Equal(edited, lines) {
-		r.edited++
-		result.Stdout = strings.Join(edited, "\n") + "\n"
-	}
-	return result, nil
-}
-
-// Only checked parents decide ancestry. An incomplete or reversed Git listing must not make
-// the reader pick an older common ancestor instead of the best one.
-func TestReviewMergeBaseIsNoOlderCommitWhereGitsListingMissesADominatedOne(t *testing.T) {
+func TestReviewMergeBaseRefusesWhenItCannotVerifyWhichAncestorIsBest(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
 	h := newReviewShadowedBase(f)
 	f.checkout(h.head)
-	open := func(t *testing.T, edit func([]string) []string) (*reviewObjectStore, *reviewListingRunner) {
-		t.Helper()
-		run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
-		if err != nil {
-			t.Fatal(err)
-		}
-		listing := &reviewListingRunner{Runner: run, edit: edit}
-		store, err := openReviewObjectStore(t.Context(), listing, f.ws.Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(store.close)
-		return store, listing
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	withoutM := func(lines []string) []string {
-		return slices.DeleteFunc(lines, func(line string) bool { return line == h.m })
+	t.Cleanup(store.close)
+	if base, err := store.mergeBase(t.Context(), h.base, h.head); err != nil || base != h.x {
+		t.Fatalf("complete store: merge base = %s, %v; want %s", base, err, h.x)
 	}
+	if err := os.Remove(f.loose(h.m)); err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, h.base, h.head, ""); err == nil {
+		t.Fatalf("store with the missing parent %s returned a diff from %s; it cannot prove which base is best", h.m, diff.From)
+	}
+}
 
-	// Control: Git's own listing gives X alone.
-	store, _ := open(t, func(lines []string) []string { return lines })
-	if best, err := store.bestCommonAncestors(t.Context(), h.base, h.head); err != nil || !slices.Equal(best, []string{h.x}) {
-		t.Fatalf("control: best common ancestors over Git's own listing = %v, %v; want X %s", best, err, h.x)
+func TestReviewMergeBaseKeepsGitsChoiceBetweenVerifiedBases(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	root := f.commit("root", map[string]string{"notes.txt": "root\n"})
+	x := f.commit("x", map[string]string{"x.txt": "x\n"})
+	f.fixture.Run(f.ws.Clone, f.git, "switch", "--quiet", "--detach", root)
+	y := f.commit("y", map[string]string{"y.txt": "y\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+	merge := func(first, second, message string) string {
+		return f.fixture.Run(f.ws.Clone, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+			"commit-tree", tree, "-p", first, "-p", second, "-m", message)
 	}
-	for _, tc := range []struct {
-		name string
-		edit func([]string) []string
-	}{
-		{"a listing that leaves M out", withoutM},
-		{"a listing in reverse order", func(lines []string) []string {
-			slices.Reverse(lines)
-			return lines
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store, listing := open(t, tc.edit)
-			best, err := store.bestCommonAncestors(t.Context(), h.base, h.head)
-			t.Logf("best common ancestors over the edited listing: %v, %v", best, err)
-			if listing.edited == 0 {
-				t.Fatal("control: no listing held M, so the walk read Git's own")
-			}
-			if err == nil && !slices.Equal(best, []string{h.x}) {
-				t.Fatalf("best common ancestors = %v (Y is %s); want X %s alone, or a refusal", best, h.y, h.x)
-			}
-			if base, err := store.mergeBase(t.Context(), h.base, h.head); err == nil && base != h.x {
-				t.Fatalf("merge base = %s (Y is %s); want X %s, or a refusal", base, h.y, h.x)
-			}
-		})
+	left, right := merge(x, y, "left"), merge(y, x, "right")
+	f.checkout(right)
+	candidates := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", left, right))
+	if len(candidates) != 2 || !slices.Contains(candidates, x) || !slices.Contains(candidates, y) {
+		t.Fatalf("control: Git found bases %v, want %s and %s", candidates, x, y)
+	}
+	want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", left, right)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.close)
+	if got, err := store.mergeBase(t.Context(), left, right); err != nil || got != want {
+		t.Fatalf("merge base = %s, %v; want Git's choice %s", got, err, want)
 	}
 }
 

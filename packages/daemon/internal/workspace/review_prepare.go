@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,23 +151,13 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 		if err != nil {
 			return err
 		}
-		if err := store.fetchCommits(ctx, origin, missing[:n], tip, false); err != nil {
-			// Git can keep a received pack even when its connectivity check rejects it.
-			// Only try to repair such a pack; do not repeat a failed transfer.
-			var rejected *reviewNegotiatedFetchError
-			if !errors.As(err, &rejected) || ctx.Err() != nil {
-				return fmt.Errorf("prepare review from %s to %s: %w", base, head, err)
-			}
-			for _, id := range missing[:n] {
-				result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
-				if checkErr != nil || result.ExitCode != 0 {
-					return err
-				}
-			}
+		if err := store.fetchAbsentCommits(ctx, origin, missing[:n], tip, 1); err != nil {
+			return fmt.Errorf("prepare review from %s to %s: %w", base, head, err)
 		}
 	}
 
 	var repaired map[string]bool
+	repairDepth := 16
 	for {
 		err := store.verifyReviewSnapshots(ctx, base, head)
 		var incomplete *reviewIncompleteObjects
@@ -182,7 +173,18 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			}
 			repaired[id] = true
 		}
-		if err := store.fetchCommits(ctx, origin, incomplete.ids, "", true); err != nil {
+		if errors.Is(err, errIncompleteReviewWalk) {
+			have, err := store.reviewFetchTip(ctx, "")
+			if err != nil {
+				return err
+			}
+			if err := store.fetchAbsentCommits(ctx, origin, incomplete.ids, have, repairDepth); err != nil {
+				return err
+			}
+			if have == "" {
+				repairDepth = min(repairDepth*2, reviewLimits.readObjects)
+			}
+		} else if err := store.fetchCommits(ctx, origin, reviewFetch{ids: incomplete.ids, depth: 1, refetch: true}); err != nil {
 			return err
 		}
 	}
@@ -210,7 +212,7 @@ func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base,
 	}
 	ids := [3]string{base, mergeBase, head}
 	tips := slices.Compact(ids[:])
-	result, err := store.checkReviewSnapshots(ctx, tips)
+	result, err := store.checkReviewSnapshots(ctx, tips, CloneTimeout)
 	if err != nil {
 		return err
 	}
@@ -219,7 +221,7 @@ func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base,
 	}
 	var missing []string
 	for _, id := range tips {
-		result, err := store.checkReviewSnapshots(ctx, []string{id})
+		result, err := store.checkReviewSnapshots(ctx, []string{id}, CloneTimeout)
 		if err != nil {
 			return err
 		}
@@ -233,9 +235,10 @@ func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base,
 	return &reviewIncompleteObjects{missing, errIncompleteReviewSnapshot}
 }
 
-func (store *reviewObjectStore) checkReviewSnapshots(ctx context.Context, tips []string) (Result, error) {
-	args := slices.Concat([]string{"rev-list", "--quiet", "--objects", "--no-walk"}, tips, []string{"--"})
-	return store.gitRun(ctx, store.objects, "", args...)
+func (store *reviewObjectStore) checkReviewSnapshots(ctx context.Context, tips []string, timeout time.Duration) (Result, error) {
+	args := slices.Concat(reviewGit, []string{"rev-list", "--quiet", "--objects", "--no-walk"}, tips, []string{"--"})
+	result, err := runCommandTimeout(ctx, store.run, args, store.env(store.objects), store.metadata, timeout)
+	return result, answered(args, result, err)
 }
 
 func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned string) (string, error) {
@@ -250,7 +253,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 		if id == "" {
 			continue
 		}
-		result, err := store.checkReviewSnapshots(ctx, []string{id})
+		result, err := store.checkReviewSnapshots(ctx, []string{id}, store.run.Timeout())
 		if result.TimedOut && ctx.Err() == nil {
 			return "", nil
 		}
@@ -264,6 +267,34 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	return "", nil
 }
 
+func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin ReviewOrigin, ids []string, have string, depth int) error {
+	fetch := reviewFetch{ids: ids, have: have}
+	if have == "" {
+		fetch.depth = depth
+	}
+	err := store.fetchCommits(ctx, origin, fetch)
+	var rejected *reviewNegotiatedFetchError
+	if !errors.As(err, &rejected) || ctx.Err() != nil {
+		return err
+	}
+	// A pack rejected by Git's connectivity check can still supply the commits.
+	// Only let the verified walk decide if such a pack needs ancestry repair.
+	for _, id := range ids {
+		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
+		if checkErr != nil || result.ExitCode != 0 {
+			return err
+		}
+	}
+	return nil
+}
+
+type reviewFetch struct {
+	ids     []string
+	have    string
+	depth   int
+	refetch bool
+}
+
 // reviewNegotiatedFetchError is a negotiated Git fetch that exited unsuccessfully, rather than
 // a credential failure or a command that timed out or could not return an exit status.
 type reviewNegotiatedFetchError struct{ err error }
@@ -275,9 +306,9 @@ func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
 // command line and environment (reviewGit, env) and the read credential's variables, reaching
 // origin by its URL's protocol alone. GIT_CONFIG is no part of that environment: Git reads it in
 // `git config` alone.
-func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewOrigin, ids []string, have string, repair bool) error {
+func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewOrigin, fetch reviewFetch) error {
 	if origin.IsZero() {
-		return fmt.Errorf("review commits %s are missing and no fetch is configured", strings.Join(ids, ", "))
+		return fmt.Errorf("review commits %s are missing and no fetch is configured", strings.Join(fetch.ids, ", "))
 	}
 	protocol := "https"
 	if filepath.IsAbs(origin.URL) {
@@ -291,24 +322,31 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	}
 	defer func() { _ = cred.remove() }()
 
-	args := make([]string, 0, len(reviewGit)+14+len(ids))
-	args = append(args, reviewGit...)
-	args = append(args, "--git-dir="+store.metadata, "-c", "core.hooksPath="+os.DevNull, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no")
-	switch {
-	case repair:
-		args = append(args, "--refetch", "--depth=1")
-	case have == "":
-		args = append(args, "--depth=1")
-	default:
-		// Git would walk parents while looking for more haves. Only the checked snapshot
-		// is a negotiation boundary; the ancestry verifier must never see this shallow file.
-		if err := os.WriteFile(store.shallow, []byte(have+"\n"), 0o600); err != nil {
-			return fmt.Errorf("stage the review fetch boundary: %w", err)
+	if fetch.have != "" {
+		// Git's connectivity check stops at private refs. A shallow have would hide
+		// shared ancestors from upload-pack when the requested commit is on another branch.
+		if _, err := store.gitOK(ctx, store.objects, "", "update-ref", "refs/legion/fetch/have", fetch.have); err != nil {
+			return err
 		}
-		args = append(args, "--negotiation-tip="+have)
+	}
+	args := make([]string, 0, len(reviewGit)+16+len(fetch.ids))
+	args = append(args, reviewGit...)
+	args = append(args, "--git-dir="+store.metadata, "-c", "core.hooksPath="+os.DevNull)
+	if fetch.have == "" {
+		args = append(args, "-c", "fetch.negotiationAlgorithm=noop")
+	}
+	args = append(args, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no")
+	if fetch.refetch {
+		args = append(args, "--refetch")
+	}
+	if fetch.depth != 0 {
+		args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	}
+	if fetch.have != "" {
+		args = append(args, "--negotiation-tip="+fetch.have)
 	}
 	args = append(args, "--", origin.URL)
-	args = append(args, ids...)
+	args = append(args, fetch.ids...)
 	env := slices.Concat(store.env(store.objects), []string{"GIT_ALLOW_PROTOCOL=" + protocol}, cred.env)
 	result, runErr := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
 	if err := os.Remove(store.shallow); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -317,7 +355,7 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	result.Stderr = cred.scrub(result.Stderr)
 	if _, err := checkedResult(args, result, runErr); err != nil {
 		fetchErr := fmt.Errorf("fetch pinned review commits: %s", cred.scrub(err.Error()))
-		if have != "" && runErr == nil && !result.TimedOut && result.ExitCode != 0 {
+		if fetch.have != "" && runErr == nil && !result.TimedOut && result.ExitCode != 0 {
 			return &reviewNegotiatedFetchError{fetchErr}
 		}
 		return fetchErr

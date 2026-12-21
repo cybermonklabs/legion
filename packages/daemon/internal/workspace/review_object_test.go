@@ -1238,8 +1238,9 @@ func TestReviewPreparationRepairsAncestryMissingBelowTheNegotiationTip(t *testin
 		t.Fatalf("fetches = %q; want a fetch of the missing head from the checked base %s", fetches, base)
 	}
 	for _, fetch := range fetches[1:] {
-		if !slices.Contains(fetch, "--depth=1") || !slices.Contains(fetch, fork) || slices.Contains(fetch, base) || slices.Contains(fetch, head) {
-			t.Errorf("repair fetch = %q; want only the missing ancestor %s", fetch, fork)
+		if !slices.Contains(fetch, "--negotiation-tip="+initial) || !slices.Contains(fetch, fork) ||
+			slices.Contains(fetch, base) || slices.Contains(fetch, head) {
+			t.Errorf("repair fetch = %q; want only the missing ancestor %s, negotiating from %s", fetch, fork, initial)
 		}
 	}
 	if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, ""); err != nil || diff.From != fork {
