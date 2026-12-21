@@ -19,30 +19,45 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestASignalWhileTheDriverStartsItsListenerExitsCleanly(t *testing.T) {
+func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		r := newRig(t, m)
-		n := int32(1)
-		if m == together {
-			// In one process the gateway subscribes before the driver starts.
-			n++
-		}
-		dsn, blocked := holdListenerStartup(t, r.dsn, n)
-		r.proxyDSNFile = r.file("held-listener-dsn", dsn+"\n")
-		p := r.start(r.driverRole())
-		testwait.ReceiveWithin(t, 30*time.Second, "the listener's startup packet", "the proxy must intercept the driver's Postgres subscription", blocked)
-		if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		testwait.ReceiveWithin(t, 10*time.Second, "process exit", "SIGTERM must stop the blocked listener startup", p.exited)
-		if p.err != nil {
-			t.Fatalf("%s exited with %v on SIGTERM during listener startup:\n%s", p.role, p.err, tail(p.log))
+		for _, role := range []string{"gateway", "driver"} {
+			t.Run(role, func(t *testing.T) {
+				r := newRig(t, m)
+				n, command := int32(1), role
+				if m == together {
+					command = "run"
+					if role == "driver" {
+						// In one process the gateway subscribes before the driver starts.
+						n++
+					}
+				}
+				dsn, blocked := holdListenerStartup(t, r.dsn, n)
+				r.proxyDSNFile = r.file("held-listener-dsn", dsn+"\n")
+				if command == "gateway" {
+					r.dsnFile = r.proxyDSNFile
+				}
+				p := r.spawn(command)
+				testwait.ReceiveWithin(t, 30*time.Second, "the listener's startup packet", "the proxy must intercept the Postgres subscription", blocked)
+				if m == together && role == "driver" {
+					r.waitListening(p, r.gatewayAddr)
+				}
+				if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				testwait.ReceiveWithin(t, 10*time.Second, "process exit", "SIGTERM must stop the blocked listener startup", p.exited)
+				if p.err != nil {
+					t.Fatalf("%s exited with %v on SIGTERM during listener startup:\n%s", p.role, p.err, tail(p.log))
+				}
+				if output := tail(p.log); strings.Contains(output, "legion harness "+command+":") {
+					t.Fatalf("%s printed a command error on SIGTERM:\n%s", p.role, output)
+				}
+			})
 		}
 	})
 }
 
-// holdListenerStartup defers Postgres startup only on the driver's LISTEN connection;
-// the other connections are needed to reach the signal window in the first place.
+// Holding only the target LISTEN connection lets the process finish its other startup steps.
 func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan struct{}) {
 	t.Helper()
 	u, err := url.Parse(dsn)

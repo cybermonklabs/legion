@@ -293,6 +293,18 @@ func (r *rig) args(role string) []string {
 // start starts role's process, and waits for the port it serves on.
 func (r *rig) start(role string) *proc {
 	r.t.Helper()
+	p := r.spawn(role)
+	switch role {
+	case "run", "gateway":
+		r.waitListening(p, r.gatewayAddr)
+	case "executor":
+		r.waitListening(p, r.executorAddr)
+	}
+	return p
+}
+
+func (r *rig) spawn(role string) *proc {
+	r.t.Helper()
 	r.mu.Lock()
 	r.started++
 	n := r.started
@@ -318,12 +330,6 @@ func (r *rig) start(role string) *proc {
 	r.mu.Lock()
 	r.procs[role] = p
 	r.mu.Unlock()
-	switch role {
-	case "run", "gateway":
-		r.waitListening(p, r.gatewayAddr)
-	case "executor":
-		r.waitListening(p, r.executorAddr)
-	}
 	return p
 }
 

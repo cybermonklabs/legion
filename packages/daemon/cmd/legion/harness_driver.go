@@ -203,7 +203,7 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	registerHarnessConfig(cmd, &df.models, &hf)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil {
+		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness run: %v\n", err)
 			return 1
 		}
@@ -281,7 +281,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	registerHarnessConfig(cmd, &df.models, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarnessDriver(ctx, dsnFile, df, logger); err != nil {
+		if err := runHarnessDriver(ctx, dsnFile, df, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness driver: %v\n", err)
 			return 1
 		}
@@ -336,7 +336,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	registerHarnessConfig(cmd, nil, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil {
+		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness executor: %v\n", err)
 			return 1
 		}
