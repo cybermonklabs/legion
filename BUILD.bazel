@@ -60,7 +60,10 @@ filegroup(
 
 # The selector's base-worktree control reads the rc; check_ci_tools reads the Bazel pin.
 exports_files(
-    [".bazelrc", ".bazelversion"],
+    [
+        ".bazelrc",
+        ".bazelversion",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
