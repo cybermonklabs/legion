@@ -27,7 +27,7 @@ import (
 const ciBackfillCaller = "ci_backfill"
 
 // backfillStatusPages is the most pages of a commit's status list the backfill reads.
-const backfillStatusPages = 10
+const backfillStatusPages = 11
 
 // backfillPerPage is the page size of every list the backfill reads, GitHub's largest.
 const backfillPerPage = 100
