@@ -230,6 +230,18 @@ func TestLean_Faults_ApprovalAfterRejoin_control_iv(t *testing.T) {
 	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.control_iv")
 }
 
+// The engine's review handler (Engine.review, workflow/review.go): the route the exclusion WorkNotStanding names, and
+// each case beside it against review.go.
+var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHandler",
+	"Workflow.ReviewHandler.handler_leaves_unstood", "Workflow.ReviewHandler.handler_cases")
+
+func TestLean_ReviewHandler_handler_leaves_unstood(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_leaves_unstood")
+}
+func TestLean_ReviewHandler_handler_cases(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_cases")
+}
+
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }
 func TestLean_stale_reads_the_first_task(t *testing.T) {
 	proofs.Check(t, "Workflow.stale_reads_the_first_task")

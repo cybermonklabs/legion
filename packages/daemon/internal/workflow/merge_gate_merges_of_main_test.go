@@ -194,6 +194,31 @@ func TestACloseAndSameHeadReopenAsksTheCarryReadAgain(t *testing.T) {
 	}
 }
 
+func TestRepeatedSettleKeepsOneQueuedForwardRead(t *testing.T) {
+	t.Parallel()
+	f := approvedAcceptanceFixture(t)
+	f.signOff()
+	f.push("h3")
+	f.answerOwnRead()
+
+	first, queued := f.queuedForwardRead("d")
+	if !queued || !first.Carry || first.From != "head-d" || first.Head != "h3" {
+		t.Fatalf("first forward read = %+v, queued %v; want the head-d to h3 carry read", first, queued)
+	}
+	before := issueOutboxOf(t, f.pool, f.issue.Key, string(record.OutboxKindForwardMergeRead))
+	for i := range 2 {
+		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
+		})
+		after := issueOutboxOf(t, f.pool, f.issue.Key, string(record.OutboxKindForwardMergeRead))
+		got, stillQueued := f.queuedForwardRead("d")
+		if len(after) != len(before) || !stillQueued || got.ID != first.ID {
+			t.Fatalf("settle %d left %d forward-read rows and %+v (queued %v); want the same %d rows and id %q",
+				i+1, len(after), got, stillQueued, len(before), first.ID)
+		}
+	}
+}
+
 // approvedAcceptanceFixture is D of TestAPassCarriesAcrossAMergeOfMainToTheMergesGate at its
 // acceptance: its passed head h2 (head-d), its reviewer's approval of h2 and its pass of D there
 // (the attestation the merge's gate reads), and its own pull request #44 open at h2.

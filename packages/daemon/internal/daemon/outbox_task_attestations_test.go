@@ -339,7 +339,8 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 			if want := []string{"GET /repos/acme/widgets/compare/" + a + "..." + head}; !slices.Equal(seen, want) {
 				t.Fatalf("GitHub requests = %v, want only the input comparison %v and no deleted branch read", seen, want)
 			}
-			wantInputs := map[string]string{"head:c": head, record.ReadInputsKey("c"): record.ReadInputsDigest(map[string]string{"a": a})}
+			wantInputs := map[string]string{"head:c": head, record.ReadInputsKey("c"): record.ReadInputsDigest(map[string]string{"a": a}),
+				record.ReadComparedKey("c"): record.ReadComparedValue(map[string]string{"a": a})}
 			wantState := record.TaskPassed
 			if tc.lacksInput {
 				if !errors.Is(err, wait.ErrWaiting) {

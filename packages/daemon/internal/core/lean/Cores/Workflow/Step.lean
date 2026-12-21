@@ -507,7 +507,11 @@ person's on a row that holds a report, a commit or a record, as the settle reads
 def approvedOnReport (row : Row) : Bool :=
   row.decision.state == DecisionApproved && (!row.decision.person || row.commit != "" || row.record != "")
 
-def settleAttestations (st : Stepping) : Stepping := Id.run do
+/-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
+then, over the tasks the finish left, each stale join rejoined, and each wait for attestation whose work stands moved
+on (its merge's gate read on the way), or rejoined where the task implements nothing and its work was rejected, its
+reviewer's row holds no report on this join, or its join is no longer current. -/
+def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let mut st := finishAttested st
@@ -559,6 +563,23 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
+
+/-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
+nothing. A pass changes nothing where it emits no effect and makes no task done: every other write of a pass comes with
+an effect it emits (`SettleFixpoint.settle_pass_quiet`). -/
+def settleRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := settlePass st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    else settleRounds fuel next
+
+/-- Go's `settleAttestations`: the whole pass (`settlePass`) repeated, reaching a fixpoint in at most one pass more than
+the task count (`SettleFixpoint.settle_bound`) and returning early when a pass changes nothing. A task the pass's own
+moves made finishable, rejoinable or releasable is settled in the same settle, and the settle's result is a fixpoint of
+the pass (`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a pass that changed something. -/
+def settleAttestations (st : Stepping) : Stepping :=
+  settleRounds (st.s.tasks.length + 1) st
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
 more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold

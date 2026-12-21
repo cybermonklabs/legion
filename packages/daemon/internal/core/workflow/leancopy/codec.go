@@ -93,6 +93,28 @@ func DecodeStep(b []byte) (workflow.State, []workflow.Effect, error) {
 	return s, effects, nil
 }
 
+// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswer, Link.readAnswerBytes):
+// the state, the id of the task answered, the answer's inputs, the digest and the compared inputs' value.
+func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, digest, compared string) []byte {
+	var w leancodec.Writer
+	PutState(&w, s)
+	w.String(task)
+	leancodec.List(&w, inputs, PutInput)
+	w.String(digest)
+	w.String(compared)
+	return w.Bytes()
+}
+
+// DecodeTask reads one encoded task, as the copy's write of a read's answer answers it.
+func DecodeTask(b []byte) (workflow.Task, error) {
+	r := leancodec.NewReader(b)
+	t := GetTask(r)
+	if err := r.Done(); err != nil {
+		return workflow.Task{}, err
+	}
+	return t, nil
+}
+
 func PutState(w *leancodec.Writer, s workflow.State) {
 	w.String(s.Issue)
 	w.String(s.Tree)
@@ -291,6 +313,7 @@ func PutPullRequest(w *leancodec.Writer, p workflow.PullRequest) {
 	w.String(p.ConflictRead)
 	w.String(p.ConflictingHead)
 	PutReviewDecision(w, p.Decision)
+	w.Bool(p.CommentReviews)
 }
 
 func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
@@ -300,7 +323,7 @@ func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
 		Mergeability: r.String(), HeadChecks: r.String(), Checks: r.String(), ReviewRequests: r.Int64(),
 		ReviewRequestsRead: r.Bool(), NullMergeableReads: r.Int64(), NullMergeableSince: core.Time(r.Int64()),
 		StateReadAt: core.Time(r.Int64()), EvidenceReadAt: core.Time(r.Int64()), ConflictRead: r.String(),
-		ConflictingHead: r.String(), Decision: GetReviewDecision(r)}
+		ConflictingHead: r.String(), Decision: GetReviewDecision(r), CommentReviews: r.Bool()}
 }
 
 func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
@@ -319,7 +342,8 @@ func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
 		StateReadAt:        core.Time(leancodec.MarkInt64(at+20, int64(p.StateReadAt))),
 		EvidenceReadAt:     core.Time(leancodec.MarkInt64(at+21, int64(p.EvidenceReadAt))),
 		ConflictRead:       leancodec.MarkString(at+22, p.ConflictRead),
-		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision)}
+		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision),
+		CommentReviews: leancodec.MarkBool(at+25, p.CommentReviews)}
 }
 
 func PutMergeForward(w *leancodec.Writer, m workflow.MergeForward) {

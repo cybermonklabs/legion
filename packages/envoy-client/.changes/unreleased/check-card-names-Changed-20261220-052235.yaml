@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The card of a `check.state_changed` that names one check leaves out `checks`, the head's whole
+  set of checks, which the event carries for the Legion daemon. Printed, it repeated every check
+  name of the issue on the card of each check's state: 67 names on each card of an issue with 67
+  checks. The card of a head's set form, which names no check, keeps `checks`. The event and its
+  payload do not change.
+time: 2026-12-20T05:22:35Z
+custom:
+    Issue: check-card-names

@@ -105,6 +105,11 @@ const (
 	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
 	// together with this one.
 	LegionDaemonSessionPrefix = "legion-daemon:"
+	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
+	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:
+	// no request, registration or enrolment may state a name that opens it
+	// (exchange.PersonPodNamed), or a caller who learned a pod's UID could bind its name first.
+	PersonPodSessionPrefix = "pod/"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.
 	ExtraCredentialID = "credential_id"
@@ -412,17 +417,12 @@ func DeviceScope(raw string) (string, bool) {
 	return words[0], true
 }
 
-// BaseProjectScope is the word whose rules a project-scope word's projects are read under:
-// ProjectScopeNamed for ProjectScopeReadNamed, ProjectScopePerson for ProjectScopeReadPerson and
-// for ProjectScopeConsented, ProjectScopeNone for ProjectScopeReadNone, and any other word as it
-// is. A narrowed token's projects mean what its base word's do, so every reader that checks a
-// token's projects reads this word, and a narrowed trade is checked and answered as the same
-// trade without ScopeRead. A word is narrowed exactly when this answers another word: to
-// reading for the three read words, and to the scopes its person approved for
-// ProjectScopeConsented, which still writes.
+// BaseProjectScope keeps project visibility independent of a token's operation limits:
+// delegated and read-named use named visibility, consented and read-person use person visibility,
+// and read-none uses none. Callers must retain the original token shape to restrict its writes.
 func BaseProjectScope(word string) string {
 	switch word {
-	case ProjectScopeReadNamed:
+	case ProjectScopeReadNamed, ProjectScopeDelegated:
 		return ProjectScopeNamed
 	case ProjectScopeReadPerson, ProjectScopeConsented:
 		return ProjectScopePerson
@@ -745,10 +745,18 @@ type Introspection struct {
 	// Active is whether the token is live: one of the broker's access tokens, not revoked, not
 	// expired. Everything else is set only when it is.
 	Active bool `json:"active"`
+	// Subject is RFC 7662's sub, set only for a delegated token: the registered session the token
+	// writes as. An older broker's answer omits it, and a verifier then refuses the delegation.
+	Subject string `json:"sub,omitempty"`
+	// Act is RFC 8693's actor of a delegated token: the Legion daemon session acting for Subject.
+	// It is absent from every other answer, an older broker's included.
+	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
+	// PersonPod marks a token exchanged from a person's pod.
+	PersonPod bool `json:"person_pod,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no
@@ -812,13 +820,9 @@ type Introspection struct {
 	// 0, and absent, for a token naming no person and for one minted before the broker recorded
 	// it.
 	CredentialCreatedAt int64 `json:"credential_created_at,omitempty"`
-	// ProjectScope is what Projects means: ProjectScopeNamed, ProjectScopePerson,
-	// ProjectScopeNone, ProjectScopeResults or ProjectScopePublic, or one of named, person or
-	// none narrowed to reading (ProjectScopeReadNamed, ProjectScopeReadPerson,
-	// ProjectScopeReadNone), whose Projects mean what its base word's do. A job's token carries
-	// ProjectScopeNamed or ProjectScopePublic beside its Service and no Person; a results token
-	// carries ProjectScopeResults. A machine login's own token, which no exchange decided for,
-	// carries neither this nor Projects.
+	// ProjectScope is what Projects means: a ProjectScope word, read under BaseProjectScope for
+	// visibility while its original word retains the token's operation limits. A machine login's
+	// own token, which no exchange decided for, carries neither this nor Projects.
 	ProjectScope string `json:"project_scope,omitempty"`
 	// Projects is the token's list of projects: for a ProjectScopeNamed token, the entry's one
 	// project, or none for an account entry that names a person and no project or for one that
@@ -828,8 +832,8 @@ type Introspection struct {
 	// projects its trade asked for, each one its person could see then, and none for a token that
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
-	// the one project whose results it may write; for a ProjectScopeNone token, none. Sorted,
-	// each once; absent for none.
+	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
+	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
 	Projects []string `json:"projects,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and

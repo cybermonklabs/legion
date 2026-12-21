@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
 import type {
@@ -469,6 +470,7 @@ test("every registration and both deregistrations carry the one client instance 
   interface InstanceCall {
     readonly sessionID: string
     readonly clientInstanceID?: string | undefined
+    readonly timeoutMs?: number
   }
   const subscribes: InstanceCall[] = []
   const deregistrations: InstanceCall[] = []
@@ -498,10 +500,11 @@ test("every registration and both deregistrations carry the one client instance 
     await session.shutdown()
 
     // The handoff's deregistration of the old id, then shutdown's of the new one, both this
-    // instance's: the listener keeps an entry another process made under either id.
+    // instance's: the listener keeps an entry another process made under either id. Only the
+    // shutdown's is one attempt, to leave inside the pane's kill grace.
     expect(deregistrations).toEqual([
       { sessionID: "ses_old", clientInstanceID: instance },
-      { sessionID: "ses_new", clientInstanceID: instance },
+      { sessionID: "ses_new", clientInstanceID: instance, timeoutMs: LISTENER_CALL_TIMEOUT_MS },
     ])
     expect(subscribes.filter((input) => input.clientInstanceID === instance)).toHaveLength(
       subscribes.length,

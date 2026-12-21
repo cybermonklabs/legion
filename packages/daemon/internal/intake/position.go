@@ -13,10 +13,10 @@ import (
 )
 
 // streamPosition is where a durable consumer's message sits on the notification stream: the
-// project whose consumer delivered it, that consumer, its stream sequence and the time JetStream
-// stored it. openFailure says the message may have an open failure (consumerRun.mayHaveFailed),
-// which the position's record deletes in the same transaction, so a fact that applies never
-// leaves one behind.
+// project whose consumer delivered it, that consumer by its logical name (logicalConsumer), its
+// stream sequence and the time JetStream stored it. openFailure says the message may have an open
+// failure (consumerRun.mayHaveFailed), which the position's record deletes in the same
+// transaction, so a fact that applies never leaves one behind.
 type streamPosition struct {
 	project     string
 	consumer    string
@@ -29,7 +29,10 @@ type streamPositionKey struct{}
 
 // withStreamPosition is ctx carrying position, a delivery's stream position, for ApplyFact to
 // record in the fact's transaction (recordStreamPosition). A delivery whose metadata did not parse
-// has no position (nil) and carries none.
+// has no position (nil) and carries none. The consumer is kept by its logical name
+// (consumerRun.position): on fresh names each creation of a durable is a name of its own, and its
+// checkpoint is the durable's, whichever creation applied the message; a fixed name is its own
+// logical name, so a checkpoint written on fixed names is the same row.
 func withStreamPosition(ctx context.Context, position *streamPosition) context.Context {
 	if position == nil {
 		return ctx

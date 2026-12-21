@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -101,15 +102,16 @@ func TestOnMainTable(t *testing.T) {
 				"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"effect owe_task task=m place=1", "effect open"}},
 		// The settle's Reviewing hold: x implements and waits for attestation at its review, approved at
-		// another head than its own pull request's; on main its wait is not held for the review. Off
-		// main the approval waits, and the settle asks whether only merges of main lead from its head
-		// to the pull request's (read_forward).
+		// another head than its own pull request's; on main its wait is not held for the review. The settle's
+		// next pass finds x passed and asks the ancestry read of its head (finishAttested). Off main the
+		// approval waits, and the settle asks whether only merges of main lead from its head to the pull
+		// request's (read_forward).
 		{name: "the_reviewing_hold_of_a_task_on_main_is_not_held",
 			start: msWaitingOpen("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			on: []string{"x"}, event: NewSettle(300),
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0"},
+				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0", "effect read_forward"}},
 		// returnsLacking: c passed, and its read of its own head lacks its input a.
 		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",
@@ -149,4 +151,70 @@ func msWaitingOpen(id string, line []LineStep, at int64, pullHead string, row Ro
 	s.PullRequest.State = PullRequestOpen
 	s.Tasks[0].PullState = PullRequestOpen
 	return s
+}
+
+func TestAnUnansweredForwardReadIsAskedOncePerSettle(t *testing.T) {
+	t.Parallel()
+	start := State{
+		Attests: true,
+		Tasks: []Task{
+			{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed,
+				PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "head:a", Head: "h1"}},
+				ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "h2"},
+			{ID: "b", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed,
+				PassedHead: "hb", JoinedHead: "hb"},
+		},
+		Runs: []Run{{Task: "b", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
+	}
+	manual := &stepping{s: start, at: 5}
+	manual.settlePass()
+	if len(manual.effects) != 1 || manual.effects[0].Kind != EffectReadInputs || manual.effects[0].Inputs.Task != "b" {
+		t.Fatalf("first pass effects = %+v, want one ancestry read of b", manual.effects)
+	}
+	quietState, quietEffects := manual.s, slices.Clone(manual.effects)
+	manual.settlePass()
+	if !reflect.DeepEqual(manual.s, quietState) || !reflect.DeepEqual(manual.effects, quietEffects) {
+		t.Fatalf("the pass after b's ancestry read was not quiet: state %+v, effects %+v", manual.s, manual.effects)
+	}
+	repeated := &stepping{s: start, at: 5}
+	repeated.settleAttestations()
+	if !reflect.DeepEqual(repeated.s, manual.s) || !reflect.DeepEqual(repeated.effects, manual.effects) {
+		t.Fatalf("the repeated settle = %+v, effects %+v; want the first pass and its quiet successor", repeated.s, repeated.effects)
+	}
+	want := ReadForward{Task: "a", From: "h1", To: "h2"}
+	repeated.returnLacking()
+	forwardReads := func(effects []Effect) []ReadForward {
+		var reads []ReadForward
+		for _, effect := range effects {
+			if effect.Kind == EffectReadForward {
+				reads = append(reads, effect.Forward)
+			}
+		}
+		return reads
+	}
+	if got := forwardReads(repeated.effects); !slices.Equal(got, []ReadForward{want}) {
+		t.Fatalf("the last pass asked %+v, want one forward read %+v", got, want)
+	}
+	state, effects := repeated.s, slices.Clone(repeated.effects)
+	repeated.returnLacking()
+	if !reflect.DeepEqual(repeated.s, state) || !reflect.DeepEqual(repeated.effects, effects) {
+		t.Fatalf("the last pass repeated a read within one step: effects %+v", repeated.effects)
+	}
+	after, first := Step(start, NewSettle(5))
+	_, second := Step(after, NewSettle(5))
+	if got := forwardReads(first); !slices.Equal(got, []ReadForward{want}) {
+		t.Fatalf("first settle asked %+v, want one forward read %+v", got, want)
+	}
+	if got := forwardReads(second); !slices.Equal(got, []ReadForward{want}) {
+		t.Fatalf("a separate settle asked %+v, want one forward read %+v while unanswered", got, want)
+	}
+	inputReads := 0
+	for _, effect := range second {
+		if effect.Kind == EffectReadInputs && effect.Inputs.Task == "b" {
+			inputReads++
+		}
+	}
+	if inputReads != 1 {
+		t.Fatalf("a separate settle asked %d ancestry reads of b, want one while unanswered", inputReads)
+	}
 }
