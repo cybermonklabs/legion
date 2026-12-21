@@ -70,8 +70,9 @@ func approvesConflictHead(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // waitingOnTheMergeState is a pull request whose CI settled green on conflictHead and whose merge
-// state GitHub has not answered yet, so an approval of that head waits on the answer
-// (classify.RoundWaitsOnMergeState) and the reads that find the head conflicting decide the round.
+// state GitHub has not answered yet, so an approval of that head waits on the answer (the
+// workflow core's RoundWaitsOnMergeState) and the reads that find the head conflicting decide the
+// round.
 func waitingOnTheMergeState() record.PullRequest {
 	pr := settledGreen("ci")
 	pr.MergeState = record.MergeStateUnknown

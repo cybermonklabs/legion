@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -87,14 +89,20 @@ func (g *githubFake) read() {
 }
 
 // waitsOnGitHub is whether LEGION-208's round waits on GitHub's answer for its head as the record
-// holds it now: the rule the state build reads for the issue's mergeWait
-// (classify.RoundWaitsOnMergeState, projection's mergeWaitView), so it is what `legion state`
-// shows.
+// holds it now: the workflow core's judge, which the state build reads for the issue's mergeWait
+// (projection's mergeWaitView) and the engine reads for its ask of a read (mergeStateOwed), so it
+// is what `legion state` shows.
 func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	pr := recordedPR(t, pool, "LEGION-208")
-	issue := issueRecord(t, pool, "LEGION-208")
-	return classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewerRow(t, pool), &pr)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	var waits bool
+	onTask(t, pool, engine, "LEGION-208", "default", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		var err error
+		waits, err = engine.RoundWaitsOnMergeState(ctx, tx, "LEGION-208", s.taskID.String(), pr)
+		return err
+	})
+	return waits
 }
 
 // standsUntold fails the test unless LEGION-208 stands in want and no review-stuck notice has gone
@@ -126,7 +134,7 @@ func waits(t *testing.T, pool *pgxpool.Pool, why string) {
 // suite of another pull request on the same commit that holds a required check `expected`, and
 // rules the daemon reads nothing of. The merger's enqueue is the call GitHub answers about the
 // merge itself, accepted or refused with its reason. So an approval that stands on the head ends
-// the round on `blocked` as classify.MergeOutcomeOf says - the head MERGEABLE, the read's rollup
+// the round on `blocked` as the workflow core's mergeOutcomeOf says - the head MERGEABLE, the read's rollup
 // saying nothing of it runs, every check run GitHub reported on that head concluded, whatever each
 // concluded to, and no review request open - and the merger answers the state at merging. The
 // round waits quietly while GitHub has given no whole answer, while a check of the head runs, and

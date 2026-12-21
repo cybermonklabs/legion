@@ -593,15 +593,48 @@ func (st *stepping) clearRound(ti int) int64 {
 // roundWaits says whether the round of t waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570
 // spec v109, R27, "The wait on GitHub"): a report at a conflicting head defers its notice to
 // GitHub's merge state (the core's rule 17), or an approval of a pull request of the round waits on
-// its merge state.
+// its merge state (approvalWaits).
 func roundWaits(s State, t Task) bool {
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
 	return roundStands(t) &&
 		(s.PullRequest.State != "" && deferredFor(row, s.PullRequest) ||
-			s.PullRequest.State != "" && roundWaitsOnMergeState(row.Decision, s.PullRequest, true) ||
-			worksLinks(t) && slices.ContainsFunc(s.Linked, func(pr PullRequest) bool {
-				return pr.State == PullRequestOpen && mergesInRound(pr, false) && roundWaitsOnMergeState(pr.Decision, pr, false)
-			}))
+			approvalWaits(t, row, s.PullRequest, true) ||
+			slices.ContainsFunc(s.Linked, func(pr PullRequest) bool { return approvalWaits(t, row, pr, false) }))
+}
+
+// approvalWaits says whether an approval of pr, a pull request of the round of t, waits on GitHub's
+// merge state (roundWaitsOnMergeState): the task's own where own, judged on row, the reviewer's row;
+// else a linked one, judged on its own decision, where t works the links (worksLinks) and pr is open
+// and merges in the round (mergesInRound).
+func approvalWaits(t Task, row Row, pr PullRequest, own bool) bool {
+	if own {
+		return pr.State != "" && roundWaitsOnMergeState(row.Decision, pr, true)
+	}
+	return worksLinks(t) && pr.State == PullRequestOpen && mergesInRound(pr, false) && roundWaitsOnMergeState(pr.Decision, pr, false)
+}
+
+// RoundWaitsOnMergeState says whether the review round of task stands in s (roundStands) and waits
+// on GitHub's merge state for the pull request pr names: an approval of it stands, an approval a
+// forward merge carried among them (approvalStands), and the merge state the record holds for its
+// head does not end the round (approvalWaits). pr is the task's own pull request
+// (State.OwnsPullRequest) or one of its linked ones; a pull request the round does not hold waits on
+// nothing. It is the one judge of that wait: the engine asks for a read of GitHub's merge state where
+// it holds (the engine's mergeStateOwed), and the state serves the round's mergeWait where it holds
+// (projection's mergeWaitView). It decides nothing.
+func RoundWaitsOnMergeState(s State, task string, pr PullRequestKey) bool {
+	ti, ok := taskIndex(s.Tasks, task)
+	if !ok || !roundStands(s.Tasks[ti]) {
+		return false
+	}
+	t := s.Tasks[ti]
+	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	if s.OwnsPullRequest(PullRequest{Repo: pr.Repo, Number: pr.Number}) {
+		return approvalWaits(t, row, s.PullRequest, true)
+	}
+	if li, ok := linkedIndex(s.Linked, pr.Repo, pr.Number); ok {
+		return approvalWaits(t, row, s.Linked[li], false)
+	}
+	return false
 }
 
 // approveAttestation records what the approval attests of the work the round's step reads, and says

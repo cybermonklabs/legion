@@ -70,6 +70,7 @@ go_test(
         "review_outside_round_test.go",
         "review_round_table_test.go",
         "revoke_table_test.go",
+        "round_merge_wait_test.go",
         "settle_fixpoint_table_test.go",
         "settle_gen0_test.go",
         "settle_workstands_test.go",

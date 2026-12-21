@@ -57,8 +57,8 @@ import (
 // requests (classify.MergeAnswerIncomplete) - are read again as `unknown` is. Every other answer
 // the ladder gets is recorded, and what it comes to for an approved round - it ends the round,
 // waits quietly, or waits and tells the architect that owns the issue and the reviewer once for
-// that head and state - is classify.MergeOutcomeOf, the one place that rule is written (workflow's
-// reviewRound, stuckMergeState).
+// that head and state - is the workflow core's mergeOutcomeOf, the one place that rule is written
+// (the core's reviewRound and stuckRound).
 //
 // mergeStateLadderReads and mergeStateLadderWait have two more users, the outbox's reads of one
 // pull request: the merge-queue read (merge_queue_removal.go's mergeQueueRead), which reads a pull

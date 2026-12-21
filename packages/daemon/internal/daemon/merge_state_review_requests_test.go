@@ -28,7 +28,7 @@ import (
 
 // The record keeps how many review requests GitHub holds open on a pull request beside its merge
 // state, since a `blocked` head with one open waits for that review rather than ending its round
-// (classify.MergeOutcomeOf). A GET /pulls/{number} answers them as `requested_reviewers` and
+// (the workflow core's mergeOutcomeOf). A GET /pulls/{number} answers them as `requested_reviewers` and
 // `requested_teams`, people, Apps and teams alike, and both count; an answer that holds neither
 // list is no count at all, which the round does not end on, never a count of zero.
 func TestAReadOfOnePullRequestCountsItsOpenReviewRequests(t *testing.T) {
