@@ -240,9 +240,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	// An issue.closed that carries its issue's row takes closed_at from that row in the same
 	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, RecordsOnly(e.Type)}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(8)
+		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
 		args = append(args, loginsArgs...)
@@ -271,7 +271,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 in ('message.withdrawn', 'plan.updated') then now() end)
+				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
 		), issue as (
@@ -525,7 +525,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // whether the event is worth showing at all. An issue subscriber needs agents' activity even
 // when that activity does not wake the issue's route.
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
+	if RecordsOnly(e.Type) || e.Type == "message.delivery" || e.Type == "comment.delivery" {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {
@@ -534,8 +534,6 @@ func Quiet(e model.Event) bool {
 		}
 	}
 	switch e.Type {
-	case "plan.updated":
-		return true
 	case "references.published":
 		// A late index publishes positions for cursor readers, not an owner's activity.
 		return true
@@ -628,8 +626,13 @@ func Quiet(e model.Event) bool {
 	return false
 }
 
+// RecordsOnly identifies event types that stay in Dispatch and have no Envoy destination.
+func RecordsOnly(kind string) bool {
+	return kind == "message.withdrawn" || kind == "plan.updated"
+}
+
 // Notify reports whether an event should wake agents and receive routed delivery.
-// The issue topic, event log, and event feed carry every event regardless of this value.
+// Other readers decide independently whether the event belongs in their view.
 // A message reply (`message.answered`) follows the same rule as a fresh message: a targeted
 // one reached its session through the synchronous listener send and stays quiet; a human's
 // reply on a plain agent message must wake the route and the message's author.

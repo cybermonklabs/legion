@@ -551,6 +551,65 @@ func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 		":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
 }
 
+func TestPlanTaskRunIsReadableBeforeItCanBeCreated(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at each version.
+	const markdown = ":::plan_task{#owner-item run=\"none\"}\nCheck the result.\n:::\n"
+	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "run"}, 20, 21, markdown, "More context.\n")
+
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "cannot write it yet") {
+		t.Fatalf("creating run with the shipped manifest = %v, want the staged-attribute refusal", err)
+	}
+	restore := CreateStagedForTest()
+	defer restore()
+	doc, err := ParseForWrite(markdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rendered, err := Render(doc); err != nil || rendered != markdown {
+		t.Fatalf("render with run = %q, %v; want %q", rendered, err, markdown)
+	}
+}
+
+func TestPlanTaskRunRefusesExecutableAttributes(t *testing.T) {
+	// Not parallel: it changes which attributes the process may create.
+	restore := CreateStagedForTest()
+	defer restore()
+	const plain = ":::plan_task{#task}\nCheck the result.\n:::\n"
+	const withRun = ":::plan_task{#task run=\"none\"}\nCheck the result.\n:::\n"
+	for _, conflict := range []struct{ name, value string }{
+		{"steps", "implementer"},
+		{"owner", "architect"},
+		{"merges", "false"},
+		{"issue", "dispatch://ACME-2"},
+	} {
+		t.Run(conflict.name, func(t *testing.T) {
+			executable := strings.Replace(plain, "#task}", "#task "+conflict.name+"=\""+conflict.value+"\"}", 1)
+			doc, err := ParseForWrite(executable, nil)
+			if err != nil {
+				t.Fatalf("attribute on an ordinary task: %v", err)
+			}
+			if rendered, err := Render(doc); err != nil || rendered != executable {
+				t.Fatalf("ordinary task gained a default or lost its attribute: %q, %v", rendered, err)
+			}
+			invalid := strings.Replace(executable, "#task ", "#task run=\"none\" ", 1)
+			if _, err := ParseForWrite(invalid, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "cannot be combined") || !strings.Contains(err.Error(), conflict.name) {
+				t.Fatalf("run with %s = %v, want the conflicting attribute named", conflict.name, err)
+			}
+			doc, err = Parse(withRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc.Children[0].Attrs.Block[conflict.name] = nil
+			if err := doc.Validate(); err != nil {
+				t.Fatalf("the editor's unset %s is not a conflict: %v", conflict.name, err)
+			}
+		})
+	}
+	if _, err := ParseForWrite(strings.Replace(withRun, `run="none"`, `run="legion"`, 1), nil); !errors.Is(err, ErrSchema) {
+		t.Fatalf("run with an unknown value = %v, want schema refusal", err)
+	}
+}
+
 func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
 	if _, err := ParseForWrite(":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n", nil); err != nil {
 		t.Fatalf("the shipped schema cannot create plan_task.owner: %v", err)

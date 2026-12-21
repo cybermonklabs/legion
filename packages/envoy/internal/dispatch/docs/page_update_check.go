@@ -328,6 +328,15 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 						if count, outside := pmdoc.SetOutsideBound(node.NodeName, item.Key, item.Content); rule == nil && outside && !holds.holds(blockIDOf(view, node), node.NodeName, item.Key, count) {
 							rule = pmdoc.SetOutsideBoundRefusal(node.NodeName, item.Key)
 						}
+						if rule == nil && node.NodeName == "plan_task" && item.Content != nil {
+							rule = pmdoc.CheckPlanTaskRunCombination(item.Key, func(key string) bool {
+								value, _ := view.XMLAttribute(node, key)
+								return value != nil
+							})
+							if rule == nil && item.Key == "run" {
+								rule = pmdoc.CheckPlanTaskRunCreation()
+							}
+						}
 						if rule != nil {
 							inserted = fmt.Sprintf("attribute %q", item.Key)
 						}

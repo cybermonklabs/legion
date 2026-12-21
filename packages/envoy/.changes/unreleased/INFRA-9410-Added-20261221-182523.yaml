@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch stores owner-item states and check-ins outside plan document versions. Check-ins notify nobody. A removed open or waiting item stays on the issue. Dispatch reads `plan_task.run="none"` without exposing the block to Legion's daemon; creating the attribute remains staged.
+time: 2026-12-21T18:25:23Z
+custom:
+  Issue: INFRA-9410

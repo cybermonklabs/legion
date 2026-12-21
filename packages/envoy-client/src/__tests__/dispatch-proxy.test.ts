@@ -2577,6 +2577,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   // And a Markdown `--path` file's bytes, the same check of a file.
   fileRoundTrip: "artifact",
   docEdit: "doc-edit",
+  postPlanUpdate: "plan-update",
   renameArtifact: "artifact-rename",
   requestApproval: "request-approval",
   planApprove: "plan-approve",

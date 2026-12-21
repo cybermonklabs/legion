@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch items` reads the issue's plan items and latest check-in. `dispatch plan-update` changes one or more owner items and records a short note without posting a comment.
+time: 2026-12-21T18:25:23Z
+custom:
+  Issue: INFRA-9410

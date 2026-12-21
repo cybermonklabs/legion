@@ -20,7 +20,7 @@ import (
 // chains together, the architecture tree's containment walks, and the legion-label walk — so the
 // queries terminate even if a raced reparent ever commits a cycle. api's parentDepthCap is this
 // number, and the walks it builds as SQL text splice it in.
-const IssueDepthCap = 32
+const IssueDepthCap = store.IssueParentDepthCap
 
 // issueDepthCapSQL is IssueDepthCap spliced into the walks built as SQL text.
 var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)

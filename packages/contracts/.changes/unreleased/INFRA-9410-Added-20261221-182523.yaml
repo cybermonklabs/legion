@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch contract includes owner-item reads, quiet plan check-ins and check-in history. The plan task schema declares a readable, not yet creatable `run="none"` attribute.
+time: 2026-12-21T18:25:23Z
+custom:
+  Issue: INFRA-9410

@@ -114,6 +114,9 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 	}
 	defer tx.Rollback(ctx)
 	if _, err := s.lockIssue(ctx, tx, issue); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return model.Event{}, errorf(apicode.IssueNotFound, "no issue %s", issue)
+		}
 		return model.Event{}, err
 	}
 	if !writer.All {
@@ -135,10 +138,14 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 	if err != nil {
 		return model.Event{}, err
 	}
-	lookup := make(map[string]int, len(items)*2)
+	type itemSelector struct {
+		id      string
+		byBlock bool
+	}
+	lookup := make(map[itemSelector]int, len(items)*2)
 	for index, item := range items {
-		lookup["item:"+item.ItemID] = index
-		lookup["block:"+item.BlockID] = index
+		lookup[itemSelector{id: item.ItemID}] = index
+		lookup[itemSelector{id: item.BlockID, byBlock: true}] = index
 	}
 	legion := legionItemIDs(selected)
 	seen := make(map[string]bool, len(input.Changes))
@@ -155,9 +162,9 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 		if legion[change.BlockID] != "" || (change.ItemID != "" && hasLegionItemID(legion, change.ItemID)) {
 			return model.Event{}, errorf(apicode.PlanItemLegion, "Legion records the state of its own tasks")
 		}
-		selector := "item:" + change.ItemID
+		selector := itemSelector{id: change.ItemID}
 		if change.BlockID != "" {
-			selector = "block:" + change.BlockID
+			selector = itemSelector{id: change.BlockID, byBlock: true}
 		}
 		index, ok := lookup[selector]
 		if !ok {

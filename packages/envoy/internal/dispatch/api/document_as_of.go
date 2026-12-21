@@ -99,7 +99,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 // gives the blocks of that markdown (blocksAtTheCut) beside the rendering they index, which is
 // the markdown itself for each version this build's renderer wrote: the one reading of the
 // version gives the markdown, its blocks and its asks.
-func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks, kept bool) (docs.AskedText, *[]model.ArtifactBlock, error) {
+func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks, kept, daemonView bool) (docs.AskedText, *[]model.ArtifactBlock, error) {
 	markdown, token, recorded, err := s.versionAtTheCut(ctx, artifactID, blocks)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
@@ -107,7 +107,11 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 	if token == nil {
 		leaveOut(ctx, "/token")
 	}
-	text, err := s.deps.Docs.VersionAskedText(ctx, artifactID, markdown, blocks, kept)
+	read := s.deps.Docs.VersionAskedText
+	if daemonView {
+		read = s.deps.Docs.DaemonPlanVersionText
+	}
+	text, err := read(ctx, artifactID, markdown, blocks, kept)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the text of document %s at the cut: %w", artifactID, err)
 	}
@@ -125,12 +129,18 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 
 // artifactBlocksAtTheCut is the answer of a block route at the cut ctx carries: the blocks of
 // document artifactID's newest version then (blocksAtTheCut).
-func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
+func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string, daemonView bool) ([]model.ArtifactBlock, error) {
 	markdown, _, recorded, err := s.versionAtTheCut(ctx, artifactID, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
-	rendered, blocks, err := docs.VersionRenderingBlocks(markdown)
+	var rendered string
+	var blocks []model.ArtifactBlock
+	if daemonView {
+		rendered, blocks, err = docs.DaemonPlanVersion(markdown, true, false)
+	} else {
+		rendered, blocks, err = docs.VersionRenderingBlocks(markdown)
+	}
 	if err != nil {
 		return nil, err
 	}

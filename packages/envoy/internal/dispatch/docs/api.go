@@ -56,6 +56,9 @@ type API interface {
 	// kept for one release: stored-ask-state
 	KeptTexts(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
 	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
+	DaemonPlanText(ctx context.Context, artifactID string, withText, withBlocks, kept bool) (AskedText, error)
+	DaemonPlanBlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error)
+	DaemonPlanVersionText(ctx context.Context, artifactID, stored string, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)

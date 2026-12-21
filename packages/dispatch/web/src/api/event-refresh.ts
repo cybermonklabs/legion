@@ -1368,6 +1368,7 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "plan.updated": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
   "project.controller_changed": "none",

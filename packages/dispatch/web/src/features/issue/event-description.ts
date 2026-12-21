@@ -305,6 +305,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Message taken as the session's own turn";
     case "message.withdrawn":
       return "Message withdrawn from the session's queue";
+    case "plan.updated":
+      return ["Plan check-in: ", event.payload.note];
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":

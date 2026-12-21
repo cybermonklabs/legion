@@ -273,11 +273,8 @@ type exchangeVariant struct {
 	attrs BlockValues
 }
 
-// exchangeAttributeVariants is the blocks of typ the schema fixture holds: one holding no
-// attribute, one holding null for each attribute a null reads as absent for (nullReadsAbsent), one
-// holding each attribute that has a schema default at that default, and as many holding every
-// attribute as the longest list of held values (exchangeHeldValues) has values, the i-th holding
-// each attribute's i-th value, so each value of each attribute stands in one block.
+// exchangeAttributeVariants covers absent, null, default and held values. A plan task's
+// run choice needs its own block because it cannot coexist with execution attributes.
 func exchangeAttributeVariants(t *testing.T, typ BlockTypeSchema) []exchangeVariant {
 	t.Helper()
 	variants := []exchangeVariant{{name: "absent", attrs: BlockValues{}}}
@@ -301,10 +298,20 @@ func exchangeAttributeVariants(t *testing.T, typ BlockTypeSchema) []exchangeVari
 	for index := range held {
 		attrs := BlockValues{}
 		for _, attribute := range typ.Attributes {
+			if typ.Name == "plan_task" && attribute.Name == "run" {
+				continue
+			}
 			values := exchangeHeldValues(t, typ.Name, attribute)
 			attrs[attribute.Name] = values[index%len(values)]
 		}
 		variants = append(variants, exchangeVariant{name: fmt.Sprintf("held-%d", index), attrs: attrs})
+	}
+	if typ.Name == "plan_task" {
+		if run, declared := typ.Attributes.Lookup("run"); declared {
+			for _, choice := range run.Choices {
+				variants = append(variants, exchangeVariant{name: "run-" + choice, attrs: BlockValues{"run": choice}})
+			}
+		}
 	}
 	return variants
 }

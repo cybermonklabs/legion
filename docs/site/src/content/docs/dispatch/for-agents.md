@@ -40,9 +40,22 @@ The `using-dispatch` skill, `skills/using-dispatch/SKILL.md`, explains work reco
 The `asking-well` skill, `skills/asking-well/SKILL.md`, covers questions for a person.
 The [command reference](/legion/dispatch/reference/tools/) lists every command's flags.
 
-Dispatch is a record for the people who decide, not a log of the agent's work. Progress belongs in
-the agent's own transcript and its pull request. Anything a person must read, answer, or approve
-goes through a `dispatch` command.
+Keep incidental progress in the transcript or pull request. Ask in Dispatch when a person
+must answer or approve something.
+
+### Check in on plan items
+
+Run `dispatch items --issue KEY` to see the issue's owner items, their revisions, and the
+latest check-in. Run `dispatch plan-update --issue KEY --note "Review started"` with one
+`--change '<JSON object>'` per item, or pass the array with `--changes-json`. For example,
+`--change '{"block_id":"review","revision":2,"state":"open"}'` reopens that item at revision 2.
+Use the revision that `dispatch items` returns. If a change is refused, the whole check-in is
+refused. Check-ins do not change the document's version or notify anyone.
+
+An item marked `waiting` needs what it waits for and a time to check again, no more than
+24 hours ahead. A `done` item needs a link to evidence. A `dropped` item needs a reason and
+a link that records who decided. The item holder can change its items; an architect can
+change the issue's owner items. Only Legion's own records provide the states of its tasks.
 
 Identifiers such as session ids, document names and labels keep their existing handling when a
 write sends a lone carriage return (a CR that no line feed follows); Dispatch does not rewrite

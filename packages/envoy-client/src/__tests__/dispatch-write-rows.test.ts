@@ -169,6 +169,15 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.planApprove("doc-1", { actor, version: 2 }),
   },
   {
+    method: "planUpdate",
+    route: "POST /api/v2/issues/{key}/plan-updates",
+    call: (client) =>
+      client.postPlanUpdate("ACME-1", {
+        note: "Reviewed the draft.",
+        changes: [{ block_id: "review", revision: 1, state: "open" }],
+      }),
+  },
+  {
     method: "recordDeploy",
     route: "POST /api/v1/deploys",
     call: (client) =>
@@ -639,7 +648,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     for (const row of rows) {
       const [answer] = answersOf(row.route);
       if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
-      const original = instance(answer.schema, "most") as Record<string, unknown>;
+      const original = instance(answer.schema, "most", row.route) as Record<string, unknown>;
       let body: Record<string, unknown>;
       if (row.method === "acceptMessageDelivery") {
         body = { ...original, withdrawn_at: withdrawnAt };
@@ -743,10 +752,11 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row === undefined || answer === undefined) {
         throw new Error(`the table drives no ${method}`);
       }
-      const { due_date: _, ...withoutDueDate } = instance(answer.schema, "least") as Record<
-        string,
-        unknown
-      >;
+      const { due_date: _, ...withoutDueDate } = instance(
+        answer.schema,
+        "least",
+        row.route
+      ) as Record<string, unknown>;
       const day = "2026-12-03";
       for (const [reading, body, expected] of [
         ["a day", { ...withoutDueDate, due_date: day }, { answered: true, due_date: day }],
@@ -795,7 +805,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
         test(`${label}: the ${which} is the call's answer`, async () => {
-          const answered = instance(answer.schema, extent);
+          const answered = instance(answer.schema, extent, row.route);
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");
@@ -820,7 +830,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     const first = answers[0];
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
-    const least = instance(first.schema, "least");
+    const least = instance(first.schema, "least", row.route);
     // Dispatch's keyed layer names the key back on every answer it gives a keyed write
     // (`TestEveryKeyedAnswerNamesItsKey`, packages/envoy/internal/dispatch/api/
     // request_keys_test.go), so its own least answer naming no key back came from something in its

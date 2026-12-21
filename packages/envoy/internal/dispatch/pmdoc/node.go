@@ -339,8 +339,9 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
 	}
-	// A block an earlier build wrote may lack an attribute added since: it reads with the
-	// attribute's default (writtenDefault), so the attribute is not required here.
+	if n.Type == "plan_task" && n.Attrs.Block["run"] != nil {
+		return CheckPlanTaskRunCombination("run", func(name string) bool { return n.Attrs.Block[name] != nil })
+	}
 	return nil
 }
 

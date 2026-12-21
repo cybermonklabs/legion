@@ -107,6 +107,7 @@ func init() {
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
+	read("/issues/{key}/plan-updates", "/issues/$issue/plan-updates", `\bfrom\s+events\s+where\s+issue_key\s*=\s*\$1\s+and\s+type\s*=\s*'plan\.updated'`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
@@ -143,6 +144,11 @@ func init() {
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
 	}
 
+	getWriteDrives["GET /api/v2/issues/{key}/items"] = rowDrive{
+		target:    "/api/v2/issues/$legacyPlanIssue/items",
+		statement: statementOf(`\binsert\s+into\s+plan_owner_items\b`),
+		stored:    "select count(*) from plan_owner_items where issue_key = '$legacyPlanIssue'",
+	}
 	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
 		drive := getWriteDrives["GET /api/v1"+pattern]
 		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)

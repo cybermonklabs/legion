@@ -4,7 +4,14 @@
 // answers leave no branch of a route's answer untried. `dispatch-write-rows.test.ts` drives every
 // keyed write with them.
 import { describe, expect, test } from "bun:test";
-import { answerErrors, instance, routeAnswer } from "../../test/route-answers";
+import {
+  answerErrors,
+  answersOf,
+  instance,
+  leastAnswerFor,
+  routeAnswer,
+  routeOf,
+} from "../../test/route-answers";
 import { WRITE_ROWS } from "../dispatch-write-rows";
 
 describe("a stub's answer names only members its route declares (routeAnswer)", () => {
@@ -87,5 +94,40 @@ describe("a stub's answer to a keyed write is one its route declares (routeAnswe
     expect(routeAnswer("POST /api/v1/issues", { key: "DSP-1" }, 201)).toMatchObject({
       key: "DSP-1",
     });
+  });
+});
+
+describe("fixtures for Dispatch API v2", () => {
+  const update = "POST /api/v2/issues/{key}/plan-updates";
+
+  test("finds the concrete write route and builds its declared success answer", () => {
+    const path = "/api/v2/issues/DSP-1/plan-updates";
+    expect(routeOf("POST", path)).toBe(update);
+    expect(routeOf("PATCH", path)).toBeUndefined();
+    const answer = leastAnswerFor("POST", path);
+    if (answer === undefined) throw new Error(`No answer for ${update}`);
+    expect(answer.status).toBe(200);
+    expect(answer.body).toMatchObject({ event: { id: 1, seq: 1, notify: false } });
+    expect(answerErrors(update, answer.status, answer.body)).toEqual([]);
+    expect(WRITE_ROWS.planUpdate.safeParse(answer.body).success).toBe(true);
+  });
+
+  test("overlays declared event fields and refuses an unknown nested field", () => {
+    const answer = routeAnswer(update, { event: { id: 42, type: "plan.updated" } });
+    expect(answer).toMatchObject({ event: { id: 42, type: "plan.updated", seq: 1 } });
+    expect(() => routeAnswer(update, { event: { recipient: "session-1" } })).toThrow(
+      "names event.recipient, which the route does not declare"
+    );
+  });
+
+  test("builds the most instance through nested v2-only component references", () => {
+    const history = "GET /api/v2/issues/{key}/plan-updates";
+    const [answer] = answersOf(history);
+    if (answer === undefined) throw new Error(`No answer for ${history}`);
+    const body = instance(answer.schema, "most", history);
+    expect(body).toMatchObject({
+      items: [{ changes: [{ from: { item_id: "x" }, to: { item_id: "x" } }] }],
+    });
+    expect(answerErrors(history, answer.status, body)).toEqual([]);
   });
 });

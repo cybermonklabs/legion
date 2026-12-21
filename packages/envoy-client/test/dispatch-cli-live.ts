@@ -82,6 +82,8 @@ export interface DispatchCliLiveOptions {
   readonly spec: string;
   /** The directories the file reserved at its module scope. */
   readonly directories: DispatchCliDirectories;
+  /** Use the broker token exchange instead of the shared bearer for CLI requests. */
+  readonly broker?: () => { readonly url: string; readonly projectedTokenFile: string };
 }
 
 /** What one run of the CLI ended with: its exit status and everything it printed, unchanged. */
@@ -199,14 +201,25 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     command: string,
     args: readonly string[]
   ): Promise<DispatchRun> => {
+    const broker = options.broker?.();
     const child = Bun.spawn([...COMMAND, command, ...args], {
-      env: dispatchCliEnvironment({
-        path: SHELL_PATH,
-        state: directories.state,
-        session: actingSession,
-        url: server().url,
-        token: server().token,
-      }),
+      env: {
+        ...dispatchCliEnvironment({
+          path: SHELL_PATH,
+          state: directories.state,
+          session: actingSession,
+          url: server().url,
+          token: server().token,
+        }),
+        ...(broker === undefined
+          ? {}
+          : {
+              DISPATCH_TOKEN: undefined,
+              AGENT_SECRETS_URL: broker.url,
+              AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+              AGENT_SECRETS_MACHINE_TOKEN_FILE: broker.projectedTokenFile,
+            }),
+      },
       stdout: "pipe",
       stderr: "pipe",
     });

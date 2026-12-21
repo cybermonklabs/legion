@@ -1369,6 +1369,8 @@ type artifactText struct {
 	// version was rendered by an older build; Version is then the newest version, not the version
 	// of this text, and nil for a document with no version. Unsettled stands before Version, where
 	// the sorted keys of the map this body was once written from put it (TestResponseShapes).
+	// For a daemon's plan view, Version and Unsettled describe the source before owner tasks
+	// are removed. The artifact row's latest_version_size also describes the stored version.
 	Unsettled bool                   `json:"unsettled"`
 	Version   *int                   `json:"version"`
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
@@ -1415,7 +1417,7 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	answer, err := s.artifactTextBody(r, artifact.ID, withBlocks)
+	answer, err := s.documentText(r.Context(), artifact.ID, withBlocks, !readsAsks(r), s.callerReadsDaemonPlan(r, artifact))
 	if err != nil {
 		s.writeHandlerError(w, r, notFound(err))
 		return
@@ -1475,12 +1477,6 @@ func varyOnAsks(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
-// the blocks where withBlocks, the request's ?blocks=true, asks for them (documentText).
-func (s *server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, withBlocks, !readsAsks(r))
-}
-
 // documentText is a document's markdown, with no server-owned attribute on any ask block for a
 // reader that reads asks (docs.TextWithAsks) and the kept form of them where kept, for every other
 // reader (docs.KeptText), its token and its asks, with its blocks beside them where withBlocks asks
@@ -1499,12 +1495,12 @@ func (s *server) artifactTextBody(r *http.Request, artifactID string, withBlocks
 // rendered, by that markdown: no database read holds a room's tree, so the version cannot come from
 // the tree's read, and a version another session writes between the two stores other text, so it
 // is not named over this one.
-func (s *server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (artifactText, error) {
+func (s *server) documentText(ctx context.Context, artifactID string, withBlocks, kept, daemonView bool) (artifactText, error) {
 	var text docs.AskedText
 	var blocks *[]model.ArtifactBlock
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		var err error
-		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept); err != nil {
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept, daemonView); err != nil {
 			return artifactText{}, err
 		}
 	} else {
@@ -1514,7 +1510,12 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 			read = s.deps.Docs.KeptText
 		}
 		var err error
-		if text, err = read(ctx, artifactID, withBlocks); err != nil {
+		if daemonView {
+			text, err = s.deps.Docs.DaemonPlanText(ctx, artifactID, true, withBlocks, kept)
+		} else {
+			text, err = read(ctx, artifactID, withBlocks)
+		}
+		if err != nil {
 			return artifactText{}, err
 		}
 		if withBlocks {
@@ -1579,7 +1580,7 @@ func (s *server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 	if _, atCut := asof.CutFrom(ctx); atCut || len(artifactIDs) == 1 {
 		texts := make([]artifactText, len(artifactIDs))
 		for index, artifactID := range artifactIDs {
-			text, err := s.documentText(ctx, artifactID, withBlocks, kept)
+			text, err := s.documentText(ctx, artifactID, withBlocks, kept, false)
 			if err != nil {
 				return nil, err
 			}
@@ -1702,10 +1703,11 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	daemonView := s.callerReadsDaemonPlan(r, artifact)
 	// At a cut the blocks are those of the document's newest version then, and the live document
 	// is not read (artifactBlocksAtTheCut).
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID)
+		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID, daemonView)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1713,7 +1715,7 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, blocks)
 		return
 	}
-	blocks, err := s.documentBlocks(r.Context(), artifact.ID)
+	blocks, err := s.documentBlocks(r.Context(), artifact.ID, daemonView)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1725,8 +1727,16 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 // the /api/v2 artifact reads carry them for include=blocks without text (artifactRowsV2), each
 // described (describeBlocks), for a read that wants the blocks without the markdown. A document
 // with no stored state answers nil.
-func (s *server) documentBlocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
-	blocks, err := s.deps.Docs.Blocks(ctx, artifactID)
+func (s *server) documentBlocks(ctx context.Context, artifactID string, daemonView bool) ([]model.ArtifactBlock, error) {
+	var blocks []model.ArtifactBlock
+	var err error
+	if daemonView {
+		var text docs.AskedText
+		text, err = s.deps.Docs.DaemonPlanText(ctx, artifactID, false, true, true)
+		blocks = text.Blocks
+	} else {
+		blocks, err = s.deps.Docs.Blocks(ctx, artifactID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1784,7 +1794,7 @@ func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	path, err := s.deps.Docs.BlockPath(r.Context(), artifact.ID, r.PathValue("block_id"))
+	path, err := s.documentBlockPath(r, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1968,6 +1978,26 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	}
 	if stored != nil {
 		markdown := *stored
+		var blocks *[]model.ArtifactBlock
+		daemonView := s.callerReadsDaemonPlan(r, artifact)
+		if daemonView || withBlocks && !download {
+			var listed []model.ArtifactBlock
+			var err error
+			if daemonView {
+				markdown, listed, err = docs.DaemonPlanVersion(markdown, withBlocks && !download, true)
+			} else {
+				markdown, listed, err = docs.VersionBlocks(markdown)
+			}
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if withBlocks && !download {
+				blocks = textBlocks(listed)
+			}
+			size := len(markdown)
+			version.Size = &size
+		}
 		if download {
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
@@ -1994,24 +2024,6 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, markdown)
 			return
-		}
-		var blocks *[]model.ArtifactBlock
-		if withBlocks {
-			// The version's own blocks, never the live tree's, and none of what describeBlocks adds
-			// from the live document's rows: a comment count or an embedding state is the live
-			// document's, not this version's. A block's range indexes the rendering it was read
-			// from, so the answer carries that text, its digest and its size.
-			rendered, listed, err := docs.VersionBlocks(markdown)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if listed == nil {
-				listed = []model.ArtifactBlock{}
-			}
-			markdown, blocks = rendered, &listed
-			size := len(markdown)
-			version.Size = &size
 		}
 		hash := sha256.Sum256([]byte(markdown))
 		sha := hex.EncodeToString(hash[:])

@@ -154,6 +154,12 @@ const validCalls = {
     ops: [{ op: "replace", find: "old", with: "new" }],
   },
   dispatch_doc_read: { issue: "DSP-1" },
+  dispatch_plan_update: {
+    issue: "DSP-1",
+    note: "Reviewed the draft.",
+    changes: [{ item_id: "item-1", revision: 2, holder_session: "peer" }],
+  },
+  dispatch_items: { issue: "DSP-1" },
   dispatch_spec_form: { issue: "DSP-1" },
   dispatch_request_approval: {
     issue: "DSP-1",
@@ -284,6 +290,50 @@ describe("zodSchemaApi", () => {
   });
 });
 
+describe("plan-update arguments", () => {
+  const schema = () => schemaFor("dispatch_plan_update");
+  const call = { issue: "DSP-1", note: "Reviewed the draft." };
+
+  test("accepts either selector and person links without confirmation", () => {
+    const changes = [
+      {
+        item_id: "item-1",
+        revision: 2,
+        holder_session: "peer",
+        state: "waiting",
+        waits_on: { kind: "time" },
+        check_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        block_id: "retire",
+        revision: 1,
+        state: "dropped",
+        reason: "Replaced.",
+        decided_by: { person: "ada@example.com", link: "dispatch://DSP-1/comment/decision" },
+      },
+    ];
+    expect(schema().parse({ ...call, changes })).toEqual({ ...call, changes });
+  });
+
+  test.each([
+    { revision: 1 },
+    { item_id: "item-1", block_id: "retire", revision: 1 },
+    { item_id: "item-1", revision: 1.5 },
+    { item_id: "item-1", revision: 1, state: "removed" },
+    {
+      item_id: "item-1",
+      revision: 1,
+      decided_by: { person: "ada@example.com", link: "ref", confirmed: true },
+    },
+  ])("refuses a change outside the check-in contract: %j", (change) => {
+    expect(schema().safeParse({ ...call, changes: [change] }).success).toBe(false);
+  });
+
+  test("refuses an empty batch", () => {
+    expect(schema().safeParse({ ...call, changes: [] }).success).toBe(false);
+  });
+});
+
 describe("dispatchToolSpecs", () => {
   test("builds every dispatch tool on real Zod and accepts its valid invocation", () => {
     expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
@@ -313,6 +363,8 @@ describe("dispatchToolSpecs", () => {
       "dispatch_send_to_agent",
       "dispatch_doc_edit",
       "dispatch_doc_read",
+      "dispatch_plan_update",
+      "dispatch_items",
       "dispatch_spec_form",
       "dispatch_request_approval",
       "dispatch_plan_approve",

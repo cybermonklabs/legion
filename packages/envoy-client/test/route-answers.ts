@@ -28,9 +28,12 @@ interface OpenApiDocument {
   >;
 }
 
-const document = JSON.parse(
-  readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
-) as OpenApiDocument;
+const V1 = holding(
+  "dispatch",
+  JSON.parse(
+    readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
+  ) as OpenApiDocument
+);
 
 /** One generated document and the validator that holds it, under the `$id` a JSON pointer into it
  *  starts with. */
@@ -49,18 +52,10 @@ function holding(id: string, held: OpenApiDocument): Version {
   return { id, document: held, ajv };
 }
 
-/** The /api/v1 document, which every helper here but `answerErrors` writes and checks answers by;
- *  `answerErrors` chooses its document by the route (`versionOf`). */
-const V1 = holding("dispatch", document);
-
 let v2: Version | undefined;
 
-/** The document `answerErrors` holds an answer of `route` to: the /api/v2 one for a route under
- *  /api/v2/, read the first time one is asked for, so a test that asks for none never reads it;
- *  the /api/v1 one for every other route. */
-function versionOf(route: string): Version {
-  const [, path = ""] = route.split(" ");
-  if (!path.startsWith("/api/v2/")) return V1;
+function versionOf(path: string): Version {
+  if (path !== "/api/v2" && !path.startsWith("/api/v2/")) return V1;
   v2 ??= holding(
     "dispatch-v2",
     JSON.parse(
@@ -74,13 +69,13 @@ function versionOf(route: string): Version {
 }
 
 /** `schema` with its `$ref` followed into the document's components. */
-function resolved(schema: Schema): Schema {
+function resolved(version: Version, schema: Schema): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
   const name = ref.replace("#/components/schemas/", "");
-  const target = document.components.schemas[name];
-  if (target === undefined) throw new Error(`the document holds no schema ${ref}`);
-  return resolved(target);
+  const target = version.document.components.schemas[name];
+  if (target === undefined) throw new Error(`${version.id} holds no schema ${ref}`);
+  return resolved(version, target);
 }
 
 export type Extent = "least" | "most";
@@ -109,27 +104,38 @@ function stringOf(schema: Schema): string {
 /** The least instance of `raw` (every optional member absent, every nullable member null, every
  *  list empty) or the most one (every member present, none null, every list holding one item).
  *  An instance is one answer, so it refuses a union of two branches that are not null: the
- *  table would try one of them alone, and `answersOf` splits an answer's top into its branches. */
-export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
-  const schema = resolved(raw);
+ *  table would try one of them alone, and `answersOf` splits an answer's top into its branches.
+ *  Supply the route to resolve references in its document. */
+export function instance(raw: Schema, extent: Extent, route?: string): unknown {
+  const [, path = ""] = route?.split(" ") ?? [];
+  return makeInstance(versionOf(path), raw, extent);
+}
+
+function makeInstance(version: Version, raw: Schema, extent: Extent, depth = 0): unknown {
+  const schema = resolved(version, raw);
   if ("const" in schema) return schema.const;
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
   if (branches !== undefined) {
-    if (extent === "least" && branches.some((branch) => resolved(branch).type === "null")) {
+    if (
+      extent === "least" &&
+      branches.some((branch) => resolved(version, branch).type === "null")
+    ) {
       return null;
     }
-    const values = branchesOf(schema);
+    const values = branchesOf(version, schema);
     if (values.length > 1) {
       throw new Error(
         `a union of ${values.length} branches below an answer's top: an instance writes one of them, and answersOf splits only the top`
       );
     }
-    return values[0] === undefined ? null : instance(values[0], extent, depth);
+    return values[0] === undefined ? null : makeInstance(version, values[0], extent, depth);
   }
   if (Array.isArray(schema.allOf)) {
     return Object.assign(
       {},
-      ...(schema.allOf as Schema[]).map((part) => instance(part, extent, depth) as object)
+      ...(schema.allOf as Schema[]).map(
+        (part) => makeInstance(version, part, extent, depth) as object
+      )
     );
   }
   const types = Array.isArray(schema.type) ? (schema.type as string[]) : [schema.type];
@@ -142,17 +148,24 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
       const out: Record<string, unknown> = {};
       for (const [name, member] of Object.entries(properties)) {
         const wanted = required.has(name) || (extent === "most" && depth < MOST_DEPTH);
-        if (wanted) out[name] = instance(member, required.has(name) ? extent : "most", depth + 1);
+        if (wanted) {
+          out[name] = makeInstance(
+            version,
+            member,
+            required.has(name) ? extent : "most",
+            depth + 1
+          );
+        }
       }
       if (extent === "most" && typeof schema.additionalProperties === "object") {
-        out.k = instance(schema.additionalProperties as Schema, extent, depth + 1);
+        out.k = makeInstance(version, schema.additionalProperties as Schema, extent, depth + 1);
       }
       return out;
     }
     case "array":
       return extent === "least" || depth >= MOST_DEPTH
         ? []
-        : [instance((schema.items ?? {}) as Schema, extent, depth + 1)];
+        : [makeInstance(version, (schema.items ?? {}) as Schema, extent, depth + 1)];
     case "string":
       return stringOf(schema);
     case "integer":
@@ -167,24 +180,24 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   }
 }
 
-/** The operation of `route` (`"POST /api/v1/issues/{key}/comments"`, as the document writes it),
- *  in `version`'s document, the /api/v1 one unless named. */
-function operationOf(route: string, version = V1) {
-  const [method, path] = route.split(" ") as [string, string];
+/** The operation of `route` as its generated document writes it. */
+function operationOf(route: string) {
+  const [method = "", path = ""] = route.split(" ");
+  const version = versionOf(path);
   const operation = version.document.paths[path]?.[method.toLowerCase()];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
-  return { method: method.toLowerCase(), path, operation };
+  return { method: method.toLowerCase(), path, operation, version };
 }
 
-/** The JSON schema `route` declares for its `status`, in `version`'s document, the /api/v1 one
- *  unless named. */
-function answerSchema(route: string, status: number, version = V1): Schema {
-  const answer = operationOf(route, version).operation.responses[String(status)];
+/** The JSON schema `route` declares for its `status`. */
+function answerSchema(route: string, status: number) {
+  const { operation, method, path, version } = operationOf(route);
+  const answer = operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
   ]?.schema;
   if (schema === undefined) throw new Error(`${route} declares no JSON body for ${status}`);
-  return schema;
+  return { schema, method, path, version };
 }
 
 /** Each answer the operation declares for a 2xx: the status, and each top-level branch of its
@@ -195,8 +208,8 @@ export function answersOf(route: string): { status: number; branch: number; sche
     status.startsWith("2")
   );
   for (const status of declared.map(Number)) {
-    const schema = answerSchema(route, status);
-    const top = resolved(schema);
+    const { schema, version } = answerSchema(route, status);
+    const top = resolved(version, schema);
     const branches = (top.anyOf ?? top.oneOf) as Schema[] | undefined;
     for (const [branch, part] of (branches ?? [schema]).entries()) {
       out.push({ status, branch, schema: part });
@@ -223,7 +236,7 @@ export function onRoute(template: string, path: string): boolean {
 export function routeOf(method: string, path: string): string | undefined {
   const literal = (template: string) =>
     template.split("/").filter((segment) => !segment.startsWith("{")).length;
-  const templates = Object.entries(document.paths)
+  const templates = Object.entries(versionOf(path).document.paths)
     .filter(
       ([template, operations]) => onRoute(template, path) && method.toLowerCase() in operations
     )
@@ -246,16 +259,13 @@ export function leastAnswerFor(
   if (route === undefined) return undefined;
   const first = answersOf(route)[0];
   if (first === undefined) return undefined;
-  return { status: first.status, body: instance(first.schema, "least") };
+  return { status: first.status, body: instance(first.schema, "least", route) };
 }
 
 /** Each way `body` is not an answer `route` declares for `status`, as Ajv words it; none for an
  *  answer it declares. A route under /api/v2/ is read in the /api/v2 document (`versionOf`). */
 export function answerErrors(route: string, status: number, body: unknown): string[] {
-  const version = versionOf(route);
-  // Throws first, naming the route and the status, for an operation that declares no JSON body.
-  answerSchema(route, status, version);
-  const { method, path } = operationOf(route, version);
+  const { method, path, version } = answerSchema(route, status);
   // A JSON pointer's step escapes `~` and `/` (RFC 6901).
   const pointer = path.replaceAll("~", "~0").replaceAll("/", "~1");
   const validate = version.ajv.getSchema(
@@ -268,19 +278,23 @@ export function answerErrors(route: string, status: number, body: unknown): stri
 
 /** The branches `raw` stands for once null is set aside: each branch of its union that is not
  *  null (a union inside a branch read the same way), or `raw` itself. */
-function branchesOf(raw: Schema): Schema[] {
-  const schema = resolved(raw);
+function branchesOf(version: Version, raw: Schema): Schema[] {
+  const schema = resolved(version, raw);
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
   if (branches === undefined) return [schema];
-  return branches.filter((branch) => resolved(branch).type !== "null").flatMap(branchesOf);
+  return branches
+    .filter((branch) => resolved(version, branch).type !== "null")
+    .flatMap((branch) => branchesOf(version, branch));
 }
 
 /** The object schemas one branch stands for: the branch, or each part of its `allOf`. A member is
  *  declared by one of them. */
-function objectParts(branch: Schema | undefined): Schema[] {
+function objectParts(version: Version, branch: Schema | undefined): Schema[] {
   if (branch === undefined) return [];
-  const schema = resolved(branch);
-  if (Array.isArray(schema.allOf)) return (schema.allOf as Schema[]).flatMap(objectParts);
+  const schema = resolved(version, branch);
+  if (Array.isArray(schema.allOf)) {
+    return (schema.allOf as Schema[]).flatMap((part) => objectParts(version, part));
+  }
   return [schema];
 }
 
@@ -295,15 +309,15 @@ function declaredIn(parts: readonly Schema[], name: string): Schema | undefined 
  *  not members of two: the first branch that declares each member `value` holds, else the one
  *  that declares the most of its own members (the first of those), so a refusal names what the
  *  nearest branch does not declare. */
-function branchFor(raw: Schema, value: unknown): Schema | undefined {
-  const branches = branchesOf(raw);
+function branchFor(version: Version, raw: Schema, value: unknown): Schema | undefined {
+  const branches = branchesOf(version, raw);
   if (branches.length <= 1) return branches[0];
-  const fits = branches.find((branch) => undeclaredIn(branch, value, "") === undefined);
+  const fits = branches.find((branch) => undeclaredIn(version, branch, value, "") === undefined);
   if (fits !== undefined) return fits;
   const own =
     typeof value === "object" && value !== null && !Array.isArray(value) ? Object.keys(value) : [];
   const declared = branches.map((branch) => {
-    const parts = objectParts(branch);
+    const parts = objectParts(version, branch);
     return own.filter((name) => declaredIn(parts, name) !== undefined).length;
   });
   return branches[declared.indexOf(Math.max(...declared))];
@@ -313,16 +327,16 @@ function branchFor(raw: Schema, value: unknown): Schema | undefined {
  *  is an object into the least instance of the object that member declares (also where the least
  *  answer holds null for it), any other value in its place. Of a union, the branch `members` are
  *  read against (`branchFor`). */
-function laidOver(raw: Schema, members: unknown): unknown {
+function laidOver(version: Version, raw: Schema, members: unknown): unknown {
   if (typeof members !== "object" || members === null || Array.isArray(members)) return members;
-  const parts = objectParts(branchFor(raw, members));
+  const parts = objectParts(version, branchFor(version, raw, members));
   const out: Record<string, unknown> = Object.assign(
     {},
-    ...parts.map((part) => instance({ ...part, type: "object" }, "least") as object)
+    ...parts.map((part) => makeInstance(version, { ...part, type: "object" }, "least") as object)
   );
   for (const [name, value] of Object.entries(members)) {
     const member = declaredIn(parts, name);
-    out[name] = member === undefined ? value : laidOver(member, value);
+    out[name] = member === undefined ? value : laidOver(version, member, value);
   }
   return out;
 }
@@ -332,18 +346,28 @@ function laidOver(raw: Schema, members: unknown): unknown {
  *  declares every member, and each item of a list is read against the list's items. Of a union,
  *  `value` is read against one branch (`branchFor`), so a member that only another branch
  *  declares is undeclared. */
-function undeclaredMember(raw: Schema, value: unknown, at: string): string | undefined {
-  return undeclaredIn(branchFor(raw, value), value, at);
+function undeclaredMember(
+  version: Version,
+  raw: Schema,
+  value: unknown,
+  at: string
+): string | undefined {
+  return undeclaredIn(version, branchFor(version, raw, value), value, at);
 }
 
 /** `undeclaredMember` within one branch. */
-function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): string | undefined {
-  const parts = objectParts(branch);
+function undeclaredIn(
+  version: Version,
+  branch: Schema | undefined,
+  value: unknown,
+  at: string
+): string | undefined {
+  const parts = objectParts(version, branch);
   if (Array.isArray(value)) {
     const items = parts.find((part) => part.items !== undefined)?.items as Schema | undefined;
     if (items === undefined) return undefined;
     for (const [index, item] of value.entries()) {
-      const found = undeclaredMember(items, item, `${at}.${index}`);
+      const found = undeclaredMember(version, items, item, `${at}.${index}`);
       if (found !== undefined) return found;
     }
     return undefined;
@@ -359,7 +383,7 @@ function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): s
     const path = at === "" ? name : `${at}.${name}`;
     const declared = declaredIn(parts, name);
     if (declared === undefined) return path;
-    const found = undeclaredMember(declared, member, path);
+    const found = undeclaredMember(version, declared, member, path);
     if (found !== undefined) return found;
   }
   return undefined;
@@ -384,12 +408,12 @@ export function routeAnswer<T = Record<string, unknown>>(
       `${route} declares the 2xx statuses ${statuses.join(", ")}: name the one served`
     );
   }
-  const schema = answerSchema(route, declared);
-  const stray = undeclaredMember(schema, members, "");
+  const { schema, version } = answerSchema(route, declared);
+  const stray = undeclaredMember(version, schema, members, "");
   if (stray !== undefined) {
     throw new Error(`a stub's answer to ${route} names ${stray}, which the route does not declare`);
   }
-  const answer = laidOver(schema, members);
+  const answer = laidOver(version, schema, members);
   const errors = answerErrors(route, declared, answer);
   if (errors.length > 0) {
     throw new Error(

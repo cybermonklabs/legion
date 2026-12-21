@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The registration test reads staged owner-only plan blocks through Dispatch with a daemon credential. The daemon's plan format and registration behavior have not changed.
+time: 2026-12-21T18:25:23Z
+custom:
+  Issue: INFRA-9410

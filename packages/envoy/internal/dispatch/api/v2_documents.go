@@ -310,12 +310,19 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		if row.Kind != "doc" || row.DeletedAt != nil {
 			continue
 		}
+		daemonView := (include.text || include.blocks) && s.callerReadsDaemonPlan(r, artifacts[index])
 		switch {
+		case include.text && daemonView:
+			text, err := s.documentText(ctx, row.ID, include.blocks, !readsAsks(r), true)
+			if err != nil {
+				return nil, err
+			}
+			row.setText(text)
 		case include.text:
 			textRows = append(textRows, index)
 			ids = append(ids, row.ID)
 		case include.blocks:
-			blocks, err := s.documentBlocks(ctx, row.ID)
+			blocks, err := s.documentBlocks(ctx, row.ID, daemonView)
 			if err != nil {
 				return nil, err
 			}
@@ -331,9 +338,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			return nil, err
 		}
 		for position, index := range textRows {
-			row, text := &rows[index], &texts[position]
-			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
-			row.Asks = text.Asks
+			rows[index].setText(texts[position])
 		}
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
@@ -347,6 +352,11 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	}
 	reader.resolve()
 	return rows, nil
+}
+
+func (row *artifactV2) setText(text artifactText) {
+	row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
+	row.Asks = text.Asks
 }
 
 // artifactReadV2Query is GET /api/v2/artifacts/{id}'s query.
@@ -775,7 +785,7 @@ func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	blockID := r.PathValue("block_id")
-	path, err := s.deps.Docs.BlockPath(r.Context(), artifact.ID, blockID)
+	path, err := s.documentBlockPath(r, artifact)
 	if errors.Is(err, pmdoc.ErrTargetNotFound) {
 		s.writeHandlerError(w, r, errorf(apicode.BlockNotFound, "the document holds no block %q", blockID))
 		return
@@ -1193,7 +1203,7 @@ func (s *server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
 		return
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
+	s.writeArtifactChanges(w, r, artifact, *query.VersionFrom, *query.VersionTo)
 }
 
 // uploadIssueArtifactV2 answers POST /api/v2/issues/{key}/artifacts: the upload POST

@@ -6,12 +6,7 @@
 // the same marks; every other field is exact. task-form-live-main.json keeps MAIN's raw capture
 // unchanged, and CORRECTED names only readings the head changes on purpose.
 //
-// gen.ts derives the current live-policy tree through the head's documentFromJSON(schema, json)
-// and withNullAlignmentsAsNone. The derivation may add only absent plan_task size/skills/docs
-// (block schema version 16, #8725, c45f34c8) and issue (version 17, #8196, d32f68c9), and absent
-// check branches (version 18, #6335, aa8dc2d4), each as null, and change only
-// table_cell/table_header alignment null to "none" (#8501, 48cd1b3b8).
-// assertLiveDerivation refuses every other difference.
+// assertLiveDerivation allows only the null defaults and table alignment listed below.
 // The derived capture ties to the head's pm_json with those same policies applied.
 //
 // A fixture whose reading the head corrects takes the head's live tree, which must tie to the
@@ -42,7 +37,7 @@ export const LIVE_ALIGNMENT_POLICY = {
 
 /** The schema-default rule applied to live and paste expectations, never to the raw capture. */
 export const LIVE_SCHEMA_DEFAULT_POLICY = {
-  rule: "plan_task size/skills/docs/issue and check branches absent -> null; preserve every other attribute, text, mark and node",
+  rule: "plan_task size/skills/docs/issue/run and check branches absent -> null; preserve every other attribute, text, mark and node",
   implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
   sources: [
     {
@@ -58,6 +53,11 @@ export const LIVE_SCHEMA_DEFAULT_POLICY = {
       block_schema_version: 17,
       pull_request: "https://github.com/cybermonklabs/legion/pull/8196",
       commit: "d32f68c975525d044be20acb3deb455818487cab",
+    },
+    {
+      node: "plan_task",
+      attributes: ["run"],
+      block_schema_version: 20,
     },
     {
       node: "check",

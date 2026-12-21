@@ -2,7 +2,7 @@
   "schema": "pmdoc/task-form-paste/v1",
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "schema_defaults": {
-    "rule": "plan_task size/skills/docs/issue and check branches absent -> null; preserve every other attribute, text, mark and node",
+    "rule": "plan_task size/skills/docs/issue/run and check branches absent -> null; preserve every other attribute, text, mark and node",
     "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
     "sources": [
       {
@@ -24,6 +24,13 @@
         "block_schema_version": 17,
         "pull_request": "https://github.com/cybermonklabs/legion/pull/8196",
         "commit": "d32f68c975525d044be20acb3deb455818487cab"
+      },
+      {
+        "node": "plan_task",
+        "attributes": [
+          "run"
+        ],
+        "block_schema_version": 20
       },
       {
         "node": "check",

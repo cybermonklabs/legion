@@ -157,7 +157,11 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  MergeBotShadowV2,
+  MergeBotStagingsV2,
+  paths as PathsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -2031,6 +2035,21 @@ export interface DispatchClientOptions {
  *  ignores both, and its answer then carries no `needs_change` (`WRITE_ROWS.updateIssue`). */
 export type IssueNeedsMember = "needs_add" | "needs_remove";
 
+type PlanUpdatesRoute = PathsV2["/api/v2/issues/{key}/plan-updates"];
+type PlanUpdateWrite = PlanUpdatesRoute["post"];
+type PlanUpdateEvent = PlanUpdateWrite["responses"][200]["content"]["application/json"]["event"];
+type IssueItemsRead = PathsV2["/api/v2/issues/{key}/items"]["get"];
+
+export type PlanUpdateInput = PlanUpdateWrite["requestBody"]["content"]["application/json"];
+export type PlanUpdateHistory =
+  PlanUpdatesRoute["get"]["responses"][200]["content"]["application/json"];
+export type IssueItems = IssueItemsRead["responses"][200]["content"]["application/json"];
+export type PlanUpdateResponse = WithWriteRecipients<{
+  event: Omit<PlanUpdateEvent, "payload"> & {
+    payload: Pick<NonNullable<PlanUpdateHistory["items"]>[number], "note" | "changes">;
+  };
+}>;
+
 /**
  * JSON HTTP client for Dispatch's native-tool API. Reads, PUTs, DELETEs and `sendRoute`'s write
  * go through `#send` with no key, and one is sent again only after an answer Dispatch asks the
@@ -3622,6 +3641,36 @@ export class DispatchClient {
     return this.#write("POST", ["api", "v1", "artifacts", id, "edits"], WRITE_ROWS.docEdit, input, {
       key,
     });
+  }
+
+  async postPlanUpdate(
+    issue: string,
+    body: PlanUpdateInput,
+    key?: string
+  ): Promise<PlanUpdateResponse> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "issues", issue, "plan-updates"],
+      WRITE_ROWS.planUpdate,
+      body,
+      { key }
+    );
+  }
+
+  async getIssueItems(issue: string): Promise<IssueItems> {
+    return this.#json("GET", ["api", "v2", "issues", issue, "items"]);
+  }
+
+  async listPlanUpdates(
+    issue: string,
+    page?: {
+      readonly after?: number;
+      readonly before?: number;
+      readonly limit?: number;
+      readonly offset?: number;
+    }
+  ): Promise<PlanUpdateHistory> {
+    return this.#json("GET", ["api", "v2", "issues", issue, "plan-updates"], undefined, page);
   }
 
   async nameArtifactVersion(id: string, input: CreateVersionInput): Promise<Version> {

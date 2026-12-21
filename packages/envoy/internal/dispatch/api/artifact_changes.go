@@ -117,7 +117,7 @@ func (s *server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("from (%d) must be below to (%d)", from, to))
 		return
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, from, to)
+	s.writeArtifactChanges(w, r, artifact, from, to)
 }
 
 // changedDocument is the document a change set's path names, read as GET …/versions/{number}
@@ -145,7 +145,7 @@ func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 }
 
 // writeArtifactChanges answers the change set from version from to version to of the document
-// artifactID names, once the route has read both numbers and held from below to: the core
+// artifact names, once the route has read both numbers and held from below to: the core
 // of GET /api/v1/artifacts/{id}/changes and GET /api/v2/artifacts/{id}/changes, which answer one
 // body for one document and pair. A version the document does not have is 404 NOT_FOUND, and a
 // version that stores no Markdown is refused as twoVersionsMarkdown says: 400 NOT_DOCUMENT for one
@@ -154,18 +154,30 @@ func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 // It reads the two versions' stored markdown and parses it, never the block index, so it answers
 // for a large document as soon as both versions are stored, without waiting for the index's
 // deferred pass over its blocks (deferBlockIndexBlocks). It never reads the file store.
-func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int) {
-	before, after, err := s.twoVersionsMarkdown(r.Context(), artifactID, from, to)
+func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifact model.Artifact, from, to int) {
+	before, after, err := s.twoVersionsMarkdown(r.Context(), artifact.ID, from, to)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if before != after && s.callerReadsDaemonPlan(r, artifact) {
+		// Comparing first would classify an owner-only edit as a change to the enclosing block
+		// or section even if the owner block were later dropped from the change list.
+		before, _, err = docs.DaemonPlanVersion(before, false, false)
+		if err == nil {
+			after, _, err = docs.DaemonPlanVersion(after, false, false)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	changes, err := compareVersions(before, after, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
+	changes.ArtifactID, changes.From, changes.To = artifact.ID, from, to
 	WriteJSON(w, http.StatusOK, changes)
 }
 

@@ -734,6 +734,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
 	"outbox_role_undelivered_notes.reason": {meets: "outbox_role_undelivered_notes_reason_check", literal: "'expired'"},
+	"plan_owner_items": {
+		meets: "plan_owner_items_state_check and plan_owner_items_wait_facts, a timed wait and an open item",
+		rows: []map[string]string{
+			{"state": "'waiting'", "waits_on": `'{"kind":"time"}'`, "check_at": "'2026-01-04 00:00:00+00'", "archived_at": "null"},
+			{"state": "'open'"},
+		},
+	},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",
 		rows: []map[string]string{

@@ -104,6 +104,27 @@ func CheckAttribute(node, key string, value any) error {
 	return nil
 }
 
+// CheckPlanTaskRunCombination checks the resulting attribute set, not the order in which
+// the attributes were written. has reports a non-null value; an editor's unset key is absent.
+func CheckPlanTaskRunCombination(key string, has func(string) bool) error {
+	for _, incompatible := range [...]string{"steps", "owner", "merges", "issue"} {
+		if (key == "run" || key == incompatible) && has(incompatible) && has("run") {
+			return fmt.Errorf("%w: typed block %q attribute %q cannot be combined with %q", ErrSchema, "plan_task", "run", incompatible)
+		}
+	}
+	return nil
+}
+
+// CheckPlanTaskRunCreation guards a browser's direct write of a run attribute, which does
+// not go through the Markdown and tree writers' staged-element checks.
+func CheckPlanTaskRunCreation() error {
+	element := Element{Kind: AttributeElement, Block: "plan_task", Name: "run"}
+	if !createsElement(element) {
+		return uncreatableRefusal(element)
+	}
+	return nil
+}
+
 // SetOutsideBound is value as a count of attribute key of a typed block of type node, and whether
 // it is one a document may hold that no write may set or change the attribute to: key is a
 // `minutes` attribute this build creates, and value a count outside 1..contracts.MinutesAttributeMax

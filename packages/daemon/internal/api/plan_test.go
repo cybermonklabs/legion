@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -24,10 +28,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // planDoc is the plan document of the tree root LEGION-208 these tests give Legion, and childDoc
@@ -71,6 +78,150 @@ func registerPlan(h *harness, grant, issue, artifactID string, version int) *htt
 	return h.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
 		"grantId": grant, "issue": issue, "artifactId": artifactID, "version": version,
 	}, nil)
+}
+
+func TestRegisterPlanAgainstLiveDispatchProjection(t *testing.T) {
+	url := os.Getenv("LEGION_TEST_PLAN_DISPATCH_URL")
+	if url == "" {
+		t.Skip("run through Dispatch's TestDaemonRegistersProjectedDispatchPlan")
+	}
+	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
+		t.Fatal("LEGION_TEST_PG_DSN must name the daemon's test Postgres")
+	}
+	id, issue := os.Getenv("LEGION_TEST_PLAN_ARTIFACT_ID"), os.Getenv("LEGION_TEST_PLAN_ISSUE")
+	keyBytes, err := base64.StdEncoding.DecodeString(os.Getenv("LEGION_TEST_PLAN_PROOF_KEY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.ParseECPrivateKey(keyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := func(token string) *dispatch.HTTPClient {
+		return dispatch.New(url, planFixtureProofTransport{token, cipherclient.NewDPoPTransport(key, http.DefaultTransport)})
+	}
+	architect := client("registration-architect")
+	daemon := client("registration-daemon")
+	for i, want := range [][]string{{"a", "b", "c", "d"}, {"a", "b", "c", "d", "e"}, {"a", "b", "c", "d", "e"}} {
+		doc, err := architect.PlanDocument(t.Context(), id, i+1)
+		if err != nil {
+			t.Fatalf("architect reads version %d: %v", i+1, err)
+		}
+		var ids []string
+		for _, b := range doc.Blocks {
+			ids = append(ids, b.ID)
+		}
+		if doc.IssueKey != issue || !slices.Equal(ids, want) {
+			t.Fatalf("architect read of version %d has issue %q and blocks %v, want %q and %v", i+1, doc.IssueKey, ids, issue, want)
+		}
+	}
+	h := newHarness(t)
+	seedIssueAt(t, h, issue, phase.Admitted)
+	records, facts := record.NewStore(), &factRecorder{}
+	steps := config.DesignGateRootIssues.Steps()
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: steps},
+		slog.New(slog.NewTextHandler(h.serverLog, nil)), workflowtest.Core)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps: steps, Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
+		Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine, facts}, Dispatch: daemon,
+	}).Handler
+	owner := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	wantTasks := []string{"a", "c", "d"}
+	for _, version := range []int{1, 2} {
+		response := registerPlan(h, owner.grant(t), issue, id, version)
+		if response.Code != http.StatusOK {
+			t.Fatalf("register Dispatch version %d = %d: %s", version, response.Code, response.Body)
+		}
+		var answer PlanRegisterResponse
+		decodeInto(t, response, &answer)
+		var ids []string
+		for _, task := range answer.Plan.Tasks {
+			ids = append(ids, task.ID)
+		}
+		if answer.Plan.Version != version || !slices.Equal(ids, wantTasks) {
+			t.Fatalf("registered version %d: %s; want tasks %v", version, response.Body, wantTasks)
+		}
+		wantAdded := wantTasks
+		if version == 2 {
+			wantAdded = nil
+		}
+		if answer.Plan.Added == nil || !slices.Equal(*answer.Plan.Added, wantAdded) {
+			t.Fatalf("register version %d: %s; want added %v", version, response.Body, wantAdded)
+		}
+	}
+	applied := facts.recorded()
+	if len(applied) != 2 {
+		t.Fatalf("registered %d facts, want two plan versions", len(applied))
+	}
+	first, second := applied[0].(intake.PlanGiven), applied[1].(intake.PlanGiven)
+	if changed := plan.ChangedTasks(first.Plan, second.Plan); len(changed) != 0 {
+		t.Fatalf("owner-only change in version 2 changed tasks %v", changed)
+	}
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		root, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if root == nil {
+			return fmt.Errorf("no daemon record for %s", issue)
+		}
+		ctx = engine.OpenFact(ctx)
+		if err := engine.StartFirstPhase(ctx, tx, *root, nil); err != nil {
+			return err
+		}
+		if err := engine.SettleFact(ctx, tx); err != nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, issue, 1)
+		if err != nil {
+			return err
+		}
+		c, found := stored.TaskOf("c")
+		if !found || c.State != record.TaskRunning || !c.Place.Started() {
+			return fmt.Errorf("task c did not start: %+v", c)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("start version 2 before giving version 3: %v", err)
+	}
+	doc, err := daemon.PlanDocument(t.Context(), id, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, b := range doc.Blocks {
+		ids = append(ids, b.ID)
+	}
+	if !slices.Equal(ids, []string{"a", "d"}) {
+		t.Fatalf("daemon read version 3 blocks %v, want a and d", ids)
+	}
+	assertPlanRefused(t, registerPlan(h, owner.grant(t), issue, id, 3),
+		PlanReason{Task: "c", Reason: "task c is running, so a later version can change only its text."})
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		stored, err := records.Plan(ctx, tx, issue, 1)
+		if err != nil {
+			return err
+		}
+		if stored == nil || stored.Version.Version != 2 {
+			return fmt.Errorf("version 3 changed the selected plan: %+v", stored)
+		}
+		return nil
+	})
+}
+
+type planFixtureProofTransport struct {
+	token string
+	http.RoundTripper
+}
+
+func (p planFixtureProofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	request := req.Clone(req.Context())
+	request.Header.Set("Authorization", "DPoP "+p.token)
+	return p.RoundTripper.RoundTrip(request)
 }
 
 // assertPlanRefused holds the answer to a 409 PLAN_REFUSED with exactly reasons, in their order,

@@ -729,10 +729,12 @@ export async function runDispatchCli(
     cwd: io.cwd,
     command: commandName(parsed.tool),
   });
-  // A call whose whole output is one JSON object (`printsJson`, or `dispatch delivery-rank`, which
-  // always prints its answer as JSON) prints the CLI's own lines on standard error, so its
-  // standard output is the object alone. `dispatch api`'s are held until its answer is known (`held`).
-  const wholeJson = parsed.tool === "dispatch_delivery_rank" || printsJson(parsed.args);
+  // Keep diagnostics off standard output when the command prints a complete JSON answer.
+  const wholeJson =
+    parsed.tool === "dispatch_delivery_rank" ||
+    parsed.tool === "dispatch_plan_update" ||
+    parsed.tool === "dispatch_items" ||
+    printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
     else if (parsed.tool === "dispatch_api") held.push(line);

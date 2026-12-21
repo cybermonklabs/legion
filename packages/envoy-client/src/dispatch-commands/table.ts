@@ -53,6 +53,7 @@ import {
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { mergeBotStagingCommand } from "./merge-bot-staging";
 import { nextIssueCommand } from "./next-issue";
+import { itemsCommand, planUpdateCommand } from "./plan-items";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import {
@@ -224,6 +225,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_send_to_agent: acting(sendToAgentCommand),
   dispatch_doc_edit: { ...acting(docEditCommand), hostless: "named session" },
   dispatch_doc_read: reading(docReadCommand),
+  dispatch_plan_update: onSession(planUpdateCommand),
+  dispatch_items: onSession(itemsCommand),
   dispatch_spec_form: acting(specFormCommand),
   dispatch_request_approval: acting(requestApprovalCommand),
   dispatch_plan_approve: acting(planApproveCommand),

@@ -84,7 +84,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	var failures []error
 	for _, item := range items {
 		answer := model.WriteEventDestinations{Event: item.event}
-		if item.owner == "" || item.event.Type == "message.withdrawn" {
+		if item.owner == "" {
 			result = append(result, answer)
 			continue
 		}

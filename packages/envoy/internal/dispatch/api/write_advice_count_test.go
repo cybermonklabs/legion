@@ -2,10 +2,8 @@
 // (sessionWritesSinceHumanQuery) to what it answers and to what it reads. It answers the calling
 // session's messages, comments and asks on the issue since the issue's last event by a person,
 // counted up to contracts.SessionWritesSinceHumanMax. It reads the person's last event through
-// events_issue_person_events and the session's writes after it, newest first, through
-// events_issue_session_writes (store/migrations/20261210003351_events_issue_person_events.up.sql
-// and 20261210003352_events_issue_session_writes.up.sql), and stops after the cap's live writes,
-// so the rows it answers do not grow with the events the issue holds.
+// events_issue_person_events_cadence and the session's writes after it, newest first, through
+// events_issue_session_writes and stops after the cap's live writes.
 package api
 
 import (
@@ -26,7 +24,7 @@ import (
 
 // The two partial indexes of events the count reads through.
 const (
-	adviceCountPersonIndex = "events_issue_person_events"
+	adviceCountPersonIndex = "events_issue_person_events_cadence"
 	adviceCountWritesIndex = "events_issue_session_writes"
 )
 
@@ -37,7 +35,7 @@ const (
 const adviceCountWholeIssue = `
 	with last_human as materialized (
 		select coalesce(max(id), 0) as last_id from events
-		where issue_key = $1 and actor->>'kind' = 'user'
+		where issue_key = $1 and actor->>'kind' = 'user' and type <> 'plan.updated'
 	)
 	select count(*) from events, last_human
 	where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
@@ -74,7 +72,7 @@ func adviceCountWant(events []adviceCountEvent, capped bool) int {
 	count := 0
 	for _, event := range events {
 		switch {
-		case event.actor == "person":
+		case event.actor == "person" && event.kind != "plan.updated":
 			count = 0
 		case event.actor == "caller" && slices.Contains(sessionWriteTypes, event.kind):
 			count++
@@ -134,6 +132,13 @@ func adviceCountShapes() []adviceCountShape {
 			adviceCountRun(3, "caller", "message.created"), adviceCountRun(1, "person", "artifact.version"),
 			uncounted, adviceCountRun(4, "caller", "comment.created"),
 		)},
+		{"a person's check-in does not restart the count", []adviceCountEvent{
+			{"person", "comment.created"},
+			{"caller", "message.created"},
+			{"person", "plan.updated"},
+			{"caller", "plan.updated"},
+			{"caller", "comment.created"},
+		}},
 		{"no person's event", slices.Concat(
 			adviceCountRun(4, "caller", "comment.created"), uncounted, adviceCountRun(3, "caller", "ask.opened"),
 		)},
@@ -342,7 +347,7 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 		return events
 	}
 	agentOnly := addIssue("Agent-only", busy(1000))
-	personFirst := addIssue("A person's event first", slices.Concat(busy(1), adviceCountRun(1, "person", "comment.created"), busy(1000)))
+	personFirst := addIssue("A person's event first", slices.Concat(busy(1), adviceCountRun(1, "person", "comment.created"), busy(1000), adviceCountRun(1000, "person", "plan.updated")))
 	for index := range 30 {
 		addIssue(fmt.Sprintf("Bystander %d", index), slices.Concat(
 			adviceCountRun(40, "person", "comment.created"), busy(40), adviceCountRun(20, "person", "issue.updated")))

@@ -271,6 +271,28 @@ function answerFor(
     }
   }
   if (segments[2] === "issues" && segments.length >= 4) {
+    if (rest === "items" && method === "GET") {
+      return response({
+        goal: null,
+        items: [],
+        closed: { done: 0, dropped: 0 },
+        legion_managed: false,
+        latest_check_in: null,
+      });
+    }
+    if (rest === "plan-updates" && method === "POST") {
+      return response({
+        event: {
+          id: 42,
+          seq: 11,
+          type: "plan.updated",
+          actor,
+          created_at: AT,
+          notify: false,
+          payload: { note: "Verified the export.", changes: [] },
+        },
+      });
+    }
     if (rest === "" && method === "PATCH") {
       const sent: { needs_add?: string[]; needs_remove?: string[] } =
         typeof body === "string" ? JSON.parse(body) : {};
@@ -681,6 +703,10 @@ test("every write reports recipients", async () => {
           !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;
+        if (call.tool === "dispatch_plan_update") {
+          expect(pathname, call.tool).toBe("/api/v2/issues/DSP-1/plan-updates");
+          return answer;
+        }
         storesWork = true;
         recorded.add(call.tool);
         if (known === undefined) return answer;

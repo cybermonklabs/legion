@@ -22,7 +22,12 @@ import {
   PROJECT_NAME_MAX,
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
-import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
+import {
+  IDEMPOTENCY_KEY_MAX,
+  IDEMPOTENCY_KEY_PATTERN,
+  SPEC_CHECK_OBSERVED_MAX,
+  SPEC_CHECK_RESULT_BOUND_MS,
+} from "./dispatch-api-limits";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
   ARTIFACT_STORED_TEXT_RULE,
@@ -2761,6 +2766,112 @@ export const dispatchToolSpecs = [
       ),
     }),
     validation: documentOwnerValidation(true),
+  },
+  {
+    name: "dispatch_plan_update",
+    example: {
+      issue: "DSP-1",
+      note: "Verified the export.",
+      changes: [
+        {
+          block_id: "verify-export",
+          revision: 1,
+          state: "done",
+          evidence_url: "https://example.com/export-test",
+        },
+      ],
+    },
+    description:
+      "Record a quiet check-in on an issue. Dispatch applies all owner item changes in one write. " +
+      "It does not edit the plan document or notify anyone. It refuses changes to Legion tasks. " +
+      "Use dispatch items to read the current revisions. The command prints the recorded event as JSON.",
+    arguments: (z) => {
+      const personLink = z
+        .object(
+          {
+            person: z.string({ min: 1 }).describe("The person's login."),
+            link: z.string({ min: 1 }).describe("Link to the request or decision."),
+          },
+          { strict: true }
+        )
+        .optional();
+      return {
+        issue: z.string({ min: 1 }).describe("Issue key, such as DSP-1."),
+        note: z.string().describe("Check-in note, at most 500 characters."),
+        changes: z
+          .array(
+            z.refineObject(
+              {
+                item_id: z
+                  .string({ min: 1 })
+                  .describe("Item ID. Supply this or block_id.")
+                  .optional(),
+                block_id: z
+                  .string({ min: 1 })
+                  .describe("Plan block ID. Supply this or item_id.")
+                  .optional(),
+                revision: z.number({ int: true, min: 1 }).describe("Current item revision."),
+                state: z.enum(["open", "waiting", "done", "dropped"]).optional(),
+                holder_session: z.string().describe("Session that will hold the item.").optional(),
+                waits_on: z
+                  .object(
+                    {
+                      kind: z.enum(["ask", "issue", "pull_request", "time"]),
+                      ref: z.string().describe("Wait target. Omit it for time.").optional(),
+                    },
+                    { strict: true }
+                  )
+                  .describe("What the item waits for.")
+                  .optional(),
+                check_at: z
+                  .string()
+                  .describe("Time to check again, in RFC 3339. At most 24 hours ahead.")
+                  .optional(),
+                evidence_url: z
+                  .string()
+                  .describe("Link to the evidence for a done item.")
+                  .optional(),
+                reason: z.string().describe("Reason for dropping the item.").optional(),
+                decided_by: personLink.describe("Who decided to drop the item and where."),
+                requested_by: personLink.describe("Who requested the item and where."),
+              },
+              (value) => {
+                const { item_id, block_id } = value as { item_id?: string; block_id?: string };
+                return (item_id === undefined) !== (block_id === undefined);
+              },
+              "Supply exactly one of item_id or block_id.",
+              { strict: true }
+            ),
+            { min: 1 }
+          )
+          .describe(
+            "One or more changes. Waiting needs waits_on and check_at. Done needs evidence_url. Dropped needs reason and decided_by."
+          ),
+        idempotency_key: z
+          .string()
+          .describe(
+            "Supply the same key to retry the same check-in. Omit it to generate a new key."
+          )
+          .optional(),
+      };
+    },
+    validation: {
+      check: (value) => {
+        const { idempotency_key } = value as { idempotency_key?: string };
+        return idempotency_key === undefined || IDEMPOTENCY_KEY_PATTERN.test(idempotency_key);
+      },
+      message: `An idempotency key takes 1 to ${IDEMPOTENCY_KEY_MAX} ASCII letters, digits, dots, underscores, colons or hyphens.`,
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_items",
+    example: { issue: "DSP-1" },
+    description:
+      "Read an issue's owner items and Legion tasks as JSON. " +
+      "The read includes removed owner items and counts of done and dropped owner items.",
+    arguments: (z) => ({ issue: z.string({ min: 1 }).describe("Issue key, such as DSP-1.") }),
+    strict: true,
   },
   {
     name: "dispatch_spec_form",

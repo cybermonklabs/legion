@@ -542,6 +542,14 @@ function flagTable(
         value: "<path>",
         text: `--${name}-json read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
       });
+      if (spec.name === "dispatch_plan_update" && field === "changes") {
+        add("--change", {
+          field,
+          action: "append",
+          value: "<json>",
+          text: "One change as a JSON object. Repeat the flag, or use --changes-json or --changes-json-file instead.",
+        });
+      }
     } else {
       const none = kind.array === "number-or-null" ? " none is null." : "";
       add(`--${singular(name)}`, {
@@ -826,7 +834,8 @@ export function parseCommand(
           break;
         }
         const text = prefix === undefined ? value : `${prefix.text}${value}`;
-        const item = appendedItem(info.kind, flag, text, number);
+        const item =
+          info.kind === "json" ? json(flag, text) : appendedItem(info.kind, flag, text, number);
         if (item === undefined) break;
         const list = (args[field] as unknown[] | undefined) ?? [];
         list.push(item.value);

@@ -356,6 +356,72 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 	}
 }
 
+func TestPlanTaskRunPageUpdates(t *testing.T) {
+	// Not parallel: the staged-creation hook changes the whole process.
+	const plain = ":::plan_task{#task}\nShip it.\n:::\n"
+	const ownerItem = ":::plan_task{#task run=\"none\"}\nShip it.\n:::\n"
+	const executable = ":::plan_task{#task steps=\"implementer\"}\nShip it.\n:::\n"
+	for _, row := range []struct {
+		name, seed, attribute, wantText, refusal string
+		value                                    any
+		creatable                                bool
+	}{
+		{name: "staged", seed: plain, attribute: "run", value: "none", refusal: "cannot write it yet"},
+		{name: "unset", seed: executable, attribute: "run", value: nil, wantText: executable},
+		{name: "allowed", seed: plain, attribute: "run", value: "none", creatable: true, wantText: ownerItem},
+		{name: "add-run-to-executable", seed: executable, attribute: "run", value: "none", creatable: true, refusal: "cannot be combined"},
+		{name: "add-steps-to-owner-item", seed: ownerItem, attribute: "steps", value: "implementer", refusal: "cannot be combined"},
+		{name: "add-owner-to-owner-item", seed: ownerItem, attribute: "owner", value: "architect", refusal: "cannot be combined"},
+		{name: "add-merges-to-owner-item", seed: ownerItem, attribute: "merges", value: "false", refusal: "cannot be combined"},
+		{name: "add-issue-to-owner-item", seed: ownerItem, attribute: "issue", value: "dispatch://DOC-2", refusal: "cannot be combined"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.creatable {
+				testcleanup.Add(t, pmdoc.CreateStagedForTest())
+			}
+			service, room, page, _, logs := pageCheckRoom(t, row.seed)
+			before := crdt.EncodeStateAsUpdateV1(service.srv.GetDoc(room), nil)
+			rows := storedRows(t, service.store, room)
+			writer := copyPageDocument(t, before, 807)
+			update := pageAttribute("plan_task", row.attribute, row.value)(t, writer)
+			page.sendSync(ygsync.EncodeUpdate(update))
+			wantText := row.wantText
+			if row.refusal != "" {
+				page.readToTheEnd("plan task attribute refusal")
+				var close *gws.CloseError
+				if !errors.As(page.ended, &close) || close.Text != contracts.DocumentUpdateRefusedCloseReason {
+					t.Fatalf("page close = %v, want update refusal", page.ended)
+				}
+				if lines := logs.Lines("dispatch: refuse a page's"); !strings.Contains(lines, row.refusal) {
+					t.Fatalf("refusal log = %s, want %q", lines, row.refusal)
+				}
+				if !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(service.srv.GetDoc(room), nil)) {
+					t.Fatal("refused update changed room bytes")
+				}
+				requireRowsAsStored(t, service.store, room, rows)
+				wantText = row.seed
+			} else {
+				page.readUntil("accepted plan task attribute", func() bool { return len(page.statuses) == 2 })
+				if page.statuses[1] != 1 {
+					t.Fatalf("page update status = %v, want accepted", page.statuses)
+				}
+				waitForLandedAppends(t, service, room)
+				loaded, err := service.persistence.Load(context.Background(), room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !pageHolds(t, copyPageDocument(t, loaded.Update, 808), update) {
+					t.Fatal("the store does not hold the accepted update")
+				}
+			}
+			text, err := service.Text(context.Background(), room)
+			if err != nil || text != wantText {
+				t.Fatalf("document text = %q, %v; want %q", text, err, wantText)
+			}
+		})
+	}
+}
+
 func TestAPageUpdateThatOnlyBreaksACountOrOrderRuleApplies(t *testing.T) {
 	t.Parallel()
 	rows := []pageCheckRow{

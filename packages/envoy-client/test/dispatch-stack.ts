@@ -9,6 +9,7 @@ import {
   awaitReady,
   buildGoBinaries,
   checkoutBinaries,
+  type EnvoyStack,
   type PortChosen,
   type ReadyBudget,
   startOnHeldPort,
@@ -117,6 +118,8 @@ export interface DispatchStackOptions {
   readonly env?: Readonly<Record<string, string>> | undefined;
   /** Called with the port the stack chooses for the server, before the server starts. */
   readonly portChosen?: PortChosen;
+  /** Run Dispatch's outbox on this stack's listener and isolated NATS. */
+  readonly envoy?: Pick<EnvoyStack, "envoyUrl" | "natsUrl">;
 }
 
 // The server migrates a database of its own as it boots, and a cold `go build` of ./cmd/dispatch
@@ -277,6 +280,14 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           webDist,
           identity: options.identity,
         });
+        if (options.envoy !== undefined) {
+          const { envoyUrl, natsUrl } = options.envoy;
+          Object.assign(settings, {
+            DISPATCH_NATS_DISABLED: "0",
+            ENVOY_URL: envoyUrl,
+            NATS_URLS: natsUrl,
+          });
+        }
         for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
             throw new Error(

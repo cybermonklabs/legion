@@ -2386,6 +2386,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "plan.updated": event("plan.updated", { note: "Review started", changes: [] }, { notify: false }),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },

@@ -301,6 +301,8 @@ function describe(
       return "took a message as its own turn";
     case "message.withdrawn":
       return "withdrew a queued message";
+    case "plan.updated":
+      return "checked in on the plan";
     case "message.answered":
       return "answered a message";
     case "message.edited":

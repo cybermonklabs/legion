@@ -664,6 +664,19 @@ func (w *driveWorld) seedWrites(t *testing.T) {
 		t.Fatalf("write a going run past its deadline: %v", err)
 	}
 	w.values["going"] = going
+
+	// A version written by the release before has no owner-item projection to read.
+	issue := createPlainIssue(t, w.rig.handler, "OLDPLAN")
+	seedExec(t, w.raw, "a plan saved by the release before", `
+		with plan as (
+			insert into artifacts (issue_key, project_key, name, slug, kind, role, created_by)
+			values ($1, 'OLDPLAN', 'plan.md', 'plan-md', 'doc', 'plan', $2)
+			returning id
+		)
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select id, 1, $3, jsonb_build_array($2::jsonb) from plan
+	`, issue, author, ":::plan_task{#legacy}\nPreserve the old plan.\n:::\n")
+	w.values["legacyPlanIssue"] = issue
 }
 
 // staleRoster makes the stored route roster an hour past its expiry, so the next read that needs

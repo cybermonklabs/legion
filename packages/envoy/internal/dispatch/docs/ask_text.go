@@ -321,7 +321,7 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 	if err != nil {
 		return AskedText{}, unloadable
 	}
-	return s.servedText(ctx, artifactID, stored, tree, false, kept)
+	return s.servedText(ctx, artifactID, stored, tree, false, kept, false)
 }
 
 // VersionAskedText is markdown, the text of a version of document artifactID, as the text routes
@@ -353,7 +353,7 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown str
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
 	}
-	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, withBlocks, kept)
+	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, withBlocks, kept, false)
 }
 
 // servedText is text, whose markdown, or its line-feed copy (pmdoc.LineFeeds), tree was read back
@@ -362,7 +362,7 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown str
 // from that tree again only where an ask block of it held an attribute the read takes off; and the
 // asks of that tree (textAsks). The token is text's, and its kept form is text's markdown as its
 // caller gave it, a version's stored text, line endings and all.
-func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept bool) (AskedText, error) {
+func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept, projected bool) (AskedText, error) {
 	// kept for one release: stored-ask-state
 	text.Kept = text.Markdown
 	served, took := servedAskTree(tree, kept)
@@ -370,7 +370,7 @@ func (s *Service) servedText(ctx context.Context, artifactID string, text AskedT
 	switch {
 	case withBlocks:
 		text.Markdown, text.Blocks, err = documentBlocks(served)
-	case took:
+	case took || projected:
 		text.Markdown, err = documentMarkdown(served)
 	}
 	if err != nil {

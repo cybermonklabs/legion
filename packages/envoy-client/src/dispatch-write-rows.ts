@@ -280,6 +280,9 @@ const updatedIssue = writeObject({
 export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
 
 export const WRITE_ROWS = {
+  planUpdate: writeObject({
+    event: z.looseObject({ id: z.number().int(), seq: z.number().int(), type: z.string() }),
+  }),
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
    *  prints it where no check was made), so the row names it. It reads `components` only inside
    *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. It

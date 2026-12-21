@@ -47,6 +47,69 @@ func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 	}
 }
 
+func TestPlanTaskRunDocumentWrites(t *testing.T) {
+	// Not parallel: the staged-creation hook changes the whole process.
+	const plain = ":::plan_task{#task}\nShip it.\n:::\n"
+	const ownerItem = ":::plan_task{#task run=\"none\"}\nShip it.\n:::\n"
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	for _, path := range []string{"replace", "edit"} {
+		t.Run(path, func(t *testing.T) {
+			service, document := newTestService(t)
+			service.settle = stagedAhead
+			seedServiceText(t, service, document, plain)
+			ctx := context.Background()
+			checkText := func(want string) {
+				t.Helper()
+				got, err := service.Text(ctx, document)
+				if err != nil || got != want {
+					t.Fatalf("document text = %q, %v; want %q", got, err, want)
+				}
+			}
+			write := func(name, value string) error {
+				if path == "edit" {
+					attrs := map[string]any{"run": "none"}
+					if name != "" {
+						attrs[name] = value
+					}
+					_, err := joinedApplyOps(service, document, []model.EditOp{
+						{Op: "retype", Block: "task", Type: "plan_task", Attributes: attrs},
+					}, actor, nil)
+					return err
+				}
+				markdown := ownerItem
+				if name != "" {
+					markdown = strings.Replace(markdown, "}", " "+name+"=\""+value+"\"}", 1)
+				}
+				_, err := joinedReplaceText(service, document, markdown, actor)
+				return err
+			}
+
+			if err := write("", ""); err == nil || !strings.Contains(err.Error(), "cannot write it yet") {
+				t.Fatalf("creating run without the hook = %v, want the staged-attribute refusal", err)
+			}
+			checkText(plain)
+
+			restore := pmdoc.CreateStagedForTest()
+			testcleanup.Add(t, restore)
+			for _, conflict := range []struct{ name, value string }{
+				{"steps", "implementer"},
+				{"owner", "architect"},
+				{"merges", "false"},
+				{"issue", "dispatch://DOC-2"},
+			} {
+				if err := write(conflict.name, conflict.value); err == nil || !strings.Contains(err.Error(), "cannot be combined") || !strings.Contains(err.Error(), conflict.name) {
+					t.Fatalf("writing run with %s = %v, want the conflicting attribute named", conflict.name, err)
+				}
+				checkText(plain)
+			}
+			if err := write("", ""); err != nil {
+				t.Fatalf("writing run by itself with the hook: %v", err)
+			}
+			checkText(ownerItem)
+		})
+	}
+}
+
 // An edit that leaves the canonical markdown as it was is not a failure and not a change: the
 // route mints no version for it, so ApplyOps carries the batch's own verdict out.
 func TestApplyOpsReportsABatchThatWroteNoUpdatesAsUnchanged(t *testing.T) {

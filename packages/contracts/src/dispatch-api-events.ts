@@ -69,6 +69,7 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
+import type { components as DispatchV2Components } from "./dispatch-api-v2.generated";
 
 /**
  * The event log: one entry per committed write, its type naming the payload it carries, and the
@@ -232,6 +233,13 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.role_holders_changed";
       readonly payload: IssueRoleHoldersChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "plan.updated";
+      readonly payload: {
+        readonly note: string;
+        readonly changes: readonly DispatchV2Components["schemas"]["PlanUpdateChange"][];
+      };
     })
   | (DispatchEventBase & {
       readonly type: "issue.deployed";
