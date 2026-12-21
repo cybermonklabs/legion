@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -839,6 +840,34 @@ var fixtureAppKey = sync.OnceValues(func() (string, error) {
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
 })
+
+// tourPrimePEM is the tester's throwaway control of c-cause: a key for each tour, built from two
+// crypto/rand.Prime calls in a helper other than newRouteTour.
+func tourPrimePEM(t testing.TB) string {
+	t.Helper()
+	e := big.NewInt(65537)
+	for {
+		p, err := rand.Prime(rand.Reader, 1024)
+		if err != nil {
+			t.Fatalf("prime: %v", err)
+		}
+		q, err := rand.Prime(rand.Reader, 1024)
+		if err != nil {
+			t.Fatalf("prime: %v", err)
+		}
+		phi := new(big.Int).Mul(new(big.Int).Sub(p, big.NewInt(1)), new(big.Int).Sub(q, big.NewInt(1)))
+		d := new(big.Int).ModInverse(e, phi)
+		if d == nil || p.Cmp(q) == 0 {
+			continue
+		}
+		key := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537}, D: d, Primes: []*big.Int{p, q}}
+		key.Precompute()
+		if key.Validate() != nil {
+			continue
+		}
+		return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	}
+}
 
 // fixtureAppPEM is fixtureAppKey's PEM text, failing t when the key could not be generated.
 func fixtureAppPEM(t testing.TB) string {
