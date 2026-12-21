@@ -540,13 +540,15 @@ func (s *server) planStatusChangeUnderLocks(
 	// dry run, which judges the refusals as the rule would in every project (rule above): the
 	// write of a project no setting lists moves nothing.
 	var reopens []statusChangeEntry
-	if named.ClosedAt != nil && change.status != "done" && s.deps.ParentStatusRule.On() {
+	if named.ClosedAt != nil && change.status != "done" && s.deps.ParentStatusRule.On() && !resumed.holds(key) {
 		above, err := refs.IssueAncestors(ctx, tx, named.Key)
 		if err != nil {
 			return statusChangePlan{}, nil, err
 		}
-		if err := s.deps.ParentStatusRule.refuseChildReopen(ctx, tx, writer, named, above); err != nil {
-			return statusChangePlan{}, nil, err
+		if s.deps.ParentStatusRule.childReopenNeedsController(writer, named, above) {
+			if err := requireChildReopenController(ctx, tx, writer, named.Project, false); err != nil {
+				return statusChangePlan{}, nil, err
+			}
 		}
 		rows, err := readIssueWriteRows(ctx, tx, above)
 		if err != nil {

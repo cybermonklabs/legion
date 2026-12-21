@@ -172,21 +172,26 @@ func parentStatusRuleWriter() issueWriter {
 const childReopenRuleText = "A closed child in a listed project or below an issue of a listed project can be reopened " +
 	"only by a person or the child's project controller; another writer receives 409 ISSUE_CLOSED. "
 
-func (rule ParentStatusRule) refuseChildReopen(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, ancestors []string) error {
+func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
 	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.Holds(model.ScopePerson) {
-		return nil
+		return false
 	}
-	if !rule.holds(issue.Project) && !slices.ContainsFunc(ancestors, func(key string) bool {
+	return rule.holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {
 		return rule.holds(legionProjectOf(key))
-	}) {
-		return nil
-	}
-	if canUseControllerRole(writer, issue.Project) {
-		controller, err := readProjectController(ctx, q, issue.Project)
-		if err != nil {
-			return err
+	})
+}
+
+func requireChildReopenController(ctx context.Context, q queryer, writer issueWriter, project string, lock bool) error {
+	if canUseControllerRole(writer, project) {
+		statement := controllerSessionSelect
+		if lock {
+			statement += ` for share`
 		}
-		if controller.Session != nil && *controller.Session == writer.actor.ID {
+		role, err := queryControllerRole(ctx, q, statement, project, writer.actor.ID)
+		if err != nil {
+			return fmt.Errorf("read controller for child reopen in %s: %w", project, err)
+		}
+		if role != "" {
 			return nil
 		}
 	}

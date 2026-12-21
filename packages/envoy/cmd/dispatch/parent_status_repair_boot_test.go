@@ -98,6 +98,31 @@ func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 	}
 	requireRepairRule(t, process, true)
 	stopRepairBoot(t, process)
+
+	before := repairBootIssueRecord(t, database)
+	restarted := startRepairBoot(t, database, repairBootListed)
+	restarted.waitHealthy(t)
+	if after := repairBootIssueRecord(t, database); after != before {
+		t.Errorf("the second boot changed the repaired tree:\nbefore %s\nafter  %s", before, after)
+	}
+	stopRepairBoot(t, restarted)
+}
+
+func TestAStopDuringParentStatusRepairExitsCleanly(t *testing.T) {
+	t.Parallel()
+	database := closeOverAnOpenIssue(t)
+	holder := lockIssue(t, database, "ACME-1")
+	process := startRepairBoot(t, database, repairBootListed)
+	testwait.Eventually(t, "the boot repair to wait for ACME-1's owner lock", func() bool {
+		requireRepairBootRunning(t, process)
+		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(waiting) > 0
+	})
+	stopRepairBoot(t, process)
+	requireRepairBootIssues(t, database, repairBootLoaded())
 }
 
 func TestTheParentStatusRepairValidatesTheProjectList(t *testing.T) {

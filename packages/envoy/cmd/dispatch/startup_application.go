@@ -14,8 +14,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A cancelled repair closes the watch here; only a successful boot gives it to main.
-func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
+func (startup *startupState) buildAppContext() (func(), bool) {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
 	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
@@ -42,7 +41,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	ciVerifyWatch := newCIVerifyWatch()
 	// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets it
 	// on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
-	closeWatch = func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
+	closeWatch := func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
 	returned := false
 	defer func() {
 		if !returned {
@@ -80,8 +79,6 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		slog.Error("dispatch: build app context", "error", err)
 		os.Exit(1)
 	}
-	// Use the same dependencies as HTTP reopens so the repair restores asks too. Restoring
-	// asks can take the copy lock, so finish before the owner grants or ask repair append events.
 	repairErr := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), appCtx.APIDeps())
 	if ctx.Err() != nil {
 		slog.Info("dispatch: stopped during the parent status repair")
@@ -95,7 +92,6 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
-	// Use the HTTP dependencies so the pass restores approvals the same way a reopen does.
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval

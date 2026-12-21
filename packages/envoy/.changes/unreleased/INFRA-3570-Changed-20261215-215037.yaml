@@ -10,25 +10,24 @@ body: |-
   name each open child (`relation` `child`) and the nearest open issue below each closed child
   (`descendant`); a create or a move of an open issue under a closed issue that is, or has above
   it, a closed issue of a listed project is refused too (`parent`), and its message says to
-  reopen that parent first or to file the issue under an open parent or none. A reopen of an
-  issue moves each closed issue of a listed project above it to `in_progress` in the same
-  transaction, with a comment of Dispatch's system actor `parent-status-rule` on each. That is the
-  one write that moves an issue above the issue it writes, and it moves only closed ones: no write
-  moves an ancestor that has not started into work. A hold (`triage`, `icebox`, `backlog`) of a
-  parent is no longer refused, and no write under a parent is refused for the parent's status.
+  reopen that parent first or to file the issue under an open parent or none. Only a person
+  or the child's project controller can reopen a closed child in or below a listed project.
+  An authorized reopen moves each closed issue of a listed project above it to `in_progress`
+  in the same transaction, with a comment from Dispatch on each. It moves no ancestor that
+  has not started. A parent can stay in Triage, Icebox or Backlog while its children are in work.
   A close of an issue of a listed project now takes the deployment's dependency lock first, as
   every create with a parent and every move already does, so such closes run one at a time with
   those writes. At each start, every process reopens to `in_progress` each closed issue of a
   listed project with an open issue below it, through the same reopen, with no lease; a reopen
-  that fails is logged and skipped, and the pass logs how many it reopened and how many failed. It
-  changes no link and moves no open issue; the one-time fix at boot, its unlinks and its moves into
+  that fails is logged; the pass repairs the remaining issues and refuses startup if any reopen failed.
+  It changes no link and moves no open issue; the one-time fix at boot, its unlinks and its moves into
   work are gone, and no process reads or writes its record `parent_status_fix`. The status change's
   `include_parent` is removed: `POST /api/v1/issues/{key}/status-change` and `PATCH
   /api/v2/issues/{key}` take a body that still sends it, with any value, as the same body without
   it, since clients of earlier releases still send it; it moves no issue above any more. A status change
   that reopens an issue lists, in `changed` and in its dry run, each closed issue above it that the
   reopen moves, but not one of a private project the caller's credential does not name. The lease
-  pool holds 34 connections and a serving process at most 125. The component
+  pool holds 35 connections and a serving process at most 127. The component
   `envoy-infra:gcp:Dispatch` takes
   `parentStatusRuleProjects` in place of `parentStatusRule`, and refuses at preview an entry that
   is not a project key as written, so a malformed key fails the preview rather than Dispatch's

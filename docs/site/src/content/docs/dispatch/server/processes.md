@@ -216,7 +216,7 @@ What the two processes share, and what each keeps to itself:
   Each reopen and its comment commit together, and it also reopens any closed ancestor in a listed project.
   The repair changes no links and leaves open issues, including held issues, alone.
   The processes take no lease for the repair: the same issue owner locks as for an HTTP reopen prevent two processes reopening an issue twice.
-  The repair logs its `reopened` and `failed` counts; an individual failure is logged and retried at the next start, but a failure to read the list of issues to repair prevents startup.
+  The repair logs its `reopened` and `failed` counts; a failed read or reopen prevents the process from serving until it restarts and the repair succeeds.
   A stop during the repair exits cleanly.
   With no projects listed, the repair reads and writes nothing.
 

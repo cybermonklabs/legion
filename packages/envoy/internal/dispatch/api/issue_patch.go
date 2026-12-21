@@ -702,8 +702,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	closing := closes && before.ClosedAt == nil
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
-	if reopening {
-		if err := s.deps.ParentStatusRule.refuseChildReopen(ctx, tx, call.writer, before, chain); err != nil {
+	reopenNeedsController := reopening && s.deps.ParentStatusRule.childReopenNeedsController(call.writer, before, chain)
+	if reopenNeedsController {
+		if err := requireChildReopenController(ctx, tx, call.writer, before.Project, false); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -952,6 +953,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	// An in-flight publication can replace the controller during ask restoration.
+	if reopenNeedsController {
+		if err := requireChildReopenController(ctx, tx, call.writer, before.Project, true); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	// A move between equal neighbours writes its run's new ranks first, with the issue's own update
 	// after them: the transaction takes its id here, in the write phase, and holds none through the

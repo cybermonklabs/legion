@@ -37,9 +37,8 @@ const parentStatusRepairRoute = "parent-status-repair"
 // The pass reads each closed issue of a project the rule holds in that has an open issue below it,
 // and reopens each, the one nearest an open issue first, in a transaction of its own: a reopen also
 // moves the closed issues of such projects above it, so the later reopens of those find them open
-// and write nothing. A reopen that fails is logged with its issue and skipped, and the pass goes
-// on; it logs how many issues it reopened and how many it could not, and answers an error only
-// where it could read nothing, so one issue that keeps failing never holds a start back.
+// and write nothing. The pass logs each failed reopen and repairs the rest, but returns an error
+// so the process does not serve while a repair is still owed.
 func RunParentStatusRepairAtBoot(ctx context.Context, deps Deps) error {
 	if !deps.ParentStatusRule.On() {
 		return nil
@@ -91,9 +90,6 @@ func readParentStatusRepairs(ctx context.Context, q queryer, rule ParentStatusRu
 	return repairs, nil
 }
 
-// repairParentStatuses is the repair's pass. A reopen that fails is logged with its issue and
-// skipped: the pass goes on with the rest, and the start serves, so one issue that keeps failing
-// never holds a start back. It answers an error only where it could read nothing.
 func (s *server) repairParentStatuses(ctx context.Context) error {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -117,8 +113,10 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 		}
 		reopened += len(written.reopenedAbove)
 	}
-	s.log().Info("dispatch: the parent status repair reopened each closed issue above an open one",
-		"reopened", reopened, "failed", failed)
+	s.log().Info("dispatch: parent status repair finished", "reopened", reopened, "failed", failed)
+	if failed > 0 {
+		return fmt.Errorf("parent status repair could not reopen %d issues", failed)
+	}
 	return nil
 }
 

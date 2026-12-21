@@ -64,7 +64,6 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	}
 }
 
-// Each case sends a real request that would break the rule if it wrote without checking the tree.
 func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true, documentClock: clocktest.Held()})
@@ -127,6 +126,16 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			parent, child := closePair(t, label)
 			return breakingWrite{http.MethodPost, "/api/v1/issues/" + parent + "/status-change", map[string]any{"status": "done"}, child}
 		}},
+		{"v1-status-change-open-todo", func(t *testing.T, label string) breakingWrite {
+			parent := seed(t, label+" parent", "in_progress", "")
+			child := seed(t, label+" child", "todo", parent)
+			return breakingWrite{http.MethodPost, "/api/v1/issues/" + parent + "/status-change", map[string]any{"status": "done"}, child}
+		}},
+		{"v1-patch-status-open-todo", func(t *testing.T, label string) breakingWrite {
+			parent := seed(t, label+" parent", "in_progress", "")
+			child := seed(t, label+" child", "todo", parent)
+			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + parent, map[string]any{"status": "done"}, child}
+		}},
 	}
 	for _, version := range []string{"v1", "v2"} {
 		issues := "/api/" + version + "/issues"
@@ -160,7 +169,7 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			writers = append(writers, writerCase{name, func(t *testing.T, label string) breakingWrite {
 				parent := seed(t, label+" done parent", "done", "")
 				body := map[string]any{
-					"project": brokerTestProject, "title": label + " new child", "parent": parent, "force": true,
+					"project": brokerTestProject, "parent": parent, "force": true,
 				}
 				if importing {
 					number, err := strconv.Atoi(strings.TrimPrefix(parent, brokerTestProject+"-"))
@@ -168,6 +177,8 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 						t.Fatal(err)
 					}
 					body["external"] = fmt.Sprintf("example/repo#%d", number)
+				} else {
+					body["title"] = label + " new child"
 				}
 				return breakingWrite{http.MethodPost, issues, body, parent}
 			}})
@@ -204,9 +215,27 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 		parent, child := closePair(t, "Keyed close")
 		path := "/api/v1/issues/" + parent + "/status-change"
 		body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, parent)}
-		for range 2 {
+		for attempt := range 2 {
 			response := keyedRequest(t, rig.handler, http.MethodPost, path, body, brokerTestPerson, "blocked-close")
 			requireParentStatusConflict(t, path, response, child)
+			if replayed(response) != (attempt == 1) {
+				t.Errorf("attempt %d has Idempotency-Replayed = %t", attempt+1, replayed(response))
+			}
+		}
+	})
+	t.Run("combined-patch-closes-and-moves-a-leaf", func(t *testing.T) {
+		for _, version := range []string{"v1", "v2"} {
+			parent := seed(t, version+" closed destination", "done", "")
+			child := seed(t, version+" open leaf", "todo", "")
+			path := "/api/" + version + "/issues/" + child
+			written := rig.asPerson(t, http.MethodPatch, path, map[string]any{"status": "done", "parent": parent})
+			requireTaken(t, "close and move a leaf", written, http.StatusOK)
+			read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
+			requireTaken(t, "read the moved leaf", read, http.StatusOK)
+			issue := decodeBody[model.Issue](t, read)
+			if issue.Status != "done" || issue.Parent == nil || *issue.Parent != parent {
+				t.Errorf("%s left %s in %s with parent %v, want done under %s", version, child, issue.Status, issue.Parent, parent)
+			}
 		}
 	})
 	t.Run("agent-cannot-reopen-a-closed-child", func(t *testing.T) {
@@ -228,7 +257,7 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 					t.Errorf("%s %s under a %s parent: %d %s, want ISSUE_CLOSED", request.method, request.path, parentStatus, refused.Code, refused.Body.String())
 				}
 			}
-			refused := rig.serve(agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{
+			refused := rig.serve(agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, brokerToken, map[string]any{
 				"status": "todo", "include_children": true,
 			}))
 			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
@@ -270,6 +299,34 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 		if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "in_progress" {
 			t.Fatalf("ancestor after controller reopen: %d %s, want in_progress", read.Code, read.Body.String())
 		}
+		child = seed(t, "Closed child of a replaced controller", "done", parent)
+		hold, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
+		if _, err := hold.Exec(t.Context(), `update project_controllers set session = $1 where project_key = $2`,
+			"replacement-controller", brokerTestProject); err != nil {
+			t.Fatal(err)
+		}
+		handler, pid := oneConnectionHandler(t, rig.deps)
+		request := agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, brokerToken, map[string]any{"status": "todo"})
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			answered <- response
+		}()
+		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+			t.Fatalf("reopen answered %d before checking the unsettled controller binding: %s", response.Code, response.Body.String())
+		}
+		if err := hold.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		refused := testwait.Receive(t, "the replaced controller's reopen to finish", answered)
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
+			t.Errorf("replaced controller: %d %s, want ISSUE_CLOSED", refused.Code, refused.Body.String())
+		}
 	})
 	t.Run("cascade", func(t *testing.T) {
 		scoped := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})
@@ -288,6 +345,11 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 				requireParentStatusConflict(t, path, reply, "")
 				if after := scoped.written(t, parent, child); after != before {
 					t.Errorf("refused cascade changed %s to %s", before, after)
+				}
+				accepted := scoped.send(t, namingToken, request.method, path, map[string]any{"status": "done", "include_children": true})
+				requireTaken(t, "close with the child in scope", accepted, http.StatusOK)
+				if status := scoped.cascadeStatus(t, child); status != "done" {
+					t.Errorf("cascade left child %s in %s, want done", child, status)
 				}
 			})
 		}
@@ -671,10 +733,8 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		}
 		return tx
 	}
-	// race starts write through a handler of one connection of its own while hold is open, waits
-	// until that connection's backend is queued behind hold, commits hold and answers what the
-	// write answered.
-	race := func(t *testing.T, rig ruleRig, hold pgx.Tx, write ruleWrite) *httptest.ResponseRecorder {
+	// Observe the waiter before the first change acquires any row lock.
+	race := func(t *testing.T, rig ruleRig, hold pgx.Tx, write ruleWrite, firstWrite func()) *httptest.ResponseRecorder {
 		t.Helper()
 		handler, pid := oneConnectionHandler(t, rig.deps)
 		answered := make(chan *httptest.ResponseRecorder, 1)
@@ -682,6 +742,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
 			t.Fatalf("%s answered %d before it waited on the test's transaction: %s", write, response.Code, response.Body.String())
 		}
+		firstWrite()
 		if err := hold.Commit(ctx); err != nil {
 			t.Fatalf("commit the test's transaction: %v", err)
 		}
@@ -693,11 +754,13 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed before the create", "in_progress", "")
 		first := hold(t, rig)
-		if _, err := first.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
-			t.Fatalf("run the close's update: %v", err)
+		closeFirst := func() {
+			if _, err := first.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
+				t.Fatalf("run the close's update: %v", err)
+			}
 		}
 		create := createUnder(parent, "Child filed during the close")
-		requireRuleRefusal(t, create.String(), race(t, rig, first, create), []ruleHolder{
+		requireRuleRefusal(t, create.String(), race(t, rig, first, create, closeFirst), []ruleHolder{
 			{parent, "Parent closed before the create", "done", "parent", parent + " (done) is the parent of the new issue and is done"},
 		})
 		var children int
@@ -718,14 +781,16 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		}
 		child := fmt.Sprintf("%s-%d", ruleProject, number)
 		first := hold(t, rig)
-		if _, err := first.Exec(ctx, `
-			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-			values ($1, $2, $3, 'Child filed before the close', $4, '{"kind":"user","id":"alice"}', 'zz')
-		`, child, ruleProject, number, parent); err != nil {
-			t.Fatalf("insert the create's child: %v", err)
+		createFirst := func() {
+			if _, err := first.Exec(ctx, `
+				insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+				values ($1, $2, $3, 'Child filed before the close', $4, '{"kind":"user","id":"alice"}', 'zz')
+			`, child, ruleProject, number, parent); err != nil {
+				t.Fatalf("insert the create's child: %v", err)
+			}
 		}
 		closeParent := patchOf(parent, map[string]any{"status": "done"})
-		requireRuleRefusal(t, closeParent.String(), race(t, rig, first, closeParent), []ruleHolder{
+		requireRuleRefusal(t, closeParent.String(), race(t, rig, first, closeParent, createFirst), []ruleHolder{
 			{child, "Child filed before the close", "triage", "child", child + " (triage) is a child of " + parent + " and is not done"},
 		})
 		if status, _ := rig.issue(t, parent); status != "in_progress" {

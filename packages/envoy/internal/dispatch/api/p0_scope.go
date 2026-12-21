@@ -88,8 +88,7 @@ func canUseControllerRole(writer issueWriter, project string) bool {
 		(writer.callerProject == "" || writer.callerProject == project)
 }
 
-// controllerP0Select finds the binding by its project key and matches the credential's session.
-const controllerP0Select = `select 1 from project_controllers where project_key = $1 and session = $2`
+const controllerSessionSelect = `select 1 from project_controllers where project_key = $1 and session = $2`
 
 // controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
 // the written project's binding. This read takes no row lock.
@@ -97,14 +96,14 @@ func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, projec
 	if !canUseControllerRole(writer, project) {
 		return "", nil
 	}
-	role, err := queryControllerP0Role(ctx, q, controllerP0Select, project, writer.actor.ID)
+	role, err := queryControllerRole(ctx, q, controllerSessionSelect, project, writer.actor.ID)
 	if err != nil {
 		return "", fmt.Errorf("read the controller of %s: %w", project, err)
 	}
 	return role, nil
 }
 
-func queryControllerP0Role(ctx context.Context, q queryer, statement, project, session string) (string, error) {
+func queryControllerRole(ctx context.Context, q queryer, statement, project, session string) (string, error) {
 	var matched int
 	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -346,7 +345,7 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	role, err := queryControllerP0Role(ctx, tx, controllerP0Select+` for share`, project, session)
+	role, err := queryControllerRole(ctx, tx, controllerSessionSelect+` for share`, project, session)
 	if err != nil {
 		return "", fmt.Errorf("lock the controller of %s: %w", project, err)
 	}

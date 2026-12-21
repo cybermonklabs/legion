@@ -34,7 +34,6 @@ type MovePlan = (
 /** One PATCH of a move, made by a keyed write of the board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
 
-/** Lets a keyboard move keep focus on the card through its placement and any rollback. */
 interface MoveListener {
   readonly placed: () => void;
   /** Called before the rollback renders, while the moved card can still hold focus. */

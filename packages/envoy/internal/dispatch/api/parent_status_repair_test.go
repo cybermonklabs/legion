@@ -466,13 +466,9 @@ func TestAStartRefusesAProjectNoneHas(t *testing.T) {
 	assertUnchanged(t, "a start refused for a missing project", before, databaseFingerprint(t, rig.database))
 }
 
-// TestARepairSkipsAReopenThatFails: a reopen of the repair that fails is logged with its issue and
-// skipped, and the pass goes on. A trigger of the test refuses the update of ACME-921's row. The
-// reopen of ACME-922, the candidate nearest the open ACME-923, walks up to ACME-921 and so fails
-// with it, and ACME-921's own reopen fails too: both stay closed and each is logged as a failed
-// reopen. Every other issue of the fixture is repaired, the start answers no error, and the pass's
-// count line says two reopens failed.
-func TestARepairSkipsAReopenThatFails(t *testing.T) {
+// A failed reopen must not stop the pass from repairing unrelated issues or let the server serve
+// with the rule still broken. The trigger fails both ACME-921 and ACME-922's planned reopen.
+func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -485,14 +481,19 @@ func TestARepairSkipsAReopenThatFails(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("refuse the update of ACME-921: %v", err)
 	}
-	records := rig.repair(t, "ACME", "ZETA")
+	logged := &logtest.Recorder{}
+	deps := rig.deps
+	deps.Logger = slog.New(logged)
+	if err := repairAtBoot(t.Context(), deps, []string{"ACME", "ZETA"}); err == nil {
+		t.Fatal("repair returned success while two closed issues still held an open issue")
+	}
 	want := rig.repaired("ACME", "ZETA")
 	for _, key := range []string{"ACME-921", "ACME-922"} {
 		want[key] = rig.loaded[key]
 	}
 	rig.requireIssues(t, want)
 	var failed, reopened []string
-	for _, record := range records {
+	for _, record := range logged.Records() {
 		record.Attrs(func(attribute slog.Attr) bool {
 			switch attribute.Key {
 			case "issue":

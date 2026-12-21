@@ -399,8 +399,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A listed close and every parent move take the dependency lock too. The chain
-		// cannot move or close under this create, without taking its issues' owner locks.
 		if rule := s.deps.ParentStatusRule; rule.On() {
 			chain, err := readRuleChain(r.Context(), tx, parentKey)
 			if err != nil {
