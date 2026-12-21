@@ -224,22 +224,6 @@ def ReportOfStep (s : State) (r : Report) : Prop :=
   T.state = TaskRunning → (stepAt T T.«at»).2 = true → reportedPhase s r (standing T) = standing T →
     (stepAt T T.«at»).1.role = r.role
 
-/-- This report does not pass a head-recording step at an empty head. It excludes exactly the headless pass named
-`headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path` at `2f9899fb`. -/
-def NoHeadlessPass (s : State) (r : Report) : Prop :=
-  ¬ (Taken s r ∧ Case.current s r = true ∧
-    (let t := Case.task s r
-     let row := { Case.row s r with commit := r.commit }
-     let head := if (stepAt t t.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved then
-       row.decision.head else row.commit
-     let head := if head == "" && t.pullState != "" then t.pullHead else head
-     s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
-       (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1)) && head == "" &&
-       (Case.stands s r == Planning || Case.stands s r == Implementing ||
-         (Case.stands s r == Testing || Case.stands s r == StepPhase) && r.verdict == VerdictPass ||
-         Case.stands s r == Reviewing && row.decision.state == DecisionApproved)) = true)
-
-instance (s : State) (r : Report) : Decidable (NoHeadlessPass s r) := by unfold NoHeadlessPass; infer_instance
 
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 instance (u : Task) : Decidable (StepsFirst u) := by unfold StepsFirst; infer_instance
@@ -345,20 +329,6 @@ theorem control_emptyHead :
 The case no longer refused is the stall named `headsUnrecorded_stalls` in
 `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 
-open Faults.HeadsUnrecorded in
-/-- A loader-shaped planner state with its current run recorded. -/
-def headWitnessState : State :=
-  { (before "") with
-    runningAgentsKnown := true
-    openRuns := [{ (default : OpenRun) with
-      generation := 2, task := "p", place := 1, role := Planner, claim := cPlanner, entry := 1 }] }
-
-/-- The planner's completion, naming `commit`. -/
-def headWitnessReport (commit : String) : Report :=
-  { (default : Report) with
-    key := "p-plan:" ++ commit, claim := "LEG-8/planner", role := Planner, task := "p", generation := 2, serving := 2,
-    entry := 1, commit, summary := "planned", body := "{\"plan\":\"done\"}",
-    record := "rec-p", version := 1, session := "s-planner" }
 
 open Faults.HeadsUnrecorded in
 /-- The planner's headless completion is taken and `HeadsKept` admits the task that implements nothing. The resulting
@@ -517,33 +487,6 @@ macro "heads_inv_dec " r:term : tactic =>
   `(tactic| (unfold Inv; exact ⟨by unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;> decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel⟩))
 
-/-- The exclusion is inhabited by a loader-contract state and a taken completion that moves the task at a named head. -/
-theorem noHeadlessPass_control :
-    Inv headWitnessState ∧ Taken headWitnessState (headWitnessReport "p1") ∧
-      NoHeadlessPass headWitnessState (headWitnessReport "p1") ∧
-      ((step headWitnessState (NewReport 200 (headWitnessReport "p1"))).1.tasks.getD 1 default).state = TaskPassed ∧
-      ((step headWitnessState (NewReport 200 (headWitnessReport "p1"))).1.tasks.getD 1 default).passedHead = "p1" :=
-  ⟨by heads_inv_dec (fun x => if x = "p" then 1 else 0), by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel⟩
-
-/-- The same loader-contract state and completion naming no head violate the exclusion and pass the task at "".
-The dependent stall is `headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on
-`infra-6532/progress-spec-path`. -/
-theorem noHeadlessPass_headless :
-    Inv headWitnessState ∧ Taken headWitnessState (headWitnessReport "") ∧
-      ¬ NoHeadlessPass headWitnessState (headWitnessReport "") ∧
-      ((step headWitnessState (NewReport 200 (headWitnessReport ""))).1.tasks.getD 1 default).state = TaskPassed ∧
-      ((step headWitnessState (NewReport 200 (headWitnessReport ""))).1.tasks.getD 1 default).passedHead = "" :=
-  ⟨by heads_inv_dec (fun x => if x = "p" then 1 else 0), by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel⟩
-
-/-- A headless pass can leave `HeadsRecorded` true: no open attester reads this planner's task. Thus the per-report
-exclusion is wider than the result-state exclusion named by `headsUnrecorded_stalls` in
-`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
-theorem noHeadlessPass_wider :
-    Inv headWitnessState ∧ ¬ NoHeadlessPass headWitnessState (headWitnessReport "") ∧
-      HeadsRecorded (step headWitnessState (NewReport 200 (headWitnessReport ""))).1 :=
-  ⟨noHeadlessPass_headless.1, noHeadlessPass_headless.2.2.1, by decide +kernel⟩
 
 /-- **Finding `cx_foreignRoleReport`: `HeadsRecorded` is not an invariant of the copy.** The start
 state keeps `Inv`, `HeadsKept` and `HeadsRecorded`, and its lines have the shape `Shape`; the fact of `y`'s completion
@@ -5523,7 +5466,7 @@ theorem writeB_treeClear {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.ro
     (htk : ∀ k, k < s.tasks.length → TaskPullCleared (taskAt s k) (taskAt s' k))
     (he : s'.evidence = s.evidence) (ha : s'.attests = s.attests) : HeadsKept s' := by
   refine heads_carry h hr he ha htl fun k hk => ?_
-  rcases htk k hk with ⟨-, e⟩ | ⟨-, e⟩ <;>
+  rcases htk k hk with e | ⟨-, e⟩ <;>
   · show shape (taskAt s' k) = _ ∧ (taskAt s' k).«at» = _ ∧ (taskAt s' k).state = _ ∧
       (taskAt s' k).passedHead = _ ∧ ((taskAt s' k).wait = _ → _)
     rw [e]
@@ -6912,7 +6855,7 @@ theorem write_startsKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
       exact ⟨rfl, rfl, Iff.rfl, fun hw => absurd hw hwa⟩
   | @treeClear s' _ _ _ _ _ hl htk _ =>
     refine startsKept_carry hN hS hl fun k hk => ?_
-    rcases htk k hk with ⟨-, e⟩ | ⟨-, e⟩ <;>
+    rcases htk k hk with e | ⟨-, e⟩ <;>
     · rw [e]
       exact ⟨rfl, rfl, Iff.rfl, placed_getD hS k⟩
   | owner => exact startsKept_of_tasks rfl hS
@@ -8081,7 +8024,7 @@ theorem write_ended {s s' : State} {Q R : List (String × Int64)} (hw : EngineWr
     exact ⟨rfl, rfl, by simp only [endedView, hw, ite_self]⟩
   | treeClear s' _ _ _ _ _ hl htk _ =>
     refine fin (hmapK hl (fun k hk' => ?_) (Or.inr hverT))
-    rcases htk k hk' with ⟨-, e⟩ | ⟨-, e⟩ <;> rw [e] <;> exact ⟨rfl, rfl, rfl⟩
+    rcases htk k hk' with e | ⟨-, e⟩ <;> rw [e] <;> exact ⟨rfl, rfl, rfl⟩
   | owner => exact fin (ended_sameK h hS rfl)
   | tree => exact fin (ended_sameK h hS rfl)
   | treeWaits => exact fin (ended_sameK h hS rfl)
