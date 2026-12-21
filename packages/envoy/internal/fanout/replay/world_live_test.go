@@ -3,6 +3,7 @@
 package replay_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -600,8 +602,8 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 // privateProjects is the project visibility reader the arms take: every project private.
 type privateProjects struct{}
 
-func (privateProjects) Visibility(string) native.ProjectVisibility {
-	return native.ProjectVisibilityPrivate
+func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 // mailboxMessage is one message of a model context's mailbox as the comparison reads it.

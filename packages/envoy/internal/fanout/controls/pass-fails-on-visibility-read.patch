@@ -1,0 +1,21 @@
+Control pass-fails-on-visibility-read of fanout-v-eligibility: a pass of partition 0's authority writer
+in which one project's read of Dispatch's project record fails or reaches its bound is discarded
+whole, so no pass record names the other projects' reads or visibilities.
+It must fail TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -394,6 +394,12 @@
+ 	started := a.owner.clock.Now()
+ 	rewrite := a.rewrittenAt.IsZero() || !started.Before(a.rewrittenAt.Add(a.rewriteEvery/2))
+ 	answers, errs, visibilities := a.readEach(ctx)
++	// Control pass-fails-on-visibility-read: one project's failed visibility read discards the pass.
++	for i, project := range a.projects {
++		if visibilities[i].Visibility == native.ProjectVisibilityUnknown {
++			return fmt.Errorf("store: partition 0's authority pass is discarded: %s's visibility could not be read", project)
++		}
++	}
+ 	read := make(map[string]bool, len(a.projects))
+ 	taken := make(map[string][]string, len(a.projects))
+ 	for i, project := range a.projects {

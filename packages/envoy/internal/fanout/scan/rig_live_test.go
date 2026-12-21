@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
@@ -127,7 +128,7 @@ func (w *world) config(holder string) scan.Config {
 		ScopePermits: native.ScopePermits,
 		Visibility:   privateProjects{},
 		Authority: store.AuthorityConfig{
-			Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"),
+			Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{},
 			PassEvery: 500 * time.Millisecond,
 		},
 		ContendEvery: 250 * time.Millisecond,
@@ -232,8 +233,8 @@ func (w *world) awaitOwned(t *testing.T, arm *scan.Arm, what string) {
 // privateProjects is the project visibility reader the arms take: every project private.
 type privateProjects struct{}
 
-func (privateProjects) Visibility(string) native.ProjectVisibility {
-	return native.ProjectVisibilityPrivate
+func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 // bearer is fan-out's account as the stand-in of Cipher takes it: any token.

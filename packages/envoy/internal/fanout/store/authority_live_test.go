@@ -2,8 +2,9 @@
 
 // Partition 0's authority writer against Cipher's real broker API, served in this process with a
 // stand-in of Dispatch's read (dispatchRead), so the writer and Cipher's handler share the one
-// declaration of the answer (wire.ProjectRepositoriesResponse); the records it stores are read back
-// at ENVOY_NOTIFICATIONS' leader.
+// declaration of the answer (wire.ProjectRepositoriesResponse), and against a stand-in of
+// Dispatch's project records (fanouttest.ProjectRecords), whose membership answer gives each
+// project's visibility; the records it stores are read back at ENVOY_NOTIFICATIONS' leader.
 
 package store_test
 
@@ -129,11 +130,14 @@ func (d *dispatchRead) reads() (inFlight, most int) {
 // /v1/project-repositories to fan-out as an edge-listener entry of BROKER_NATS_SERVICES that lists
 // projects, read as the broker's start reads one (cipherconfig.ParseNATSServices), with Dispatch's read
 // stood in for, and the account fan-out presents to it: its own projected ServiceAccount token,
-// minted by a local OIDC issuer the broker trusts for its API callers.
+// minted by a local OIDC issuer the broker trusts for its API callers. Beside it, records stands in
+// for Dispatch's project records, whose record of each of projects names it private at revision 1
+// until a test sets another.
 type cipherRig struct {
 	url      string
 	account  staticAccount
 	dispatch *dispatchRead
+	records  *fanouttest.ProjectRecords
 }
 
 // staticAccount is fan-out's account as ciphertoken.Account reads it: one token.
@@ -164,17 +168,27 @@ func startCipher(t *testing.T, projects ...string) *cipherRig {
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
+	records := fanouttest.StartProjectRecords(t)
+	for _, project := range projects {
+		records.Set(project, "private", 1)
+	}
 	return &cipherRig{
 		url:      server.URL,
 		account:  staticAccount(issuer.Mint(t, key, issuer.Claims(fanoutAccount, cipherAudience))),
 		dispatch: dispatch,
+		records:  records,
 	}
 }
 
-// authorityWriter is owner's authority writer of projects, reading c, with cfg's other fields.
+// authorityWriter is owner's authority writer of projects, reading c, and each project's
+// visibility from c's project records as fan-out's own Dispatch account where cfg names no reader,
+// with cfg's other fields.
 func authorityWriter(t *testing.T, owner *store.Owner, c *cipherRig, cfg store.AuthorityConfig, projects ...string) *store.AuthorityWriter {
 	t.Helper()
 	cfg.Projects, cfg.CipherURL, cfg.CipherAccount = projects, c.url, c.account
+	if cfg.Visibility == nil {
+		cfg.Visibility = store.NewDispatchVisibility(c.records.URL, staticAccount(fanouttest.ProjectRecordsToken), nil)
+	}
 	a, err := owner.AuthorityWriter(cfg)
 	if err != nil {
 		t.Fatalf("partition 0's authority writer: %v", err)
@@ -455,11 +469,11 @@ func TestEachRepositoryIsRecordedInLowerCaseAndAnAnswerNoRecordCanNameIsRefused(
 // private for every other.
 type publicProjects []string
 
-func (p publicProjects) Visibility(project string) native.ProjectVisibility {
+func (p publicProjects) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
 	if slices.Contains(p, project) {
-		return native.ProjectVisibilityPublic
+		return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic}, nil
 	}
-	return native.ProjectVisibilityPrivate
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 // (m14) acme/site_io belongs to public project A and is listed; acme/site.io is private and in no
@@ -597,6 +611,118 @@ func TestAFailedAndAHangingProjectReadFailOnlyThemselves(t *testing.T) {
 	requirePass(t, "a pass in which P01's read fails and P02's hangs", w.authorityRecords(t, after), owner.CopyFence(),
 		[]change{{"acme.pub", []string{"P03"}}},
 		[]listenerwire.CatchupPassProject{failedSince("P01", first), failedSince("P02", first), read("P03")})
+}
+
+// requireVisibilities fails the test unless records end in a pass record whose lines name each
+// project's visibility as want writes them: each project, then its visibility or (none), then "; ".
+func requireVisibilities(t *testing.T, what string, records []authorityRecord, want string) {
+	t.Helper()
+	if len(records) == 0 || records[len(records)-1].pass == nil {
+		t.Fatalf("%s: the records are %+v, want a pass record last", what, records)
+	}
+	got := ""
+	for _, line := range records[len(records)-1].pass.Projects {
+		visibility := string(line.Visibility)
+		if line.Visibility == native.ProjectVisibilityUnknown {
+			visibility = "(none)"
+		}
+		got += line.Project + " " + visibility + "; "
+	}
+	if got != want {
+		t.Errorf("%s: the pass record names the visibilities %s, want %s", what, got, want)
+	}
+}
+
+// Dispatch's membership answer gives a project's visibility and the revision of the record that set
+// it (store.DispatchVisibility), read as fan-out's own account: public and private as they are,
+// closing, and a word the reader does not know, as private. A 503, a project Dispatch does not hold
+// and an account Dispatch refuses are each the read's error.
+func TestDispatchsMembershipAnswerGivesEachProjectsVisibilityAndItsRevision(t *testing.T) {
+	records := fanouttest.StartProjectRecords(t)
+	records.Set("PUB", "public", 3)
+	records.Set("PRIV", "private", 5)
+	records.Set("CLOSING", "closing", 8)
+	records.Set("ODD", "secret", 13)
+	records.Set("DOWN", "public", 21)
+	records.Fail("DOWN")
+	reader := store.NewDispatchVisibility(records.URL, staticAccount(fanouttest.ProjectRecordsToken), nil)
+	for _, row := range []struct {
+		project string
+		want    protocol.ProjectVisibility
+	}{
+		{"PUB", protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic, Revision: 3}},
+		{"PRIV", protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: 5}},
+		{"CLOSING", protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: 8}},
+		{"ODD", protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: 13}},
+	} {
+		if got, err := reader.Visibility(testwait.Context(t), row.project); err != nil || got != row.want {
+			t.Errorf("the read of %s = %+v, %v; want %+v", row.project, got, err, row.want)
+		}
+	}
+	for _, project := range []string{"DOWN", "NONE"} {
+		if got, err := reader.Visibility(testwait.Context(t), project); err == nil {
+			t.Errorf("the read of %s = %+v; want its error", project, got)
+		}
+	}
+	stranger := store.NewDispatchVisibility(records.URL, staticAccount("another-account"), nil)
+	if got, err := stranger.Visibility(testwait.Context(t), "PUB"); err == nil {
+		t.Errorf("the read of PUB as an account Dispatch refuses = %+v; want its error", got)
+	}
+}
+
+// A project whose record Dispatch names closing, while its switch to private runs, is named private
+// in its line of the pass, beside a public project named public.
+func TestAClosingProjectIsNamedPrivateInItsPassLine(t *testing.T) {
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01", "P02")
+	cipher.dispatch.answer("P01", "acme/one")
+	cipher.dispatch.answer("P02", "acme/two")
+	cipher.records.Set("P01", "closing", 9)
+	cipher.records.Set("P02", "public", 2)
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01", "P02")
+
+	after := w.lastSeq(t)
+	pass(t, a)
+	requireVisibilities(t, "the pass while P01 is closing", w.authorityRecords(t, after), "P01 private; P02 public; ")
+}
+
+// Each pass reads each project's visibility from Dispatch's project record and names it in the
+// project's line of the pass record: P01 public, P02 private and P03 public. A project whose read of
+// Dispatch is answered 503, P01, and one whose read reaches the writer's bound, P02, fail their own
+// visibility alone: the next pass is stored, each project's read of Cipher succeeds, and their lines
+// name no visibility while P03's names the private visibility Dispatch's record now gives it. Once
+// Dispatch answers again, giving P01 private and P02 public, the pass after names them so.
+func TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt(t *testing.T) {
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01", "P02", "P03")
+	cipher.dispatch.answer("P01", "acme/one")
+	cipher.dispatch.answer("P02", "acme/two")
+	cipher.dispatch.answer("P03", "acme/three")
+	cipher.records.Set("P01", "public", 3)
+	cipher.records.Set("P02", "private", 5)
+	cipher.records.Set("P03", "public", 1)
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{ReadTimeout: time.Second}, "P01", "P02", "P03")
+	after := w.lastSeq(t)
+	pass(t, a)
+	requireVisibilities(t, "the first pass", w.authorityRecords(t, after), "P01 public; P02 private; P03 public; ")
+
+	cipher.records.Fail("P01")
+	cipher.records.Hang("P02")
+	cipher.records.Set("P03", "private", 2)
+	after = w.lastSeq(t)
+	pass(t, a)
+	records := w.authorityRecords(t, after)
+	requirePass(t, "a pass in which P01's visibility read fails and P02's hangs", records, owner.CopyFence(),
+		nil, []listenerwire.CatchupPassProject{read("P01"), read("P02"), read("P03")})
+	requireVisibilities(t, "a pass in which P01's visibility read fails and P02's hangs", records, "P01 (none); P02 (none); P03 private; ")
+
+	cipher.records.Set("P01", "private", 4)
+	cipher.records.Set("P02", "public", 6)
+	after = w.lastSeq(t)
+	pass(t, a)
+	requireVisibilities(t, "the pass once Dispatch answers again", w.authorityRecords(t, after), "P01 private; P02 public; P03 private; ")
 }
 
 // A pass reads its projects at most eight at once, each bounded by five seconds: twelve projects

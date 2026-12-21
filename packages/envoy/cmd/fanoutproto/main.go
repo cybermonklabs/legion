@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -293,11 +294,12 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 
 // armConfig is the owners' configuration of v, which the router arm's router runs with too: its
 // partition count and holder, its Batch, the context cap, the agent-input cut, partition 0's
-// authority writer reading v's projects from Cipher as the projected token the token file holds, and
-// the contracts' scope predicate with the private projects bucket's visibility; every interval the
-// store's and the arm's own constant. Each owner reads envoy_context_records through the store's
-// head-record adapter, from the first epoch of the bucket's source, counts the guard's unreadable
-// subjects on unreadable, logs on logger, and hands each source it decides to trace.
+// authority writer reading v's projects from Cipher, and each project's visibility from Dispatch's
+// project records, as the projected token each token file holds, and the contracts' scope predicate
+// with the private projects bucket's visibility; every interval the store's and the arm's own
+// constant. Each owner reads envoy_context_records through the store's head-record adapter, from
+// the first epoch of the bucket's source, counts the guard's unreadable subjects on unreadable, logs
+// on logger, and hands each source it decides to trace.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) scan.Config {
 	return scan.Config{
 		Partitions:      v.partitions,
@@ -311,6 +313,7 @@ func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable
 			Projects:      v.projects,
 			CipherURL:     v.cipherURL,
 			CipherAccount: ciphertoken.NewAccountToken(cipherTokenFileSetting, v.cipherTokenFile),
+			Visibility:    store.NewDispatchVisibility(v.dispatchURL, ciphertoken.NewAccountToken(dispatchTokenFileSetting, v.dispatchTokenFile), nil),
 		},
 		Logger:     logger,
 		Unreadable: unreadable,
@@ -361,8 +364,10 @@ const visibilityFor = 30 * time.Second
 
 // privateProjects reads each project's visibility from the private projects bucket
 // (bus.PrivateProjectsBucket), which holds a key of each private project: a project with a key is
-// private, one with none public, and one it cannot read unknown, which the scope predicate permits
-// only to a scope that names it. It keeps each answer visibilityFor.
+// private, one with none public, and a read that fails is its error, which the core takes as
+// unknown, which the scope predicate permits only to a scope that names it. The bucket holds no
+// revision of Dispatch's project record, so each answer names none. It keeps each answer, a failure
+// among them, visibilityFor.
 type privateProjects struct {
 	js jetstream.JetStream
 
@@ -371,40 +376,41 @@ type privateProjects struct {
 	read   map[string]visibility
 }
 
-// visibility is one project's visibility and when it was read.
+// visibility is one project's visibility, or the failure of its read, and when it was read.
 type visibility struct {
 	value native.ProjectVisibility
+	err   error
 	at    time.Time
 }
 
-func (p *privateProjects) Visibility(project string) native.ProjectVisibility {
+func (p *privateProjects) Visibility(ctx context.Context, project string) (protocol.ProjectVisibility, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if v, ok := p.read[project]; ok && time.Since(v.at) < visibilityFor {
-		return v.value
+		return protocol.ProjectVisibility{Visibility: v.value}, v.err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	value := native.ProjectVisibilityUnknown
+	v := visibility{at: time.Now()}
 	if p.bucket == nil {
-		if bucket, err := p.js.KeyValue(ctx, bus.PrivateProjectsBucket); err == nil {
-			p.bucket = bucket
-		}
+		p.bucket, v.err = p.js.KeyValue(ctx, bus.PrivateProjectsBucket)
 	}
 	if p.bucket != nil {
 		_, err := p.bucket.Get(ctx, project)
 		switch {
 		case err == nil:
-			value = native.ProjectVisibilityPrivate
+			v.value = native.ProjectVisibilityPrivate
 		case errors.Is(err, jetstream.ErrKeyNotFound):
-			value = native.ProjectVisibilityPublic
+			v.value = native.ProjectVisibilityPublic
+		default:
+			v.err = err
 		}
 	}
 	if p.read == nil {
 		p.read = map[string]visibility{}
 	}
-	p.read[project] = visibility{value: value, at: time.Now()}
-	return value
+	p.read[project] = v
+	return protocol.ProjectVisibility{Visibility: v.value}, v.err
 }
 
 func usage(w io.Writer) {

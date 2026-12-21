@@ -118,7 +118,7 @@ func scanConfig(w *world, term int, clk *clocktest.Fake) scan.Config {
 		Partitions: 1, Holder: holder(term), ContextCap: 8,
 		ScopePermits: native.ScopePermits, Visibility: privateProjects{}, FreshnessWindow: freshnessWindow,
 		Authority: store.AuthorityConfig{
-			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), PassEvery: passEvery,
+			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{}, PassEvery: passEvery,
 		},
 		CheckpointEvery: receiveWait, LivenessEvery: beyondTheTrace, FenceRefreshEvery: beyondTheTrace,
 		RetryEvery: 100 * time.Millisecond, Clock: clk,

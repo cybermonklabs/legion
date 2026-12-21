@@ -31,11 +31,12 @@ import (
 
 // Repository authority. Partition 0's owner reads, for each project of its required list, which
 // repositories the project's issues resolve to, from Cipher's GET /v1/project-repositories
-// (wire.ProjectRepositoriesResponse), and stores what it read in ENVOY_NOTIFICATIONS: a record of
-// each repository key whose sets changed, the authority index, and then one pass record naming each
-// project read and each failed (listenerwire's CatchupRepositoryAuthorityRecord,
-// CatchupAuthorityIndex and CatchupPassRecord), which every partition's protocol core applies at
-// their sequences and catch-up's reader reads by sequence.
+// (wire.ProjectRepositoriesResponse), and the project's visibility, from Dispatch's project record,
+// and stores what it read in ENVOY_NOTIFICATIONS: a record of each repository key whose sets
+// changed, the authority index, and then one pass record naming each project read, each failed and
+// each project's visibility (listenerwire's CatchupRepositoryAuthorityRecord, CatchupAuthorityIndex
+// and CatchupPassRecord), which every partition's protocol core applies at their sequences and
+// catch-up's reader reads by sequence.
 
 // The authority writer's times and bounds, each the default of its AuthorityConfig field where it
 // has one.
@@ -70,6 +71,9 @@ type AuthorityConfig struct {
 	CipherAccount ciphertoken.Account
 	// HTTPClient sends the reads; nil is a client with a transport of its own.
 	HTTPClient *http.Client
+	// Visibility reads each project's visibility from Dispatch's project record in each pass, as
+	// fan-out's own Dispatch account (DispatchVisibility); required.
+	Visibility protocol.VisibilityReader
 	// Stored is the last authority partition 0's owner stored for each project, the
 	// FanoutAuthorityState of its key authority.0.<project> of envoy_fanout as the owner's
 	// activation recovered it: the repositories whose set in force names the project
@@ -97,6 +101,11 @@ type AuthorityConfig struct {
 // and a repository of the key it does not list has no set. So acme/a.b and acme/a_b, whose events
 // share one subject and its key, each have a set of their own in one record, and the protocol core
 // decides each event by the set of the repository the event itself names.
+//
+// Beside each project's read, a pass reads the project's visibility from Dispatch's project record
+// (AuthorityConfig.Visibility), under the same bound, and names it in the project's line of the
+// pass record. A visibility read that fails or reaches its bound fails that project's visibility
+// alone: the line names none, and the pass goes on.
 //
 // A pass then stores a record of each key whose sets changed, those that only take projects out of
 // a set first; then the authority index, each key with a set in force and the sequence of its
@@ -245,7 +254,7 @@ func keyOf(repository string) (string, error) {
 
 // AuthorityWriter is partition 0's authority writer (AuthorityWriter). An owner of another
 // partition, and a configuration that names no project, names a project twice, names more than a
-// pass record holds or names no Cipher, refuse it.
+// pass record holds, names no Cipher or names no visibility reader, refuse it.
 func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 	if o.cfg.Partition != 0 {
 		return nil, fmt.Errorf("store: partition %d's owner writes no authority: partition 0's does", o.cfg.Partition)
@@ -260,6 +269,8 @@ func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 		return nil, fmt.Errorf("store: the authority writer's configuration names %d projects, past the %d a pass record names", len(projects), listenerwire.CatchupAuthorityProjectsMax)
 	case cfg.CipherURL == "" || cfg.CipherAccount == nil:
 		return nil, errors.New("store: the authority writer's configuration names no Cipher URL or no account to present to it")
+	case cfg.Visibility == nil:
+		return nil, errors.New("store: the authority writer's configuration names no reader of each project's visibility")
 	case cfg.PassEvery < 0 || cfg.RewriteEvery < 0 || cfg.ReadTimeout < 0:
 		return nil, errors.New("store: an authority writer's interval or read bound is negative")
 	}
@@ -382,7 +393,7 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	}
 	started := a.owner.clock.Now()
 	rewrite := a.rewrittenAt.IsZero() || !started.Before(a.rewrittenAt.Add(a.rewriteEvery/2))
-	answers, errs := a.readEach(ctx)
+	answers, errs, visibilities := a.readEach(ctx)
 	read := make(map[string]bool, len(a.projects))
 	taken := make(map[string][]string, len(a.projects))
 	for i, project := range a.projects {
@@ -410,8 +421,8 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 		}
 	}
 	lines := make([]listenerwire.CatchupPassProject, 0, len(a.projects))
-	for _, project := range a.projects {
-		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded}
+	for i, project := range a.projects {
+		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded, Visibility: visibilities[i].Visibility}
 		if !read[project] {
 			line.Outcome = listenerwire.CatchupPassFailed
 			if last := a.standing[project].lastPass; last > 0 {
@@ -1012,23 +1023,43 @@ func (o *Owner) sleep(ctx context.Context) error {
 	return err
 }
 
-// readEach reads every project's answer, each on its own and at most authorityReadsAtOnce at once,
-// and returns once every read has ended: each project's repositories and error, in a.projects'
-// order.
-func (a *AuthorityWriter) readEach(ctx context.Context) ([][]string, []error) {
+// readEach reads every project's answer, and beside it the project's visibility, each on its own
+// and at most authorityReadsAtOnce projects at once, and returns once every read has ended: each
+// project's repositories and error, and its visibility (readVisibility), in a.projects' order.
+func (a *AuthorityWriter) readEach(ctx context.Context) ([][]string, []error, []protocol.ProjectVisibility) {
 	answers := make([][]string, len(a.projects))
 	errs := make([]error, len(a.projects))
+	visibilities := make([]protocol.ProjectVisibility, len(a.projects))
 	slots := make(chan struct{}, authorityReadsAtOnce)
 	var reads sync.WaitGroup
 	for i, project := range a.projects {
 		reads.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
+			var visibility sync.WaitGroup
+			visibility.Go(func() { visibilities[i] = a.readVisibility(ctx, project) })
 			answers[i], errs[i] = a.read(ctx, project)
+			visibility.Wait()
 		})
 	}
 	reads.Wait()
-	return answers, errs
+	return answers, errs, visibilities
+}
+
+// readVisibility reads project's visibility from Dispatch's project record
+// (AuthorityConfig.Visibility), bounded by the writer's ReadTimeout. A read that fails or reaches its
+// bound fails that project's visibility alone: it is reported, and answers the zero
+// ProjectVisibility, so the project's line of the pass names no visibility.
+func (a *AuthorityWriter) readVisibility(ctx context.Context, project string) protocol.ProjectVisibility {
+	ctx, cancel := a.owner.clock.WithTimeout(ctx, a.readTimeout)
+	defer cancel()
+	visibility, err := a.cfg.Visibility.Visibility(ctx, project)
+	if err != nil {
+		a.owner.log.Warn("partition 0's authority pass could not read a project's visibility; the pass names none for it",
+			"project", project, "error", err)
+		return protocol.ProjectVisibility{}
+	}
+	return visibility
 }
 
 // read asks Cipher for project's repositories, bounded by the writer's ReadTimeout, and answers

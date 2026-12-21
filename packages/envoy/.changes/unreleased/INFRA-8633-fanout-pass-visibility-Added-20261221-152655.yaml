@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Partition 0's authority writer reads each project's visibility from Dispatch's project record in
+  each pass, beside its read of Cipher, and names it in the project's line of the pass record
+  (`CatchupPassProject.visibility`), so catch-up's scope decision reads it rather than unknown. It
+  reads Dispatch's membership answer, `GET /api/v2/projects/{key}/membership` asked with no person,
+  as fan-out's own projected ServiceAccount token (`store.DispatchVisibility`): `public` is public,
+  and `private`, `closing` and any other word are private. Each read is bounded as a read of Cipher
+  is, at most eight projects at once and five seconds each, and a read that fails or reaches its
+  bound leaves that project's line with no visibility while the pass is stored. The writer and the
+  protocol core read through the one interface, `protocol.VisibilityReader`, which now takes a
+  context and answers a `protocol.ProjectVisibility`, the visibility and the revision of the
+  project record that set it, or its error, which the core takes as unknown. `envoy-fanoutproto`
+  requires `ENVOY_FANOUT_DISPATCH_URL` and `ENVOY_FANOUT_DISPATCH_TOKEN_FILE`.
+time: 2026-12-21T15:26:55Z
+custom:
+    Issue: INFRA-8633

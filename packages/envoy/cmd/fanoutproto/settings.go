@@ -45,6 +45,10 @@ const (
 	// projected token fan-out presents to it.
 	cipherURLSetting       = "ENVOY_FANOUT_CIPHER_URL"
 	cipherTokenFileSetting = "ENVOY_FANOUT_CIPHER_TOKEN_FILE"
+	// dispatchURLSetting is Dispatch's base URL, and dispatchTokenFileSetting names the file of the
+	// projected token fan-out presents to it.
+	dispatchURLSetting       = "ENVOY_FANOUT_DISPATCH_URL"
+	dispatchTokenFileSetting = "ENVOY_FANOUT_DISPATCH_TOKEN_FILE"
 	// agentInputAfterSetting is the agent-input cut, <source stream id>:<sequence>.
 	agentInputAfterSetting = "ENVOY_FANOUT_AGENT_INPUT_AFTER"
 	// batchSetting is each partition's most decided sources above its committed checkpoint at once
@@ -88,6 +92,8 @@ func settings() []serviceboot.Setting {
 		{Name: projectsSetting, Type: "list", Default: "none", RuleText: "nonempty comma-separated project keys, each once", Required: "always", Description: "the projects partition 0's authority writer reads"},
 		{Name: cipherURLSetting, Type: "URL", Default: "none", RuleText: "http or https URL with a host", Required: "always", Description: "Cipher's base URL, which the authority writer reads"},
 		{Name: cipherTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file", Required: "always", Description: "the projected token the authority writer presents to Cipher"},
+		{Name: dispatchURLSetting, Type: "URL", Default: "none", RuleText: "http or https URL with a host", Required: "always", Description: "Dispatch's base URL, whose project records the authority writer reads each project's visibility from"},
+		{Name: dispatchTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file", Required: "always", Description: "the projected token the authority writer presents to Dispatch"},
 		{Name: agentInputAfterSetting, Type: "position", Default: "unset, no agent-input source is routed", RuleText: "<source stream id>:<sequence>", Description: "the agent-input cut, above which the daemon's agent-input family is routed"},
 		{Name: batchSetting, Type: "integer", Default: strconv.Itoa(scan.DefaultBatch), RuleText: "whole number, at least 1", Description: "the most decided sources each partition holds above its committed checkpoint at once"},
 		{Name: decisionTraceSetting, Type: "word", Default: traceOff, RuleText: traceOff + " or " + traceOn, Description: "whether the replica logs each source its owners decide from its start; SIGUSR1 turns that on and SIGUSR2 off while it runs"},
@@ -105,6 +111,8 @@ type values struct {
 	contextCap                 int
 	projects                   []string
 	cipherURL, cipherTokenFile string
+	dispatchURL                string
+	dispatchTokenFile          string
 	agentInputAfter            *protocol.Position
 	batch                      int
 	decisionTrace              bool
@@ -177,17 +185,11 @@ func readSettings(environ []string) (values, error) {
 	if v.projects, err = readProjects(set); err != nil {
 		return values{}, err
 	}
-	if v.cipherURL, err = required(cipherURLSetting, "Cipher's base URL"); err != nil {
+	if v.cipherURL, v.cipherTokenFile, err = readService(set, cipherURLSetting, cipherTokenFileSetting, "Cipher"); err != nil {
 		return values{}, err
 	}
-	if parsed, err := url.Parse(v.cipherURL); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return values{}, fmt.Errorf("invalid %s: want an http or https URL with a host", cipherURLSetting)
-	}
-	if v.cipherTokenFile, err = required(cipherTokenFileSetting, "name the file of the projected token fan-out presents to Cipher"); err != nil {
+	if v.dispatchURL, v.dispatchTokenFile, err = readService(set, dispatchURLSetting, dispatchTokenFileSetting, "Dispatch"); err != nil {
 		return values{}, err
-	}
-	if _, err := os.Stat(v.cipherTokenFile); err != nil {
-		return values{}, fmt.Errorf("%s names a file that cannot be read", cipherTokenFileSetting)
 	}
 	if raw, ok := set[agentInputAfterSetting]; ok {
 		if v.agentInputAfter, err = readPosition(raw); err != nil {
@@ -214,6 +216,25 @@ func readSettings(environ []string) (values, error) {
 		}
 	}
 	return v, nil
+}
+
+// readService reads from set a service's base URL under urlSetting, required and an http or https
+// URL with a host, and the file of the projected token fan-out presents to it under tokenSetting,
+// required and a file that can be read. A refusal names the setting, never its value.
+func readService(set map[string]string, urlSetting, tokenSetting, service string) (baseURL, tokenFile string, err error) {
+	if baseURL = set[urlSetting]; strings.TrimSpace(baseURL) == "" {
+		return "", "", fmt.Errorf("%s is required: %s's base URL", urlSetting, service)
+	}
+	if parsed, err := url.Parse(baseURL); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", "", fmt.Errorf("invalid %s: want an http or https URL with a host", urlSetting)
+	}
+	if tokenFile = set[tokenSetting]; strings.TrimSpace(tokenFile) == "" {
+		return "", "", fmt.Errorf("%s is required: name the file of the projected token fan-out presents to %s", tokenSetting, service)
+	}
+	if _, err := os.Stat(tokenFile); err != nil {
+		return "", "", fmt.Errorf("%s names a file that cannot be read", tokenSetting)
+	}
+	return baseURL, tokenFile, nil
 }
 
 // readNATSURLs reads natsURLsSetting from set: required, and each server URL one nats.go reads as
