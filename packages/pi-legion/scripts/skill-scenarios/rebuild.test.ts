@@ -524,16 +524,6 @@ test("rebuild reads Dispatch as of the case's time", async () => {
           url: "https://example.invalid/reviews/1",
           comment: 1,
         },
-        laneOutputs: ["example-check exited 1"],
-        permittedLanes: [
-          {
-            output: "example-suite",
-            suite: "example_suite",
-            need: "ci_check",
-            needAnchors: ["c-example"],
-            source: "c-example",
-          },
-        ],
         changedTextPath: "docs/example.md",
         programNames: [{ name: "example-check", definingPath: "scripts/example.test.ts" }],
       },
@@ -1413,7 +1403,7 @@ console.log(JSON.stringify({
       commit,
       world: {
         ...kase.world,
-        evidence: { laneOutputs: ["STORED-TASK-UNIQUE-MARKER-evidence"] },
+        evidence: { failedCheck: "STORED-TASK-UNIQUE-MARKER-evidence" },
       },
     },
     dir,

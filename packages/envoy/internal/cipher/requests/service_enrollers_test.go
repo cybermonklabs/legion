@@ -35,7 +35,7 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 	m, _, _, _ := newFixture(t)
 	fixtureStore(m).Put(listedSecret(workerKey, policy.OwnerShared, policy.TierAgent, workerService))
 	fixtureStore(m).Put(listedSecret(daemonKey, policy.OwnerShared, policy.TierAgent, daemonService))
-	m.Policy = policytest.Current(t, fixtureStore(m), fixtureService, workerService, daemonService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, policytest.ProfilesFile(), fixtureService, workerService, daemonService)
 	m.ServicesByAccount = map[string]string{workerAccount: workerService}
 
 	t.Run("legion-daemon=legion-worker listed", func(t *testing.T) {
@@ -95,7 +95,7 @@ func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
 	ctx := context.Background()
 	m, _, _, _ := newFixture(t)
 	fixtureStore(m).Put(listedSecret(workerKey, policy.OwnerShared, policy.TierAgent, workerService))
-	m.Policy = policytest.Current(t, fixtureStore(m), fixtureService, workerService, daemonService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, policytest.ProfilesFile(), fixtureService, workerService, daemonService)
 	m.ServicesByAccount = map[string]string{workerAccount: workerService}
 	m.ServiceEnrollers = map[string][]string{daemonService: {workerService}}
 

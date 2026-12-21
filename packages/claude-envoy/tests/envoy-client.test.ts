@@ -2,14 +2,16 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
-import { SignInEndedError } from "@legion/cipher-client/token-errors"
-import { MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
+import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
+import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { type SentEnvoyMessage, sendEnvoyMessage } from "../src/envoy-client"
 import { shellWord } from "../src/send-arguments"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -179,7 +181,11 @@ test("envoy-send whose key another sender's message holds says it was not delive
   expect(requests).toHaveLength(1)
 })
 
-function waitingCredential(words: string, ready: () => string | undefined = () => undefined) {
+function waitingCredential(
+  words: string,
+  ready: () => string | undefined = () => undefined,
+  refusal: (words: string) => Error = (said) => new Error(said),
+) {
   const given: (AbortSignal | undefined)[] = []
   return {
     given,
@@ -190,7 +196,7 @@ function waitingCredential(words: string, ready: () => string | undefined = () =
         const token = ready()
         if (token !== undefined) return { Authorization: `DPoP ${token}` }
         const { promise, reject } = Promise.withResolvers<Readonly<Record<string, string>>>()
-        signal?.addEventListener("abort", () => reject(new Error(words)), { once: true })
+        signal?.addEventListener("abort", () => reject(refusal(words)), { once: true })
         return promise
       },
       stale: () => {},
@@ -222,19 +228,38 @@ test("a send whose credential waits on a pod's missing registration goes without
   expect(requests.map((one) => one.authorization)).toEqual([null, "DPoP registered-token"])
 }, 20_000)
 
-test("a send whose credential's trade never answers goes without it, and a listener that asks for none takes it", async () => {
-  // The credential waits the attempt's 5 s less the request's 1 s reserve (`credentialDeadline`),
-  // then the send goes without it, as envoy-client's transport does.
+test("a send whose credential's trade never answers sends nothing on its first attempt, and goes without the credential on its last", async () => {
+  // Each attempt's credential waits the attempt's 5 s less the request's 1 s reserve
+  // (`credentialDeadline`). A trade still unanswered then holds the first attempt back; the last
+  // goes without it, and a listener that asks for none takes it. The row holds each 4 s share.
   requests.length = 0
-  const started = Date.now()
-  await sendEnvoyMessage({
-    baseUrl: server.url.origin,
-    credential: waitingCredential("the secrets broker has not yet answered the trade").credential,
-    targetSession: "ses_receiver",
-    message: "sent without a credential",
-  })
-  expect(Date.now() - started).toBeLessThan(5_000)
-  expect(requests.map((one) => one.authorization)).toEqual([null])
+  const share = holdDeadlines(
+    LISTENER_CALL_TIMEOUT_MS - Math.min(1_000, LISTENER_CALL_TIMEOUT_MS / 2),
+  )
+  try {
+    const sending = sendEnvoyMessage({
+      baseUrl: server.url.origin,
+      credential: waitingCredential(
+        "this machine",
+        undefined,
+        (identity) => new TradeUnansweredError(identity),
+      ).credential,
+      targetSession: "ses_receiver",
+      message: "sent without a credential",
+    })
+    await until("the first attempt's share armed", () => share.held.length > 0)
+    share.end()
+    await until(
+      "the last attempt's share armed, or a request sent",
+      () => share.held.length > 1 || requests.length > 0,
+    )
+    expect(requests, "the first attempt went without the credential").toEqual([])
+    share.end()
+    await settled("the send once its last share ended", sending)
+    expect(requests.map((one) => one.authorization)).toEqual([null])
+  } finally {
+    share.restore()
+  }
 }, 20_000)
 
 // A listener that wants a credential refuses a request without one at its auth gate, before any

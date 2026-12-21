@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -102,13 +103,13 @@ func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 		{
 			name:     "extension files missing",
 			variable: "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL",
-			sqlstate: "SQLSTATE 0A000",
+			sqlstate: "SQLSTATE " + pgerrcode.FeatureNotSupported,
 			postgres: "is not available",
 		},
 		{
 			name:     "library not preloaded",
 			variable: "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL",
-			sqlstate: "SQLSTATE P0001",
+			sqlstate: "SQLSTATE " + pgerrcode.RaiseException,
 			postgres: "pg_textsearch library not loaded",
 		},
 	} {

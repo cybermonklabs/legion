@@ -67,7 +67,7 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 	machine, enrollmentID, key, _ := newAppFixture(t)
 	capture := captureRecords(machine)
 	fixtureStore(machine).Put(requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine), askingProfile, fixtureService)
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, askingProfile, fixtureService)
 	var value string
 	var accounts []string
 	var leftOut map[string][]string

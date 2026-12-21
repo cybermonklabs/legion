@@ -187,7 +187,7 @@ func TestTheJudgesApprovalGrantsUnderTheRecordsOwnApprover(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
 			req := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the key", 600, c.secret)
 
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"})
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"}, m.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil || dec.State != "granted" || dec.GrantID == "" {
 				t.Fatalf("ApplyJudgeDecision = %+v, %v; want a granted decision", dec, err)
 			}
@@ -315,7 +315,7 @@ func TestApplyJudgeDecisionRefusesARecordTheTagsDoNotAdmit(t *testing.T) {
 				c.tagsAfter(t, m)
 			}
 
-			_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+			_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 			if !errors.Is(err, record.ErrNotJudgeable) {
 				t.Fatalf("ApplyJudgeDecision = %v; want record.ErrNotJudgeable", err)
 			}
@@ -345,7 +345,7 @@ func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 			verdict := map[string]any{"verdict": "grant"}
 
 			if judgeFirst {
-				if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, verdict); err != nil || dec.GrantID == "" {
+				if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, verdict, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.GrantID == "" {
 					t.Fatalf("the judge's approval = %+v, %v; want a grant", dec, err)
 				}
 				if dec, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator); !errors.Is(err, ErrTerminal) {
@@ -358,7 +358,7 @@ func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 				if dec, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator); err != nil || dec.GrantID == "" {
 					t.Fatalf("the person's approval = %+v, %v; want a grant", dec, err)
 				}
-				if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, verdict); !errors.Is(err, ErrTerminal) {
+				if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, verdict, m.scopeForDecision(t.Context(), *req.RecordID)); !errors.Is(err, ErrTerminal) {
 					t.Fatalf("the judge deciding after the person = %+v, %v; want ErrTerminal", dec, err)
 				}
 			}
@@ -431,7 +431,7 @@ func TestTheJudgedRowSaysWhatTheTransactionDid(t *testing.T) {
 				c.before(t, m, enr)
 			}
 
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil {
 				t.Fatalf("ApplyJudgeDecision = %+v, %v; want the decision made", dec, err)
 			}
@@ -469,7 +469,7 @@ func TestTheJudgeSettlesNoWithheldName(t *testing.T) {
 		t.Fatalf("withhold the name: %v", err)
 	}
 
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of a withheld name = %+v, %v; want record.ErrNotApprover", dec, err)
 	}
@@ -512,7 +512,7 @@ func TestTheJudgeSettlesNoAdminSecret(t *testing.T) {
 	retag(t, m, adminSecret())
 	req := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the admin console", 600, adminSecretName)
 
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of an administrator's secret = %+v, %v; want record.ErrNotApprover", dec, err)
 	}
@@ -548,7 +548,7 @@ func TestTheJudgeDecidesNoFederationSecret(t *testing.T) {
 		t.Fatalf("a federation key's request was held for the judge: handed %+v, judge deciding %v", watched.handed, req.JudgeDeciding)
 	}
 
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of a federation secret = %+v, %v; want record.ErrNotApprover", dec, err)
 	}

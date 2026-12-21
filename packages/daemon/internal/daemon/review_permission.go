@@ -188,7 +188,7 @@ const tokenRefusedWait = 5 * time.Second
 // reason is returned as is.
 func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo.Repository) (githubrest.Client, appauth.Lease, ghrepo.Repository, error) {
 	serving := w.repositories.serving(repository)
-	lease, err := w.tokens.Token(ctx, appauth.Review, serving.Owner(), []string{serving.Name()})
+	lease, err := w.tokens.Token(ctx, appauth.Review, serving.Owner())
 	if err != nil {
 		if appauth.Pending(err) {
 			return githubrest.Client{}, appauth.Lease{}, serving, &intake.RetryLater{After: time.Minute,

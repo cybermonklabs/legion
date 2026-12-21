@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +38,7 @@ func TestTheSlackChannelsColumnRefusesABadList(t *testing.T) {
 	} {
 		_, err := database.Pool.Exec(ctx, `update projects set slack_channels = $2 where key = $1`, "PUB", refused.channels)
 		if !isCheckViolation(err) {
-			t.Errorf("%s: update = %v, want check_violation (23514)", refused.name, err)
+			t.Errorf("%s: update = %v, want check_violation (%s)", refused.name, err, pgerrcode.CheckViolation)
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set slack_channels = $2 where key = $1`,
@@ -51,8 +51,7 @@ func TestTheSlackChannelsColumnRefusesABadList(t *testing.T) {
 }
 
 func isCheckViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23514"
+	return store.ReadSQLState(err).Is(pgerrcode.CheckViolation)
 }
 
 func slackChannelsOf(t *testing.T, q store.Queryer, key string) []string {

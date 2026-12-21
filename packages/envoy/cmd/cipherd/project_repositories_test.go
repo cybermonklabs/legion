@@ -57,8 +57,13 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 		t.Fatalf("with Dispatch down the edge listener was answered %d %v, want 503 REPOSITORIES_UNKNOWN", status, answer)
 	}
 
+	// Without BROKER_PROJECT_ACCESS_URL or beside it, a broker's policy configuration can be another
+	// one than the head's, which the broker before it committed, so each starts at the next profile
+	// generation, as a deployment's must.
+	generation := int64(0)
 	for name, settings := range map[string][]string{"no Dispatch at all": nil, "BROKER_PROJECT_ACCESS_URL alone": rig.access} {
-		unwired := newPlainBroker(startBroker(t, brokerOptions{Env: rig.env(nats, apiAccounts, settings)}).Addr)
+		generation++
+		unwired := newPlainBroker(startBroker(t, brokerOptions{Env: rig.env(nats, apiAccounts, settings, []string{emptyProfilesAt(t, generation)})}).Addr)
 		status, answer = unwired.callAs(t, http.MethodGet, "/v1/project-repositories?project=PRIV", edge, "", "")
 		if status != http.StatusServiceUnavailable || answer["code"] != "REPOSITORIES_UNKNOWN" {
 			t.Fatalf("a broker with %s and no BROKER_PROJECT_REPOSITORIES_URL answered the edge listener %d %v, want 503 REPOSITORIES_UNKNOWN", name, status, answer)

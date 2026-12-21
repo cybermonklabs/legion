@@ -122,7 +122,7 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     expect((await getIssue(echo.key)).closed_at).not.toBeNull();
 
     // Out of Done reopens: with the edges shown, Shift+H from the Done column.
-    await page.getByRole("button", { name: "Show Icebox & Done" }).click();
+    await page.getByRole("button", { name: "Show Icebox and Done" }).click();
     const doneColumn = page.getByRole("region", { name: "Done", exact: true });
     const echoInDone = doneColumn.getByRole("article", { name: `${echo.key} Echo` });
     await expect(echoInDone).toBeVisible();

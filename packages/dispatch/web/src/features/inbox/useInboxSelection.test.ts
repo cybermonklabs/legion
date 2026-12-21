@@ -190,7 +190,7 @@ test("contracting a range does not restore a successfully snoozed ask that stays
     expect(snoozeAsk).toHaveBeenCalledWith(refused.id, { snoozed_until: UNTIL }, keyedAttempt);
     expect(marked()).toEqual(["c2", "c3", refused.id, "c4"]);
 
-    // The row moves to Later without leaving the candidates.
+    // The row moves to Snoozed without leaving the candidates.
     list.listed[3] = { ask: { ...snoozed, snoozed_until: UNTIL }, kind: "ask" };
     list.drawn = [...list.drawn.filter((id) => id !== snoozed.id), snoozed.id];
     hook.rerender();
@@ -205,7 +205,7 @@ test("contracting a range does not restore a successfully snoozed ask that stays
   }
 });
 
-test("a successfully snoozed anchor still drawn in Later cannot extend the next range", async () => {
+test("a successfully snoozed anchor still drawn in Snoozed cannot extend the next range", async () => {
   const list = listOf("c1", "c2", "c3", "c4");
   const anchor = issueAsk({ id: "ask-1" });
   list.listed.splice(2, 0, { ask: anchor, kind: "ask" });

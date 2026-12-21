@@ -1495,8 +1495,10 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // at its merge, the issue's own state, the status testing, the stored wait, its document's row
 // and the first read — and tells nobody child-closed, since the member has not closed. It retires
 // nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
-// waits until the tree runs again (D10), and its close on its checks comes from the judge, as in a
-// running tree (judgeClose). The set holds the move in a lingering tree as in a running one.
+// waits while the root lingers, until a re-admission or a request on the root clears the linger
+// (D10, startChangeIfDue; a request that waits for its merge read clears it only when the read
+// answers), and its close on its checks comes from the judge, as in a running tree
+// (judgeClose). The set holds the move in a lingering tree as in a running one.
 // The boot's sweep takes a migrated issue's merge the same way
 // (sweepMerged). Until this process's boot has taken the links of the running issues (AwaitBoot),
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.

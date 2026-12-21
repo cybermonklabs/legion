@@ -164,16 +164,16 @@ var ErrRequestersComma = errors.New(`requesters separates its entries with space
 var ErrRequestersEntry = errors.New("requesters names people by their lowercase sign-in email, groups as group:<lowercase email>, and services by their registered name")
 
 // ParseRequesters reads a requesters tag for a caller that holds the deployment's registered
-// service list — the loader (Loader.Services), the one reader whose answer decides whether the
-// secret is served. People are named by lowercase email, groups as group:<lowercase email>, and
-// services by name, separated by white space. It refuses a comma anywhere (ErrRequestersComma), a
-// list that names nobody (ErrRequestersMissing), and an entry that is none of them
-// (ErrRequestersEntry). An entry starting group: is a group, read before the @ it holds, and its
-// address must be a lowercase email (ValidGroupOwner); any other entry holding an @ is a person,
-// and must be the lowercase email their sign-in names them by (emailPattern), since Evaluate
-// compares it against record.CanonicalLogin of the session's operator; any other entry is a
-// service, and must be one of services, ALWAYS, so a nil or empty list refuses every service
-// entry, exactly as the owner tag already refuses a name the deployment does not register
+// service list — the loader (Configuration.RegisteredServices), the one reader whose answer
+// decides whether the secret is served. People are named by lowercase email, groups as
+// group:<lowercase email>, and services by name, separated by white space. It refuses a comma
+// anywhere (ErrRequestersComma), a list that names nobody (ErrRequestersMissing), and an entry
+// that is none of them (ErrRequestersEntry). An entry starting group: is a group, read before the
+// @ it holds, and its address must be a lowercase email (ValidGroupOwner); any other entry holding
+// an @ is a person, and must be the lowercase email their sign-in names them by (emailPattern),
+// since Evaluate compares it against record.CanonicalLogin of the session's operator; any other
+// entry is a service, and must be one of services, ALWAYS, so a nil or empty list refuses every
+// service entry, exactly as the owner tag already refuses a name the deployment does not register
 // (Loader.secret). ParseRequesterShapes checks a service entry's shape alone, for the one caller
 // that holds no registered list. It answers the entries sorted, each once and joined by single
 // spaces, so a Secret holding them stays comparable, two spellings of one list are one policy,

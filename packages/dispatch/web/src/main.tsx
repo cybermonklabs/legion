@@ -17,6 +17,8 @@ import {
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
+import { observeFirstLoadPresses } from "./lib/first-load";
+import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
 import { preloadRouteAt } from "./route-table";
 import "./styles.css";
@@ -43,6 +45,11 @@ installChunkFailureRecovery();
 // one (`preloadRouteAt`, `route-table.tsx`).
 void preloadRouteAt(window.location.pathname);
 
+// A first load's record is written whether or not RUM tracks, and starts at the press that
+// opened its tab, so the page keeps its presses, and counts the answers its elements fetch,
+// before it reads RUM's config.
+observeFirstLoadPresses();
+observeResourceReads();
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {
   observeBrowserTimings();

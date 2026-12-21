@@ -489,7 +489,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 }
 
 // lingerTree stands the rig's root in a tree that does not run: its linger runs a month out, so
-// the daemon starts nothing of it and a reason of it waits until the tree runs again (D10).
+// the daemon starts nothing of it and a reason of it waits while the root lingers (D10).
 func lingerTree(t *testing.T, rig *waitRig) {
 	t.Helper()
 	until := rig.now.Add(30 * 24 * time.Hour)

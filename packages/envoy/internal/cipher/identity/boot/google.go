@@ -10,9 +10,16 @@ import (
 func init() {
 	register(entry{
 		kind: google.Kind, rank: 20, listingRank: 30,
-		zero:         func() identity.ProviderConfig { return google.Config{} },
-		load:         func(getenv func(string) string) (identity.ProviderConfig, error) { return google.LoadConfig(getenv) },
-		parseAccount: google.ParseAccount,
-		accountForm:  google.AccountForm,
+		zero:            func() identity.ProviderConfig { return google.Config{} },
+		load:            func(getenv func(string) string) (identity.ProviderConfig, error) { return google.LoadConfig(getenv) },
+		parseAccount:    google.ParseAccount,
+		accountForm:     google.AccountForm,
+		bindingSettings: []string{"BROKER_VM_SERVICES"},
+		parseBindings: func(getenv func(string) string) (Bindings, error) {
+			return google.ParseServiceBindings(getenv)
+		},
+		loadWithBindings: func(getenv func(string) string, bindings Bindings) (identity.ProviderConfig, error) {
+			return google.LoadConfigWithServiceBindings(getenv, bindings.(google.ServiceBindings))
+		},
 	})
 }

@@ -1,5 +1,14 @@
 {
   "properties": {
+    "attesters": {
+      "items": {
+        "$ref": "#/components/schemas/PlanAttester"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
     "id": {
       "type": "string"
     },

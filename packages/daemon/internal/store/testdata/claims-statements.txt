@@ -8,7 +8,10 @@
 # the named issues' claims), issue-architects (claims_issue, that issue's claims, and
 # claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
 # tree-live and live (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and
-# claims_tree, with indexed roots), project (claims_project, boot only), boot-database (one
+# claims_tree, with indexed roots), project (claims_project, boot only, but for Store.LongClaimIssues,
+# which also runs on each try of a gateway_class row that names a Sandbox by its name, a row the boot
+# alone queues, while that Sandbox's issue label is the hashed form of a long key the boot could not
+# map), boot-database (one
 # statement over the table, boot census only), migration (the send of a migrations.Migration's SQL,
 # which applies an embedded migration: no read at run time, so no plan row holds it, and migration
 # time and its tests prove it), and index-build (the daemon's build of an index of claims while it
@@ -95,6 +98,7 @@ internal/store Store.IssuesClaimsTx 1 issues
 internal/store Store.LeftPodTurned 1 issue
 internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
+internal/store Store.LongClaimIssues 1 project
 internal/store Store.MergedHeads 1 issue
 internal/store Store.OwedLaunchesWithNoIssueRecord 1 token
 internal/store Store.PausePodHoldOf 1 issue

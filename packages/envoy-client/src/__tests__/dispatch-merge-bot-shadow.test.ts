@@ -217,7 +217,7 @@ test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-gr
     "beside the bot's group 0193f0aa-0000-7000-8000-000000000001",
     "cause: leaves; names #11; failed tests: //packages/envoy:api_test",
     "cause: lands; names no member",
-    "members unknown: no queue read holds its merge group",
+    "members unknown: no queue read holds its merge group, or the only reads that hold it have places that repeat or skip",
     "The day stands as a print-only day.",
   ])
     expect(result.output).toContain(line);

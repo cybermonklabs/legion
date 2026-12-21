@@ -102,6 +102,8 @@ When a change touches it, rewrite in the outline the parts the change touches, t
 
 ## Approval
 
+- For a spec under a root of The Spec, before the request, have a fresh reviewer run `skill://spec-statement-review` on it, then fix or record in the spec each finding.
+
 - Request approval of the spec and `verification.md` (`--include-verification`): each ask block answered or waived, each claim checked, this version unapproved.
   An unrun check never delays it.
 
