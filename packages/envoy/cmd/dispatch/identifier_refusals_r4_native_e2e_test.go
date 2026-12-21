@@ -209,7 +209,8 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 // is an id of one column of a row its own answer's window wrote (r4NativeWindowValueSources); the
 // window binding where both are times inside their own answers' windows, so written by the
 // requests that answered them; and the source binding where both are the two sides' times of one
-// column cfg's table bindings hold (TableTimestamps). Any other pair stays a difference.
+// column cfg's table bindings hold (TableTimestamps), or of one path of another answer that holds
+// them so. Any other pair stays a difference.
 func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -223,6 +224,42 @@ func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation
 		if bind := cfg.TableTimestamps[path]; bind.SourceColumn != "" && !bind.LeftExpected.IsZero() && !bind.RightExpected.IsZero() {
 			stored = append(stored, bind)
 		}
+	}
+	var paired func(path string, lNode, rNode any, found func(path, l, r string))
+	paired = func(path string, lNode, rNode any, found func(path, l, r string)) {
+		switch lv := lNode.(type) {
+		case map[string]any:
+			rv, _ := rNode.(map[string]any)
+			for key, member := range lv {
+				if other, ok := rv[key]; ok {
+					paired(path+"."+key, member, other, found)
+				}
+			}
+		case []any:
+			rv, _ := rNode.([]any)
+			for index := range min(len(lv), len(rv)) {
+				paired(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index], found)
+			}
+		case string:
+			if rv, ok := rNode.(string); ok {
+				found(path, lv, rv)
+			}
+		}
+	}
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		l, r := left.Answers[name], right.Answers[name]
+		lBody, lErr := decodeStrictJSON(l.Body)
+		rBody, rErr := decodeStrictJSON(r.Body)
+		if len(l.Body) == 0 || len(r.Body) == 0 || lErr != nil || rErr != nil {
+			continue
+		}
+		paired("$", lBody, rBody, func(path, lv, rv string) {
+			lAt, lErr := time.Parse(time.RFC3339Nano, lv)
+			rAt, rErr := time.Parse(time.RFC3339Nano, rv)
+			if lErr == nil && rErr == nil && l.Window.contains(lAt) && r.Window.contains(rAt) {
+				stored = append(stored, identifierTimestampBinding{SourceColumn: "answer " + name + " " + path, LeftExpected: lAt, RightExpected: rAt})
+			}
+		})
 	}
 	for _, name := range sortedMapKeys(left.Answers, nil) {
 		l, r := left.Answers[name], right.Answers[name]
