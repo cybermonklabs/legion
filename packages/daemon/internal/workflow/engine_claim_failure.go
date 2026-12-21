@@ -27,10 +27,8 @@ import (
 // task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
-// claimFailed takes the failure of a phase worker's claim — a budget ran out — to the workflow core
-// (its worker_lost event, INFRA-3570 S6), which holds nothing: where the failed claim's run is the
-// one the task's step stands on, the core owes that entry again, with its obligation open and owned
-// by the issue's architect, and the architect is told the worker-died. The controller is not told.
+// claimFailed sends a phase worker's failure to the workflow core without holding the task.
+// The architect receives the worker-died notice. Only an escalation reaches the controller.
 // The failure is of the task whose step the failed claim runs (scopeOfRole: for a plan of several
 // tasks the task whose step the claim's agent runs). The tree's architect failing holds nothing,
 // since a phase is its
@@ -240,20 +238,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
 			Reason: reason})
 	}
-	// A task a failure held before the workflow core took failed workers (INFRA-3570 S6) stays held
-	// for its architect's retry_or_escalate, and its failure was told when it held it.
+	// The architect releases an existing failure hold through retry_or_escalate, not this event.
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
 	}
-	// The workflow core takes the failure (its worker_lost event, INFRA-3570 S6): no hold. Where the
-	// failed claim's run is the one its step stands on and the task runs free there, the core owes
-	// that entry again, with its obligation open and owned by the issue's architect, so the task's
-	// worker is started again and the obligation stands while no session works it; where the core
-	// owes it already, or the step moved on, it changes nothing. Once launch_failure_limit failures
-	// of that run have fallen, whenever each fell, the core owes it no more and tells the architect so. The
-	// architect is told the failure.
-	// The event is keyed by the claim and its attempt (workerLostKey), so a report again of the same
-	// attempt's failure, as the boot's replay of a failure makes, changes nothing and tells no one.
+	// Key the event by claim and attempt so replaying a failure after boot does not tell the
+	// architect again.
 	worker, err := claimOf(*issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err

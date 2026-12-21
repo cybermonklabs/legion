@@ -309,9 +309,8 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 
 // restartPhase is the operator's retry of a phase worker through `legion claims retry` (api's
 // restartWorkedPhase), of a claim that failed or that an operator stopped, which the workflow core
-// judges and applies (its retry event, INFRA-3570 S6): the one restart of the step's worker. A task
-// that runs free at its step has the entry its step stands on owed again to the step's worker,
-// raising none (re-sent where the core owes it already), and a start held for a busy agent stays
+// judges and applies through its retry event. For a running task that does not wait, the core owes
+// its entry again or resends the existing owe without raising a new entry. A busy agent's start stays
 // held, held again fresh where the retry asks for a fresh session (`--fresh-session`, the owe's
 // Fresh, which the start reads). The core refuses a role that does not work the task's step
 // (PHASE_NOT_RESTARTED), a parent held before its retro (HELD_FOR_CHILDREN), a lingering tree

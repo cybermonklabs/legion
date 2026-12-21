@@ -1820,12 +1820,9 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 // reason on the issue (the workflow core's post, coreworkflow.BackwardMoveReason), and Dispatch
 // refuses a body past the bounds it publishes, or one that holds an ask block, on every attempt:
 // refused at the post, the reason would reach no issue and the worker would never learn why. So the
-// route refuses it before the fact, before anything moves (LEGION's Q12, INFRA-3570 S6), as it
-// does a close's reason (closeRoot). The text measured is the post the outbox makes, the move's
-// sentence under its marker (record.LongestPost), read by the server's own reader
-// (dispatchbody.Check). from is the phase the move leaves: accepting for the architect's, and for a
-// phase worker's, whose phase the route does not read, the longest phase name, so no reason it lets
-// through makes a post Dispatch refuses.
+// route refuses it before the fact, as it does a close's reason (closeRoot). It measures the post
+// under its marker (record.LongestPost) with the server's own reader (dispatchbody.Check). For a
+// phase worker it uses the longest phase name, because the route does not read the current phase.
 func (s *server) backwardReasonRefused(w http.ResponseWriter, r *http.Request, from, to phase.Phase, by claim.Role, reason string) bool {
 	code, why := backwardReasonRefusal(from, to, by, reason)
 	if code == "" {

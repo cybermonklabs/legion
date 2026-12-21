@@ -57,8 +57,7 @@ var carriers = map[workflow.EffectKind]carrier{
 	workflow.EffectPost:        {early: true, carry: Core.queueMessage},
 	workflow.EffectRoleMessage: {early: true, carry: Core.queueMessage},
 	workflow.EffectTell:        {early: true, carry: Core.queueMessage},
-	// The defects a return carries, carried before the start the same apply owes, which names what
-	// it carried (INFRA-3570 S6).
+	// The start names the defects, so record them before the start the same event owes.
 	workflow.EffectCarryDefects: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {
@@ -125,7 +124,7 @@ var carriers = map[workflow.EffectKind]carrier{
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
 // keeps that start on the task's row (keepAgentWait), and so does a start held again that the task's
-// row already keeps (reheldStart, INFRA-3570 S6); every other await_agent is the start of a move's
+// row already keeps (reheldStart); every other await_agent is the start of a move's
 // entry, which the engine's start keeps as it finds the agent busy.
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 	if h, ok := handedOff(ctx, subject, f.Owe); ok {

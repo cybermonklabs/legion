@@ -522,8 +522,7 @@ func retryOwe(s State, t Task, step LineStep, r Retry) Owe {
 // it, else owed with its open, fresh where the retry asks for a fresh session (Owe.Fresh, which the
 // sessions core reads at the start). Where no run of that step was ever entered (a store from before
 // runs), the retry owes the step's start as a move's entry does (enterFresh: a new entry, its owe
-// with its open, fresh as the retry asks), as the engine's restart of the phase did (LEGION's
-// decision of 2026-12-18 08:56Z, INFRA-3570 S6). A task that waits for its join or its attestation
+// with its open, fresh as the retry asks). A task that waits for its join or its attestation
 // is refused.
 func retryJudge(s State, at core.Time, r Retry) restart {
 	ti := retryScope(s, r)

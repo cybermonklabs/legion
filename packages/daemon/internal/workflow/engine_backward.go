@@ -10,7 +10,7 @@ import (
 )
 
 // backward is a move back (request_backward_move), which the workflow core judges and applies (its
-// backward event, INFRA-3570 S6): refused, changing nothing, or the move's task returned to the
+// backward event): refused, changing nothing, or the move's task returned to the
 // place it names, with the move's notice, the run it left ended failed and returned there, the
 // reason posted on the issue, and the open defects of the task carried out of its retro or its merge
 // first. The core refuses a move of a task whose work is on main, one no earlier place serves, one
