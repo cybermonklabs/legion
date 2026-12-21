@@ -49,8 +49,6 @@ type funcFact struct {
 
 func (*funcFact) AFact() {}
 
-// found is a site of a function: a call, by its callee's full name, on a store, folded (Folded)
-// or not, with what it sends.
 type found struct {
 	function string
 	call     string
@@ -373,12 +371,17 @@ func storeOf(t template, verbs []register.Verb, verb register.Verb, entries *[]E
 	return nil
 }
 
+// verbsLongestFirst is register.Verbs, longest first, the order parseSubject tries them in.
+var verbsLongestFirst = func() []register.Verb {
+	verbs := slices.Clone(register.Verbs)
+	slices.SortFunc(verbs, func(a, b register.Verb) int { return cmp.Compare(len(b), len(a)) })
+	return verbs
+}()
+
 // parseSubject splits what follows $JS.API.STREAM. in a subject, after and the parts after it,
 // into its verb and its store. ok is false where the verb is not all text.
 func parseSubject(after string, rest template) (register.Verb, template, bool) {
-	verbs := slices.Clone(register.Verbs)
-	slices.SortFunc(verbs, func(a, b register.Verb) int { return cmp.Compare(len(b), len(a)) })
-	for _, verb := range verbs {
+	for _, verb := range verbsLongestFirst {
 		name := string(verb)
 		switch {
 		case verb == register.VerbNames || verb == register.VerbList:

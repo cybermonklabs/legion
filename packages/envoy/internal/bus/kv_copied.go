@@ -74,7 +74,7 @@ func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamCon
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, mode)
+	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, clientOwning(conn), conn, js, &config, mode)
 }
 
 // CopiedBucketStreamConfig is the stream a create of bucket, one a listener copies, at replicas

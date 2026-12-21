@@ -1,14 +1,17 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
 // source of its settings (Declared): the CI revisions stream with Dispatch's durable, the listener
-// state bucket, the measurement job's stream, the Legion task bucket and the CI events stream with
-// ClickHouse's durable. No serving program makes these stores for itself but the webhook listener,
-// which creates the CI events stream and ClickHouse's durable when the hub lacks them. Each call to
+// state bucket, the measurement job's stream, the Legion task bucket, the CI events stream with
+// ClickHouse's durable, the merge-state and webhook redelivery buckets, and the presence bucket's
+// stream. A serving program makes three of them for itself where the hub lacks them and its
+// ENVOY_STREAMS_OPERATOR_MADE is unset: the webhook listener the CI events stream with ClickHouse's
+// durable and the merge-state bucket, and Dispatch the webhook redelivery bucket. Each call to
 // Declared returns fresh values that callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
-// service's grant from this table and imports internal/bus, and internal/bus takes the listener
-// state bucket's name from here, so an import of either package would make a cycle.
+// service's grant from this table and imports internal/bus, and internal/bus takes the names of
+// the listener state, merge-state and webhook redelivery buckets from here, so an import of either
+// package would make a cycle.
 package topology
 
 import (
@@ -49,6 +52,15 @@ const (
 	// ClickHouseCIDurable is ClickHouse's durable pull consumer of CIEventsStream, which the
 	// webhook listener creates when it is absent and never changes.
 	ClickHouseCIDurable = "clickhouse-ci"
+	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
+	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
+	MergeStateBucket = "envoy_merge_state"
+	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
+	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
+	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
+	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
+	PresenceBucket = "envoy_presence"
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
@@ -278,8 +290,12 @@ func ciEventsLimit() *ByteLimit {
 
 // Declared is the table, in this order: CIRevisionsStream with its one consumer,
 // DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
-// legiontasks.Bucket; and CIEventsStream with its one consumer, ClickHouseCIDurable. Every row is
-// on file storage at 3 replicas. Each call returns fresh values, so a caller may change its copy.
+// legiontasks.Bucket; CIEventsStream with its one consumer, ClickHouseCIDurable; the bucket
+// MergeStateBucket; the bucket WebhookRedeliveryBucket; and PresenceBucket's stream
+// (presenceStream). Every row is on file storage at 3 replicas. The merge-state and webhook
+// redelivery rows take the settings their owning code gives the bucket, so an apply over a bucket
+// that code made changes no more than its copies. Each call returns fresh values, so a caller may
+// change its copy.
 func Declared() []Store {
 	return []Store{
 		{
@@ -377,7 +393,43 @@ func Declared() []Store {
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
 		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   MergeStateBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-8494",
+			Source: "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   WebhookRedeliveryBucket,
+				History:  1,
+				TTL:      72 * time.Hour,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-7173",
+			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
+		},
+		{
+			Stream: presenceStream(),
+			Owner:  "dispatch://INFRA-7053",
+			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
+		},
 	}
+}
+
+// presenceStream is PresenceBucket's stream: the one bucketStream builds for a bucket of history 1,
+// an age of one hour, file storage and 3 replicas, but with rollup headers refused, which a bucket
+// row always allows, and no subject delete marker. Its subjects, history and age are a bucket's,
+// so a client opens it as the bucket.
+func presenceStream() *nats.StreamConfig {
+	stream := bucketStream(&nats.KeyValueConfig{Bucket: PresenceBucket, History: 1, TTL: time.Hour, Storage: nats.FileStorage, Replicas: 3})
+	stream.AllowRollup = false
+	return &stream
 }
 
 // Name is the name of the store's stream: Stream's name, or KV_<bucket> for a bucket.

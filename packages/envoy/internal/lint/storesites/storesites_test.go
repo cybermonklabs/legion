@@ -49,7 +49,6 @@ func listed() register.List {
 	}
 }
 
-// without is list less its sites that match drop.
 func without(list register.List, drop func(register.Site) bool) register.List {
 	list.Sites = slices.DeleteFunc(slices.Clone(list.Sites), drop)
 	return list
@@ -66,8 +65,9 @@ func diagnostics(t *testing.T, list register.List) []string {
 // from a constant, one on a subject a module builder writes (its fact), a helper's call with the
 // store in its configuration's Bucket, a subscribe that looks its stream up (a bound one is none),
 // and a module interface's call with a nats.Msg whose subject folds to the prefix; a helper whose
-// stream configuration a function of its package returns in a field; and a helper taken as a
-// value, the site of each call through the value, whose store folds to no constant.
+// stream configuration a function of its package returns in a field; a helper taken as a value,
+// the site of each call through the value, whose store folds to no constant; and a store named by
+// a fmt.Sprintf whose format holds no value, which folds to no constant.
 func TestAnUnlistedStreamCallIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{testListener}), testListener)
