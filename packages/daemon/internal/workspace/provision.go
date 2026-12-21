@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient"
 	"golang.org/x/sys/unix"
 )
 
@@ -381,6 +382,13 @@ const (
 	VirtualStateDir = "/legion"
 )
 
+// Tests place the pod layout under their own state directory.
+var (
+	virtualWorkspaceRoot     = VirtualRoot
+	virtualWorkspaceStateDir = VirtualStateDir
+	taskVWSRunDir            = vwsclient.RunDir
+)
+
 // Location is the deterministic workspace location Provision creates for one issue, and the shared
 // clone it is a jj workspace of. The repository arrives parsed (ghrepo.Parse); a `.` or `..`
 // issue is refused: joined under the repository's workspaces directory it names that directory,
@@ -451,8 +459,8 @@ func stateDirOf(dir string) string {
 // of a directory a process stands in. A caller's own refusals — the derivation's absolute path
 // among them — stay with that caller.
 func locationOf(dir string) (Workspace, error) {
-	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), VirtualStateDir
-	if root != VirtualRoot {
+	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), virtualWorkspaceStateDir
+	if root != virtualWorkspaceRoot {
 		stateDir = stateDirOf(dir)
 		root = WorkspaceRoot(stateDir)
 	}
@@ -514,8 +522,9 @@ func workspaceName(branch string) (string, error) {
 	return name, nil
 }
 
-// TaskDir returns the issue workspace for its own branch, and the task's checkout on the issue
-// disk for a task branch. A branch of another issue is refused.
+// TaskDir returns the issue workspace for its own branch, and a sibling working copy for a task
+// branch. A virtual workspace that fell back places task copies beside its checkout. A branch
+// of another issue is refused.
 func TaskDir(issueWorkspace, branch string) (string, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
@@ -531,11 +540,12 @@ func TaskDir(issueWorkspace, branch string) (string, error) {
 	return task.Dir, nil
 }
 
-// taskLocation places task copies on the issue volume, while the issue's own branch keeps its
+// taskLocation places task copies beside the issue, while the issue's own branch keeps its
 // current workspace.
 // locationOf reads the issue's key from its directory, which Location lower-cases, so the key is
 // compared in lower case. TaskCopy is set when branch is a task's own branch (not the issue's own).
 func taskLocation(issue Workspace, branch string) (Workspace, error) {
+
 	name, err := workspaceName(branch)
 	if err != nil {
 		return Workspace{}, err
@@ -547,7 +557,21 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	if strings.EqualFold(name, filepath.Base(issue.Dir)) {
 		return issue, nil
 	}
-	located, err := Location(stateDirOf(issue.Clone), issue.Repo, name)
+	// A virtual init that fell back left exactly this link to its ordinary checkout.
+	// Do not turn that checkout's tasks into virtual mounts, or follow any other link.
+	if filepath.Dir(filepath.Dir(filepath.Dir(issue.Dir))) == virtualWorkspaceRoot {
+		if target, err := os.Readlink(issue.Dir); err == nil {
+			checkout, err := Location(virtualWorkspaceStateDir, issue.Repo, filepath.Base(issue.Dir))
+			if err != nil {
+				return Workspace{}, err
+			}
+			if target != checkout.Dir {
+				return Workspace{}, fmt.Errorf("virtual workspace %s links to %s, not its checkout %s", issue.Dir, target, checkout.Dir)
+			}
+			issue = checkout
+		}
+	}
+	located, err := LocationIn(filepath.Dir(filepath.Dir(filepath.Dir(issue.Dir))), stateDirOf(issue.Clone), issue.Repo, name)
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -555,7 +579,7 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	return located, nil
 }
 
-// TaskLocation returns a task branch's checkout on the issue disk. It refuses the issue branch and
+// TaskLocation returns a task branch's working copy beside its issue. It refuses the issue branch and
 // branches of another issue.
 func TaskLocation(issue Workspace, branch string) (Workspace, error) {
 	if !located(issue) {
@@ -623,6 +647,9 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 // provisioning's: the fetch goes through the clone's own origin and its credential helper, which
 // the issue's provisioning wrote, and brings that one branch.
 //
+// In virtual mode the role-visible record socket mounts the task's fork point and jj registers
+// its vws working copy. No checkout or git worktree entry is made.
+//
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
 // make or configure the clone. A working copy that is there already is brought up to date as
 // Provision brings an issue's (update-stale, its git worktree entry, and a checkout that never
@@ -675,11 +702,14 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	if err != nil {
 		return Workspace{}, err
 	}
-	if task.Dir == issue.Dir {
+	if !task.TaskCopy {
 		return Workspace{}, fmt.Errorf("branch %s is the issue's own, whose working copy %s is provisioned with the issue", branch, issue.Dir)
 	}
 	if log == nil {
 		return Workspace{}, errors.New("the provision of a task's working copy names no log")
+	}
+	if filepath.Dir(filepath.Dir(filepath.Dir(task.Dir))) == virtualWorkspaceRoot {
+		return provisionVirtualTask(ctx, run, task, log)
 	}
 	if _, err := guardWorkspace(task.Dir, task.Clone, false); err != nil {
 		return Workspace{}, err

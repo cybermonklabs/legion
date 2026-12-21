@@ -148,6 +148,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   Each adoption provisions the task's working copy again, so a checkout an interruption cut short finishes before the step runs.
+  In a virtual pod the shim mounts each task through the role-visible record socket, and recursive slave propagation brings new task mounts into already-running roles without letting a role's mounts reach its peers.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   jj holds one lock of the clone through each walk of a tree, so the daemon runs one adoption, or one start at the branch, per clone at a time: the issue's clone on a pod runtime, the repository's clone on the tmux runtime; a task that waits for it is charged nothing and is sent when that adoption ends.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.

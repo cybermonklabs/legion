@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Task working copies in virtual pods are virtual mounts beside the issue workspace, including later gives such as `plan-1.2`.
+  The shim mounts and removes them through vwsd's role-visible record socket; a busy removal keeps the workspace registered and leaves its edits alone.
+  Running roles receive later task mounts without sending their own mounts to the container or another role.
+  The cache deleter keeps private mount propagation.
+time: 2026-12-21T17:00:00Z
+custom:
+  Issue: INFRA-759

@@ -1,10 +1,31 @@
 // The pod sockets of the virtual working copy, served by vwsd: /vws/run/admin/admin.sock (status,
 // mount, unmount, move_base), alone in a directory that a role's container hides with a bind over
-// it, and /vws/run/record.sock (changes). Each connection carries one request and its answer.
-// Each message on it is a 4-byte big-endian length, then an Envelope.
+// it, and /vws/run/record.sock (changes, mount_task_copy, unmount_task_copy). Each connection carries
+// one request and its answer, apart from changes, below. Each message on it is a 4-byte big-endian
+// length, then an Envelope.
 // A request Envelope holds a Request; the answer holds the Response with the same member, or an
 // Error. admin.sock refuses a workspace_path outside /vws/workspaces/ with PERMISSION. Every id is
 // its raw bytes, not hex, as in lattice.objects.v1; a commit id of the wrong length is INVALID.
+//
+// changes is the one exchange of several messages on its connection. vwsd walks the workspace's
+// upper directory depth first and sends Response.changes frames (ChangesFrame), each Envelope at
+// most 1 MiB. A new directory's own DIR entry is in a frame sent before anything below it. When
+// ChangesRequest.prune is set and the walk reaches an upper directory that the lower lacks (the
+// commit's index has no entry at that path, so nothing in it is tracked), vwsd first sends that
+// directory's own DIR entry, in a frame that it flushes before the question, then sends
+// Response.new_dir and reads the client's Request.verdict, naming the same path, before it reads
+// inside that directory. So each question follows its directory's DIR entry, which is sent whatever
+// the verdict: descend reads the directory, and each new directory inside it gets its own question;
+// skip leaves it as its one DIR entry. A directory that the lower has is always read, and so is a
+// REDIRECT_DIR or an OPAQUE_DIR, and a directory whose presence in the lower vwsd cannot learn (a
+// store fault filling a lower directory on its path). A verdict naming another path is Error
+// INVALID. vwsd waits at most 10 s for a verdict, then ends with Error UNAVAILABLE. Last comes
+// Response.end, the number of entries sent in frames, or an Error. The client's deadline applies to
+// each message, not to the whole answer.
+//
+// A CHECKOUT mount (Mode) answers changes and move_base with Error UNAVAILABLE naming its mode:
+// jj's own local working copy records that workspace's changes and moves its base, and it has no
+// upper.
 //
 // Legion holds byte-for-byte copies (packages/daemon/internal/vwsclient/vwsv1/vws.proto,
 // packages/pi-legion/src/vws.proto), and rust/jj-vws generates from this file, so it carries no
@@ -28,9 +49,12 @@ message Request {
     UnmountRequest unmount = 3;
     MoveBaseRequest move_base = 4;
     ChangesRequest changes = 5;
+    MountTaskCopyRequest mount_task_copy = 13;
+    UnmountTaskCopyRequest unmount_task_copy = 14;
+    ChangesVerdict verdict = 16;
   }
-  // 10 save, 11 fence_acquire, 12 fence_release, 13 mount_task_copy, 14 unmount_task_copy.
-  reserved 10 to 14;
+  // 10 save, 11 fence_acquire, 12 fence_release.
+  reserved 10 to 12;
   // LEGION_SESSION_ID of the caller.
   string session_id = 15;
 }
@@ -41,9 +65,13 @@ message Response {
     MountResult mount = 2;
     UnmountResult unmount = 3;
     MoveBaseResult move_base = 4;
-    ChangesResult changes = 5;
+    ChangesFrame changes = 5;
+    MountTaskCopyResult mount_task_copy = 13;
+    UnmountTaskCopyResult unmount_task_copy = 14;
+    ChangesNewDir new_dir = 16;
+    ChangesEnd end = 17;
   }
-  reserved 10 to 14;
+  reserved 10 to 12;
 }
 
 message Error {
@@ -63,6 +91,20 @@ enum Listing {
   LISTING_UNSPECIFIED = 0;
   WHOLE = 1;
   LAZY = 2;
+}
+
+// How vwsd makes a workspace. The request that makes the workspace declares it, and an unset mode
+// (MODE_UNSPECIFIED) is VIRTUAL, so a workspace is lazy unless its request says it reads the whole
+// tree.
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  // The overlay over the commit's tree, served lazily through FUSE; making it copies nothing and
+  // writes no file.
+  VIRTUAL = 1;
+  // A plain writable checkout on the pod's disk, with no overlay and no FUSE, for a job that reads
+  // the whole tree, where an overlay is slower than a checkout. jj's own local working copy fills
+  // it and records its changes.
+  CHECKOUT = 2;
 }
 
 message StatusRequest {}
@@ -89,21 +131,41 @@ message MountStatus {
   bytes mount_id = 3;
   uint64 upper_entries = 4;
   uint64 files = 5;
+  // The mode vwsd made the workspace in: VIRTUAL or CHECKOUT, never MODE_UNSPECIFIED, since an
+  // unset request mode is mounted VIRTUAL.
+  Mode mode = 6;
 }
 
 message MountRequest {
   string workspace_path = 1;
   string repo = 2;
   bytes commit_id = 3;
+  // VIRTUAL only; a CHECKOUT mount has no lower layer to list.
   Listing listing = 4;
   uint32 uid = 5;
   uint32 gid = 6;
   // <key-lower> for an issue's workspace, <key-lower>.<part> for a task copy.
   string workspace = 7;
+  // The request's own declaration; unset is VIRTUAL. For CHECKOUT, vwsd fetches the commit's tree
+  // as one pack, computes each object's id and checks that the tree is complete, makes the
+  // workspace's checkout directory empty and owned by uid:gid, and bind-mounts it at
+  // workspace_path; jj then writes the files. It answers BUSY naming the bytes when the disk's free
+  // bytes are below twice the tree's blob bytes plus vwsd's disk reserve; INVALID naming the kept
+  // mode when the kept workspace at workspace_path was made in the other mode; and, with a save
+  // server, INVALID naming the head save when the workspace has one.
+  Mode mode = 8;
+  // The kind of job the mount serves, for vwsd's break-even counter: a VIRTUAL mount whose busy
+  // time (the wall time with at least one of its requests in vwsd) passes vwsd's break-even time
+  // logs lazy-past-break-even with this kind, once, and adds 1 to
+  // vwsd_lazy_past_break_even_total{job_kind}. The counter shows which kinds of job should declare
+  // CHECKOUT.
+  string job_kind = 9;
 }
 
 message MountResult {
   bytes mount_id = 1;
+  // For a CHECKOUT mount, the tree's entries and its blob bytes. For a VIRTUAL mount, 0 when mount
+  // answers; status's files gives the total once vwsd has filled every directory in the background.
   uint64 files = 2;
   uint64 bytes = 3;
   uint64 ready_ms = 4;
@@ -116,6 +178,27 @@ message UnmountRequest {
 }
 
 message UnmountResult {}
+
+// On record.sock, mounts <W>.<part>, where <W> is the one workspace mounted through admin.sock.
+// Neither task-copy operation changes <W> itself or moves a base.
+message MountTaskCopyRequest {
+  // Legion's task part: a slug, optionally followed by a later give's .N, matching
+  // ^[a-z0-9][a-z0-9-]{0,39}(\.([2-9]|[1-9][0-9]+))?$.
+  string part = 1;
+  bytes commit_id = 2;
+}
+
+message MountTaskCopyResult {
+  string workspace_path = 1;
+  bytes mount_id = 2;
+}
+
+// On record.sock, unmounts only <W>.<part>; BUSY when umount(2) answers EBUSY.
+message UnmountTaskCopyRequest {
+  string part = 1;
+}
+
+message UnmountTaskCopyResult {}
 
 message MoveBaseRequest {
   string workspace_path = 1;
@@ -131,10 +214,30 @@ message MoveBaseResult {
 
 message ChangesRequest {
   string workspace_path = 1;
+  // Ask about each new directory (Response.new_dir) before reading inside it.
+  bool prune = 2;
 }
 
-message ChangesResult {
+// One frame of the record of changes; its Envelope is at most 1 MiB.
+message ChangesFrame {
   repeated ChangeEntry entries = 1;
+}
+
+// A directory of the upper that the lower lacks, relative to the workspace root, '/'-separated, as
+// ChangeEntry.path. vwsd reads nothing inside it until the client's verdict.
+message ChangesNewDir {
+  bytes path = 1;
+}
+
+// The client's answer to a ChangesNewDir: the same path, and whether vwsd reads inside it.
+message ChangesVerdict {
+  bytes path = 1;
+  bool descend = 2;
+}
+
+// The last message of a changes exchange: how many entries the frames carried.
+message ChangesEnd {
+  uint64 count = 1;
 }
 
 // One entry of a workspace's upper directory, the overlay's record of changes.

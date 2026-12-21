@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// Task copies of a virtual issue use the issue volume, as checkout tasks do.
+// Task copies keep the issue workspace's root, so a virtual task is a sibling mount.
 func TestLocationOfAVirtualWorkspace(t *testing.T) {
 	t.Parallel()
 	repository := ghrepo.MustParse("acme/widgets")
@@ -60,11 +60,9 @@ func TestLocationOfAVirtualWorkspace(t *testing.T) {
 	}
 	for _, issueDir := range []string{virtual.Dir, checkout.Dir} {
 		task, err := TaskDir(issueDir, "legion/WIDGETS-42.lemma-a")
-		if err != nil || task != "/legion/workspaces/acme/widgets/widgets-42.lemma-a" {
-			t.Errorf("TaskDir(%s) = %q, %v; want the task on the issue disk", issueDir, task, err)
-		}
-		if strings.HasPrefix(task, VirtualRoot+string(filepath.Separator)) {
-			t.Errorf("task path %q is under the virtual mount root", task)
+		want := issueDir + ".lemma-a"
+		if err != nil || task != want {
+			t.Errorf("TaskDir(%s) = %q, %v; want %s", issueDir, task, err, want)
 		}
 	}
 	own, err := TaskDir(virtual.Dir, "legion/WIDGETS-42")

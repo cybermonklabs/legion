@@ -12,8 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
 var (
@@ -576,6 +579,14 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 			return err
 		}
 		commits = nonEmptyLines(own.Stdout)
+	}
+	virtualTask := filepath.Dir(filepath.Dir(filepath.Dir(workspace.Dir))) == virtualWorkspaceRoot
+	_, part, validTask := claim.BranchTask(workspace.Bookmark)
+	virtualTask = virtualTask && validTask && part != ""
+	if virtualTask {
+		if err := vwsclient.New(taskVWSRunDir).UnmountTaskCopy(ctx, &vwsv1.UnmountTaskCopyRequest{Part: part}); err != nil {
+			return err
+		}
 	}
 	if present, err := pathExists(workspace.Dir); err != nil {
 		return err

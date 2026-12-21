@@ -1,4 +1,4 @@
-// Package vwstest is a stand-in vwsd for tests: it serves admin/admin.sock in a run directory of
+// Package vwstest is a stand-in vwsd for tests: it serves admin/admin.sock or record.sock in a run directory of
 // the test's own, one request per connection, framed as lattice.vws.v1 frames it (a 4-byte
 // big-endian length, then an Envelope). Its framing is its own, not vwsclient's, so a client that
 // frames wrongly fails against it.
@@ -25,6 +25,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	answer   func(*vwsv1.Request) *vwsv1.Envelope
+	record   bool
 	raw      func() []byte
 	requests []*vwsv1.Request
 }
@@ -33,6 +34,12 @@ type Server struct {
 func Serve(t testing.TB, answer func(*vwsv1.Request) *vwsv1.Envelope) *Server {
 	t.Helper()
 	return start(t, &Server{answer: answer})
+}
+
+// ServeRecord serves only record.sock, so an admin call cannot pass a role's task-copy test.
+func ServeRecord(t testing.TB, answer func(*vwsv1.Request) *vwsv1.Envelope) *Server {
+	t.Helper()
+	return start(t, &Server{answer: answer, record: true})
 }
 
 // ServeRaw starts a stand-in vwsd that writes the bytes raw returns in place of an answer, for a
@@ -48,7 +55,11 @@ func start(t testing.TB, s *Server) *Server {
 	if err := os.Mkdir(filepath.Join(s.Run, "admin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("unix", filepath.Join(s.Run, "admin", "admin.sock"))
+	socket := filepath.Join(s.Run, "admin", "admin.sock")
+	if s.record {
+		socket = filepath.Join(s.Run, "record.sock")
+	}
+	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
 	}

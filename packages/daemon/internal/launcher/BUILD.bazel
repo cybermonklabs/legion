@@ -110,6 +110,7 @@ go_test(
         "roleinit_microvm_stop_test.go",
         "roleinit_microvm_test.go",
         "roleinit_mounts_test.go",
+        "roleinit_propagation_test.go",
         "roleinit_review_runner_test.go",
         "roleinit_review_test.go",
         "roleinit_storetoken_test.go",
