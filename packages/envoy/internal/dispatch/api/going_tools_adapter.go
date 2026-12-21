@@ -13,14 +13,46 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// goingCandidateRead binds only the reads needed to identify issue and document candidates.
-// The caller supplies a Doer already bound to the person. Discovery does not supply one.
-func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+// goingCandidateRead takes a resolved caller and a Doer bound to the same person. Exact issue
+// reads need a project check here: the issue detail handler reads a known key without it.
+func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+	var visibility []byte
+	visible := func(keys []string) (map[string]bool, error) {
+		if visibility == nil {
+			viewer, err := s.viewerOf(ctx, caller)
+			if err != nil {
+				return nil, err
+			}
+			visibility = access.VisibilityArgument(viewer)
+		}
+		rows, err := s.deps.Store.Pool.Query(ctx, `
+			select candidate.key from unnest($1::text[]) as candidate(key)
+			where `+access.IssueProjectClause("candidate.key", "$2"), keys, visibility)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		allowed := make(map[string]bool, len(keys))
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				return nil, err
+			}
+			allowed[key] = true
+		}
+		return allowed, rows.Err()
+	}
+	return s.goingReadCandidates(ctx, doer, name, raw, visible)
+}
+
+func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	tool, ok := goingtools.Lookup(name)
 	if !ok {
 		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
@@ -127,6 +159,15 @@ func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, name st
 		}
 		issue = resolved.Key
 	}
+	if issue != "" {
+		allowed, err := visible([]string{issue})
+		if err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if !allowed[issue] {
+			return agentwire.CallAnswer{Status: http.StatusNotFound}, nil
+		}
+	}
 	if name == "dispatch_read" {
 		if issue == "" || project != "" || artifact != "" || args["message"] != nil || args["events"] != nil || args["all_events"] == true || args["history"] == true {
 			return refuse("candidate issue reads name one issue or its children")
@@ -135,7 +176,11 @@ func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, name st
 		if children {
 			query.Set("include", "children")
 		}
-		return get(goingtools.Issue, map[string]string{"key": issue}, query)
+		answer, err := get(goingtools.Issue, map[string]string{"key": issue}, query)
+		if err != nil || answer.Status != http.StatusOK || answer.Cut || !children {
+			return answer, err
+		}
+		return goingVisibleCandidateChildren(answer, visible)
 	}
 
 	version := ""
@@ -207,6 +252,44 @@ func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, name st
 	if err == nil && answer.Status == http.StatusOK && !strings.HasPrefix(answer.ContentType, "application/json") {
 		return refuse("the candidate is not a document version")
 	}
+	return answer, err
+}
+
+// goingVisibleCandidateChildren keeps the direct children the person may read. A child's detail
+// rollup spans its entire subtree, including private projects, so this projection omits rollups.
+func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+	var detail map[string]json.RawMessage
+	if err := json.Unmarshal(answer.Body, &detail); err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	var children []struct {
+		Key    string `json:"key"`
+		Title  string `json:"title"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(detail["children"], &children); err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	keys := make([]string, len(children))
+	for i, child := range children {
+		keys[i] = child.Key
+	}
+	allowed, err := visible(keys)
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	kept := children[:0]
+	for _, child := range children {
+		if allowed[child.Key] {
+			kept = append(kept, child)
+		}
+	}
+	detail["children"], err = json.Marshal(kept)
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	answer.Body, err = json.Marshal(detail)
+	answer.ETag = ""
 	return answer, err
 }
 

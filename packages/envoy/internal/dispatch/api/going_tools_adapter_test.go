@@ -45,25 +45,15 @@ type candidateTestDoer func(*http.Request) (*http.Response, error)
 
 func (d candidateTestDoer) Do(r *http.Request) (*http.Response, error) { return d(r) }
 
-func candidateReadsForTest(t *testing.T) interface {
-	goingCandidateRead(context.Context, GoingDoer, string, json.RawMessage) (agentwire.CallAnswer, error)
-	goingPeopleCandidates(context.Context, GoingDoer, string, int) (agentwire.CallAnswer, error)
-} {
-	t.Helper()
-	// Keep this control compilable on the base so a missing port fails the assertion.
-	reader, ok := any(&server{}).(interface {
-		goingCandidateRead(context.Context, GoingDoer, string, json.RawMessage) (agentwire.CallAnswer, error)
-		goingPeopleCandidates(context.Context, GoingDoer, string, int) (agentwire.CallAnswer, error)
-	})
-	if !ok {
-		t.Fatal("the server has no person-bound candidate read port")
+func candidateReadForTest(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+	allowIssue := func(keys []string) (map[string]bool, error) {
+		return map[string]bool{"TEST-1": len(keys) == 1 && keys[0] == "TEST-1"}, nil
 	}
-	return reader
+	return (&server{}).goingReadCandidates(ctx, doer, name, raw, allowIssue)
 }
 
 func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 	var calls int
-	reader := candidateReadsForTest(t)
 	doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/TEST-1" || r.URL.Query().Get("exclude") != "artifacts" {
@@ -74,7 +64,7 @@ func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 		return w.Result(), nil
 	})
 	for _, name := range []string{"dispatch_issue_update", "GET /api/v2/issues/TEST-1", "dispatch_people"} {
-		if _, err := reader.goingCandidateRead(t.Context(), doer, name, json.RawMessage(`{"issue":"TEST-1"}`)); err == nil {
+		if _, err := candidateReadForTest(t.Context(), doer, name, json.RawMessage(`{"issue":"TEST-1"}`)); err == nil {
 			t.Errorf("%s was admitted as a read", name)
 		}
 	}
@@ -84,14 +74,14 @@ func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 		{"dispatch_search", `{"query":"harbour","as_of":"2026-01-01T00:00:00Z"}`},
 		{"dispatch_search", `{"query":"harbour","limit":50.5}`},
 	} {
-		if _, err := reader.goingCandidateRead(t.Context(), doer, call.name, json.RawMessage(call.args)); err == nil {
+		if _, err := candidateReadForTest(t.Context(), doer, call.name, json.RawMessage(call.args)); err == nil {
 			t.Errorf("%s admitted %s", call.name, call.args)
 		}
 	}
 	if calls != 0 {
 		t.Fatalf("refused reads reached the doer %d times", calls)
 	}
-	got, err := reader.goingCandidateRead(t.Context(), doer, "dispatch_read", json.RawMessage(`{"issue":"TEST-1"}`))
+	got, err := candidateReadForTest(t.Context(), doer, "dispatch_read", json.RawMessage(`{"issue":"TEST-1"}`))
 	if err != nil || calls != 1 || got.Status != http.StatusNotFound || len(got.Body) != 0 {
 		t.Fatalf("person's refused read: calls=%d got=%+v err=%v", calls, got, err)
 	}
@@ -105,7 +95,6 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 		"/api/v2/artifacts/" + id + "?include=blocks",
 		"/api/v1/people",
 	}
-	reader := candidateReadsForTest(t)
 	doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodGet || len(want) == 0 || r.URL.RequestURI() != want[0] {
 			t.Fatalf("got %s %s; remaining reads %v", r.Method, r.URL.RequestURI(), want)
@@ -124,42 +113,76 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 		{"dispatch_search", `{"query":"harbour","limit":2,"kind":["issue","document"],"project":"TEST"}`},
 		{"dispatch_doc_read", `{"issue":"TEST-1","artifact":"notes","blocks":true}`},
 	} {
-		if got, err := reader.goingCandidateRead(t.Context(), doer, call.name, json.RawMessage(call.args)); err != nil || got.Status != http.StatusOK || got.Cut {
+		if got, err := candidateReadForTest(t.Context(), doer, call.name, json.RawMessage(call.args)); err != nil || got.Status != http.StatusOK || got.Cut {
 			t.Fatalf("%s: %+v, %v", call.name, got, err)
 		}
 	}
-	got, err := reader.goingPeopleCandidates(t.Context(), doer, "Ada", 2)
+	got, err := (&server{}).goingPeopleCandidates(t.Context(), doer, "Ada", 2)
 	if err != nil || got.Cut || !strings.Contains(string(got.Body), "ada@example.test") || !strings.Contains(string(got.Body), "byron@example.test") || strings.Contains(string(got.Body), "grace@example.test") || len(want) != 0 {
 		t.Fatalf("people candidates: %+v, %v; remaining reads %v", got, err, want)
 	}
 }
 
 func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
-	reader := candidateReadsForTest(t)
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, deps, server := newRegisteredTestServer(t, testServerOptions{})
 	const title = "Private candidate title not visible to Bob"
 	issue := createInteractionIssue(t, handler, "VAULT", title, "Private plan target")
-	seedExec(t, database, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
-	args, err := json.Marshal(map[string]string{"issue": issue.Key})
-	if err != nil {
-		t.Fatal(err)
+	parent := createInteractionIssue(t, handler, "OPEN", "Public plan parent", "Public plan")
+	const visibleTitle = "Public child available to Bob"
+	child := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "OPEN", "title": visibleTitle, "parent": parent.Key,
+	}, "alice")
+	if child.Code != http.StatusCreated {
+		t.Fatalf("create visible child: %d %s", child.Code, child.Body)
 	}
-	readAs := func(login string) agentwire.CallAnswer {
+	move := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"parent": parent.Key}, "alice")
+	if move.Code != http.StatusOK {
+		t.Fatalf("parent private child: %d %s", move.Code, move.Body)
+	}
+	seedMember(t, database, deps, "bob", "full", "")
+	seedExec(t, database, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	readAs := func(login, tool string, arguments map[string]string) agentwire.CallAnswer {
 		t.Helper()
+		raw, err := json.Marshal(arguments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caller, human, err := server.optionalActor(newDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, login))
+		if err != nil || !human {
+			t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
+		}
 		doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
 			return dispatchRequest(t, handler, r.Method, r.URL.RequestURI(), nil, login).Result(), nil
 		})
-		got, err := reader.goingCandidateRead(t.Context(), doer, "dispatch_read", args)
+		got, err := server.goingCandidateRead(t.Context(), doer, caller, tool, raw)
 		if err != nil {
 			t.Fatalf("read as %s: %v", login, err)
 		}
 		return got
 	}
-	if got := readAs("alice"); got.Status != http.StatusOK || !strings.Contains(string(got.Body), title) {
+	issueArgs := map[string]string{"issue": issue.Key}
+	if got := readAs("alice", "dispatch_read", issueArgs); got.Status != http.StatusOK || !strings.Contains(string(got.Body), title) {
 		t.Fatalf("owner cannot read the seeded issue: status=%d, body=%s", got.Status, got.Body)
 	}
-	if got := readAs("bob"); got.Status != http.StatusNotFound || len(got.Body) != 0 {
+	if got := readAs("bob", "dispatch_read", issueArgs); got.Status != http.StatusNotFound || len(got.Body) != 0 {
 		t.Fatalf("nonmember's candidate read: status=%d, body=%s", got.Status, got.Body)
+	}
+	docArgs := map[string]string{"artifact": issue.PrimaryArtifactID}
+	if got := readAs("alice", "dispatch_doc_read", docArgs); got.Status != http.StatusOK || !strings.Contains(string(got.Body), "Private plan target") {
+		t.Fatalf("owner cannot read the seeded document: status=%d, body=%s", got.Status, got.Body)
+	}
+	if got := readAs("bob", "dispatch_doc_read", docArgs); got.Status != http.StatusNotFound || len(got.Body) != 0 {
+		t.Fatalf("nonmember's document candidate read: status=%d, body=%s", got.Status, got.Body)
+	}
+	children := map[string]string{"ref": "dispatch://" + parent.Key + "/children"}
+	if got := readAs("alice", "dispatch_read", children); got.Status != http.StatusOK || !strings.Contains(string(got.Body), title) {
+		t.Fatalf("owner does not see her private child: status=%d, body=%s", got.Status, got.Body)
+	}
+	got := readAs("bob", "dispatch_read", children)
+	var list struct{ Children []map[string]any }
+	if got.Status != http.StatusOK || json.Unmarshal(got.Body, &list) != nil || len(list.Children) != 1 ||
+		list.Children[0]["title"] != visibleTitle || len(list.Children[0]) != 3 || strings.Contains(string(got.Body), issue.Key) {
+		t.Fatalf("nonmember should see only the public child without its subtree rollup: status=%d, body=%s", got.Status, got.Body)
 	}
 }
 
