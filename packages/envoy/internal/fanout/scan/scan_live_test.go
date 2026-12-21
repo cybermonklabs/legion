@@ -268,8 +268,8 @@ func TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	a := w.sessionIn(t, "ses_former", 0)
 	w.register(t, a, ctxN(1))
-	conn, _ := w.rig.ConnectFanout(t, 0)
-	former, err := scan.Activate(testnats.Context(t), conn, w.config("replica-a"), 0)
+	conn, formerProxy := w.rig.ConnectFanout(t, 0)
+	former, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, formerProxy, w.config("replica-a")), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -282,8 +282,8 @@ func TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt(t *testing.T) {
 		return got, slices.Equal(got, []string{native.MarkerRegistration})
 	})
 
-	nextConn, _ := w.rig.ConnectFanout(t, 1)
-	next, err := scan.Contend(testnats.Context(t), nextConn, w.config("replica-b"), 0)
+	nextConn, nextProxy := w.rig.ConnectFanout(t, 1)
+	next, err := scan.Contend(testnats.Context(t), nextConn, w.pinnedThrough(t, nextProxy, w.config("replica-b")), 0)
 	if err != nil {
 		t.Fatalf("contend for partition 0 as replica-b: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testin
 	event := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
 
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	p, err := scan.Activate(testnats.Context(t), conn, w.config("replica-a"), 0)
+	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("replica-a")), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -441,8 +441,8 @@ func TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass(t *te
 			sid := w.sessionIn(t, "ses_restart", 0)
 			w.register(t, sid, ctxN(1), contracts.GithubRepositoryPrefix("acme", "widget")+".>")
 			w.cipher.answer(project, "acme/widget")
-			conn, _ := w.rig.ConnectFanout(t, 0)
-			first, err := scan.Activate(ctx, conn, w.config("replica-a"), 0)
+			conn, firstProxy := w.rig.ConnectFanout(t, 0)
+			first, err := scan.Activate(ctx, conn, w.pinnedThrough(t, firstProxy, w.config("replica-a")), 0)
 			if err != nil {
 				t.Fatalf("activate partition 0 as replica-a: %v", err)
 			}
@@ -470,7 +470,7 @@ func TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass(t *te
 			event := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
 
 			conn, proxy := w.rig.ConnectFanout(t, 1)
-			second, err := scan.Activate(ctx, conn, w.config("replica-b"), 0)
+			second, err := scan.Activate(ctx, conn, w.pinnedThrough(t, proxy, w.config("replica-b")), 0)
 			if err != nil {
 				t.Fatalf("activate partition 0 as replica-b: %v", err)
 			}
@@ -610,8 +610,8 @@ func TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides(t *testing.T) {
 	cfg := w.config("replica-a")
 	cfg.OnDecided = got.take
 	activate := func(partition uint32) *scan.Partition {
-		conn, _ := w.rig.ConnectFanout(t, int(partition))
-		p, err := scan.Activate(testnats.Context(t), conn, cfg, partition)
+		conn, proxy := w.rig.ConnectFanout(t, int(partition))
+		p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), partition)
 		if err != nil {
 			t.Fatalf("activate partition %d: %v", partition, err)
 		}
@@ -719,8 +719,8 @@ func TestTheFirstPassAfterATakeoverDecidesAnEventEveryPartitionHolds(t *testing.
 func TestAStoppedOwnerHandsBackItsDeliveries(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	ctx := testnats.Context(t)
-	conn, _ := w.rig.ConnectFanout(t, 0)
-	former, err := scan.Activate(ctx, conn, w.config("replica-a"), 0)
+	conn, formerProxy := w.rig.ConnectFanout(t, 0)
+	former, err := scan.Activate(ctx, conn, w.pinnedThrough(t, formerProxy, w.config("replica-a")), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -731,8 +731,8 @@ func TestAStoppedOwnerHandsBackItsDeliveries(t *testing.T) {
 			t.Fatalf("the former owner's copy step: %v", err)
 		}
 	}
-	nextConn, _ := w.rig.ConnectFanout(t, 1)
-	next, err := scan.Contend(ctx, nextConn, w.config("replica-b"), 0)
+	nextConn, nextProxy := w.rig.ConnectFanout(t, 1)
+	next, err := scan.Contend(ctx, nextConn, w.pinnedThrough(t, nextProxy, w.config("replica-b")), 0)
 	if err != nil {
 		t.Fatalf("contend for partition 0 as replica-b: %v", err)
 	}

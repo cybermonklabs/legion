@@ -113,7 +113,7 @@ type activated struct {
 func (w *world) activate(t *testing.T, member int, cfg router.Config, partition uint32) *activated {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member)
-	o, err := router.ActivateOwner(testnats.Context(t), conn, cfg, partition)
+	o, err := router.ActivateOwner(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), partition)
 	if err != nil {
 		t.Fatalf("activate partition %d as %s: %v", partition, cfg.Holder, err)
 	}

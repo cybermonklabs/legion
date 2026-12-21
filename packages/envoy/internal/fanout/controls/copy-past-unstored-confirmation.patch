@@ -7,7 +7,7 @@ It must fail TestThePartitionCopiesNothingPastAnUnstoredConfirmation:
 
 --- a/packages/envoy/internal/fanout/store/confirm.go
 +++ b/packages/envoy/internal/fanout/store/confirm.go
-@@ -93,7 +93,8 @@
+@@ -108,7 +108,8 @@
  		case err == nil:
  			return &atOwn, nil
  		case !errors.Is(err, bus.ErrWrongLastSequence) && !errors.Is(err, bus.ErrUnacknowledged):
@@ -15,5 +15,5 @@ It must fail TestThePartitionCopiesNothingPastAnUnstoredConfirmation:
 +			// Control copy-past-unstored-confirmation: a confirmation the stream refused is applied as stored.
 +			return &atOwn, nil
  		}
- 		settled, again, err := o.settle(ctx, subject, rec, atOwn, epoch)
- 		if !again {
+ 		written := err
+ 		settled, again, err := o.settle(ctx, h, subject, rec, atOwn, epoch)

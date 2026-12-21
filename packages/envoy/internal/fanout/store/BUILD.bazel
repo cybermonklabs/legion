@@ -57,6 +57,7 @@ go_test(
         "backfill_live_test.go",
         "batch_live_test.go",
         "claim_test.go",
+        "confirm_live_test.go",
         "confirmation_live_test.go",
         "control_live_test.go",
         "copy_live_test.go",

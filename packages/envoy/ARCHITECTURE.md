@@ -131,7 +131,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
 
-- Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
+- Every catch-up attempt that writes `envoy_context_records`, and every attempt of fan-out's registration confirmation, makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
   A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
   Work that writes no context record, such as the queue's pull, frames and admission's readings, stays on the reconnecting storage client.
 

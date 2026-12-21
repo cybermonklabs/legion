@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -41,6 +44,13 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // written again, on that revision only; the owner never confirms on a newer revision. A stopped
 // owner writes nothing and answers its stop; one whose replica's clock skew holds its writes
 // (ClockSkew.Held) writes nothing and answers the hold, so the source waits to be confirmed again.
+//
+// One call makes its every read and write, each write again among them, on the replica's pinned
+// client as it stands at the call's start (Config.Pinned), and none on a later client, which could
+// reach a store restored since the call read it. A call whose connection ends answers
+// bus.ErrConnectionEnded, beside bus.ErrUnacknowledged where its write had no answer, and the
+// caller holds the source and confirms it again, on the client standing then. An owner whose
+// configuration names no pinned connection confirms nothing and answers why.
 func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, rec protocol.ContextRecord, epoch uint64) (*protocol.ContextRecord, error) {
 	if o.cfg.Partition == RouterSlot {
 		return nil, errors.New("store: the router confirms no registration")
@@ -72,7 +82,11 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 	}
 	atOwn := rec
 	atOwn.Head = &own
-	msg, err := o.h.client.LastBySubject(ctx, ContextRecordsStream, subject)
+	h, err := o.pinned()
+	if err != nil {
+		return nil, err
+	}
+	msg, err := h.client.LastBySubject(ctx, ContextRecordsStream, subject)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
 	case err != nil:
@@ -88,7 +102,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 			return nil, err
 		}
 		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
-		_, err = o.h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", rec.Revision)
+		_, err = h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", rec.Revision)
 		cancel()
 		switch {
 		case err == nil:
@@ -96,20 +110,39 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 		case !errors.Is(err, bus.ErrWrongLastSequence) && !errors.Is(err, bus.ErrUnacknowledged):
 			return nil, fmt.Errorf("store: confirm the registration on %s at revision %d: %w", subject, rec.Revision, err)
 		}
-		settled, again, err := o.settle(ctx, subject, rec, atOwn, epoch)
-		if !again {
+		written := err
+		settled, again, err := o.settle(ctx, h, subject, rec, atOwn, epoch)
+		switch {
+		case again:
+		case err != nil && errors.Is(written, bus.ErrUnacknowledged):
+			return nil, fmt.Errorf("%w, after the confirmation's write: %w", err, written)
+		default:
 			return settled, err
 		}
 	}
 	return nil, fmt.Errorf("%w: the confirmation on %s at revision %d had no answer after %d attempts", ErrUnconfirmed, subject, rec.Revision, maxAttempts)
 }
 
-// settle decides rec's registration from its head key on subject, read at the bucket stream's leader
-// by the guard's reader rule (readLast) after a confirmation that was refused or had no answer, and
-// answers the record the owner applies, or nil where it applies nothing, or again where the head
-// key is still at rec.Revision. atOwn is rec at its own sourced record's position, the position its
-// confirmation holds. A head key the leader lists and cannot read decides nothing
-// (ErrKeyUnavailable).
+// pinned are the handles every read and write of one confirmation goes through: the replica's
+// pinned client as it stands now (Config.Pinned). An owner's storage connection never stands in for
+// it, since nats.go reconnects that connection in place.
+func (o *Owner) pinned() (handles, error) {
+	if o.cfg.Pinned == nil {
+		return handles{}, errors.New("store: the owner's configuration names no pinned connection to confirm a registration on")
+	}
+	client := o.cfg.Pinned.Client()
+	if client == nil {
+		return handles{}, errors.New("store: the replica has dialled no pinned connection yet")
+	}
+	return handles{client: client, api: bus.JetStreamAPI{Requests: client.APIRequester(), Unreadable: o.cfg.Unreadable}}, nil
+}
+
+// settle decides rec's registration from its head key on subject, read through h at the bucket
+// stream's leader by the guard's reader rule (readLast) after a confirmation that was refused or
+// had no answer, and answers the record the owner applies, or nil where it applies nothing, or
+// again where the head key is still at rec.Revision. atOwn is rec at its own sourced record's
+// position, the position its confirmation holds. A head key the leader lists and cannot read
+// decides nothing (ErrKeyUnavailable).
 //
 //   - A head that carries a loss mark, of whatever registration, with or without a position and at
 //     whatever revision: nothing (lost).
@@ -121,7 +154,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 //     registration. A key a restore of the bucket lost since that epoch stays unsettled.
 //   - Anything else, a head of the same registration with no position among it, wraps
 //     ErrUnconfirmed: the owner never confirms on a newer revision.
-func (o *Owner) settle(ctx context.Context, subject string, rec, atOwn protocol.ContextRecord, epoch uint64) (*protocol.ContextRecord, bool, error) {
+func (o *Owner) settle(ctx context.Context, h handles, subject string, rec, atOwn protocol.ContextRecord, epoch uint64) (*protocol.ContextRecord, bool, error) {
 	id := rec.Head.Registration.ID
 	superseded := func(over string) (*protocol.ContextRecord, bool, error) {
 		o.log.Info("a later write replaced an unconfirmed registration; the owner applies it once at its own sourced record's position",
@@ -134,7 +167,7 @@ func (o *Owner) settle(ctx context.Context, subject string, rec, atOwn protocol.
 		}
 		return superseded("")
 	}
-	msg, found, err := readLast(ctx, o.h, o.log, ContextRecordsStream, subject, strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."))
+	msg, found, err := readLast(ctx, h, o.log, ContextRecordsStream, subject, strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."))
 	switch {
 	case err != nil:
 		return nil, false, fmt.Errorf("store: read %s at its leader after a confirmation: %w", subject, err)
@@ -185,4 +218,87 @@ func (o *Owner) lost(msg bus.SubjectMessage, subject, id string) bool {
 	o.log.Info("the head key carries a loss mark; the owner confirms nothing and applies nothing of the registration",
 		"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", head.Registration.ID, "lost", head.Lost)
 	return true
+}
+
+// pinnedRedialWait is how long a replica waits after a dial of its pinned connection that failed
+// before it dials again.
+const pinnedRedialWait = time.Second
+
+// PinnedClient is a replica's pinned connection, which each of its owners shares (Config.Pinned):
+// a client dialled with bus.WithoutReconnect, on which each registration's confirmation makes its
+// every read and write, on the client standing at its start (Owner.ConfirmRegistration). A
+// confirmation so never goes on over a later connection, which could reach a store restored since
+// it read the head key: one whose connection ends answers bus.ErrConnectionEnded. The replica dials
+// the replacement only once the client's connection has ended, once for each drop, and dials again
+// each pinnedRedialWait while a dial fails.
+type PinnedClient struct {
+	stop context.CancelFunc
+	done chan struct{}
+
+	mu     sync.Mutex
+	client *bus.Client
+}
+
+// KeepPinnedClient dials the replica's pinned client with dial, which makes each client with
+// bus.WithoutReconnect, in the background, and the replacement of each whose connection ends,
+// until ctx ends or Close; either closes the client it holds. Each dial that fails is logged to log.
+func KeepPinnedClient(ctx context.Context, dial func() (*bus.Client, error), log *slog.Logger) *PinnedClient {
+	ctx, stop := context.WithCancel(ctx)
+	p := &PinnedClient{stop: stop, done: make(chan struct{})}
+	go p.keep(ctx, dial, log)
+	return p
+}
+
+// Client is the replica's pinned client as it stands now: nil before its first dial, and from the
+// end of its connection until the replacement is dialled, a client whose every call answers
+// bus.ErrConnectionEnded.
+func (p *PinnedClient) Client() *bus.Client {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.client
+}
+
+// Close stops the replica's dials and closes the client it holds, and returns once a dial under
+// way has ended.
+func (p *PinnedClient) Close() {
+	p.stop()
+	<-p.done
+}
+
+// keep dials the pinned client, and the replacement of each whose connection ends, until ctx ends.
+func (p *PinnedClient) keep(ctx context.Context, dial func() (*bus.Client, error), log *slog.Logger) {
+	defer close(p.done)
+	for ctx.Err() == nil {
+		client, err := dial()
+		if err != nil {
+			log.Warn("the replica could not dial its pinned connection; it dials again", "wait", pinnedRedialWait.String(), "error", err)
+			wait := time.NewTimer(pinnedRedialWait)
+			select {
+			case <-wait.C:
+			case <-ctx.Done():
+				wait.Stop()
+			}
+			continue
+		}
+		p.mu.Lock()
+		p.client = client
+		p.mu.Unlock()
+		awaitEnd(ctx, client)
+		client.Close()
+	}
+}
+
+// awaitEnd returns once client's connection has ended, or ctx ends.
+func awaitEnd(ctx context.Context, client *bus.Client) {
+	for {
+		changed := client.ConnectionChanged()
+		if !client.Connected() {
+			return
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return
+		}
+	}
 }

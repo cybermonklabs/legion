@@ -84,7 +84,7 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 	t.Cleanup(r.Close)
 	start(t, "the router", routerConn, r.Drain, r.Run)
 	ownerConn, ownerProxy := w.rig.ConnectFanout(t, 1, reconnecting()...)
-	o, err := router.ActivateOwner(testnats.Context(t), ownerConn, cfg, 0)
+	o, err := router.ActivateOwner(testnats.Context(t), ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0: %v", err)
 	}

@@ -891,8 +891,8 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 
 			if row.restart {
 				o.owner.Close()
-				conn, _ := r.rig.ConnectFanout(t, 1)
-				b, err := scan.ActivateRouted(ctx, conn, routedConfig(holderB), 1)
+				conn, proxy := r.rig.ConnectFanout(t, 1)
+				b, err := scan.ActivateRouted(ctx, conn, routedConfig(holderB, r.rig.KeepPinned(t, proxy.URL())), 1)
 				if err != nil {
 					t.Fatalf("activate partition 1 as %s after the owner stopped mid-rebuild: %v", holderB, err)
 				}
@@ -1354,8 +1354,11 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 		}
 	}
 	makeDurable()
+	// The owner reads the epoch of envoy_context_records' source at its activation, so the bucket
+	// and its source exist before it.
+	heads := fanouttest.ContextHeads(t, r.ops)
 	conn, proxy := r.rig.ConnectFanout(t, 0, reconnecting()...)
-	owner, err := scan.Activate(ctx, conn, routedConfig(holderA), partition)
+	owner, err := scan.Activate(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), partition)
 	if err != nil {
 		t.Fatalf("activate the owner of partition %d: %v", partition, err)
 	}
@@ -1370,7 +1373,7 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 	if session == "" {
 		t.Fatal("no fixture session belongs to the owner's partition")
 	}
-	c := fanouttest.ContextHeads(t, r.ops).Context(session, testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+	c := heads.Context(session, testScope.Scope, testScope.ReadOnly, testScope.Projects...)
 	copyThrough := func(seq uint64) {
 		t.Helper()
 		for owner.Settled() < seq {
@@ -1494,8 +1497,8 @@ func TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint(t *testing.
 		t.Fatalf("the former holder whose copy fence was replaced: %v; want its restore stop", err)
 	}
 	o.owner.Close()
-	conn, _ := r.rig.ConnectFanout(t, 2)
-	restarted, err := scan.ActivateRouted(ctx, conn, routedConfig(holderC), 1)
+	conn, proxy := r.rig.ConnectFanout(t, 2)
+	restarted, err := scan.ActivateRouted(ctx, conn, routedConfig(holderC, r.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatalf("restart after the restored former fence: %v", err)
 	}

@@ -16,8 +16,8 @@ import (
 func TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	cfg := w.config("replica-a")
-	ownerConn, _ := w.rig.ConnectFanout(t, 0)
-	o, err := router.ActivateOwner(testnats.Context(t), ownerConn, cfg, 0)
+	ownerConn, ownerProxy := w.rig.ConnectFanout(t, 0)
+	o, err := router.ActivateOwner(testnats.Context(t), ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

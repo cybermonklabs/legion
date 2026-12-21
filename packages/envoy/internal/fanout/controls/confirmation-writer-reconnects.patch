@@ -1,0 +1,27 @@
+Control confirmation-writer-reconnects of fanout-v-eligibility, rows R1 and R6: an attempt whose
+pinned connection ended waits for the replica's next pinned connection and is sent again on it,
+rather than answering bus.ErrConnectionEnded, so the confirmation goes on over a later connection,
+which could reach a store restored since the attempt read the head key.
+It must fail TestAConfirmationWhoseConnectionEndsMidAttemptFailsWithErrConnectionEnded:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAConfirmationWhoseConnectionEndsMidAttemptFailsWithErrConnectionEnded$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -114,6 +114,17 @@
+ 		settled, again, err := o.settle(ctx, h, subject, rec, atOwn, epoch)
+ 		switch {
+ 		case again:
++		case errors.Is(err, bus.ErrConnectionEnded):
++			// Control confirmation-writer-reconnects: the attempt is sent again on the replica's next
++			// pinned connection.
++			for h.client == o.cfg.Pinned.Client() || !o.cfg.Pinned.Client().Connected() {
++				if err := o.clock.Sleep(ctx, 10*time.Millisecond); err != nil {
++					return nil, err
++				}
++			}
++			if h, err = o.pinned(); err != nil {
++				return nil, err
++			}
+ 		case err != nil && errors.Is(written, bus.ErrUnacknowledged):
+ 			return nil, fmt.Errorf("%w, after the confirmation's write: %w", err, written)
+ 		default:

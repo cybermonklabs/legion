@@ -271,7 +271,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		Partition: partition, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims,
-		Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
+		Pinned: cfg.Pinned, Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
 	})
 	if err != nil {
 		p.Close()

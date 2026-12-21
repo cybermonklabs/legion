@@ -32,7 +32,7 @@ import (
 // the arm sends anything, until the test ends or it crashes.
 func (w *world) startArmOn(t *testing.T, conn *natsgo.Conn, proxy *testnats.Proxy, cfg router.Config) (*router.Arm, *running) {
 	t.Helper()
-	arm, err := router.New(conn, cfg)
+	arm, err := router.New(conn, w.pinnedThrough(t, proxy, cfg))
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}
@@ -729,7 +729,7 @@ func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time
 	cfg := r.config("replica-b")
 	cfg.Logger = slog.New(&logs)
 	cfg.Clock = clocktest.WithNow(clock.Real(), held.Now)
-	arm, err := router.New(r.bConn, cfg)
+	arm, err := router.New(r.bConn, r.pinnedThrough(t, r.bProxy, cfg))
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}

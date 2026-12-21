@@ -6,7 +6,7 @@ It must fail TestARefusedConfirmationReadsTheHeadKeyAgainAndAppliesOnce:
 
 --- a/packages/envoy/internal/fanout/store/confirm.go
 +++ b/packages/envoy/internal/fanout/store/confirm.go
-@@ -76,7 +76,8 @@
+@@ -107,7 +107,8 @@
  		switch {
  		case err == nil:
  			return &atOwn, nil
@@ -15,7 +15,7 @@ It must fail TestARefusedConfirmationReadsTheHeadKeyAgainAndAppliesOnce:
 +		case !errors.Is(err, bus.ErrUnacknowledged):
  			return nil, fmt.Errorf("store: confirm the registration on %s at revision %d: %w", subject, rec.Revision, err)
  		}
- 		settled, again, err := o.settle(ctx, subject, rec, atOwn, epoch)
+ 		written := err
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
 @@ -763,6 +763,10 @@
