@@ -16,10 +16,10 @@ const pullRequestIncompleteStampVersion = 20261221041105
 // where it changes the completeness, the event time, the head or the state, so no stamp stands
 // beside an attribution another read wrote; an update of checked_at alone keeps it. The flip of a
 // complete row of an at-risk source with no marker writes the stamp of the judgement it makes, with
-// no id, on insert and on update. The replaced trigger function still does all t-recovery's did: an
-// update of the release before that changes the issue, the source or the completeness clears the
-// marker, and one that moves the head or the base clears the marker, the three key columns and
-// attribution_history_decided.
+// no id, on insert and on update. The replaced trigger function still does all the whole-read
+// function of 20261220230601 did: an update of the release before that changes the issue, the
+// source or the completeness clears the marker, and one that moves the head or the base clears the
+// marker, the three key columns and attribution_history_decided.
 func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -782,34 +782,51 @@ export function fieldNumber(line: LogFields, name: string): number | null {
   return text === "" || Number.isNaN(Number(text)) ? null : Number(text);
 }
 
-/** Whether any value of a line holds `needle`, as text or inside an array or an object. */
-export function mentions(line: LogFields, needle: string): boolean {
-  return Object.values(line).some((value) =>
-    (typeof value === "string" ? value : JSON.stringify(value)).includes(needle)
-  );
-}
-
-/** Whether a line is a request line, the access log's: it names its route and its elapsed time. */
+/** Whether a line is a request line: the access log's message (accesslog.Message), matched whole,
+ *  since another line's message starts with the same words. */
 export function isRequestLine(line: LogFields): boolean {
-  return line.route !== undefined && line.elapsed_ms !== undefined;
+  return line.msg === "dispatch: request";
 }
 
 // --- diagnostics -------------------------------------------------------------------------------
 
-/** The field names the diagnostics judges read a request's causes by, and the one place they
- *  assume the server's format: every line of one request carries the request's id as `log_id`,
- *  its request line among them, and a cause that rests on an earlier read carries that read's id
- *  as `earlier_log_id` (docs/results-many-heads.md, "Diagnostics"). */
-export const diagnosticFields = { earlierLogId: "earlier_log_id", logId: "log_id" } as const;
+/** The server's names the diagnostics judges read a request's causes by, the one place they are
+ *  written (docs/results-many-heads.md, "Diagnostics"). A results read's request line and each
+ *  cause line it writes (api's resultsCauseMessage) carry the request's id as `log_id`. A cause
+ *  line names the checks it served as `checks`, and a cause that rests on an earlier read names
+ *  that read's id, moment and error. Delivery's line of a failed read names that read as
+ *  `read_id`: an intake's GitHub delivery id, or a reconcile pass's own id. */
+export const diagnosticFields = {
+  causeMessage: "dispatch: a results read answers not known for a read that failed",
+  checks: "checks",
+  earlierAt: "earlier_at",
+  earlierError: "earlier_error",
+  earlierLogId: "earlier_log_id",
+  logId: "log_id",
+  readId: "read_id",
+} as const;
 
-/** The lines at Info or above that carry the request id `logId`, other than the request line. */
+/** The cause lines of the request `logId`: the cause message at Info or above with that log_id.
+ *  A request with no id has none. */
 export function causeLinesOf(lines: readonly LogFields[], logId: string): LogFields[] {
+  if (logId === "") return [];
   return lines.filter(
     (line) =>
+      line.msg === diagnosticFields.causeMessage &&
       atInfoOrAbove(line) &&
-      textOf(line[diagnosticFields.logId]) === logId &&
-      !isRequestLine(line)
+      textOf(line[diagnosticFields.logId]) === logId
   );
+}
+
+/** The block ids a cause line served: a JSON line's array, or the text handler's `[a b c]`. */
+function causeChecksOf(line: LogFields): string[] {
+  const checks = line[diagnosticFields.checks];
+  if (Array.isArray(checks)) return checks.map(textOf);
+  return textOf(checks)
+    .replace(/^\[/, "")
+    .replace(/\]$/, "")
+    .split(" ")
+    .filter((id) => id !== "");
 }
 
 /** The checks of an answer that read not known: a pass that reads unknown, a result that does, or
@@ -825,30 +842,59 @@ export function notKnownChecks(answer: JsonValue): string[] {
     .map((check) => textOf(check.block_id));
 }
 
+/** What a cause line names of a planted read: its repository (`repo`), and the key that names
+ *  what it read there (`commit`, `number` or `branch`) with its value, or, for a read of the
+ *  repository itself, which names no other key, its `dependency`. */
+export interface DiagnosedTarget {
+  readonly repo: string;
+  readonly key: "branch" | "commit" | "dependency" | "number";
+  readonly at: string;
+}
+
 /** One read a diagnostics judge holds to its causes: its name in the cell, its request line's
- *  id, the checks its answer reads not known, what its own planted failure names (a repository,
- *  and the commit, number or branch it read there), and the id of the earlier read its causes
- *  rest on, where they rest on one. */
+ *  id, the checks its answer reads not known, what its planted failure names, and the id of the
+ *  earlier read its causes rest on, where they rest on one. */
 export interface DiagnosedRead {
   readonly name: string;
   readonly log_id: string;
   readonly not_known: readonly string[];
-  readonly target?: { readonly repo: string; readonly at: string };
+  readonly target?: DiagnosedTarget;
   readonly earlier?: string;
 }
 
-/** What each not-known answer of the reads must have written at Info or above, on its own
- *  request: a cause line naming each check it reads not known; a cause line naming the planted
- *  failure's repository and commit, number or branch; and, for a read whose causes rest on an
- *  earlier read, a cause line carrying that read's id and a line of the earlier read naming the
- *  same id. No cause line of one read names another read's failure, so two overlapping reads of
- *  two issues never cross. `lines` is the server's whole log. */
+/** What a cause line that rests on an earlier read says of it beside its id: when it was made,
+ *  no later than the line itself, and why it failed. */
+function earlierReadProblems(line: LogFields): string[] {
+  const { earlierAt, earlierError, earlierLogId } = diagnosticFields;
+  const named = `the cause line with ${earlierLogId}=${textOf(line[earlierLogId])}`;
+  const problems: string[] = [];
+  const at = Date.parse(textOf(line[earlierAt]));
+  const written = Date.parse(textOf(line.time));
+  // Go's zero time, written for a read that kept no moment, parses before the epoch.
+  if (Number.isNaN(at) || at <= 0) {
+    problems.push(`${named} carries no ${earlierAt}: ${JSON.stringify(line[earlierAt] ?? null)}`);
+  } else if (!Number.isNaN(written) && at > written) {
+    problems.push(
+      `${named} dates the earlier read ${textOf(line[earlierAt])}, after its own line at ${textOf(line.time)}`
+    );
+  }
+  if (textOf(line[earlierError]) === "") problems.push(`${named} carries no ${earlierError}`);
+  return problems;
+}
+
+/** What each not-known answer of the reads must have written on its own request: a cause line
+ *  whose checks hold each check it reads not known; a cause line naming the planted failure's
+ *  repository and its commit, number, branch or dependency; and, for a read whose causes rest on
+ *  an earlier read, a cause line carrying that read's id, moment and error, and a line of the
+ *  earlier read naming the same id as its log_id or read_id. No cause line of one read names
+ *  another read's failure, so two overlapping reads of two issues never cross. `lines` is the
+ *  server's whole log. */
 export function diagnosticsProblems(
   lines: readonly LogFields[],
   reads: readonly DiagnosedRead[]
 ): string[] {
   const problems: string[] = [];
-  const { earlierLogId, logId } = diagnosticFields;
+  const { checks, earlierLogId, logId, readId } = diagnosticFields;
   for (const read of reads) {
     if (read.log_id === "") {
       problems.push(`${read.name}: its request line carries no ${logId}`);
@@ -861,45 +907,60 @@ export function diagnosticsProblems(
       );
     }
     for (const check of read.not_known) {
-      if (!causes.some((line) => mentions(line, check))) {
+      if (!causes.some((line) => causeChecksOf(line).includes(check))) {
         problems.push(
-          `${read.name}: ${check} reads not known, and no line at Info or above with ${logId}=${read.log_id} names it`
+          `${read.name}: ${check} reads not known, and no cause line with ${logId}=${read.log_id} holds it among its ${checks}`
         );
       }
     }
     const target = read.target;
     if (
       target !== undefined &&
-      !causes.some((line) => mentions(line, target.repo) && mentions(line, target.at))
+      !causes.some(
+        (line) => textOf(line.repo) === target.repo && textOf(line[target.key]) === target.at
+      )
     ) {
       problems.push(
-        `${read.name}: no cause line of its request names ${target.repo} at ${target.at}`
+        `${read.name}: no cause line of its request names ${target.repo} with ${target.key}=${target.at}`
       );
     }
     const earlier = read.earlier;
-    if (earlier !== undefined) {
-      if (!causes.some((line) => textOf(line[earlierLogId]) === earlier)) {
-        problems.push(
-          `${read.name}: no cause line of its request carries ${earlierLogId}=${earlier}`
-        );
-      }
-      const named = lines.some(
-        (line) =>
-          atInfoOrAbove(line) &&
-          Object.entries(line).some(([key, value]) => key !== earlierLogId && value === earlier)
+    if (earlier === undefined) continue;
+    if (earlier === "" || earlier === read.log_id) {
+      problems.push(`${read.name}: the earlier read it rests on has no id of its own`);
+      continue;
+    }
+    const resting = causes.filter((line) => textOf(line[earlierLogId]) === earlier);
+    if (resting.length === 0) {
+      problems.push(
+        `${read.name}: no cause line of its request carries ${earlierLogId}=${earlier}`
       );
-      if (!named) {
-        problems.push(`${read.name}: no line at Info or above of the earlier read ${earlier}`);
-      }
+    }
+    for (const line of resting) {
+      problems.push(...earlierReadProblems(line).map((problem) => `${read.name}: ${problem}`));
+    }
+    const named = lines.some(
+      (line) =>
+        atInfoOrAbove(line) && (textOf(line[logId]) === earlier || textOf(line[readId]) === earlier)
+    );
+    if (!named) {
+      problems.push(
+        `${read.name}: no line at Info or above of the earlier read names ${earlier} as its ${logId} or ${readId}`
+      );
     }
   }
   for (const read of reads) {
     for (const other of reads) {
       const theirs = other.target;
-      if (read === other || theirs === undefined || read.target?.at === theirs.at) continue;
-      if (causeLinesOf(lines, read.log_id).some((line) => mentions(line, theirs.at))) {
+      const ours = read.target;
+      if (read === other || theirs === undefined) continue;
+      if (ours?.repo === theirs.repo && ours.key === theirs.key && ours.at === theirs.at) continue;
+      const crossed = causeLinesOf(lines, read.log_id).some(
+        (line) => textOf(line.repo) === theirs.repo && textOf(line[theirs.key]) === theirs.at
+      );
+      if (crossed) {
         problems.push(
-          `${read.name}: a cause line of its request names ${other.name}'s failure at ${theirs.at}`
+          `${read.name}: a cause line of its request names ${other.name}'s failure, ${theirs.repo} with ${theirs.key}=${theirs.at}`
         );
       }
     }

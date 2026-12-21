@@ -69,6 +69,7 @@ import {
   checksOfAnswer,
   credentialProblems,
   type DiagnosedRead,
+  type DiagnosedTarget,
   defaultAnswerProblems,
   diagnosticFields,
   diagnosticsProblems,
@@ -1343,8 +1344,9 @@ const secondaryLimit = {
 
 /** A diagnostics cell's planted fault, three answers for each key it matches, so a 502's three
  *  tries are spent, and what a cause line of its read must name: the repository, and the commit,
- *  pull request number or branch the failed read was of. The history and pull-request reads are
- *  #12003's, the read-through of y3's result at its head. */
+ *  pull request number or branch the failed read was of, or for the repository's own read, which
+ *  names nothing else, its dependency. The history and pull-request reads are #12003's, the
+ *  read-through of y3's result at its head. */
 function diagnosisOf(
   diagnosis: Diagnosis,
   manifest: Manifest
@@ -1361,37 +1363,35 @@ function diagnosisOf(
     case "commit-pulls":
       return {
         fault: fault({ key: t.unannounced_head, route: "commit_pulls" }),
-        target: { at: commitOf(t.unannounced_head), repo: manifest.own },
+        target: { at: commitOf(t.unannounced_head), key: "commit", repo: manifest.own },
       };
     case "history":
       return {
         fault: fault({ key: a3.compare_key, route: "compare_history" }),
-        target: { at: String(a3.number), repo: manifest.history.repo },
+        target: { at: String(a3.number), key: "number", repo: manifest.history.repo },
       };
     case "pull":
       return {
         fault: fault({ key: a3.key, route: "pull" }),
-        target: { at: String(a3.number), repo: manifest.history.repo },
+        target: { at: String(a3.number), key: "number", repo: manifest.history.repo },
       };
     case "branch":
       return {
         fault: fault({ repo: manifest.own, route: "compare" }),
-        target: { at: "main", repo: manifest.own },
+        target: { at: "main", key: "branch", repo: manifest.own },
       };
     case "check-runs":
       return {
         fault: fault({ key: t.ci_head, route: "check_runs" }),
-        target: { at: commitOf(t.ci_head), repo: manifest.own },
+        target: { at: commitOf(t.ci_head), key: "commit", repo: manifest.own },
       };
     case "repository":
       return {
         fault: fault({ key: manifest.own, route: "repository" }),
-        target: { at: manifest.own, repo: manifest.own },
+        target: { at: "the repository's default branch", key: "dependency", repo: manifest.own },
       };
   }
 }
-
-type DiagnosedTarget = NonNullable<DiagnosedRead["target"]>;
 
 /** The faults a history cell sets before its reads: 5(b)'s on the unannounced head's commit for
  *  the claim cell, 5(b)'s and 5(g)'s for the two issues of the overlap cell, and a diagnostics
@@ -2440,7 +2440,9 @@ function historyVerdict(
           `#${a10.number}'s compare was read at pages ${pages.join(",") || "none"}, want page 1 alone`
         );
       }
-      diagnosed.push(diagnosedOf(first, "read", { at: String(a10.number), repo: h.repo }));
+      diagnosed.push(
+        diagnosedOf(first, "read", { at: String(a10.number), key: "number", repo: h.repo })
+      );
       break;
     }
     case "closed-a8":
@@ -2525,8 +2527,14 @@ function historyVerdict(
         break;
       }
       const unannounced = manifest.targets.unannounced_head;
-      const claimer = diagnosedOf(a, "read 1", { at: commitOf(unannounced), repo: manifest.own });
-      diagnosed.push(claimer, diagnosedOf(b, "read 2", undefined, claimer.log_id));
+      // Read 2's cause is the claim read 1 failed, of the same commit's pull requests.
+      const claimed: DiagnosedTarget = {
+        at: commitOf(unannounced),
+        key: "commit",
+        repo: manifest.own,
+      };
+      const claimer = diagnosedOf(a, "read 1", claimed);
+      diagnosed.push(claimer, diagnosedOf(b, "read 2", claimed, claimer.log_id));
       const pulls = objectOf(routesOf(dir, b.record).commit_pulls);
       const asked = numberOf(objectOf(pulls[unannounced]).requests) ?? 0;
       if (asked > 0) {
@@ -2542,6 +2550,7 @@ function historyVerdict(
         diagnosed.push(
           diagnosedOf(read, `read ${index + 1}`, {
             at: commitOf(targets[index] ?? ""),
+            key: "commit",
             repo: manifest.own,
           })
         );
@@ -2558,9 +2567,9 @@ function historyVerdict(
           `the intake stored #${a15.number} complete, want incomplete: its history read passed the intake's deadline`
         );
       }
-      const delivery = evidence?.envelopes.find((each) => each.name === "a15")?.event_id;
+      const delivery = evidence?.envelopes.find((each) => each.name === "a15")?.event_id ?? "";
       if (first !== undefined) {
-        const target = { at: String(a15.number), repo: h.repo };
+        const target: DiagnosedTarget = { at: String(a15.number), key: "number", repo: h.repo };
         diagnosed.push(diagnosedOf(first, "read", target, delivery));
       }
       break;
@@ -2815,16 +2824,15 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   }
   await nats.close();
   if (cell.history === "a15") {
-    // The reading request's own history read of #12015 fails at once, so its not-known answer
-    // rests on the row the intake left.
-    faults = [
-      {
-        count: 1_000_000,
-        key: manifest.history.pulls.a15.compare_key,
-        route: "compare_history",
-        status: 502,
-      },
-    ];
+    // A writer of another process recorded GitHub's answer for #12015's head commit
+    // (delivery.RecordCommitPullAnswered), so the read is held off GitHub there and believes the
+    // row the intake left; a history read of its own would meet the 502 and name itself instead.
+    const a15 = manifest.history.pulls.a15;
+    await psql(
+      databaseUrl,
+      `insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at) values ('${manifest.history.repo}', '${a15.head}', now() + interval '1 hour', true, clock_timestamp()) on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true, answered_whole_at = clock_timestamp()`
+    );
+    faults = [{ count: 1_000_000, key: a15.compare_key, route: "compare_history", status: 502 }];
     await fixture(stack, "PUT", "/__fixture/delays", {});
     await fixture(stack, "PUT", "/__fixture/faults", faults);
   }
@@ -3122,7 +3130,7 @@ function negativeControls(
     return existsSync(log) ? logLinesOf(readFileSync(log, "utf8")) : undefined;
   };
   const diagnosedOfCell = (id: string) => loadCell(id)?.diagnosed ?? [];
-  const { earlierLogId, logId } = diagnosticFields;
+  const { earlierAt, earlierError, earlierLogId, logId } = diagnosticFields;
   const causesTaken = "c9j-commit-pulls-502-head";
   const causedReads = diagnosedOfCell(causesTaken);
   plant(
@@ -3132,7 +3140,7 @@ function negativeControls(
       causedReads.every((read) => causeLinesOf([line], read.log_id).length === 0)
     ),
     (value) => diagnosticsProblems(objectsOf(value), causedReads),
-    (problem) => problem.includes("and no line at Info or above with")
+    (problem) => problem.includes("and no cause line with")
   );
   const overlapped = "c9h-overlap-head";
   const [one, two] = diagnosedOfCell(overlapped);
@@ -3159,6 +3167,18 @@ function negativeControls(
     }),
     (value) => diagnosticsProblems(objectsOf(value), diagnosedOfCell(earlierTaken)),
     (problem) => problem.includes(`carries ${earlierLogId}=`)
+  );
+  const earlierFacts = "c9h-claim-head";
+  plant(
+    `${earlierFacts}'s log with no ${earlierAt} and no ${earlierError}`,
+    [earlierFacts],
+    linesOfCell(earlierFacts)?.map((line) => {
+      const { [earlierAt]: _at, [earlierError]: _error, ...rest } = line;
+      return rest;
+    }),
+    (value) => diagnosticsProblems(objectsOf(value), diagnosedOfCell(earlierFacts)),
+    (problem) =>
+      problem.includes(`carries no ${earlierAt}`) || problem.includes(`carries no ${earlierError}`)
   );
   const timedCell = "c9a-merged31-head";
   const timedAnswer = loadCell(timedCell)?.reads[0]?.answers.at(-1);

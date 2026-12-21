@@ -288,7 +288,7 @@ The driver's `cells` list is the order they run in.
 
 - 8, the checker's own negative controls, run by the report over what the cells kept
 
-  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule), `c9j-commit-pulls-502-head`'s log with its cause lines taken out (a not-known check no line names, by `diagnosticsProblems`), `c9h-overlap-head`'s log with its two requests' `log_id` swapped on their cause lines (a cause line naming the other read's failure), `c9i-a15-head`'s log with no `earlier_log_id` (the earlier read no cause line carries), and `c9a-merged31-head`'s last history page moved to 31 s after its request started (the history deadline's margin, by `historyTimingProblems`).
+  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule), `c9j-commit-pulls-502-head`'s log with its cause lines taken out (a not-known check no line names, by `diagnosticsProblems`), `c9h-overlap-head`'s log with its two requests' `log_id` swapped on their cause lines (a cause line naming the other read's failure), `c9i-a15-head`'s log with no `earlier_log_id` (the earlier read no cause line carries), `c9h-claim-head`'s log with no `earlier_at` and no `earlier_error` (the earlier read's moment and error its cause line leaves out), and `c9a-merged31-head`'s last history page moved to 31 s after its request started (the history deadline's margin, by `historyTimingProblems`).
   A control whose input cells the run did not choose is skipped, and the summary names it
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5 and 9): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
@@ -340,27 +340,33 @@ A prior cell is a control: it must show the defect the head repairs, and one tha
 
 - 9h, an earlier request's failed claim (`c9h-claim-head`) and two overlapping reads of two issues (`c9h-overlap-head`) — the claim cell reads the main issue twice in turn under 5(b)'s fault, spent by the first read; the overlap cell reads the main issue under 5(b)'s fault and the second issue under 5(g)'s, at once
 
-  in the claim cell the second read asks GitHub nothing of the faulted commit, and its causes carry the first read's `log_id` as `earlier_log_id`; in both cells each read's causes are on its own `log_id`, and no cause line of one read names the other's faulted commit (["Diagnostics"](#diagnostics))
+  in the claim cell the second read asks GitHub nothing of the faulted commit, and its cause, the first read's failed claim of that commit, carries the first read's `log_id` as `earlier_log_id` with the claim's moment and error; in both cells each read's causes are on its own `log_id`, and no cause line of one read names the other's faulted commit (["Diagnostics"](#diagnostics))
 
-- 9i, a stored incomplete row an earlier read left (`c9i-a15-head`) — the fake holds #12015's compare pages 45 s, past the intake's own 40 s history deadline (A15); the cell publishes #12015's envelope and waits for its head row, then answers each of #12015's compare pages 502 and reads `y15`
+- 9i, a stored incomplete row an earlier read left (`c9i-a15-head`) — the fake holds #12015's compare pages 45 s, past the intake's own 40 s history deadline (A15); the cell publishes #12015's envelope and waits for its head row, then records GitHub's answer for #12015's head commit in `commit_pull_reads` as another process's writer records it, answers each of #12015's compare pages 502, and reads `y15`
 
-  the intake leaves #12015's head row incomplete, and the read's not-known answer names its cause on its own request with the intake's delivery id, the envelope's event id, as `earlier_log_id`, and a line of the intake names that id
+  the intake leaves #12015's head row incomplete; the read, held off GitHub at that commit by the record, believes the row, and its not-known answer names the stored head on its own request with the intake's delivery id, the envelope's event id, as `earlier_log_id`, and the intake's line of its failed history read names that id as `read_id`.
+  A read that read #12015's history again would meet the 502 and name its own failed read instead, which the judge rejects
 
 - 9j, a planted 502 and 429 on each dependency the comparison reads (`c9j-<dependency>-<status>-head`) — 3 answers of the status for each key the fault matches (a 429 with GitHub's secondary-limit body and `retry-after: 60`), on the commit pulls of the unannounced #404's head, #12003's history compare and its read (each read through `y3`), every compare of the own repository, the check runs of #401's head, and the own repository's read
 
-  some check reads not known, and each not-known check's cause names the planted read's repository and its commit, number or branch on its own request (["Diagnostics"](#diagnostics)).
+  some check reads not known, and each not-known check's cause names the planted read's repository and its commit, number or branch on its own request, or, for the repository's own read, its dependency (["Diagnostics"](#diagnostics)).
   A failed read of the stored heads and a timeout of the reading request itself (three 20 s tries pass the client's 60 s) cannot be planted in the real process; the rows of `packages/envoy/internal/dispatch/api/results_diagnostics_test.go` prove them, and each 9j cell's notes say so
 
 ## Diagnostics
 
 The diagnostics judge (`diagnosticsProblems` in `results-many-heads-answers.ts`) reads the server's whole log, JSON lines and log/slog's text lines alike, and holds each read of a 9e, 9h, 9i or 9j cell to its causes.
-It assumes three things of the server's format, all in `diagnosticFields` and the judge itself, the one place they are written:
+It reads the server's lines by the names in `diagnosticFields`, the one place they are written:
 
-- the read's request line (the access line of its route and path) and every line of its request carry the request's id as `log_id`;
+- the read's request line, the access log's `msg="dispatch: request"` of its route and path, carries the request's id as `log_id`;
 
-- a cause line, a line at Info or above with that `log_id` other than the request line, names each check it makes not known among its values, and the planted read's repository and its commit, pull request number or branch;
+- a cause line is `msg="dispatch: a results read answers not known for a read that failed"` at Info with that `log_id`, the `dependency` it read, the keys that name the read (`issue`, `repo`, `commit`, `branch`, `merge`, `number`), the `checks` it served, a list of block ids the text handler writes as `[a b c]`, and the `error`.
+  Each check the read answers not known is among some cause line's `checks`, and a cause line names the planted read's `repo` and its `commit`, `number` or `branch`, or, for the repository's own read, its `dependency`, `the repository's default branch`;
 
-- a cause that rests on an earlier read carries that read's id as `earlier_log_id`, and a line at Info or above of the earlier read names the same id: the earlier request's `log_id`, or the intake's delivery id.
+- a cause that rests on an earlier read carries that read's id as `earlier_log_id`, its moment, no later than the cause line, as `earlier_at`, and its error as `earlier_error`.
+  A line at Info or above of the earlier read names the same id: the earlier request's `log_id`, or `read_id` on Delivery's line of the read that failed, which an intake's line gives its GitHub delivery id (the envelope's `source_event_id`) and a reconcile pass's its own id.
+
+No cause line of one read names the other read's planted `repo` and key, so two overlapping reads of two issues never cross.
+The claim cell's second read names the first read's commit, since its cause is the first read's failed claim of it.
 
 A not-known check is one whose pass reads `unknown`, one with a result that does, or one whose CI the read left unread.
 A read whose answer is not known nowhere fails, since its planted failure reached no answer.
