@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -554,16 +555,13 @@ func unreadNodeID(graphql githubGraphQL) (string, bool) {
 	return unread, unread != ""
 }
 
-// currentNodeID and legacyNodeID are the two forms of a GitHub node id: a type of capital letters,
-// "_" and URL-safe base64, and the legacy standard base64 of "<length>:<Type><id>".
-var (
-	currentNodeID = regexp.MustCompile(`^[A-Z][A-Z0-9]*_[A-Za-z0-9_-]+$`)
-	legacyNodeID  = regexp.MustCompile(`^\d{2,3}:[A-Z][A-Za-z]*\d+$`)
-)
+// currentNodeID is today's form of a GitHub node id: a type of capital letters, "_" and URL-safe
+// base64. The legacy form is the standard base64 of "<length>:<Type><id>" (legacyNodeID).
+var currentNodeID = regexp.MustCompile(`^[A-Z][A-Z0-9]*_[A-Za-z0-9_-]+$`)
 
 // nodeIDForm reports whether text is a GitHub node id of either form: one of today's whose packed
-// part is a MessagePack array, or a legacy one as GitHub reads it (legacyNodeIDText). Both are
-// tried, so a legacy id that also has today's form is read as either.
+// part is a MessagePack array, or a legacy one as GitHub reads it (legacyNodeID). Both are tried,
+// so a legacy id that also has today's form is read as either.
 func nodeIDForm(text string) bool {
 	if currentNodeID.MatchString(text) {
 		_, packed, _ := strings.Cut(text, "_")
@@ -572,26 +570,93 @@ func nodeIDForm(text string) bool {
 			return true
 		}
 	}
-	legacy, read := legacyNodeIDText(text)
-	return read && legacyNodeID.MatchString(legacy)
+	_, _, legacy := legacyNodeID(text)
+	return legacy
 }
 
-// legacyNodeIDText is text decoded as GitHub decodes a legacy node id (2026-12-21 probes of
-// node(id:)): the text before its first "=", with every byte outside standard base64's alphabet
-// dropped, decoded with no padding, a last lone character, which holds no whole byte, dropped
-// too. GitHub resolves an id written with dots, spaces, junk after its padding or no padding as it
-// resolves the id written plainly, so the broker reads it so too.
-func legacyNodeIDText(text string) (string, bool) {
-	text, _, _ = strings.Cut(text, "=")
-	kept := make([]byte, 0, len(text))
+// legacyNodeID reads text as GitHub reads a legacy node id (2026-12-21 probes of node(id:)): its
+// decoded text (legacyNodeIDText) is "<length>:<type><id>", the text before the first ":" read as
+// Ruby's String#to_i reads a number (rubyToI) being the length of the type after it, and what
+// follows the type, read so too, the id. So the base64 of "5:Issue9", " 5:Issue9", "+5:Issue9",
+// "05:Issue 9" and "05:Issue9xyz" each name issue 9. legacy is true wherever the decoded text holds
+// a ":" with a number before it, whatever follows: a string GitHub might read as an id is read as
+// one, which under a stored token only adds refusals. kind is "" where no type of that length
+// follows.
+func legacyNodeID(text string) (kind string, id int64, legacy bool) {
+	length, rest, found := strings.Cut(legacyNodeIDText(text), ":")
+	size, sized := rubyToI(length)
+	if !found || !sized {
+		return "", 0, false
+	}
+	if size <= 0 || size > int64(len(rest)) {
+		return "", 0, true
+	}
+	id, _ = rubyToI(rest[size:])
+	return rest[:size], id, true
+}
+
+// legacyNodeIDText is text decoded as GitHub decodes a legacy node id, as Ruby's unpack("m")
+// decodes (2026-12-21 probes of node(id:)): every byte outside standard base64's alphabet is
+// dropped; a "=" where a group of four would hold its first or second character is dropped too,
+// and one where it would hold its third or fourth ends the text; a last group of two or three is
+// decoded to the whole bytes it holds. So an id written with dots or spaces, with a "=" before
+// it or after its fourth or fifth character, with junk after its padding or with no padding is
+// read as GitHub reads it.
+func legacyNodeIDText(text string) string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	decoded := make([]byte, 0, len(text)*3/4)
+	var group [4]byte
+	held := 0
 	for i := range len(text) {
-		if c := text[i]; 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' {
-			kept = append(kept, c)
+		value := strings.IndexByte(alphabet, text[i])
+		if value < 0 {
+			if text[i] == '=' && held >= 2 {
+				break
+			}
+			continue
+		}
+		group[held] = byte(value)
+		if held++; held == 4 {
+			decoded = append(decoded, group[0]<<2|group[1]>>4, group[1]<<4|group[2]>>2, group[2]<<6|group[3])
+			held = 0
 		}
 	}
-	if len(kept)%4 == 1 {
-		kept = kept[:len(kept)-1]
+	switch held {
+	case 2:
+		decoded = append(decoded, group[0]<<2|group[1]>>4)
+	case 3:
+		decoded = append(decoded, group[0]<<2|group[1]>>4, group[1]<<4|group[2]>>2)
 	}
-	legacy, err := base64.RawStdEncoding.DecodeString(string(kept))
-	return string(legacy), err == nil
+	return string(decoded)
+}
+
+// rubyToI is s read as Ruby's String#to_i reads a number, as GitHub reads a legacy node id's
+// length and id: leading whitespace skipped, a sign, then digits, one "_" allowed between two of
+// them, up to the first byte that is none of these. read is false where no digit is read, or the
+// number is past int64.
+func rubyToI(s string) (n int64, read bool) {
+	i := 0
+	for i < len(s) && strings.IndexByte(" \t\n\v\f\r", s[i]) >= 0 {
+		i++
+	}
+	negative := i < len(s) && s[i] == '-'
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	for ; i < len(s); i++ {
+		if s[i] == '_' && read && i+1 < len(s) && '0' <= s[i+1] && s[i+1] <= '9' {
+			continue
+		}
+		if s[i] < '0' || s[i] > '9' {
+			break
+		}
+		if n > (math.MaxInt64-int64(s[i]-'0'))/10 {
+			return 0, false
+		}
+		n, read = n*10+int64(s[i]-'0'), true
+	}
+	if negative {
+		n = -n
+	}
+	return n, read
 }
