@@ -78,7 +78,7 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !nonTransactionalHeader(string(text)) {
+			if !NonTransactionalHeader(string(text)) {
 				continue
 			}
 			read++

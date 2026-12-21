@@ -56,7 +56,7 @@ func TestLoadDoesNotReadAMarkerInsideSQLAsAnExecutionMode(t *testing.T) {
 }
 
 // A replaces line, or any other line, written above the non-transactional marker leaves the marker
-// where nonTransactionalHeader does not read it, so the file would run in a transaction; the
+// where NonTransactionalHeader does not read it, so the file would run in a transaction; the
 // loader refuses it, naming the file and the marker's line. Before this rule the first case loaded
 // as a transactional migration, and an earlier version of the test above accepted the second. The
 // control is the same file with the marker first and the replaces line after it, which loads as

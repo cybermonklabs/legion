@@ -61,12 +61,12 @@ const oneStatementRefusal = "non-transactional migration must contain exactly on
 // drop of two or more indexes, a drop with CASCADE, and a drop without CONCURRENTLY or without IF
 // EXISTS.
 func concurrentIndex(sql string) (concurrentStatement, error) {
-	tree, err := parseTree(sql)
+	tree, err := ParseTree(sql)
 	if err != nil {
 		return concurrentStatement{}, concurrentIndexParseError(err)
 	}
 	// An unreadable tree gives nil statements, which the count refuses.
-	statements, _ := statementsOf(sql, tree)
+	statements, _ := StatementsOf(sql, tree)
 	var admitted concurrentStatement
 	if len(statements) != 1 {
 		return admitted, errors.New(oneStatementRefusal)

@@ -507,14 +507,17 @@ func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryi
 // applyOrderSeedEntry is one entry of applyOrderSeedValues. A table's entry, keyed by the table's
 // name, gives its rows (rows), each as column → SQL literal: two rows, or one for a table that
 // holds one row at most. A column's entry, keyed `<table>.<column>`, gives the literal every row
-// of the table takes in that column (literal). meets names the constraint, the trigger or the type
-// the entry meets. A column the entry names that the table does not have at the schema being
-// seeded is left out, and so is an entry of a table that schema does not hold, so one entry fits
-// an older prefix too.
+// of the table takes in that column (literal). A table only its own protocol writes, which refuses
+// a row written in a savepoint, has its entry give the statements that write its rows through
+// that protocol instead (statements), run in one transaction of their own with no savepoint.
+// meets names the constraint, the trigger or the type the entry meets. A column the entry names
+// that the table does not have at the schema being seeded is left out, and so is an entry of a
+// table that schema does not hold, so one entry fits an older prefix too.
 type applyOrderSeedEntry struct {
-	meets   string
-	rows    []map[string]string
-	literal string
+	meets      string
+	rows       []map[string]string
+	literal    string
+	statements []string
 }
 
 // seedCommitSHA is a commit's sha as GitHub writes it, forty lower-case hex digits.
@@ -640,6 +643,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows: []map[string]string{
 			{"message_id": "null"},
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
+		},
+	},
+	"graph_node_heads.locked_xid": {meets: "the type xid8, which the seed has no value for: a head no graph transaction holds", literal: "null"},
+	"graph_transactions": {
+		meets: "graph_transactions_close, the deferred trigger that refuses a row the protocol did not seal in the top-level " +
+			"transaction that wrote it, so no savepoint's row passes: one service writer's transaction, opened and sealed with no node",
+		statements: []string{
+			`select public.graph_tx_open('{"kind": "service", "service": "apply-order-seed"}'::jsonb, '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[])`,
+			`select public.graph_tx_seal()`,
 		},
 	},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
@@ -1161,7 +1173,8 @@ func reachesItself(table string, parents map[string][]string, placed map[string]
 // commit, the error and the constraint or trigger Postgres names. A deferred constraint trigger
 // fires at that commit, after the rows' savepoints, so a row it refuses is never dropped. The log
 // also names each table the seed leaves with one row, the one row it wrote, which is compared on
-// that row alone, with no null row for its nullable columns.
+// that row alone, with no null row for its nullable columns. A table whose entry gives statements
+// is written by them alone, in one transaction with no savepoint (seedStatementRows).
 func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(format string, args ...any)) error {
 	var held int
 	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
@@ -1170,6 +1183,9 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 	if held > 0 {
 		logf("seed: %s already holds %d row(s), which its migration or a trigger wrote: the seed writes it none", table.name, held)
 		return nil
+	}
+	if entry, ok := applyOrderSeedValues[table.name]; ok && entry.statements != nil {
+		return seedStatementRows(ctx, conn, table, entry.statements, logf)
 	}
 	rows, ok := seedEntryRows(table.name)
 	if !ok {
@@ -1235,6 +1251,36 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 		return fmt.Errorf("%s refuses the seed %s: %w%s", table.name, at, err, named)
 	}
 	return fmt.Errorf("%s refuses the seed %s: %w", table.name, at, err)
+}
+
+// seedStatementRows writes table's rows by its entry's statements, run in order in one
+// transaction of their own with no savepoint, for a table only its own protocol writes and whose
+// protocol refuses a row a subtransaction wrote. A refusal of any statement or at the commit rolls
+// the transaction back and is the error it answers, naming the table, the statement or the commit
+// and the error; so is a commit that leaves the table with no row.
+func seedStatementRows(ctx context.Context, conn *pgx.Conn, table *seedTable, statements []string, logf func(format string, args ...any)) error {
+	at := "at its commit"
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for i, statement := range statements {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				at = fmt.Sprintf("in its entry's statement %d", i+1)
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%s refuses the seed %s: %w", table.name, at, err)
+	}
+	var held int
+	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
+		return fmt.Errorf("seed %s: count the rows its entry's statements wrote: %w", table.name, err)
+	}
+	if held == 0 {
+		return fmt.Errorf("%s holds no row after its entry's %d statement(s)", table.name, len(statements))
+	}
+	logf("seed: %s holds %d row(s), which its entry's statements wrote through its protocol", table.name, held)
+	return nil
 }
 
 // parentKeys is key's parent columns of the parent's first two rows whose columns of the key are
