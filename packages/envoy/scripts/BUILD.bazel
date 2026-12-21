@@ -679,6 +679,10 @@ exports_files(
 # of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
 # on the linked server.
+# resources and cpu for the daemon run: on the declared go it compiles its race build from an empty
+# Go cache inside its own action. Its process tree's summed RSS, read once a second in a 4-CPU
+# x86_64 build Job, peaked at 1,083,120 KiB, and it reserves that and a tenth more, with cpu:2 as
+# the tests that compile with go do (.github/ci-notes/ci-job-test-arm64.md) (INFRA-6469).
 # keep
 with_tools_test(
     name = "forced_order_daemon_test",
@@ -697,7 +701,11 @@ with_tools_test(
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
-    tags = ["x86_64"],
+    tags = [
+        "cpu:2",
+        "resources:memory:1200",
+        "x86_64",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",

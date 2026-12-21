@@ -43,7 +43,7 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # go-daemon: the e2e vet on both legs, and the test and race builds on the x86_64 leg.
+  # go-daemon: the e2e vet on both legs, and the test binaries on the x86_64 leg.
   # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
   daemon:
     if: (inputs.only || 'all') == 'all'
@@ -95,14 +95,11 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
-      # reader is forced_order_daemon_test in ci.yaml's test-x86_64 legs
+      # The x86_64 leg alone; the test binaries are compiled, never run
       # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      - name: Build the daemon module's test binaries and race build
+      - name: Build the daemon module's test binaries
         if: runner.arch == 'X64'
-        run: |
-          go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+        run: go test -c -o /dev/null ./...
         working-directory: packages/daemon
 
       # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
@@ -284,69 +281,6 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the race build the host go of ci.yaml's test-arm64 legs reads (the forced-order
-  # targets' race builds), on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
-  # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
-  envoy-race:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04-arm
-    # Cold: the race build 143 s, modules 7 s (probe run 45779631560, of the broader package list
-    # the fill built before it took its readers' packages alone).
-    timeout-minutes: 20
-    outputs:
-      go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
-      - id: go-envoy-race
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
-
-      # The race test binary of consumernames, a package the readers build under -race, built and
-      # started as go test starts it, running no test. The readers are the arm64 forced-order
-      # targets, whose `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of
-      # nats-server in a directory of its own (nats-server, what imports it and the odatrace files
-      # compile there), so they read the race standard library, the packages they share and their
-      # vet facts. A `go build -race` would leave no vet facts, so the fill runs `go test`.
-      - name: Build the race test binaries
-        run: ../../.github/scripts/go-envoy-race-fill-build.sh
-        working-directory: packages/envoy
-
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-race-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-envoy-race.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-envoy-race-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
   # go-envoy-darwin-vet: the build cache of //packages/envoy:go_vet_darwin alone, in a directory of
   # its own, on ubuntu-24.04, the runner of the test-x86_64 legs that run that vet.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
@@ -428,7 +362,7 @@ jobs:
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [daemon, envoy, envoy-test, envoy-race, envoy-darwin-vet]
+    needs: [daemon, envoy, envoy-test, envoy-darwin-vet]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
@@ -440,7 +374,6 @@ jobs:
           - { job: envoy, family: go-envoy, arch: arm64 }
           - { job: envoy-test, family: go-envoy-test, arch: x64 }
           - { job: envoy-test, family: go-envoy-test, arch: arm64 }
-          - { job: envoy-race, family: go-envoy-race, arch: arm64 }
           - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5

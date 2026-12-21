@@ -151,7 +151,7 @@ build:race --@rules_go//go/config:race
 # One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
 # the files of that tag into the go_test targets of the run. A target of a tag's tests sets the
 # tag itself (gotags, go_tagged_test). A go vet target passes its tags in its own args (modellive,
-# moto), forced-order.sh its own -tags odatrace to the host go, and the daemon cores' Lean targets
+# moto), forced-order.sh its own -tags odatrace to the go tool, and the daemon cores' Lean targets
 # (packages/daemon/internal/core/lean/cores.bzl) build their go_test targets with the tag leancopy,
 # which links the Lean copies, through a transition of their own, so none of them has a
 # configuration here.

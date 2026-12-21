@@ -1832,9 +1832,9 @@ class EmptyLegs(unittest.TestCase):
 
     # The host Go caches, with the chmod before each restore that follows another, and the families
     # each test job restores on restores' host-go alone (ci-leg.sh writes false on a pull request).
-    HOST_GO = {"test-arm64": ["go-daemon-", "go-envoy-test-", "go-envoy-race-"],
+    HOST_GO = {"test-arm64": ["go-daemon-", "go-envoy-test-"],
                "test-x86_64": ["go-daemon-", "go-envoy-test-"]}
-    HOST_GO_CHMODS = {"test-arm64": 2, "test-x86_64": 1}
+    HOST_GO_CHMODS = {"test-arm64": 1, "test-x86_64": 1}
 
     def host_go_steps(self, steps, job):
         restores = [step for step in steps if str(step.get("with", {}).get("key", "")).startswith(tuple(self.HOST_GO[job]))]
@@ -1881,11 +1881,11 @@ class EmptyLegs(unittest.TestCase):
                 document = load(CI_TEXT)
                 steps = document["jobs"]["test-arm64"]["steps"]
                 restores, _ = self.host_go_steps(steps, "test-arm64")
-                race = next(step for step in restores if str(step["with"]["key"]).startswith("go-envoy-race-"))
+                planted_step = next(step for step in restores if str(step["with"]["key"]).startswith("go-envoy-test-"))
                 if planted:
-                    race["if"] = planted
+                    planted_step["if"] = planted
                 else:
-                    steps.remove(race)
+                    steps.remove(planted_step)
                 self.assertTrue([problem for problem in self.host_go_problems(document)
                                  if problem.startswith("test-arm64") and ("merge group" in problem or "restores [" in problem)])
 

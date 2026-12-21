@@ -44,7 +44,7 @@
 #             by validate, ordinary and verdict as a validated empty part; host-go=true and
 #             buildx=true where the part holds a label and the leg's ordinary run executes more
 #             than its fast tests (every route but pull_request), else false, so a pull request's
-#             leg restores none of the host Go caches (go-daemon, go-envoy-test, go-envoy-race),
+#             leg restores none of the host Go caches (go-daemon, go-envoy-test),
 #             whose every reader is external, and sets up no buildx builder, whose every user builds
 #             an image the route leaves out; go-envoy-infra=true where host-go is true and the part
 #             holds one of that entry's two host-go readers,
