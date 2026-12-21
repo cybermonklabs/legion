@@ -76,9 +76,11 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
  *  "What a person sees"). `fileKind` chooses it; a kind this build draws no view of says so. */
 export function FileView({
   artifact,
+  elementTiming,
   version,
 }: {
   artifact: Artifact;
+  elementTiming?: string | undefined;
   version: Version;
 }): ReactNode {
   switch (fileKind(artifact, version)) {
@@ -87,6 +89,7 @@ export function FileView({
         <img
           alt={`${artifact.name} version ${version.number}`}
           className={`h-auto w-full rounded-lg border ${borderDefault}`}
+          {...{ elementtiming: elementTiming }}
           src={artifactVersionUrl(artifact.id, version.number)}
         />
       ) : (

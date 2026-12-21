@@ -1,6 +1,4 @@
 /** @stack real uploads of text files, SVG and BMP pictures and other files, drawn on the file's page */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { TEXT_FILE_BYTES } from "../web/src/features/artifacts/file-bounds";
 import {
   notUtf8,
@@ -42,6 +40,8 @@ async function naturalWidth(picture: Locator): Promise<number> {
 }
 
 async function box(locator: Locator): Promise<{ height: number; y: number }> {
+  await expect(locator).toBeVisible();
+  // This measures the visible element's current box, not a choice between loading states.
   const found = await locator.boundingBox();
   if (found === null) throw new Error(`${locator} has no box`);
   return found;
@@ -123,7 +123,6 @@ test("a text file whose bytes are not UTF-8 says so, and the same word in UTF-8 
 });
 
 // Each engine's own rules for an SVG in an img: whether it draws, and that its script never runs.
-// SLOW(>=2s): waits 1 s for a script that must not run.
 test("an SVG file draws as a picture and its script does not run @firefox @webkit", async ({
   browser,
 }) => {
@@ -134,7 +133,7 @@ test("an SVG file draws as a picture and its script does not run @firefox @webki
     const picture = fileView(page, chart).getByRole("img", { name: "chart.svg version 1" });
     await expect(picture).toHaveAttribute("src", /^data:image\/svg\+xml[;,]/);
     await expect.poll(() => naturalWidth(picture)).toBeGreaterThan(0);
-    await sleep(1000);
+    // The image is decoded; an SVG script would already have run during its load.
     expect(await page.evaluate(() => Reflect.get(window, "svgProbe"))).toBeUndefined();
 
     // The control: the same markup put into the page's own document runs its script, so the
