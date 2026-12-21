@@ -471,7 +471,7 @@ const CANDIDATE_PARTS = `\`profile ${CANDIDATE_PROFILE} desktop spec-comment fir
 const GATE_HEADER =
   "| Layout | Kind | n | At bound | No figure | Reads | Two reads | Before read | Read | Decoded bytes | Read to mark | Mark | Source |";
 const ESTIMATES_HEADER =
-  "| Layout | Kind | Estimates | Supported | Missing | Invalid | Unsupported | Missing observations | Unsupported estimates |";
+  "| Layout | Kind | Estimates | Supported | Unknown | Missing | Invalid | Unsupported | Missing observations | Unsupported estimates |";
 const PARTS_HEADER =
   "| Layout | Kind | n | Press | Native (n) | Own read | Before | Request | Server | DB | DB calls | DB wait | Network | Transfer | Body read | Parse | Draw | Decoded bytes | Wire bytes |";
 const rule = (columns: number) => `|${" --- |".repeat(columns)}`;
@@ -504,8 +504,8 @@ const RECORD = [
   `Runs: \`${BASE_GATE}\`.`,
   "",
   ESTIMATES_HEADER,
-  rule(9),
-  "| desktop | spec-comment | 3 | 0 | 3 | 0 | 0 | 3 | 0 |",
+  rule(10),
+  "| desktop | spec-comment | 3 | 0 | 0 | 3 | 0 | 0 | 3 | 0 |",
   "",
   "### base at `67cc136db84b`, profile parts, first presses",
   "",

@@ -310,7 +310,7 @@ test("a press where two requests could each be the open's own read is counted ap
   ]);
 });
 
-test("a frame estimate is a missing observation whether its support is supported, absent, `false` or a word the page never writes, and an unsupported estimate only when it is `unsupported`", () => {
+test("a frame estimate is a missing observation whether its support is supported, unknown, absent, `false` or a word the page never writes, and an unsupported estimate only when it is `unsupported`", () => {
   const press = (kind: string, index: number, context: Record<string, unknown>) => ({
     layout: "desktop",
     kind,
@@ -332,13 +332,14 @@ test("a frame estimate is a missing observation whether its support is supported
       press("spec-comment", 5, { ...estimate, element_timing: "unsupported" }),
       press("spec-comment", 6, { render_source: "element", element_timing: "supported" }),
       press("issue-comment", 1, { render_source: "element", element_timing: "supported" }),
+      press("spec-comment", 7, { ...estimate, element_timing: "unknown" }),
     ]
   );
 
   const rows = rowsOf(causeTables([base]));
 
   expect(rows.get("base at `64a377ca414d`, frame estimates by support, first presses")).toEqual([
-    ["desktop", "spec-comment", "5", "1", "1", "2", "1", "4", "1"],
+    ["desktop", "spec-comment", "6", "1", "1", "1", "2", "1", "5", "1"],
   ]);
 });
 

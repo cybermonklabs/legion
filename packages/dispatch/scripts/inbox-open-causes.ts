@@ -31,9 +31,10 @@
  *
  * It also gives, for each build and sequence, the layouts and kinds whose presses have frame
  * estimates (marks whose `render_source` is `frame_bound`), each counted by the support its page
- * wrote in `element_timing`: supported, missing (none written), invalid (any other value, such as
- * `unknown`, `false` or a word the page never writes) and unsupported. Each supported, missing or
- * invalid one is a missing observation, and only an unsupported one an unsupported estimate.
+ * wrote in `element_timing`: supported, unknown, missing (none written), invalid (any other value,
+ * such as `false` or a word the page never writes) and unsupported. Each supported, unknown,
+ * missing or invalid one is a missing observation, and only an unsupported one an unsupported
+ * estimate.
  *
  * A profile directory gives, for each build and sequence, a table of each layout and kind's
  * attribution parts, as the report's attribution names them (the median over the profiled
@@ -110,8 +111,8 @@ export interface Placement {
 }
 
 /** The support a frame estimate's page wrote in `element_timing`: `missing` where it wrote none,
- *  and `invalid` where it wrote anything but `supported` or `unsupported`. */
-export type EstimateSupport = "supported" | "missing" | "invalid" | "unsupported";
+ *  and `invalid` where it wrote anything but `supported`, `unknown` or `unsupported`. */
+export type EstimateSupport = "supported" | "unknown" | "missing" | "invalid" | "unsupported";
 
 export interface Row {
   readonly ending: "figure" | "bound" | "none";
@@ -380,7 +381,7 @@ function gatePresses(directory: string, presses: readonly ReportPress[]) {
             support:
               written === undefined
                 ? "missing"
-                : written === "supported" || written === "unsupported"
+                : written === "supported" || written === "unknown" || written === "unsupported"
                   ? written
                   : "invalid",
           }
@@ -672,6 +673,7 @@ export function runTables(runs: readonly Run[]): string {
         "Kind",
         "Estimates",
         "Supported",
+        "Unknown",
         "Missing",
         "Invalid",
         "Unsupported",
@@ -689,6 +691,7 @@ export function runTables(runs: readonly Run[]): string {
             kind,
             String(estimates.length),
             String(count("supported")),
+            String(count("unknown")),
             String(count("missing")),
             String(count("invalid")),
             String(count("unsupported")),
