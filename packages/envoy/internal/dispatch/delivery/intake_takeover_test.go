@@ -399,7 +399,7 @@ func TestATakeOverWhoseCreateNeverLandsGivesItsSubscriptionUp(t *testing.T) {
 	attempts := failCreatesWhile(t, failing.Load)
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
-	process := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) { intake.holdClock = holdClock })
+	process := startIntakeProcessWithDayLongRows(t, pool, natsURL, nil, func(intake *Intake) { intake.holdClock = holdClock })
 
 	// The take-over subscribes before its create, so a subscription stands while the creates
 	// fail. That subscription is read here, and the row then holds that this very one is given
