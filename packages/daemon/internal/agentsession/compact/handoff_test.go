@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +27,24 @@ import (
 )
 
 const handoffExample = "## Goal\nFind the location of the plum crate."
+
+// A run outside Bazel builds mockmodel once for the package; Bazel names its runfile instead.
+var mockmodelBuild struct {
+	once      sync.Once
+	dir, path string
+	err       error
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if mockmodelBuild.dir != "" {
+		if err := os.RemoveAll(mockmodelBuild.dir); err != nil {
+			fmt.Fprintln(os.Stderr, "remove the built mockmodel:", err)
+			code = max(code, 1)
+		}
+	}
+	os.Exit(code)
+}
 
 func TestHandoffWritesDocument(t *testing.T) {
 	endpoint := handoffMockModel(t, map[string]any{"text": handoffExample, "calls": []any{map[string]any{
@@ -43,8 +63,8 @@ func TestHandoffWritesDocument(t *testing.T) {
 			t.Fatalf("request history = %+v; want the full window %+v", req.History, want)
 		}
 		if len(req.Input) != 1 || req.Input[0].Role != agentloop.User || len(req.Input[0].Blocks) != 1 ||
-			req.Input[0].Blocks[0].Kind != agentloop.TextBlock || req.Input[0].Blocks[0].Text == "" || req.OutputTokens != 16_384 {
-			t.Fatal("expected one new user text message and a 16,384-token output budget")
+			req.Input[0].Blocks[0].Kind != agentloop.TextBlock || req.Input[0].Blocks[0].Text != handoffDocument || req.OutputTokens != 16_384 {
+			t.Fatal("expected the handoff instruction as one new user message and a 16,384-token output budget")
 		}
 		return agentloop.Call(ctx, req)
 	}
@@ -79,6 +99,7 @@ func TestHandoffRejects(t *testing.T) {
 		{"tool only", map[string]any{"calls": []any{map[string]any{"name": "read", "input": map[string]string{"path": "inventory.txt"}}}}},
 		{"no Goal heading", map[string]any{"text": "The notation ## Goal is not a heading.\n## Goalkeeper"}},
 		{"max_tokens", map[string]any{"text": handoffExample, "stop": "max_tokens"}},
+		{"provider refusal", map[string]any{"text": handoffExample, "stop": "refusal"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpoint := handoffMockModel(t, tc.step)
@@ -89,6 +110,19 @@ func TestHandoffRejects(t *testing.T) {
 				t.Fatalf("Run = %+v, %v; want no candidate but recorded usage", res, err)
 			}
 			endpoint.one(t) // A second request would feed the tool's result back to the model.
+		})
+	}
+	for _, stop := range []string{"max_tokens", "length"} {
+		t.Run("raw_"+stop, func(t *testing.T) {
+			in := handoffTestInput(agentloop.OpenAIChat, "", false)
+			in.Models = func(context.Context, agentloop.CallRequest) (agentloop.CallResult, error) {
+				return agentloop.CallResult{FinishRaw: stop, Step: agentloop.Step{
+					Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: handoffExample}},
+				}}, nil
+			}
+			if res, err := NewHandoff().Run(t.Context(), in); err == nil || len(res.WindowItems) != 0 {
+				t.Fatalf("Run with raw stop %q = %+v, %v; want no candidate", stop, res, err)
+			}
 		})
 	}
 }
@@ -128,7 +162,7 @@ func TestHandoffWithdrawsEveryTool(t *testing.T) {
 			base, err := agentloop.Call(t.Context(), agentloop.CallRequest{
 				Model: in.Model.Model, System: in.Window.System, Tools: in.Window.Tools, ToolChoice: in.Window.ToolChoice,
 				History: append(slices.Clone(in.Window.History), in.Window.Input...),
-				Input:   []agentloop.Message{handoffTestMessage(agentloop.User, "Another question")},
+				Input:   []agentloop.Message{handoffTestMessage(agentloop.User, handoffDocument)},
 				Time:    in.Window.Time, OutputTokens: 16_384,
 			})
 			if err != nil || (base.Fault == "") != anthropic {
@@ -140,9 +174,27 @@ func TestHandoffWithdrawsEveryTool(t *testing.T) {
 			}
 			changed := endpoint.one(t)
 			if len(baseline.body["tools"]) == 0 || !bytes.Equal(baseline.body["tools"], changed.body["tools"]) {
-				t.Errorf("tools changed: before %s, after %s", baseline.body["tools"], changed.body["tools"])
+				t.Errorf("the handoff request's prefix changed: tools before %s, after %s", baseline.body["tools"], changed.body["tools"])
+			}
+			member := "messages"
+			if row.kind == agentloop.OpenAIResponses {
+				member = "input"
+			}
+			before, after := handoffMessages(t, baseline, member), handoffMessages(t, changed, member)
+			prefix := after
+			hasRemoval := anthropic && len(after) == len(before)+1
+			if hasRemoval {
+				prefix = after[:len(before)]
+			}
+			if !slices.EqualFunc(before, prefix, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+				t.Errorf("the handoff request's prefix changed: %s before %s, after %s", member, before, prefix)
 			}
 			if !anthropic {
+				for _, field := range []string{"instructions", "reasoning", "reasoning_effort"} {
+					if !bytes.Equal(baseline.body[field], changed.body[field]) {
+						t.Errorf("the handoff request's prefix changed: %s", field)
+					}
+				}
 				if string(changed.body["tool_choice"]) != `"none"` {
 					t.Errorf("tool_choice = %s, want %q", changed.body["tool_choice"], "none")
 				}
@@ -155,20 +207,10 @@ func TestHandoffWithdrawsEveryTool(t *testing.T) {
 				!bytes.Equal(baseline.body["tool_choice"], changed.body["tool_choice"]) ||
 				!bytes.Equal(baseline.body["output_config"], changed.body["output_config"]) ||
 				!bytes.Equal(baseline.body["thinking"], changed.body["thinking"]) {
-				t.Error("Anthropic system prompt, tool choice or reasoning settings changed")
+				t.Error("the handoff request's prefix changed: system prompt, tool choice or reasoning settings")
 			}
-			before, after := handoffMessages(t, baseline), handoffMessages(t, changed)
-			if len(before) != 5 || len(after) != len(before)+1 {
-				t.Fatalf("baseline sent %d messages, handoff sent %d; want 5 and 6", len(before), len(after))
-			}
-			for i := range before[:len(before)-1] {
-				if !bytes.Equal(before[i], after[i]) {
-					t.Errorf("window message %d changed: before %s, after %s", i, before[i], after[i])
-				}
-			}
-			var instruction struct{ Role string }
-			if err := json.Unmarshal(after[4], &instruction); err != nil || instruction.Role != "user" {
-				t.Fatalf("expected a trailing user instruction before the withdrawal: %s", after[4])
+			if !hasRemoval {
+				t.Fatalf("baseline sent %d messages, handoff sent %d; want one additional withdrawal message", len(before), len(after))
 			}
 			var removal struct {
 				Role    string
@@ -177,8 +219,8 @@ func TestHandoffWithdrawsEveryTool(t *testing.T) {
 					Tool struct{ Type, Name string }
 				}
 			}
-			if err := json.Unmarshal(after[5], &removal); err != nil || removal.Role != "system" {
-				t.Fatalf("expected a tool withdrawal after the user instruction: %s", after[5])
+			if err := json.Unmarshal(after[len(before)], &removal); err != nil || removal.Role != "system" {
+				t.Fatalf("expected a tool withdrawal after the user instruction: %s", after[len(before)])
 			}
 			var removed []string
 			for _, block := range removal.Content {
@@ -241,11 +283,11 @@ func (e handoffEndpoint) one(t *testing.T) handoffWireRequest {
 	return <-e.requests
 }
 
-func handoffMessages(t *testing.T, req handoffWireRequest) []json.RawMessage {
+func handoffMessages(t *testing.T, req handoffWireRequest, member string) []json.RawMessage {
 	t.Helper()
 	var messages []json.RawMessage
-	if err := json.Unmarshal(req.body["messages"], &messages); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(req.body[member], &messages); err != nil || len(messages) == 0 {
+		t.Fatalf("expected a nonempty %s array: %s (%v)", member, req.body[member], err)
 	}
 	return messages
 }
@@ -277,12 +319,22 @@ func handoffMockModel(t *testing.T, step map[string]any) handoffEndpoint {
 	t.Helper()
 	dir := t.TempDir()
 	binary := os.Getenv("LEGION_HARNESS_E2E_MOCKMODEL")
-	if binary == "" {
-		binary = filepath.Join(dir, "mockmodel")
-		if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../e2e/mockmodel").CombinedOutput(); err != nil {
-			t.Fatalf("build mockmodel: %v\n%s", err, out)
+	switch {
+	case binary == "":
+		mockmodelBuild.once.Do(func() {
+			if mockmodelBuild.dir, mockmodelBuild.err = os.MkdirTemp("", "handoff-mockmodel-"); mockmodelBuild.err != nil {
+				return
+			}
+			mockmodelBuild.path = filepath.Join(mockmodelBuild.dir, "mockmodel")
+			if out, err := exec.Command("go", "build", "-o", mockmodelBuild.path, "../e2e/mockmodel").CombinedOutput(); err != nil {
+				mockmodelBuild.err = fmt.Errorf("build mockmodel: %v\n%s", err, out)
+			}
+		})
+		if mockmodelBuild.err != nil {
+			t.Fatal(mockmodelBuild.err)
 		}
-	} else if !filepath.IsAbs(binary) {
+		binary = mockmodelBuild.path
+	case !filepath.IsAbs(binary):
 		binary = filepath.Join(os.Getenv("TEST_SRCDIR"), binary)
 	}
 	scenario := filepath.Join(dir, "scenario.json")
