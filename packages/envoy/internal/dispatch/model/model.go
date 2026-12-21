@@ -996,9 +996,12 @@ type Issue struct {
 	Rank             string   `json:"rank"`
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
+	// AncestorInBacklog is whether an issue above this one by Dispatch's parent links, in any
+	// project, is in backlog (refs.AncestorInBacklogTerm), so the issue stands stopped (R36 of
+	// dispatch://INFRA-3570/spec). Every issue read answers it, at a cut too; nil leaves it out.
 	AncestorInBacklog *bool    `json:"ancestor_in_backlog,omitempty"`
-	BlockedBy        []string `json:"blocked_by"`
-	Needs            []string `json:"needs"`
+	BlockedBy         []string `json:"blocked_by"`
+	Needs             []string `json:"needs"`
 	// Advances is the priorities this issue advances, its own relations and the ones it
 	// inherits, and AdvancesRevision the seq of the newest tuple the store holds for its own
 	// `advances` relations, 0 when it holds none. A whole-set write carries the revision the
