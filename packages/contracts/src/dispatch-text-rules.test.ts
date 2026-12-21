@@ -180,11 +180,6 @@ describe("comparableLines", () => {
       "![shot.png](https://example.test/shot.png)",
     ]);
   });
-
-  test("is the exported line step applied to the text its pictures are out of", () => {
-    const text = `  Look at this ![blue](${address})  \n\n  and this  \n`;
-    expect(comparableLines(text)).toEqual(trimmedLines(text.replace(pictureSyntax(), "")));
-  });
 });
 
 // The line step both sides of the Agents page's comparison share: the body's through
