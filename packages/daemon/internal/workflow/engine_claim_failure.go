@@ -247,6 +247,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
 	}
+	if why, _, unavailable := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); unavailable && fact.Cause == supervise.CauseLaunchRefused {
+		notice := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: working, Failure: failure,
+			Reason: fmt.Sprintf("%s cannot start task %s at step %d: %s", issue.Key, s.walk.Task, s.walk.Place.Position, why)}
+		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
+	}
 	from := s.at()
 	// The hold keeps the task's place (moveTask): the task does not move, and held overlays the
 	// phase its place derives, which the hold is from. The task is held for the failed claim

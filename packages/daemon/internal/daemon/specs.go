@@ -366,6 +366,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
+	switch {
+	case resolved.source == stepplan.SourceNone && claim.IsDeploymentRole(c.Role):
+		return runtime.SpawnSpec{}, &runtime.RoleUnavailable{Reason: fmt.Sprintf("the deployment no longer defines the role %s", c.Role)}
+	case resolved.source == stepplan.SourcePlan && len(s.models) > 0 && !slices.Contains(s.models, resolved.def.Model):
+		return runtime.SpawnSpec{}, &runtime.RoleUnavailable{Reason: fmt.Sprintf("the deployment no longer lists model %s for role %s", resolved.def.Model, c.Role)}
+	}
 	// Whether the role commits in its phase, and so whether it reviews a recorded head, is that one
 	// resolution's answer (claimRole.commits), and the spec carries it to every later reader of this
 	// launch (runtime.SpawnSpec.PhaseCommits).

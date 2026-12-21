@@ -152,19 +152,6 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, wait.reason())); err != nil {
 				return err
 			}
-		default:
-			lost, isLost := w.lostFrom(1, e.cfg.Deployment)
-			switch {
-			case isLost:
-				err = e.keepLostStop(ctx, tx, s, lost, fact)
-			case !w.Place.Started():
-				err = e.waitForFirstStep(ctx, tx, s, restartReason)
-			default:
-				err = e.startAtFirstStep(ctx, tx, s, restartReason)
-			}
-			if err != nil {
-				return err
-			}
 		}
 	}
 	switch {

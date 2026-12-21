@@ -76,9 +76,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.sweepMerged(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.stopLostRoles(ctx, tx); err != nil {
-		return intake.Result{}, err
-	}
 	owners, err := e.queuedPhaseOwners(ctx, tx)
 	if err != nil {
 		return intake.Result{}, err
@@ -403,7 +400,7 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
+		if len(OpenStepsOf(issue)) == 0 || !record.InWorkflow(issue) || issue.BacklogAt != nil {
 			continue
 		}
 		root, ok := byKey[issue.Tree]

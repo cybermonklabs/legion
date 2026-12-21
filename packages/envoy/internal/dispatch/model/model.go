@@ -996,6 +996,7 @@ type Issue struct {
 	Rank             string   `json:"rank"`
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
+	AncestorInBacklog *bool    `json:"ancestor_in_backlog,omitempty"`
 	BlockedBy        []string `json:"blocked_by"`
 	Needs            []string `json:"needs"`
 	// Advances is the priorities this issue advances, its own relations and the ones it
@@ -2972,7 +2973,6 @@ type IssueEventPayload struct {
 	ReferenceChangesPayload
 	Changed      []string      `json:"changed,omitzero"`
 	Ancestors    []string      `json:"ancestors,omitzero"`
-	AncestorInBacklog *bool  `json:"ancestor_in_backlog,omitempty"`
 	ThreadLogins []string      `json:"thread_logins,omitzero"`
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.

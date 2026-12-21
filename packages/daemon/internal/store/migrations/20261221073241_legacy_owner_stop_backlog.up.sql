@@ -11,11 +11,12 @@
 create table stopped_task_backlogs (
   issue text primary key,
   generation bigint not null,
+  observed_seq bigint not null,
   write_id uuid not null default gen_random_uuid()
 );
 
-insert into stopped_task_backlogs (issue, generation)
-select distinct i.key, i.generation
+insert into stopped_task_backlogs (issue, generation, observed_seq)
+select distinct i.key, i.generation, i.last_dispatch_seq
 from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
 where i.status not in ('backlog', 'done', 'icebox', 'triage') and i.phase <> 'done'
   and t.state = 'stopped'
