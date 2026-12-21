@@ -590,7 +590,7 @@ func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, i
 }
 
 func dispatchCloseAncestors(fact intake.DispatchIssue) []string {
-	if fact.OutdatedBy != 0 || !(fact.StatusChanged || fact.ParentChanged || fact.Type == "issue.created") {
+	if !fact.StatusChanged && !fact.ParentChanged && fact.Type != "issue.created" {
 		return nil
 	}
 	if len(fact.CloseAncestors) == 0 && fact.Parent != "" {
