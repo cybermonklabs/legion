@@ -172,18 +172,16 @@ func TestASpanPastTheThresholdThatRollsBackEndsRollback(t *testing.T) {
 
 // A span's end record counts the round trips its connection made on the wire while the span was
 // open, and none outside it. On one connection, at a threshold of a nanosecond, which every span
-// reaches, a statement before a transaction and one after it each write round_trips=1, and the
-// transaction between them writes round_trips=14:
-//   - its BEGIN, 1;
-//   - a query cold on the connection, 2: pgx prepares it, then runs it, its rows read in many reads
-//     that count once;
-//   - the same query again, 1, its statement prepared;
-//   - an exec cold on the connection, 2: its prepare, then its run;
-//   - a batch of two statements cold on the connection, 2: their prepares in one round trip, then
-//     the batch in one;
-//   - a savepoint and its release, 1 each;
-//   - a copy, 3: the describe of its columns, then its two turns, the copy's start and its data;
-//   - its COMMIT, 1.
+// reaches, a statement before the transactions and one after them each write round_trips=1, and
+// each transaction between them, its BEGIN and its COMMIT 1 each, writes:
+//   - 9 for a query cold on the connection, 2: pgx prepares it, then runs it, its rows read in many
+//     reads that count once; the same query again, 1, its statement prepared; an exec cold on the
+//     connection, 2, its prepare and its run; and a savepoint and its release, 1 each;
+//   - 4 for a batch of two statements cold on the connection, 2: their prepares in one round trip,
+//     then the batch in one;
+//   - 4 or 5 for a copy, 2 or 3: the describe of its columns, then its start and its rows. pgx sends
+//     the rows without waiting for the server's answer to the start, so that answer counts as a
+//     round trip of its own only where pgx reads it before it sends the rows.
 //
 // Controls: the count of each traced call as one round trip, and a count of every read.
 func TestASpanEndRecordCountsTheRoundTripsOfItsTransactionAlone(t *testing.T) {
@@ -196,48 +194,47 @@ func TestASpanEndRecordCountsTheRoundTripsOfItsTransactionAlone(t *testing.T) {
 	}
 	defer conn.Release()
 	if _, err := conn.Exec(ctx, `select 1`); err != nil {
-		t.Fatalf("a statement before the transaction: %v", err)
+		t.Fatalf("a statement before the transactions: %v", err)
 	}
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Two hundred rows of a kilobyte each take many reads of the connection.
-	for range 2 {
-		rows, err := tx.Query(ctx, `select n, repeat('x', 1000) from generate_series(1, $1) n`, 200)
-		if err != nil {
-			t.Fatalf("a query: %v", err)
+	for _, work := range []func(pgx.Tx) error{
+		func(tx pgx.Tx) error {
+			// Two hundred rows of a kilobyte each take many reads of the connection.
+			for range 2 {
+				rows, err := tx.Query(ctx, `select n, repeat('x', 1000) from generate_series(1, $1) n`, 200)
+				if err != nil {
+					return err
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(ctx, `insert into transaction_watch_copy (n) values ($1)`, 1); err != nil {
+				return err
+			}
+			savepoint, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			return savepoint.Commit(ctx)
+		},
+		func(tx pgx.Tx) error {
+			batch := &pgx.Batch{}
+			batch.Queue(`select $1::int`, 1)
+			batch.Queue(`select $1::int + 1`, 1)
+			return tx.SendBatch(ctx, batch).Close()
+		},
+		func(tx pgx.Tx) error {
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"transaction_watch_copy"}, []string{"n"}, pgx.CopyFromRows([][]any{{2}, {3}}))
+			return err
+		},
+	} {
+		if err := pgx.BeginFunc(ctx, conn, work); err != nil {
+			t.Fatalf("a transaction: %v", err)
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the query's rows: %v", err)
-		}
-	}
-	if _, err := tx.Exec(ctx, `insert into transaction_watch_copy (n) values ($1)`, 1); err != nil {
-		t.Fatalf("an exec: %v", err)
-	}
-	batch := &pgx.Batch{}
-	batch.Queue(`select $1::int`, 1)
-	batch.Queue(`select $1::int + 1`, 1)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		t.Fatalf("a batch of two statements: %v", err)
-	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		t.Fatalf("a savepoint: %v", err)
-	}
-	if err := savepoint.Commit(ctx); err != nil {
-		t.Fatalf("release the savepoint: %v", err)
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"transaction_watch_copy"}, []string{"n"}, pgx.CopyFromRows([][]any{{2}, {3}})); err != nil {
-		t.Fatalf("a copy: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
 	}
 	if _, err := conn.Exec(ctx, `select 1`); err != nil {
-		t.Fatalf("a statement after the transaction: %v", err)
+		t.Fatalf("a statement after the transactions: %v", err)
 	}
 	pid := strconv.FormatUint(uint64(conn.Conn().PgConn().PID()), 10)
 	_, ended := spanRecords(t, log.text.String())
@@ -247,8 +244,8 @@ func TestASpanEndRecordCountsTheRoundTripsOfItsTransactionAlone(t *testing.T) {
 			trips = append(trips, entry.Attributes[longtx.RoundTripsKey])
 		}
 	}
-	if want := []string{"1", "14", "1"}; !slices.Equal(trips, want) {
-		t.Errorf("the spans of the statement before the transaction, the transaction and the statement after it wrote round_trips %q, want %q", trips, want)
+	if len(trips) != 5 || !slices.Equal(trips[:3], []string{"1", "9", "4"}) || (trips[3] != "4" && trips[3] != "5") || trips[4] != "1" {
+		t.Errorf("the spans of the statement before the transactions, the three transactions and the statement after them wrote round_trips %q, want 1, 9, 4, 4 or 5, and 1", trips)
 	}
 }
 
