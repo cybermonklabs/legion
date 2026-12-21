@@ -132,7 +132,7 @@ func env(m map[string]string) func(string) string { return func(k string) string
 // the serve tests hand the helper (longer than h.sock and the systemctl sleeper's child.sock).
 // TMPDIR places it, and testtmp falls back to /tmp only when that path would pass the system's
 // unix socket-path limit, which a t.TempDir() path, carrying the whole of the test's name, can
-// (docs/testing.md).
+// (docs/testing/unix-sockets-in-go-tests.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("run", "helper.sock"))

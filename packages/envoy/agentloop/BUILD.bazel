@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags modellive
+
 go_library(
     name = "agentloop",
     srcs = [
