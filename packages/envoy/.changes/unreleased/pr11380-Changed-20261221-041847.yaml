@@ -3,4 +3,4 @@ body: |-
   The devbox auto-deployer (`deploy/scripts/autodeploy.sh`) deploys the main commit whose image `latest` names, not the newest main commit with any published image, so it deploys only a commit whose tree a passing CI run tested.
 time: 2026-12-21T04:18:47.000000000Z
 custom:
-    Issue: autodeploy-latest-selector
+    Issue: pr11380
