@@ -2,9 +2,10 @@
 -- `omp -p` review) is a session of its own, whose id no registrar registered. The token exchange
 -- admits the pod's trade under such a name while the pod holds a live registration of its own
 -- session that names no key, as a session watch registers a session pod's one session, and only
--- for a name no registrar has bound and no principal holds (oauthstore.Store.PodSessionChild). The
--- first such trade binds the name here to that registration's registrar, as any first registration
--- does, and records the pod it is a child of and the session it is a child of, so the name is that
+-- for a name shaped as Oh My Pi mints a session id (a lowercase UUID) that no registrar has bound
+-- and no principal holds (oauthstore.Store.PodSessionChild). The first such trade binds the name
+-- here to that registration's registrar, as any first registration does, and records the pod it
+-- is a child of and the session it is a child of, so the name is that
 -- pod's for good: no other pod trades under it, and the pod trades under it only while its
 -- registration of that session is live. A child writes no row of oauth_pod_sessions.
 --
