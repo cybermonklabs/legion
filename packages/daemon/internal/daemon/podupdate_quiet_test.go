@@ -1,14 +1,14 @@
 package daemon
 
 // A pod on an older image whose drift breaks nothing is marked at the daemon's start and replaced
-// at a quiet moment, at an event of one of its claims (podquiet.go): no turn of the issue runs,
-// every claim with a process in the pod reports nothing of its own running since its last turn
-// began, and no machine is deciding. The replacement reads the workspace and saves nothing: a read
-// that finds work origin does not hold keeps the pod. It goes through the round's own call
-// (replaceForRound), on a goroutine of its own: its record, its last word under the pod's launch
-// turn, and its finish. Only the test of two issues' quiet replacements runs the walk of the update
-// rounds (reconcilePodUpdates), beside a replacement that waits. Every other kind of drift that
-// drains waits for the pod to be next made.
+// at a quiet moment, at an event of one of its claims (podupdatescheduling.go): no turn of the
+// issue runs, every claim with a process in the pod reports nothing of its own running since its
+// last turn began, and no machine is deciding. The replacement reads the workspace and saves
+// nothing: a read that finds work origin does not hold keeps the pod. It goes through the round's
+// own call (replaceForRound), on a goroutine of its own: its record, its last word under the pod's
+// launch turn, and its finish. Only the test of two issues' quiet replacements runs the walk of the
+// update rounds (reconcilePodUpdates), beside a replacement that waits. Every other kind of drift
+// that drains waits for the pod to be next made.
 
 import (
 	"context"
