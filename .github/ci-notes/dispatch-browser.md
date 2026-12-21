@@ -1319,9 +1319,9 @@ step after it runs them with B serving A's dist, and e2e/playwright.config.ts ru
 spec only in a run that names a B. The cross-build targets run against a previous release's
 server and dist.
 
-Its Postgres image and connection limit are the dashboard step's, for the reasons the two sections
-above give. It sets no DISPATCH_E2E_PG_STALL_DIR, which only
-e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
+Its stack starts its own declared PostgreSQL with the same connection limit as the dashboard
+shards. It leaves `DISPATCH_E2E_PG_STALL_DIR` unset because only the disk-stall row reads it.
+That row runs in the dashboard selection.
 
 The budget: run 47309483970 (job 144978598086, 2026-12-04) measured this step at 88 s, with the
 retention rows skipped because the pair holds witnesses both ways. The pod figures below are above
@@ -1338,19 +1338,20 @@ Runs the multiprocess specs through the round-robin proxy with both processes se
 dashboard, the `//packages/dispatch:web_dist` the target takes from Bazel: the step names no DISPATCH_E2E_WEB_DIST_B, and
 e2e/playwright.config.ts leaves the two-builds spec out of a run that names no B, so the step
 before runs that one, and the two-process witness file out of a run that does not name it, which
-the two-process witness job runs ([its section](#two-process-witness-job)). `e2e/multiprocess-run.sh` runs the dashboard selection in two concurrent `bun run e2e:multiprocess:run -- --shard=<n>/2` invocations, each with one worker and a stack of its own. Each has a separate test output, Bazel report directory, and, where the caller provides a stall directory, a separate directory for the stall library. Both must pass.
-The harness starts one Postgres per shard from the image the "Pull the multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
-harness builds e2e/fsync-stall.c into and preloads into that server, which
-e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
-(GITHUB_ACTIONS=true) the row fails without it, and elsewhere, an agent's shell
-included, it is skipped. The runner's own cc builds it.
+the two-process witness job runs ([its section](#two-process-witness-job)).
+`e2e/multiprocess-run.sh` runs two concurrent `bun run e2e:multiprocess:run -- --shard=<n>/2`
+invocations. Each has one worker, its own stack, and separate directories for test output,
+the Bazel report and the stall library. Both must pass.
+The harness starts one Postgres per shard from the declared PostgreSQL tree. In each shard's
+`DISPATCH_E2E_PG_STALL_DIR`, the runner's C compiler builds the stall library from
+`e2e/fsync-stall.c`. The harness preloads it for the read-marker disk-stall row.
 
 ## Multiprocess sign-in
 
 Both processes sign people in through the dev OIDC issuer (DISPATCH_E2E_SIGNIN=oidc,
 e2e/harness-signin.ts), and its one spec starts a sign-in on A and completes it on B. B serves
 A's build, which this spec does not tell apart.
-Its Postgres is a second one the harness starts from the same image.
+The harness starts another PostgreSQL stack from the same declared tree.
 Its run in e2e/multiprocess-run.sh names e2e/signin.multiprocess.e2e.ts: the OIDC profile also
 selects the verified GitHub specs (`packages/dispatch/e2e/configurations.ts#verifiedGithubSpecs`),
 which run in //packages/dispatch:e2e_verified_github, the [verified GitHub job](#verified-github-rows)'s
@@ -1368,8 +1369,8 @@ and leave the job green.
 The verified GitHub specs (`packages/dispatch/e2e/configurations.ts#verifiedGithubSpecNames`):
 UI (e2e/github-line-snippets.e2e.ts), ACCOUNT (e2e/github-account-link.multiprocess.e2e.ts) and
 CACHE (e2e/github-snippet-cache.multiprocess.e2e.ts), in a job of their own beside the two-process
-job. They are not a step of that job: its 33 minutes leave 81 s
-([the Bazel budgets](#bazel-budgets)), less than the verified rows take, and no change raises a ceiling.
+job. They use the webhook listener and signed identity server, which the multiprocess job
+does not start.
 
 The job's target, //packages/dispatch:e2e_verified_github, makes two Playwright runs, each
 `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc` with `--project=chromium --workers=1`, as the

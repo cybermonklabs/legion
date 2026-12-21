@@ -389,9 +389,10 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name. The visual and embedder jobs also use this provider. When running on a machine
-with PostgreSQL installed, set `DISPATCH_E2E_PG_BIN` to the directory with `initdb` and
-`pg_ctl`. The multiprocess job uses the PostgreSQL tool declared by its Bazel target.
+name. The visual and embedder jobs and the cross-build targets also use this provider.
+On a machine with PostgreSQL installed, `DISPATCH_E2E_PG_BIN` names the directory with
+`initdb` and `pg_ctl`. The shard and alone jobs and issue pods use their installed binaries.
+The multiprocess, verified GitHub and two-process witness targets use their declared PostgreSQL.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
