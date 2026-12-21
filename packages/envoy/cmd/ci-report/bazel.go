@@ -78,7 +78,7 @@ var errNoBuildEvents = errors.New("holds no build events")
 // BEP, a summary of a label and configuration no record has, or a batch citarget refuses is an
 // error too: the invocation reports nothing then, never a part of it. A readable invocation with
 // no result and no summary is no batch and no error.
-func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportInput, []string, error) {
+func readBazelResults(directory, unit, commit string, members []citarget.GroupMember) ([]citarget.TargetReportInput, []string, error) {
 	bep, err := os.Open(filepath.Join(directory, "bep.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, errNoBuildEvents
@@ -218,7 +218,7 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 	if len(records) == 0 && len(summaries) == 0 {
 		return []citarget.TargetReportInput{}, abortedLabels, nil
 	}
-	input := citarget.TargetReportInput{Commit: commit, Unit: unit, Configuration: citarget.ConfigurationKey(strings.Join(configurations, " ")), Invocation: filepath.Base(filepath.Clean(directory)), Records: records, Summaries: summaries}
+	input := citarget.TargetReportInput{Commit: commit, Unit: unit, Configuration: citarget.ConfigurationKey(strings.Join(configurations, " ")), Invocation: filepath.Base(filepath.Clean(directory)), Members: members, Records: records, Summaries: summaries}
 	batches, err := targetBatches(input)
 	if err != nil {
 		return nil, nil, err

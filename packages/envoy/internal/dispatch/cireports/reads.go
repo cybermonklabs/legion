@@ -10,28 +10,84 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 )
 
-// targetEvidenceRead is one commit's evidence of one target: its report rows, its selection rows
-// and the commit's overflow marks for it, each matched by the repository's name, which $1 holds in
-// lower case. The writers hold each name to MaxTargetRows report rows of a target and
-// MaxSelectionReports selection reports at a commit, so the read is bounded whole and drops
-// nothing.
-const targetEvidenceRead = `
+const reportsAt = `
 select 'report',h.header || jsonb_build_object('id',h.id::text,'records',r.records,'summaries',r.summaries),h.recorded_at
 from ci_target_reports h join ci_target_rows r on r.report_id=h.id and r.target=$3
 where h.commit_sha=$2 and lower(h.repository)=$1
-union all
-select 'selection',jsonb_build_object('repository',h.repository,'commit',h.commit_sha,'configuration',h.bazel_configuration,'check_run_id',coalesce((h.header->>'check_run_id')::bigint,0),'targets',jsonb_build_array(jsonb_build_object('label',r.target,'selected',r.selected,'tags',r.tags))),h.recorded_at
+`
+
+const selectionsAt = `
+select 'selection',h.header || jsonb_build_object('targets',jsonb_build_array(jsonb_build_object('label',r.target,'selected',r.selected,'tags',r.tags))),h.recorded_at
 from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id and r.target=$3
 where h.commit_sha=$2 and lower(h.repository)=$1
-union all
+`
+
+const overflowAt = `
 select m.kind||'_overflow',null,m.recorded_at from ci_report_overflow m
 where m.commit_sha=$2 and lower(m.repository)=$1 and (m.kind='selection' or m.target=$3)`
+
+// Each result stays within the per-commit report and selection bounds.
+const targetEvidenceRead = reportsAt + " union all " + selectionsAt + " union all " + overflowAt
+
+const groupMemberAt = ` and h.header->'members' @> jsonb_build_array(jsonb_build_object('number',$6::integer,'head',$7::text))`
+const groupPush = ` and h.header->>'event_name'='push' and (h.header->>'ref') like 'refs/heads/automation/merge-bot/%'`
+
+const groupTargetEvidenceRead = reportsAt + ` and h.run_id=$4 and h.run_attempt=$5` + groupPush + groupMemberAt +
+	" union all " + selectionsAt + ` and (h.header->>'run_id')::bigint=$4 and (h.header->>'run_attempt')::bigint=$5` + groupPush + groupMemberAt +
+	" union all " + overflowAt
+
+// GroupRun identifies the exact staging push attempt whose evidence the merge bot reads.
+type GroupRun struct {
+	Repository, Commit string
+	ID, Attempt        int64
+}
+
+// GroupEvidenceAt reads a reached target's evidence only from the staged member's run and
+// attempt. Overflow at the staging commit still means evidence is incomplete.
+func GroupEvidenceAt(ctx context.Context, q Querier, run GroupRun, member citarget.GroupMember, label string) (citarget.Evidence, map[string]time.Time, error) {
+	return readEvidence(ctx, q, run.Commit, groupTargetEvidenceRead, strings.ToLower(run.Repository), run.Commit,
+		citarget.NormalizeLabel(label), run.ID, run.Attempt, member.Number, member.Head)
+}
+
+const groupReachedRead = `
+select count(h.id)>0, coalesce(array_agg(distinct r.target) filter (where r.target is not null), array[]::text[]),
+	exists (select 1 from ci_report_overflow m where lower(m.repository)=$1 and m.commit_sha=$2 and m.kind='selection')
+from ci_selection_reports h left join ci_selection_rows r on r.report_id=h.id and r.selected
+where lower(h.repository)=$1 and h.commit_sha=$2` + groupPush + `
+	and (h.header->>'run_id')::bigint=$3 and (h.header->>'run_attempt')::bigint=$4
+	and h.header->'members' @> jsonb_build_array(jsonb_build_object('number',$5::integer,'head',$6::text))`
+
+// GroupReachedTargets reads the reached targets for this member from this staging attempt's
+// selection. It distinguishes an empty reached set from missing or incomplete selection.
+func GroupReachedTargets(ctx context.Context, q Querier, run GroupRun, member citarget.GroupMember) ([]string, bool, error) {
+	rows, err := q.Query(ctx, groupReachedRead, strings.ToLower(run.Repository), run.Commit, run.ID, run.Attempt, member.Number, member.Head)
+	if err != nil {
+		return nil, false, fmt.Errorf("read reached targets at %s: %w", run.Commit, err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, false, fmt.Errorf("read reached targets at %s: %w", run.Commit, err)
+		}
+		return nil, false, fmt.Errorf("reached target query at %s returned no row", run.Commit)
+	}
+	var labels []string
+	var found, overflow bool
+	if err := rows.Scan(&found, &labels, &overflow); err != nil {
+		return nil, false, fmt.Errorf("read reached targets at %s: %w", run.Commit, err)
+	}
+	return labels, found && !overflow, nil
+}
 
 // EvidenceAt is the stored evidence of the target label at commit of repository, compared without
 // case, and the time the store took each report it read, by report id. Stored rows hold a label in
 // Bazel's main-repository spelling (citarget.NormalizeLabel), and EvidenceAt reads label as given.
 func EvidenceAt(ctx context.Context, q Querier, repository, commit, label string) (citarget.Evidence, map[string]time.Time, error) {
-	rows, err := q.Query(ctx, targetEvidenceRead, strings.ToLower(repository), commit, label)
+	return readEvidence(ctx, q, commit, targetEvidenceRead, strings.ToLower(repository), commit, label)
+}
+
+func readEvidence(ctx context.Context, q Querier, commit, query string, args ...any) (citarget.Evidence, map[string]time.Time, error) {
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return citarget.Evidence{}, nil, fmt.Errorf("read target evidence at %s: %w", commit, err)
 	}

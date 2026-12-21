@@ -42,25 +42,26 @@ type Selector struct {
 
 // Header contains verified run facts. None of these fields is caller authority.
 type Header struct {
-	ID                 string `json:"id"`
-	Repository         string `json:"repository"`
-	Commit             string `json:"commit"`
-	TestedTree         string `json:"tested_tree"`
-	Job                string `json:"job"`
-	JobName            string `json:"job_name"`
-	JobURL             string `json:"job_url,omitempty"`
-	Unit               string `json:"unit"`
-	Configuration      string `json:"configuration"`
-	Invocation         string `json:"invocation"`
-	RunID              int64  `json:"run_id"`
-	RunAttempt         int64  `json:"run_attempt"`
-	CheckRunID         int64  `json:"check_run_id"`
-	ProducerJob        string `json:"producer_job,omitempty"`
-	ProducerCheckRunID int64  `json:"producer_check_run_id,omitempty"`
-	EventName          string `json:"event_name"`
-	Ref                string `json:"ref"`
-	ComparisonHead     string `json:"comparison_head,omitempty"`
-	JobWorkflow        string `json:"job_workflow"`
+	ID                 string        `json:"id"`
+	Repository         string        `json:"repository"`
+	Commit             string        `json:"commit"`
+	TestedTree         string        `json:"tested_tree"`
+	Job                string        `json:"job"`
+	JobName            string        `json:"job_name"`
+	JobURL             string        `json:"job_url,omitempty"`
+	Unit               string        `json:"unit"`
+	Configuration      string        `json:"configuration"`
+	Invocation         string        `json:"invocation"`
+	RunID              int64         `json:"run_id"`
+	RunAttempt         int64         `json:"run_attempt"`
+	CheckRunID         int64         `json:"check_run_id"`
+	ProducerJob        string        `json:"producer_job,omitempty"`
+	ProducerCheckRunID int64         `json:"producer_check_run_id,omitempty"`
+	EventName          string        `json:"event_name"`
+	Ref                string        `json:"ref"`
+	ComparisonHead     string        `json:"comparison_head,omitempty"`
+	JobWorkflow        string        `json:"job_workflow"`
+	Members            []GroupMember `json:"members,omitempty"`
 }
 type Report struct {
 	Header
@@ -80,6 +81,9 @@ type Selection struct {
 	Commit        string           `json:"commit"`
 	Configuration string           `json:"configuration"`
 	CheckRunID    int64            `json:"check_run_id"`
+	RunID         int64            `json:"run_id,omitempty"`
+	RunAttempt    int64            `json:"run_attempt,omitempty"`
+	Members       []GroupMember    `json:"members,omitempty"`
 	Targets       []SelectedTarget `json:"targets"`
 }
 

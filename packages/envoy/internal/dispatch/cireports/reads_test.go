@@ -1,7 +1,7 @@
 package cireports
 
 import (
-	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
@@ -61,36 +61,44 @@ func TestEvidenceAtKeepsTheStagingReportMembers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const label = "//x:y"
-	const memberList = `[{"number":30,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"number":12,"head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`
-	report := targetReport(widgets, headCommit, 201, "staging", "", label)
-	selection := selectionHeader(widgets, headCommit, "", 202)
-	for _, header := range []*citarget.Header{&report.Header, &selection} {
-		if err := json.Unmarshal([]byte(`{"members":`+memberList+`}`), header); err != nil {
-			t.Fatal(err)
+	const ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+	members := []citarget.GroupMember{{Number: 30, Head: baseCommit}, {Number: 12, Head: formerCommit}}
+	storeRun := func(commit string, attempt, checkID int64, members []citarget.GroupMember) string {
+		t.Helper()
+		report := targetReport(widgets, commit, checkID, "staging", "", label)
+		selection := selectionHeader(widgets, commit, "", checkID+10)
+		for _, header := range []*citarget.Header{&report.Header, &selection} {
+			header.EventName, header.Ref, header.RunAttempt, header.Members = "push", ref, attempt, members
 		}
+		id := appended(t, database, report)
+		selected(t, database, selection, baseCommit, []citarget.SelectedTarget{
+			{Label: label, Selected: true, Tags: []string{}},
+			{Label: "//x:unreached", Tags: []string{}},
+		})
+		return id
 	}
-	appended(t, database, report)
-	selected(t, database, selection, baseCommit, []citarget.SelectedTarget{{Label: label, Selected: true, Tags: []string{}}})
-	evidence, _, err := EvidenceAt(t.Context(), database.Pool, widgets, headCommit, label)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(evidence.Reports) != 1 || len(evidence.Selections) != 1 {
-		t.Fatalf("read %d reports and %d selections, want one of each", len(evidence.Reports), len(evidence.Selections))
-	}
-	for _, row := range []any{evidence.Reports[0], evidence.Selections[0]} {
-		body, err := json.Marshal(row)
+	want := storeRun(headCommit, 1, 201, members)
+	storeRun(headCommit, 1, 202, []citarget.GroupMember{{Number: 30, Head: formerCommit}, {Number: 12, Head: baseCommit}})
+	storeRun(headCommit, 2, 203, members)
+	storeRun(otherCommit, 1, 204, members)
+	run := GroupRun{Repository: widgets, Commit: headCommit, ID: 41, Attempt: 1}
+	for _, member := range members {
+		evidence, _, err := GroupEvidenceAt(t.Context(), database.Pool, run, member, label)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got struct {
-			Members json.RawMessage `json:"members"`
+		if len(evidence.Reports) != 1 || evidence.Reports[0].ID != want || !slices.Equal(evidence.Reports[0].Members, members) {
+			t.Fatalf("member %+v read reports %+v, want only report %s with members %+v", member, evidence.Reports, want, members)
 		}
-		if err := json.Unmarshal(body, &got); err != nil {
-			t.Fatal(err)
+		if len(evidence.Selections) != 1 || !slices.Equal(evidence.Selections[0].Members, members) {
+			t.Fatalf("member %+v read selections %+v, want one selection with members %+v", member, evidence.Selections, members)
 		}
-		if string(got.Members) != memberList {
-			t.Errorf("%T members = %s, want %s", row, got.Members, memberList)
+		reached, found, err := GroupReachedTargets(t.Context(), database.Pool, run, member)
+		if err != nil || !found || !slices.Equal(reached, []string{label}) {
+			t.Fatalf("member %+v reached %v (found=%t, err=%v), want only %s", member, reached, found, err, label)
 		}
+	}
+	if reached, found, err := GroupReachedTargets(t.Context(), database.Pool, run, citarget.GroupMember{Number: 30, Head: otherCommit}); err != nil || found || len(reached) != 0 {
+		t.Fatalf("stale head read %v (found=%t, err=%v), want no selection", reached, found, err)
 	}
 }

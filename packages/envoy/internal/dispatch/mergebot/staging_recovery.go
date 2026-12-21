@@ -100,6 +100,7 @@ var stagingSetupSteps = [...]string{
 	"Stop containers",
 	"Complete job",
 	"Run actions/checkout",
+	"Run actions/setup-go",
 	"Read the Go version go.work names",
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",

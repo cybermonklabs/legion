@@ -1281,8 +1281,8 @@ def select(args):
 
 
 def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped):
-    """selection-snapshot.json: on a pull request's run that selected a test, the one selection
-    snapshot ci.yaml's selection-report job sends Dispatch (POST
+    """selection-snapshot.json: on a pull request or a merge bot staging push that selected a
+    test, the one selection snapshot ci.yaml's selection-report job sends Dispatch (POST
     /api/v2/projects/{key}/ci-selections, through .github/actions/dispatch-results'
     bazel-selection), so a check that names a test target this run did not run reads that target's
     result at the run's base, and never stands at no result for it (INFRA-8642 R1, R3).
@@ -1299,10 +1299,11 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
     job and stores the snapshot only from this job of the relay's own run and attempt. `commit` is
     left empty: ci-report sets it to the check run's head.
 
-    Any other route selects every test a group needs, so it makes no nonselection claim and writes
-    none; so does a run that selected nothing. A run that cannot name its own check run writes
-    none and warns: Dispatch then reads no result for a target it did not run, never a pass."""
-    if args.route != "pull_request":
+    Other runs and runs that selected nothing write no snapshot. A run that cannot name its own
+    check run writes none and warns: a missing selection is not proof that a target passed."""
+    staging = (args.route == "group" and os.environ.get("GITHUB_EVENT_NAME") == "push"
+               and os.environ.get("GITHUB_REF", "").startswith("refs/heads/automation/merge-bot/"))
+    if args.route != "pull_request" and not staging:
         return
     reached = sorted({label for labels in chosen.values() for label in labels}
                      | {label for labels in stepped.values() for label in labels})

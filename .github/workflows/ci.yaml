@@ -209,6 +209,8 @@ jobs:
             base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
             .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            impacted=(--base "$(cat "$RUNNER_TEMP/ci-targets/base.txt")")
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
@@ -228,11 +230,11 @@ jobs:
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # Sends targets' selection snapshot to Dispatch unchanged, in the same run and attempt.
+  # Sends targets' selection snapshot to Dispatch in the same run and attempt.
   # why: .github/actions/dispatch-results/README.md#the-selection-report
   selection-report:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:

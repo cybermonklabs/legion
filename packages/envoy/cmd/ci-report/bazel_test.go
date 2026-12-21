@@ -476,7 +476,7 @@ func TestBazelTargetReportsUseDeclaredConfigurations(t *testing.T) {
 			t.Parallel()
 			directory := invocationCopy(t, "ordinary")
 			replaceEntry(t, directory, "configs.json", row.raw)
-			batches, _, err := readBazelResults(directory, recordedUnit, recordedCommit)
+			batches, _, err := readBazelResults(directory, recordedUnit, recordedCommit, nil)
 			if err != nil || len(batches) == 0 {
 				t.Fatalf("the recorded invocation gave %d batches, %v", len(batches), err)
 			}
@@ -553,7 +553,7 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 	git(t, repo, "init", "-q")
 	git(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf(
 		"staging\n\nMerge-bot-member: #30 %s\nMerge-bot-member: #12 %s", want[0].Head, want[1].Head))
-	commit := git(t, repo, "rev-parse", "HEAD")
+	commit := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	git(t, repo, "commit", "-q", "--allow-empty", "-m", "checkout is not the staging commit")
 	t.Chdir(repo)
 	const ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
@@ -1035,7 +1035,7 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 		return directory
 	}
 	t.Run("each kind is its build event's, whatever the copy says", func(t *testing.T) {
-		batches, _, err := readBazelResults(capture(t, ""), "checks", otherSHA)
+		batches, _, err := readBazelResults(capture(t, ""), "checks", otherSHA, nil)
 		if err != nil || len(batches) != 1 || len(batches[0].Records) != len(rows) {
 			t.Fatalf("the capture gave %+v, %v", batches, err)
 		}
@@ -1047,7 +1047,7 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 		}
 	})
 	t.Run("a status that disagrees with its build event still refuses the capture", func(t *testing.T) {
-		if batches, _, err := readBazelResults(capture(t, rows[1].label), "checks", otherSHA); err == nil || !strings.Contains(err.Error(), "disagrees with Bazel for "+rows[1].label) || batches != nil {
+		if batches, _, err := readBazelResults(capture(t, rows[1].label), "checks", otherSHA, nil); err == nil || !strings.Contains(err.Error(), "disagrees with Bazel for "+rows[1].label) || batches != nil {
 			t.Fatalf("a copied status unlike BEP's gave %+v, %v", batches, err)
 		}
 	})
@@ -1068,7 +1068,7 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 			}
 		}
 		replaceEntry(t, directory, "test-results.jsonl", rewritten.String())
-		batches, _, err := readBazelResults(directory, recordedUnit, recordedCommit)
+		batches, _, err := readBazelResults(directory, recordedUnit, recordedCommit, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1196,7 +1196,7 @@ func TestGoResultAssociationsKeepIdentityAndErrors(t *testing.T) {
 			bep.WriteString(lastMessageEvent)
 			writeFile(t, filepath.Join(directory, "bep.json"), bep.String())
 			writeFile(t, filepath.Join(directory, "test-results.jsonl"), records.String())
-			batches, _, err := readBazelResults(directory, "checks", otherSHA)
+			batches, _, err := readBazelResults(directory, "checks", otherSHA, nil)
 			if row.want != "" {
 				if err == nil || !strings.Contains(err.Error(), row.want) || batches != nil {
 					t.Fatalf("invalid association gave %+v, %v; want %q", batches, err, row.want)
