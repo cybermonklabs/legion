@@ -185,6 +185,11 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
 		}
+		if len(stored.Tasks) > 1 {
+			if err := e.queueVerificationBranchesRead(ctx, tx, issue.Key, stored.Blocks()); err != nil {
+				return err
+			}
+		}
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
 }

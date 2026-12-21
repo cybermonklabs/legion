@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -58,7 +59,16 @@ func (e *Engine) storedBranchViolations(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil || stored == nil || len(stored.Tasks) < 2 {
 		return nil, err
 	}
-	return plan.NonMergingCheckBranches(issue.Key, stored.Blocks(), assignedBranches(issue.Key, stored), checks), nil
+	return plan.NonMergingCheckBranches(issue.Key, issueRepository(&issue), stored.Blocks(), assignedBranches(issue.Key, stored), checks), nil
+}
+
+// issueRepository is the repository a check's qualified entry must name to name a task of issue:
+// GitHub's spelling, else the record's, and none for an issue the record does not hold.
+func issueRepository(issue *record.Issue) string {
+	if issue == nil {
+		return ""
+	}
+	return cmp.Or(issue.GitHubRepo, issue.Repo)
 }
 
 func assignedBranches(issue string, stored *record.StoredPlan) map[string]string {

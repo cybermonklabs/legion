@@ -371,6 +371,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.gateRegistered(ctx, tx, fact)
 	case intake.DispatchArtifact:
 		return e.dispatchArtifact(ctx, tx, fact)
+	case intake.VerificationBranchesRead:
+		return intake.Result{}, e.tellNonMergingBranches(ctx, tx, intake.DispatchArtifact{
+			Key: fact.Issue, ArtifactID: fact.ArtifactID, Version: fact.Version, VerificationBranches: fact.Branches,
+		})
 	case intake.GateAboveDispatch:
 		return e.gateAboveDispatch(ctx, tx, fact)
 	case intake.PendingBasisRead:

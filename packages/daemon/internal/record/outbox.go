@@ -122,6 +122,11 @@ const (
 	// onto its document close-wait.md (CloseWaitPublish).
 	OutboxKindCloseRead        OutboxKind = "close_read"
 	OutboxKindCloseWaitPublish OutboxKind = "close_wait_publish"
+	// OutboxKindVerificationBranchesRead reads the checks of the issue's newest person-approved
+	// Verification version once a plan with a task that does not merge by itself comes into force
+	// (VerificationBranchesRead).
+	OutboxKindVerificationBranchesRead OutboxKind = "verification_branches_read"
+
 	// OutboxKindMergeRead reads, outside the fact transaction, whether the work of a closed issue
 	// whose record shows no merge (MergeHistoryPartial, MergeHistoryNone) merged, for the request
 	// for new work that waits on it (MergeRead).
@@ -202,6 +207,7 @@ const (
 // ahead of the status write of its close.
 // It also runs forward_merge_read, a bounded Dispatch computation that records its answer and
 // starts no role or workflow move.
+// A Verification read (verification_branches_read) can run without delaying a start or stop.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
 // rating a retro gave the plan (step_record), and the plan of each run (plan_record) — on a lane of
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
@@ -255,7 +261,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
-	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindVerificationBranchesRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -682,10 +688,12 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `verification-branch-entry` (VerificationBranchEntryNotice) is a check of a version of the
 // issue's Verification document that a person approved and that names the branch of a task of the
 // plan in force that does not merge by itself, told to the issue's own architect (workflow's
-// tellNonMergingBranches). Its reason names the version and each such check with its branch and
-// task. The plan, its steps and its phase stay as they are, since the approval reached a plan the
-// registrations already took. It is told once for each check, branch and task of the document, so
-// a later approval that keeps the check, a redelivery and a reread of the approval tell nobody
+// tellNonMergingBranches). The approval's own event and its reread carry the version's checks, and
+// so does the read a plan with such a task queues when it comes into force
+// (VerificationBranchesRead), since the approval may precede the plan. Its reason names the
+// version and each such check with its branch and task. The plan, its steps and its phase stay as
+// they are. It is told once for each check, branch and task of the document, so a later approval
+// that keeps the check, a redelivery, a reread and the plan's read tell nobody
 // again, also after a restart. No earlier release decodes it, so a rollback deletes its unsent rows
 // first (docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-of-a-check-on-a-nonmerging-branch.md).
 //
@@ -902,6 +910,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindGateSeed:
 		value := GateSeed{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindVerificationBranchesRead:
+		value := VerificationBranchesRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

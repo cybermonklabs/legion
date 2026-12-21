@@ -12,6 +12,8 @@ type CheckBranches struct {
 	Branches string
 }
 
+// NonMergingBranch is a check's `branches` entry, as the check writes it, that names the branch of
+// Task, a task that does not merge by itself.
 type NonMergingBranch struct {
 	Check, Branch, Task string
 }
@@ -20,8 +22,11 @@ func (b NonMergingBranch) Reason() string {
 	return fmt.Sprintf("check %s names branch %s, but task %s does not merge by itself.", quoted(b.Check), quoted(b.Branch), quoted(b.Task))
 }
 
-// NonMergingCheckBranches compares unqualified entries to the branches of tasks that do not merge alone.
-func NonMergingCheckBranches(issue string, tasks []Task, assigned map[string]string, checks []CheckBranches) []NonMergingBranch {
+// NonMergingCheckBranches compares each entry of checks to the branches of tasks that do not merge
+// alone: a bare branch, or one qualified with repo, the issue's repository, compared without case
+// as Dispatch compares it. An entry of another repository names no task of the issue; an empty
+// repo, a record that names no repository, takes a qualified entry as the issue's.
+func NonMergingCheckBranches(issue, repo string, tasks []Task, assigned map[string]string, checks []CheckBranches) []NonMergingBranch {
 	if len(checks) == 0 || len(tasks) == 0 {
 		return nil
 	}
@@ -43,12 +48,16 @@ func NonMergingCheckBranches(issue string, tasks []Task, assigned map[string]str
 	var found []NonMergingBranch
 	var seen map[NonMergingBranch]struct{}
 	for _, check := range checks {
-		for branch := range strings.FieldsSeq(check.Branches) {
-			if branch == "default" || strings.ContainsRune(branch, ':') {
-				continue
+		for entry := range strings.FieldsSeq(check.Branches) {
+			branch := entry
+			if owner, name, qualified := strings.Cut(entry, ":"); qualified {
+				if repo != "" && !strings.EqualFold(owner, repo) {
+					continue
+				}
+				branch = name
 			}
 			if task, ok := owners[branch]; ok {
-				match := NonMergingBranch{Check: check.Check, Branch: branch, Task: task}
+				match := NonMergingBranch{Check: check.Check, Branch: entry, Task: task}
 				if _, duplicate := seen[match]; duplicate {
 					continue
 				}

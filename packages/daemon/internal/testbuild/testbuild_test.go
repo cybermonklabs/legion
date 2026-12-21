@@ -121,6 +121,7 @@ func TestBazelEnvoyBinariesArePlain(t *testing.T) {
 	}{
 		{"./cmd/dispatch", "github.com/sjawhar/envoy/cmd/dispatch"},
 		{"./cmd/listener", "github.com/sjawhar/envoy/cmd/listener"},
+		{"./cmd/merge-window", "github.com/sjawhar/envoy/cmd/merge-window"},
 		{"./cmd/dev-oidc-issuer", "github.com/sjawhar/envoy/cmd/dev-oidc-issuer"},
 		{"./internal/testnats/cmd/fixturebuckets", "github.com/sjawhar/envoy/internal/testnats/cmd/fixturebuckets"},
 		{"./internal/testnats/cmd/natsd", "github.com/sjawhar/envoy/internal/testnats/cmd/natsd"},

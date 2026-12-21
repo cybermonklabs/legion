@@ -55,6 +55,9 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
 	}
+	if err := e.queueVerificationBranchesRead(ctx, tx, fact.Issue, fact.Plan.Tasks); err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
 }
 
@@ -264,7 +267,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if refused := branchRefusals(fact.Issue, given.stored, given.tasks); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
-	if violations := plan.NonMergingCheckBranches(fact.Issue, fact.Plan.Tasks, assignedBranches(fact.Issue, given.stored), fact.VerificationBranches); len(violations) != 0 {
+	if violations := plan.NonMergingCheckBranches(fact.Issue, issueRepository(issue), fact.Plan.Tasks, assignedBranches(fact.Issue, given.stored), fact.VerificationBranches); len(violations) != 0 {
 		return givenVersion{}, intake.PlanRefused(verificationBranchRefusals(violations)), nil
 	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)

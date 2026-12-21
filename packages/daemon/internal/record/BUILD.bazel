@@ -64,6 +64,7 @@ go_library(
         "outbox_task_copy_remove.go",
         "outbox_task_pull_requests_close.go",
         "outbox_validate.go",
+        "outbox_verification_branches_read.go",
         "outbox_wait_due.go",
         "own_write_askers.go",
         "owning_architect.go",

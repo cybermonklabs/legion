@@ -1446,6 +1446,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.settleKept(ctx, row, value, false)
 	case record.GateSeed:
 		return r.seedGate(ctx, row, value)
+	case record.VerificationBranchesRead:
+		return r.readVerificationBranches(ctx, row)
 	case record.PendingBasisSeed:
 		return r.seedPendingBasis(ctx, row, value)
 	case record.ReparentSeed:

@@ -145,6 +145,7 @@ func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 	}{
 		{name: "nonmerging task", branches: "legion/LEGION-209.a", wantRefusal: true},
 		{name: "merging task", branches: "legion/LEGION-209.b"},
+		{name: "qualified with the issue's own repository", branches: "ACME/widgets:legion/LEGION-209.a", wantRefusal: true},
 		{name: "repository qualified", branches: "org/repo:legion/LEGION-209.a"},
 		{name: "default", branches: "default"},
 		{name: "unknown branch", branches: "legion/LEGION-209.unknown"},
@@ -180,7 +181,7 @@ func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 			versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1)
 			if tc.wantRefusal {
 				if answer.Code != http.StatusConflict {
-					t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+					t.Fatalf("status = %d, want 409; body %s; recorded versions %+v and tasks %v", answer.Code, answer.Body, versions, tasks)
 				}
 				var refusal PlanRefusal
 				decodeInto(t, answer, &refusal)

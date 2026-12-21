@@ -606,6 +606,15 @@ type DispatchArtifact struct {
 
 func (f DispatchArtifact) namedIssue() (string, bool) { return f.Key, true }
 
+// VerificationBranchesRead is the newest person-approved Verification version read after a plan takes effect.
+type VerificationBranchesRead struct {
+	Issue, ArtifactID string
+	Version           int
+	Branches          []plan.CheckBranches
+}
+
+func (f VerificationBranchesRead) namedIssue() (string, bool) { return f.Issue, true }
+
 // IsRead says whether the fact is a read of Dispatch's approval (the gate seed's) rather than a
 // live event: a read carries Dispatch's latest version (Latest), and a live event none.
 func (f DispatchArtifact) IsRead() bool { return f.Latest > 0 }
@@ -2354,10 +2363,13 @@ type GateRegistered struct {
 	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
 	// hash-gate verdict, as DispatchArtifact's fields of the same names say: each nil or zero where
 	// the read found none.
-	DigestOwed           *bool
-	Verdict              *bool
-	VerdictMark          record.EventMark
-	CurrentSHA256        string
+	DigestOwed    *bool
+	Verdict       *bool
+	VerdictMark   record.EventMark
+	CurrentSHA256 string
+	// VerificationBranches is the branches attribute of each check of the registered Verification
+	// version and of Dispatch's latest version (api's gateRegister), which the workflow judges
+	// against the plan in force before it records the gate; nil for any other document.
 	VerificationBranches []plan.CheckBranches
 	// By and Generation are the architect's register_gate (api's gateRegister): its claim and the
 	// root's generation its route read, which the workflow judges again under the fact lock
@@ -2419,12 +2431,15 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // applies it at once, in its own process (ApplyFact records its id alone), so Held and Adopting
 // change no fact a release before reads.
 type PlanGiven struct {
-	Issue                string
-	Generation           uint64
-	Plan                 plan.Plan
-	GivenBy              claim.Token
-	Held                 HeldPlan
-	Adopting             string
+	Issue      string
+	Generation uint64
+	Plan       plan.Plan
+	GivenBy    claim.Token
+	Held       HeldPlan
+	Adopting   string
+	// VerificationBranches is the branches attribute of each check of the issue's newest
+	// person-approved Verification version, or of its current version where none is approved
+	// (api's registerPlan), which the workflow judges against the version given.
 	VerificationBranches []plan.CheckBranches
 }
 

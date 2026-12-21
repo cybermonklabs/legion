@@ -1863,7 +1863,7 @@ GROUPS = [
         "TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce",
         "TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead",
         "TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub",
-        "TestANextChangesTaskStartsAtItsBasesHeadNow",
+        "TestNextChangeReusesOnlyABranchWhoseHeadIsInItsStart",
         "TestANoAgentResumeLeavesAStepSuspendedClaimSuspended",
         "TestANoAgentStartDoesNotDropAHeldStepSuspension",
         "TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedPast",
@@ -2907,4 +2907,8 @@ STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
     "TestTheStandInGivesEachResponseItsOwnID",
+]
+
+BRANCH_ENTRY_CLOSE = [
+    "TestNonMergingBranchEntryHoldsIssueCloseButNotPullMerge",
 ]

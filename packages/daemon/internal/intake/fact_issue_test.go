@@ -21,6 +21,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"DispatchClaim":             DispatchClaim{Key: issue},
 		"DispatchCheckState":        DispatchCheckState{Key: issue},
 		"DispatchResultChanged":     DispatchResultChanged{Key: issue},
+		"VerificationBranchesRead":  VerificationBranchesRead{Issue: issue},
 		"Handover":                  Handover{Issue: issue},
 		"MergeQueueReadDone":        MergeQueueReadDone{Issue: issue},
 		"CloseChecksRead":           CloseChecksRead{Issue: issue},
