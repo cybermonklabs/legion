@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "compact",
+    srcs = [
+        "method.go",
+        "order.go",
+        "runner.go",
+        "shake.go",
+        "soft.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/compact",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/daemon/internal/agentsession/reqctx",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "compact_test",
+    srcs = ["runner_test.go"],
+    embed = [":compact"],
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
+    ],
+)

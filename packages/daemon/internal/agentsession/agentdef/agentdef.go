@@ -40,8 +40,7 @@ type Definition struct {
 	Tools []string
 	// Prompt is the body after the front matter: the role prompt.
 	Prompt string
-	// Compaction is the order in which compaction methods are tried, DefaultCompaction where the
-	// definition names none.
+	// Compaction is the definition's order, empty to use the deployment's.
 	Compaction []event.Method
 }
 
@@ -52,13 +51,9 @@ var DefaultCompaction = []event.Method{event.MethodShake, event.MethodRemote, ev
 var compactionMethods = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff,
 	event.MethodSoft, event.MethodNewWindow}
 
-// CompactionOrder is the methods a compaction tries, in order: the one a compact_requested names,
-// or the definition's order where it names none.
-func (d Definition) CompactionOrder(requested event.Method) []event.Method {
-	if requested != "" {
-		return []event.Method{requested}
-	}
-	return slices.Clone(d.Compaction)
+// ValidCompactionMethod excludes the opening checkpoint, which is not a compaction.
+func ValidCompactionMethod(method event.Method) bool {
+	return slices.Contains(compactionMethods, method)
 }
 
 // Load reads and parses the definition at path.
@@ -168,16 +163,12 @@ func Parse(data []byte) (Definition, error) {
 			return Definition{}, fmt.Errorf("model %q: %w", sel, err)
 		}
 	}
-	def.Compaction = slices.Clone(DefaultCompaction)
-	if fm.Compaction != nil {
-		def.Compaction = def.Compaction[:0]
-		for _, name := range dedupe(fm.Compaction) {
-			method := event.Method(name)
-			if !slices.Contains(compactionMethods, method) {
-				return Definition{}, fmt.Errorf("compaction method %q is none of %q", name, compactionMethods)
-			}
-			def.Compaction = append(def.Compaction, method)
+	for _, name := range dedupe(fm.Compaction) {
+		method := event.Method(name)
+		if !ValidCompactionMethod(method) {
+			return Definition{}, fmt.Errorf("compaction method %q is none of %q", name, compactionMethods)
 		}
+		def.Compaction = append(def.Compaction, method)
 	}
 	return def, nil
 }

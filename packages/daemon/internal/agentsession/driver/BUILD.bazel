@@ -5,6 +5,7 @@ go_library(
     name = "driver",
     srcs = [
         "children.go",
+        "compact.go",
         "driver.go",
         "effects.go",
         "facts.go",
@@ -19,6 +20,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/compact",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/modelcall",
@@ -36,6 +38,7 @@ go_library(
 go_test(
     name = "driver_test",
     srcs = [
+        "compact_test.go",
         "driver_test.go",
         "rig_test.go",
     ],
@@ -46,6 +49,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/compact",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/reqctx",

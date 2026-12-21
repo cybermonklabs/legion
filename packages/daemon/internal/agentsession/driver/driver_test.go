@@ -1542,9 +1542,7 @@ func TestAContextWindowCutCompactsAndRetriesTheStep(t *testing.T) {
 	}
 }
 
-// A method that falls through is recorded on the checkpoint the next method writes: a soft
-// compaction whose summary model fails leaves `attempts` [soft, with its reason], and shake writes
-// the checkpoint. Control: a driver that drops the attempts writes a checkpoint with none.
+// A checkpoint records the failed soft attempt and the shake that produced it.
 func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -1567,8 +1565,9 @@ func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 		return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen
 	})
 	cp := decode[event.Checkpoint](t, ev)
-	if cp.Method != event.MethodShake || len(cp.Attempts) != 1 || cp.Attempts[0].Method != event.MethodSoft ||
-		!strings.Contains(cp.Attempts[0].Reason, "no model wrote the summary") {
+	if cp.Method != event.MethodShake || len(cp.Attempts) != 2 || cp.Attempts[0].Method != event.MethodSoft ||
+		cp.Attempts[0].Outcome != "failed" || !strings.Contains(cp.Attempts[0].Detail, "no model wrote the summary") ||
+		cp.Attempts[1].Method != event.MethodShake || cp.Attempts[1].Outcome != "chosen" {
 		t.Fatalf("the checkpoint is %s with attempts %+v, want shake after soft fell through on the summary model", cp.Method, cp.Attempts)
 	}
 }
