@@ -15,13 +15,14 @@ import (
 )
 
 type legionOutageInput struct {
-	Action    string `json:"action" required:"true"`
-	Item      int64  `json:"item" required:"true"`
-	Effect    int64  `json:"effect" required:"true"`
-	Kind      string `json:"kind"`
-	Subject   string `json:"subject"`
-	Episode   int64  `json:"episode"`
-	LastError string `json:"last_error"`
+	Action    string   `json:"action" required:"true"`
+	Item      int64    `json:"item" required:"true"`
+	Effect    int64    `json:"effect" required:"true"`
+	Kind      string   `json:"kind"`
+	Subject   string   `json:"subject"`
+	Episode   int64    `json:"episode"`
+	LastError string   `json:"last_error"`
+	Labels    []string `json:"labels"`
 }
 
 type legionOutageRecord struct {
@@ -121,7 +122,7 @@ func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 	title := fmt.Sprintf("Legion outage %d", input.Item)
 	body := fmt.Sprintf("Legion opened this outage for project %s. Its undelivered obligations are recorded in the comments until the outage ends.", project)
 	actor := model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project}
-	create := createIssueInput{Project: project, Title: title, Force: true, Spec: &body, Actor: &actor}
+	create := createIssueInput{Project: project, Title: title, Force: true, Spec: &body, Labels: input.Labels, Actor: &actor}
 	outage := &outageCreate{
 		Item:    input.Item,
 		Comment: outageJoinComment(input),
