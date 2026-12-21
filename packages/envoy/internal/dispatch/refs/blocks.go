@@ -2170,7 +2170,7 @@ type OwedBlock struct {
 // join that reads the node, so its row is not read: a caller that answers every block that is
 // not Stated alike answers a block who may not see what it answers a block id nothing holds on
 // that document, as Node answers a node reserved for another author (visibility.go).
-func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
+func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (OwedBlock, bool, error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
 	if !addressed {
 		return OwedBlock{}, false, nil
@@ -2187,7 +2187,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	// The block's first recorded text is read by blockFirstVersion's own join, as loadBlockNodes
 	// reads it, and the node through writeStatedBlock's rule and the block's predicate; the query is
 	// built here, at the read, since VisibleKind reads the registry this package's init builds.
-	err = q.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
 		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
@@ -2213,7 +2213,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 		return OwedBlock{}, true, nil
 	}
 	parent := document.parent()
-	block = OwedBlock{Seen: true, Version: version, Stated: stated, Node: model.GraphNode{
+	block := OwedBlock{Seen: true, Version: version, Stated: stated, Node: model.GraphNode{
 		Kind: BlockNodeKind, ID: nodeID, BlockID: blockID, IssueKey: document.issueKey, Project: document.project,
 		Ref: BlockRef(parent.Ref, blockID), Document: parent.Ref, Parent: parent,
 	}}

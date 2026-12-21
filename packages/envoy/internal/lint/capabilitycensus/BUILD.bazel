@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "built.go",
         "capabilitycensus.go",
+        "carry.go",
         "drops.go",
         "funcs.go",
         "held.go",

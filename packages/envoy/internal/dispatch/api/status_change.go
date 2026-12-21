@@ -386,18 +386,17 @@ func (read statusChangeRead) walked() []string {
 // so each issue is judged after the issue the cascade reaches it through.
 func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bool {
 	out := map[string]bool{}
-	judge := func(key string, through bool) {
-		if through || hidden(key) {
-			out[key] = true
-		}
-	}
 	below := read.named.key
 	for _, ancestor := range read.ancestors {
-		judge(ancestor.key, out[below])
+		if out[below] || hidden(ancestor.key) {
+			out[ancestor.key] = true
+		}
 		below = ancestor.key
 	}
 	for _, descendant := range read.descendants {
-		judge(descendant.Key, out[descendant.Parent])
+		if out[descendant.Parent] || hidden(descendant.Key) {
+			out[descendant.Key] = true
+		}
 	}
 	return out
 }
