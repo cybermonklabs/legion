@@ -526,21 +526,16 @@ func (r *lateCompletionLive) initWorkspace(work string) {
 		t.Fatal(err)
 	}
 	jj("workspace", "add", "-R", clone, "--name", filepath.Base(located.Dir), "--revision", branch, located.Dir)
+	// Every driven role works in the issue's shared workspace: no role has a copy of its own.
 	r.copies = map[claim.Role]string{}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
-		agent, _ := r.token(role).Slot()
-		dir, err := workspace.CopyDir(located.Dir, branch, agent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		jj("workspace", "add", "-R", clone, "--name", filepath.Base(dir), "--revision", branch, dir)
-		r.copies[role] = dir
+		r.copies[role] = located.Dir
 	}
 	if pushed := r.pushedHead(); pushed != r.head {
 		t.Fatalf("%s@origin is %q, want the implementer's commit %s", branch, pushed, r.head)
 	}
-	r.note("the shared clone %s stands on the implementer's commit %s, which %s@origin is (%s); the issue's workspace %s and each driven role's own working copy %v are jj workspaces of it at that branch",
-		clone, r.head, branch, origin, r.workspace, r.copies)
+	r.note("the shared clone %s stands on the implementer's commit %s, which %s@origin is (%s); the issue's workspace %s, which every driven role works in, is a jj workspace of it at that branch",
+		clone, r.head, branch, origin, r.workspace)
 }
 
 // workspaceJJ runs jj in the panes' workspace under the driver's runner and answers its trimmed

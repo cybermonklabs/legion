@@ -107,15 +107,14 @@ func (f *branchFixture) start() (StartedAt, error) {
 	return f.startAt(nextBranch)
 }
 
-// startAt is StartAtBranch of bookmark in the fixture's workspace, as `legion working-copy` runs it
-// (runner).
+// startAt is StartAtBranch of bookmark in the fixture's workspace (runner).
 func (f *branchFixture) startAt(bookmark string) (StartedAt, error) {
 	f.t.Helper()
 	return StartAtBranch(f.runner(), f.jj, f.ws, bookmark, "main", f.mergedHead)
 }
 
-// runner runs one command in the fixture's workspace as `legion working-copy` does (cmd/legion's
-// workingCopyRunner): RunCommand in the workspace, under the fixture's own environment.
+// runner runs one command in the fixture's workspace: RunCommand in the workspace, under the
+// fixture's own environment.
 func (f *branchFixture) runner() func(args ...string) (string, error) {
 	env := fixtureenv.Isolated(f.home)
 	return func(args ...string) (string, error) {
@@ -316,7 +315,7 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 	})
 }
 
-// A background job can write in the session's working copy while a start runs. The start
+// A background job can write in the working copy while a start runs. The start
 // snapshots an edit made during its fetch before attempting the move and refuses to leave the
 // edit behind. The working copy does not move, and ReadWork still counts the edit.
 func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {

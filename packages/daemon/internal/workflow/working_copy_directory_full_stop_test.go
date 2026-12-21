@@ -55,15 +55,15 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 			if len(tc.kept) < tc.at+len(old) || tc.kept[tc.at:tc.at+len(old)] != old {
 				t.Fatalf("the kept task %q, want it to name %q at byte %d: the case's own premise", tc.kept, old, tc.at)
 			}
-			if same := engine.WorkingCopyAtSend(tc.kept, composed.Key, left, ""); same != tc.kept {
+			if same := engine.WorkingCopyAtSend(tc.kept, composed.Key, left); same != tc.kept {
 				t.Errorf("the task sent with no correction = %q,\nwant it as it was composed, %q: the line names the directory the process works already", same, tc.kept)
 			}
 			whole := tc.kept[:tc.at] + now + tc.kept[tc.at+len(old):]
-			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, moved, "")
+			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, moved)
 			if sent != whole && (!tc.earlier || sent != tc.kept) {
 				t.Errorf("the task sent after the correction = %q,\nwant %q: the working copy of zeta/tools in the daemon's line and every other byte as composed", sent, whole)
 			}
-			if again := engine.WorkingCopyAtSend(sent, composed.Key, moved, ""); again != sent {
+			if again := engine.WorkingCopyAtSend(sent, composed.Key, moved); again != sent {
 				t.Errorf("the same task sent a second time = %q,\nwant it as the first send left it, %q: a send of a line that already names the process's directory changes nothing", again, sent)
 			}
 		})

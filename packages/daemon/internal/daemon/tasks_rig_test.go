@@ -348,10 +348,11 @@ func (r *tasksRig) issueDir() string {
 	return dir
 }
 
-// taskDir is the directory of agent's own working copy of branch in the issue's pod.
-func (r *tasksRig) taskDir(branch string, agent claim.Agent) string {
+// taskDir is the directory of the working copy of branch in the issue's pod, which every role of
+// the issue shares (workspace.TaskDir); agent names no copy of its own.
+func (r *tasksRig) taskDir(branch string, _ claim.Agent) string {
 	r.t.Helper()
-	dir, err := workspace.CopyDir(r.issueDir(), branch, agent)
+	dir, err := workspace.TaskDir(r.issueDir(), branch)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -513,11 +514,10 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	agent, _ := token.Slot()
 	if branch == "" {
 		branch = claim.IssueBranch(spec.Issue)
 	}
-	dir, err := workspace.CopyDir(issueDir, branch, agent)
+	dir, err := workspace.TaskDir(issueDir, branch)
 	if err != nil {
 		return "", err
 	}

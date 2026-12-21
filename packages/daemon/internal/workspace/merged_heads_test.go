@@ -39,15 +39,13 @@ type mergedFixture struct {
 // newMergedFixture provisions the issue's workspace on run's remote, from the issue's branch where
 // branchHead is not empty (the head pushRemoteBranch pushed there), so its working copy is an
 // empty commit on that head, as a role leaves it after its push, and from the default branch
-// otherwise. The workspace is checked out whole (checkOutWhole), so a file the case writes there is
-// work its reads count.
+// otherwise.
 func newMergedFixture(t *testing.T, run *recordingRunner, branchHead string) *mergedFixture {
 	t.Helper()
 	issue, err := Provision(context.Background(), run, provisionRequest(t))
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	checkOutWhole(t, issue.Dir)
 	runSetup(t, issue.Clone, "jj", "config", "set", "--repo", "remotes.origin.fetch-tags", "~*", "-R", issue.Clone)
 	if branchHead != "" {
 		if parent := commitOf(t, issue.Dir, "@-"); parent != branchHead {
@@ -232,7 +230,7 @@ func TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask(t *testing.T) {
 	for _, task := range []string{"a", "b", "c"} {
 		branch := Bookmark("WIDGETS-42") + "." + task
 		heads[task] = pushRemoteBranch(t, run.remote, branch, task+".txt")
-		provisioned, err := ProvisionTask(ctx, ctx, run, f.issue.Dir, branch, testAgent, func(line string) { t.Logf("provisioning logged: %s", line) })
+		provisioned, err := ProvisionTask(ctx, ctx, run, f.issue.Dir, branch, func(line string) { t.Logf("provisioning logged: %s", line) })
 		if err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", branch, err)
 		}

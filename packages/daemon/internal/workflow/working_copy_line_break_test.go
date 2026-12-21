@@ -110,14 +110,14 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 				}
 				return tc.kept[:tc.at] + line(tc.send, repo) + tc.kept[tc.at+len(tc.composedLine):]
 			}
-			if got := engine.WorkingCopyAtSend(tc.kept, key, left, ""); got != want(left) {
+			if got := engine.WorkingCopyAtSend(tc.kept, key, left); got != want(left) {
 				t.Errorf("the task sent with no correction = %q,\nwant %q: the line the send's runtime gives acme/widgets, whole, and every other byte as composed", got, want(left))
 			}
-			sent := engine.WorkingCopyAtSend(tc.kept, key, moved, "")
+			sent := engine.WorkingCopyAtSend(tc.kept, key, moved)
 			if sent != want(moved) {
 				t.Errorf("the task sent after the correction = %q,\nwant %q: the line the send's runtime gives zeta/tools, whole, and every other byte as composed", sent, want(moved))
 			}
-			if again := engine.WorkingCopyAtSend(sent, key, moved, ""); again != sent {
+			if again := engine.WorkingCopyAtSend(sent, key, moved); again != sent {
 				t.Errorf("the same task sent a second time = %q,\nwant it as the first send left it, %q: a send of a line that already names the process's directory changes nothing", again, sent)
 			}
 		})

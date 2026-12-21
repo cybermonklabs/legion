@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -184,33 +183,7 @@ func assertWholeCheckout(t *testing.T, v *issueVolume, ws string, wantCount int)
 	}
 }
 
-// assertNoFileCheckout fails unless the issue's workspace ws stands as workspace-init's checkout
-// leaves it: its one sparse pattern is `.git`, it holds no file of the tree, only .git and .jj, and
-// its checkout marker is gone.
-func assertNoFileCheckout(t *testing.T, v *issueVolume, ws string) {
-	t.Helper()
-	if sparse := v.jj(t, "sparse", "list", "-R", ws); sparse != ".git" {
-		t.Errorf("jj sparse list = %q, want .git alone", sparse)
-	}
-	entries, err := os.ReadDir(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	if !slices.Equal(names, []string{".git", ".jj"}) {
-		t.Errorf("the issue's workspace %s holds %q, want only .git and .jj: no file of the tree", ws, names)
-	}
-	if _, err := os.Lstat(filepath.Join(ws, ".jj", "legion-checkout")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("after a finished checkout, .jj/legion-checkout lstat = %v, want ErrNotExist", err)
-	}
-}
-
-// workspace-init writes no file of the tree into the issue's workspace, where no agent session
-// works, and a session's own copy of the issue's branch beside it holds every file of the tree.
-func TestWorkspaceInitChecksOutNoFileAndASessionsCopyEveryFile(t *testing.T) {
+func TestWorkspaceInitChecksOutEveryFileOfTheTree(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t)
 	wantCount, _ := v.withFixtureTree(t, "main", 3000)
@@ -220,9 +193,7 @@ func TestWorkspaceInitChecksOutNoFileAndASessionsCopyEveryFile(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("provision exited %d:\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	ws := v.workspace("LEGION-42")
-	assertNoFileCheckout(t, v, ws)
-	assertWholeCheckout(t, v, v.ownCopy(t, ws, "LEGION-42"), wantCount)
+	assertWholeCheckout(t, v, v.workspace("LEGION-42"), wantCount)
 }
 
 func TestWorkspaceInitRedoesACheckoutThatWasCutShort(t *testing.T) {
@@ -285,6 +256,5 @@ func TestWorkspaceInitRedoesACheckoutThatWasCutShort(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("second provision exited %d:\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	assertNoFileCheckout(t, v, ws)
-	assertWholeCheckout(t, v, v.ownCopy(t, ws, "LEGION-42"), wantCount)
+	assertWholeCheckout(t, v, ws, wantCount)
 }

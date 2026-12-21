@@ -52,10 +52,9 @@ const winitHelper = workspace.GitHubCredentialHelper
 // opens the directory's `release` fifo, writes its pid to its `held` fifo, waits on `release` until
 // the test closes its end there, and exits without initializing. A fresh provisioning's first jj
 // command is that init, so a process held there is mid-provisioning. With WINIT_CUT_CHECKOUT set,
-// a checkout — the issue workspace's `jj sparse set --clear --add .git`, or a session copy's `jj
-// sparse reset` — runs the stand-in script instead of the real jj, to simulate a checkout that
+// `jj sparse reset` runs that stand-in script instead of the real jj, to simulate a checkout that
 // was cut short. With WINIT_FAIL_FSMONITOR set, the jj that sets the file monitor writes it to
-// stderr and exits 1 instead. All three variables are empty in every other case.
+// stderr and exits 1 instead. All three are empty for every other case.
 const fakeJJ = `#!/bin/sh
 pin=
 case "$1" in --config=*) pin=$1; shift ;; esac
@@ -66,7 +65,7 @@ if [ -n "$WINIT_HOLD" ] && [ "$1 $2 $3" = "git init --colocate" ]; then
 	read _ <&3
 	exit 1
 fi
-if [ -n "$WINIT_CUT_CHECKOUT" ] && { [ "$1 $2" = "sparse reset" ] || [ "$1 $2 $3 $4 $5" = "sparse set --clear --add .git" ]; }; then
+if [ -n "$WINIT_CUT_CHECKOUT" ] && [ "$1 $2" = "sparse reset" ]; then
 	exec "$WINIT_CUT_CHECKOUT" "$@"
 fi
 if [ -n "$WINIT_FAIL_FSMONITOR" ] && [ "$1 $2 $3 $4" = "config set --repo fsmonitor.backend" ]; then
@@ -462,7 +461,7 @@ func (v *issueVolume) args(issue string) []string {
 // runtimeOptionalEnv are the variables a runtime sets on an init container, or on a cache's
 // container, only for some launches; no run in these tests inherits them from whoever runs the
 // tests.
-var runtimeOptionalEnv = []string{"LEGION_PROVISION_TOKEN_FILE", "LEGION_REPOSITORY_CACHE_URL", "LEGION_REPOSITORY_CACHE_TOKEN_FILE", "LEGION_REPOSITORY_CACHE_BUCKET", workspace.SlowCommandTimeoutEnv}
+var runtimeOptionalEnv = []string{"LEGION_PROVISION_TOKEN_FILE", "LEGION_REPOSITORY_CACHE_URL", "LEGION_REPOSITORY_CACHE_TOKEN_FILE", "LEGION_REPOSITORY_CACHE_BUCKET"}
 
 // process is what a run of the command inside this test process reads instead of the process's
 // own (runIn): proc, with its environment less runtimeOptionalEnv and with the volume's env over it
@@ -936,9 +935,8 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
-	// The checkout records the tree in the workspace's commit and writes none of it (the issue's
-	// workspace takes one sparse pattern, `.git`), so the remote's default branch carries a file for
-	// its commit to list.
+	// The checkout is what puts the tree in the workspace, so the remote's default branch carries
+	// a file for it to write there.
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "tree.txt", "tree\n")
 	v.provisionEnv()
 	budget := testwait.Bounded(t, 1<<60, 30*time.Second)
@@ -968,14 +966,14 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	if want, logged := "workspace-init: "+provisionedWorkspace+" on legion/LEGION-42 from main\n", withoutStepLines(stdout); !strings.HasSuffix(logged, want) || !strings.HasPrefix(logged, "workspace-init: no repository cache named: fetched the default branch of acme/widgets from GitHub (") {
 		t.Fatalf("stdout %q, want the fill line then %q", stdout, want)
 	}
-	if files := v.jj(t, "file", "list", "-R", provisionedWorkspace); !strings.Contains(files, "tree.txt") {
-		t.Fatalf("the workspace's commit lists %q after provisioning, want the tree the checkout records", files)
+	if _, err := os.Stat(filepath.Join(provisionedWorkspace, "tree.txt")); err != nil {
+		t.Fatalf("the workspace after provisioning: %v, want the tree the checkout writes", err)
 	}
 	checkouts, budgeted := 0, 0
 	for _, command := range commands {
 		argv := strings.Join(command.Argv, " ")
 		switch {
-		case strings.HasPrefix(argv, "jj sparse set --clear --add .git"):
+		case strings.HasPrefix(argv, "jj sparse reset"):
 			checkouts++
 			if command.Timeout != workspace.CheckoutTimeout {
 				t.Errorf("the checkout %q ran under %s, want workspace.CheckoutTimeout's %s", argv, command.Timeout, workspace.CheckoutTimeout)
@@ -1066,8 +1064,8 @@ func TestWorkspaceInitRemovesTheWorkspacesStaleIndexLock(t *testing.T) {
 	if want := removedLine(lock, 31*time.Minute); !want.MatchString(stdout) {
 		t.Fatalf("stdout %q, want a line matching %q", stdout, want)
 	}
-	if files := v.jj(t, "file", "list", "-R", v.workspace("LEGION-42")); !strings.Contains(files, "added.txt") {
-		t.Fatalf("the workspace's commit lists %q after provisioning, want the rebased tree update-stale checks out", files)
+	if _, err := os.Stat(filepath.Join(v.workspace("LEGION-42"), "added.txt")); err != nil {
+		t.Fatalf("the workspace after provisioning: %v, want the rebased tree update-stale checks out", err)
 	}
 }
 

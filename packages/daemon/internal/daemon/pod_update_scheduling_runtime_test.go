@@ -234,9 +234,6 @@ func (r *schedulingRuntime) PodLacks(issue string, slot claim.Agent, role claim.
 func (r *schedulingRuntime) PodSlotsDrift(ctx context.Context, issue, pod string) (runtime.DriftReasons, error) {
 	return r.real.PodSlotsDrift(ctx, issue, pod)
 }
-func (r *schedulingRuntime) PodLacksWorkingCopy(issue string) (string, bool) {
-	return r.real.PodLacksWorkingCopy(issue)
-}
 func (r *schedulingRuntime) PodLacksMergedHeads(issue string) (string, bool) {
 	return r.real.PodLacksMergedHeads(issue)
 }
@@ -276,7 +273,6 @@ var (
 	_ issuePods                      = (*schedulingRuntime)(nil)
 	_ runtime.IssuePodRoles          = (*schedulingRuntime)(nil)
 	_ runtime.PlanSlotsDrift         = (*schedulingRuntime)(nil)
-	_ runtime.IssuePodWorkingCopy    = (*schedulingRuntime)(nil)
 	_ runtime.IssuePodMergedHeads    = (*schedulingRuntime)(nil)
 	_ runtime.LaunchSessionNamer     = (*schedulingRuntime)(nil)
 	_ runtime.WorkspaceWorkReader    = (*schedulingRuntime)(nil)

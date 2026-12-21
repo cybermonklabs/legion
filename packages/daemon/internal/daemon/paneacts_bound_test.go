@@ -75,17 +75,12 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 				located: located, git: "/usr/bin/git", base: strings.Repeat("b", 40), head: strings.Repeat("a", 40), store: &sync.Mutex{},
 			}, reviewOrigin{}, paneuser.Lines{})
 		}},
-		{"the outbox removes a removed task's working copy", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
+		{"the outbox removes a workspace", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
 			if err != nil {
 				t.Fatal(err)
 			}
-			copies, err := workspace.TaskLocations(located, "legion/DEMO-1.b", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = newPaneActs(pane, nil, "").RemoveTaskCopy(ctx, copies[0], &sync.Mutex{}, paneuser.Lines{})
-			return err
+			return newPaneActs(pane, nil, "").Remove(ctx, located, &sync.Mutex{}, paneuser.Lines{})
 		}},
 		{"the outbox removes an issue and its task copies", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
@@ -101,6 +96,10 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			}
 			_, err = newPaneActs(pane, nil, "").Unprovisioned(ctx, located)
 			return err
+		}},
+		{"the outbox warms the workspace's codegraph index", paneuser.OpWarmCodegraph, func(t *testing.T, pane *paneuser.Deployment) error {
+			state := boundRowState(t)
+			return newPaneActs(pane, nil, "").WarmCodegraphIndex(ctx, state, filepath.Join(workspace.WorkspaceRoot(state), "acme", "widgets", "demo-1"))
 		}},
 		// The act itself, which the fix-up under a pane user logs the failure of and goes on past
 		// (paneUserActs.ConfigureCloneCredential, TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails).
@@ -211,7 +210,7 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpWorkspace, paneusertest.RowBound)
 	account := boundRowAccount(t)
 	store := newHeldStore()
-	request := paneuser.WorkspaceRequest{Act: paneuser.ActRemoveTaskCopy, Workspace: paneuser.WorkspaceAt{Dir: "/state/workspaces/acme/widgets/demo-1.b"}}
+	request := paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Workspace: paneuser.WorkspaceAt{Dir: "/state/workspaces/acme/widgets/demo-1"}}
 
 	stopped := paneusertest.StandIn(t, account, paneusertest.Stops(`{"kind":"lock"}`))
 	first := make(chan error, 1)
@@ -261,7 +260,7 @@ func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {
 	// An act that waits for the store lock past its context's end waits for ever: the row holds
 	// the lock until the act has answered. The test binary's deadline catches that (Ended).
 	err := paneusertest.Ended(t, paneuser.OpWorkspace, func() error {
-		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemoveTaskCopy}, PaneAnswers{Store: store})
+		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemove}, PaneAnswers{Store: store})
 		return err
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {

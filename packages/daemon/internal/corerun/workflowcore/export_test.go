@@ -61,5 +61,5 @@ var SettleSubject = settleSubject
 
 // PullRequestOf is pr as c's loader gives it to the core (pullRequestOf).
 func (c Core) PullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
-	return c.pullRequestOf(issue, pr, "")
+	return c.pullRequestOf(issue, pr)
 }

@@ -3,7 +3,6 @@ package workflowcore_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -15,7 +14,7 @@ type draftFlow struct {
 	comment bool
 }
 
-func (draftFlow) WorkingCopyArg(record.Issue, string, claim.Agent) string { return "" }
+func (draftFlow) WorkingCopyArg(record.Issue, string) string { return "" }
 
 func (draftFlow) HeadChecks(record.PullRequest) string { return "" }
 

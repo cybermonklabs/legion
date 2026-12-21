@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -23,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
-
-// testAgent is the agent session whose working copies the package's tests make.
-const testAgent claim.Agent = "implementer"
 
 // The working copy of a task of an issue's plan is a jj workspace of the clone the issue's own
 // working copy is a workspace of, beside it, on the task's branch as origin has it: a first give
@@ -39,11 +34,11 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 		t.Fatalf("Provision: %v", err)
 	}
 	for _, task := range []struct{ branch, dir, file string }{
-		{branch: "legion/WIDGETS-42.d", dir: "widgets-42.d.agent.implementer", file: "d.txt"},
-		{branch: "legion/WIDGETS-42.b.2", dir: "widgets-42.b.2.agent.implementer", file: "b.txt"},
+		{branch: "legion/WIDGETS-42.d", dir: "widgets-42.d", file: "d.txt"},
+		{branch: "legion/WIDGETS-42.b.2", dir: "widgets-42.b.2", file: "b.txt"},
 	} {
 		head := pushRemoteBranch(t, run.remote, task.branch, task.file)
-		working, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, task.branch, testAgent, req.Log)
+		working, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, task.branch, req.Log)
 		if err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", task.branch, err)
 		}
@@ -66,7 +61,7 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 		name, _, _ := strings.Cut(line, ":")
 		names = append(names, name)
 	}
-	for _, want := range []string{"widgets-42", "widgets-42.d.agent.implementer", "widgets-42.b.2.agent.implementer"} {
+	for _, want := range []string{"widgets-42", "widgets-42.d", "widgets-42.b.2"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("the clone's workspaces are %q, want %s among them", names, want)
 		}
@@ -96,7 +91,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		}
 		pushRemoteBranch(t, run.remote, branch, "d.txt")
 
-		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, testAgent, req.Log)
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
 		if err != nil {
 			t.Fatalf("ProvisionTask: %v", err)
 		}
@@ -111,7 +106,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		}
 
 		before := len(run.Calls())
-		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, testAgent, req.Log); err != nil {
+		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log); err != nil {
 			t.Fatalf("second ProvisionTask: %v", err)
 		}
 		for _, call := range run.Calls()[before:] {
@@ -145,7 +140,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		realTools := run.tools
 		run.tools = cutShortCheckoutTools(t, record, partial)
 
-		_, err = ProvisionTask(ctx, ctx, run, issue.Dir, branch, testAgent, req.Log)
+		_, err = ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
 		run.tools = realTools
 		if err == nil {
 			t.Fatal("first ProvisionTask succeeded despite cut-short checkout stand-in")
@@ -153,7 +148,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		if got := readCheckoutRecord(t, record); got != "present" {
 			t.Fatalf("the cut-short checkout recorded .jj/%s as %q, want present", checkoutMarkerFile, got)
 		}
-		taskDir, err := CopyDir(issue.Dir, branch, testAgent)
+		taskDir, err := TaskDir(issue.Dir, branch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +158,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 			t.Fatalf("remove %s to stand in for a crash before RecordCreated: %v", createdFile, err)
 		}
 
-		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, testAgent, req.Log)
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
 		if err != nil {
 			t.Fatalf("second ProvisionTask: %v", err)
 		}
@@ -200,7 +195,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 			t.Fatalf("Provision: %v", err)
 		}
 		pushRemoteBranch(t, run.remote, branch, "d.txt")
-		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, testAgent, req.Log)
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
 		if err != nil {
 			t.Fatalf("ProvisionTask: %v", err)
 		}
@@ -208,7 +203,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 			t.Fatalf("plant leftover marker: %v", err)
 		}
 		before := len(run.Calls())
-		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, testAgent, req.Log); err != nil {
+		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log); err != nil {
 			t.Fatalf("second ProvisionTask over leftover marker: %v", err)
 		}
 		if marked, err := HasCheckoutMarker(working.Dir); err != nil || marked {
@@ -233,11 +228,11 @@ func TestATasksBranchThatOriginLacksMakesNoWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	_, err = ProvisionTask(context.Background(), context.Background(), run, issue.Dir, "legion/WIDGETS-42.e", testAgent, req.Log)
+	_, err = ProvisionTask(context.Background(), context.Background(), run, issue.Dir, "legion/WIDGETS-42.e", req.Log)
 	if err == nil || !strings.Contains(err.Error(), "legion/WIDGETS-42.e") {
 		t.Fatalf("ProvisionTask of a branch origin lacks = %v, want a refusal naming the branch", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.e.agent.implementer")); !errors.Is(statErr, fs.ErrNotExist) {
+	if _, statErr := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.e")); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Errorf("the refused working copy's directory = %v, want none", statErr)
 	}
 }
@@ -265,7 +260,7 @@ func TestTheWaitForTheClonesLockEndsWithItsContext(t *testing.T) {
 	defer cancel()
 	answer := make(chan error, 1)
 	go func() {
-		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, testAgent, req.Log)
+		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, req.Log)
 		answer <- err
 	}()
 	err = testwait.Receive(t, "ProvisionTask's answer once its context ended", answer)
@@ -273,7 +268,7 @@ func TestTheWaitForTheClonesLockEndsWithItsContext(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "wait for the lock of the shared clone, a flock of "+lock) {
 		t.Fatalf("ProvisionTask while another holder keeps the clone's lock = %v, want the wait for the lock of %s refused with its context's deadline", err, lock)
 	}
-	if _, statErr := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d.agent.implementer")); !errors.Is(statErr, fs.ErrNotExist) {
+	if _, statErr := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Errorf("the refused working copy's directory = %v, want none", statErr)
 	}
 	if other := CloneLock(issue.Clone); other.TryLock() {
@@ -301,7 +296,7 @@ func taskThenLost(t *testing.T, branch string) lostTask {
 		t.Fatalf("Provision: %v", err)
 	}
 	head := pushRemoteBranch(t, run.remote, branch, "task.txt")
-	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, testAgent, req.Log)
+	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
@@ -357,7 +352,7 @@ func TestATasksBookmarkIsRefusedWithTheWaysOutThatKeepItsBranch(t *testing.T) {
 			l := taskThenLost(t, branch)
 			tc.leave(t, l)
 			before := len(l.run.Calls())
-			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, testAgent, l.req.Log)
+			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, l.req.Log)
 			if err == nil || !strings.HasPrefix(err.Error(), "Bookmark "+branch+" ") {
 				t.Fatalf("ProvisionTask of the task's bookmark %s = %v, want a refusal of bookmark %s", tc.name, err, branch)
 			}
@@ -397,7 +392,7 @@ func TestATasksKeepWayOutKeepsTheAddedCommitNotARefNamedWithIt(t *testing.T) {
 				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", added, got, ref, above)
 			}
 
-			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, testAgent, l.req.Log)
+			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, l.req.Log)
 			if err == nil {
 				t.Fatalf("ProvisionTask of the task's conflicted bookmark provisioned, want a refusal")
 			}
@@ -410,10 +405,9 @@ func TestATasksKeepWayOutKeepsTheAddedCommitNotARefNamedWithIt(t *testing.T) {
 	}
 }
 
-// The directory of an agent session's working copy of a branch is beside the issue's workspace,
-// named for the branch and the agent; a branch of no task of that issue has none, and neither has
-// a name no agent can take.
-func TestCopyDirIsTheSessionsOwnBesideTheIssuesWorkspace(t *testing.T) {
+// The directory of a task's working copy is the issue's own for the issue's branch, and the
+// directory beside it named for the branch otherwise; a branch of no task of that issue has none.
+func TestTaskDirIsBesideTheIssuesWorkspace(t *testing.T) {
 	t.Parallel()
 	issue, err := Location(filepath.Join(t.TempDir(), "state"), ghrepo.MustParse("acme/widgets"), "WIDGETS-42")
 	if err != nil {
@@ -421,15 +415,15 @@ func TestCopyDirIsTheSessionsOwnBesideTheIssuesWorkspace(t *testing.T) {
 	}
 	beside := filepath.Dir(issue.Dir)
 	for branch, want := range map[string]string{
-		"":                       filepath.Join(beside, "widgets-42.agent.implementer"),
-		"legion/WIDGETS-42":      filepath.Join(beside, "widgets-42.agent.implementer"),
-		"legion/WIDGETS-42.d":    filepath.Join(beside, "widgets-42.d.agent.implementer"),
-		"legion/WIDGETS-42.b.2":  filepath.Join(beside, "widgets-42.b.2.agent.implementer"),
-		"legion/WIDGETS-42.t-0a": filepath.Join(beside, "widgets-42.t-0a.agent.implementer"),
+		"":                       issue.Dir,
+		"legion/WIDGETS-42":      issue.Dir,
+		"legion/WIDGETS-42.d":    filepath.Join(beside, "widgets-42.d"),
+		"legion/WIDGETS-42.b.2":  filepath.Join(beside, "widgets-42.b.2"),
+		"legion/WIDGETS-42.t-0a": filepath.Join(beside, "widgets-42.t-0a"),
 	} {
-		got, err := CopyDir(issue.Dir, branch, testAgent)
+		got, err := TaskDir(issue.Dir, branch)
 		if err != nil || got != want {
-			t.Errorf("CopyDir(%q) = %q, %v; want %q", branch, got, err, want)
+			t.Errorf("TaskDir(%q) = %q, %v; want %q", branch, got, err, want)
 		}
 	}
 	for _, branch := range []string{
@@ -439,17 +433,12 @@ func TestCopyDirIsTheSessionsOwnBesideTheIssuesWorkspace(t *testing.T) {
 		"legion/WIDGETS-42.D",
 		"legion/WIDGETS-42.removing",
 	} {
-		if got, err := CopyDir(issue.Dir, branch, testAgent); err == nil {
-			t.Errorf("CopyDir(%q) = %q, want a refusal", branch, got)
+		if got, err := TaskDir(issue.Dir, branch); err == nil {
+			t.Errorf("TaskDir(%q) = %q, want a refusal", branch, got)
 		}
 	}
-	if got, err := CopyDir(filepath.Join(t.TempDir(), "elsewhere"), "legion/WIDGETS-42.d", testAgent); err == nil {
-		t.Errorf("CopyDir of a directory that is no issue's working copy = %q, want a refusal", got)
-	}
-	for _, agent := range []claim.Agent{"", "tester.x", "controller"} {
-		if got, err := CopyDir(issue.Dir, "legion/WIDGETS-42.d", agent); err == nil {
-			t.Errorf("CopyDir of the agent %q = %q, want a refusal", agent, got)
-		}
+	if got, err := TaskDir(filepath.Join(t.TempDir(), "elsewhere"), "legion/WIDGETS-42.d"); err == nil {
+		t.Errorf("TaskDir of a directory that is no issue's working copy = %q, want a refusal", got)
 	}
 	for branch, want := range map[string]string{"legion/WIDGETS-42": "WIDGETS-42", "legion/WIDGETS-42.d": "WIDGETS-42.d", "legion/WIDGETS-42.b.2": "WIDGETS-42.b.2"} {
 		if got, err := workspaceName(branch); err != nil || got != want {
@@ -463,47 +452,14 @@ func TestCopyDirIsTheSessionsOwnBesideTheIssuesWorkspace(t *testing.T) {
 	}
 }
 
-// An agent named for a word the copy layout reserves, removing or lock, has no working copy, since
-// its copy's name would read as another copy's removal aside or lock. A shared copy an earlier
-// release made of a task whose slug is agent, <key>.agent at its first give and <key>.agent.2 at
-// its second, is still found as that task's copy: the part after the marker names no agent.
-func TestCopyNamesOfReservedAgentsAndOfAnEarlierReleasesSharedCopyOfSlugAgent(t *testing.T) {
-	t.Parallel()
-	issue, err := Location(filepath.Join(t.TempDir(), "state"), ghrepo.MustParse("acme/widgets"), "WIDGETS-42")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, agent := range []claim.Agent{"removing", "lock"} {
-		if got, err := CopyDir(issue.Dir, "legion/WIDGETS-42.d", agent); err == nil {
-			t.Errorf("CopyDir of the agent %q = %q, want a refusal: the layout reserves the word", agent, got)
-		}
-	}
-	for _, name := range []string{"widgets-42.agent", "widgets-42.agent.2"} {
-		if err := os.MkdirAll(filepath.Join(filepath.Dir(issue.Dir), name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	copies, err := TaskCopies(issue)
-	if err != nil {
-		t.Fatalf("TaskCopies: %v", err)
-	}
-	var found []string
-	for _, copy := range copies {
-		found = append(found, filepath.Base(copy.Dir)+" "+copy.Bookmark)
-	}
-	if want := []string{"widgets-42.agent legion/WIDGETS-42.agent", "widgets-42.agent.2 legion/WIDGETS-42.agent.2"}; !slices.Equal(found, want) {
-		t.Fatalf("TaskCopies = %q, want the earlier release's shared copies of slug agent, %q", found, want)
-	}
-}
-
 // The working copies of an issue's tasks are the ones beside the issue's own (TaskCopies), and
 // Remove takes one of them whole and nothing of the issue's or another task's: of an issue with
 // the working copies of legion/WIDGETS-42.b and legion/WIDGETS-42.c.2 beside its own, and the
 // directory of another issue's task (widgets-420.b), the two are listed, the issue's own and the
-// other issue's are not, and TaskLocations names b's as TaskCopies lists it; Remove of b's deletes
+// other issue's are not, and TaskLocation names b's as TaskCopies lists it; Remove of b's deletes
 // its directory, forgets its jj workspace and deletes its git worktree entry, and c's working copy
 // and the issue's own stand with their files, their workspaces and their entries. A workspace that
-// is not on its issue's own branch is refused, and TaskLocations refuses the issue's own branch and
+// is not on its issue's own branch is refused, and TaskLocation refuses the issue's own branch and
 // another issue's.
 //
 // The fault it catches is the working copy of a task left on the host once its issue is removed,
@@ -520,11 +476,11 @@ func TestTheWorkingCopiesOfAnIssuesTasksAreListedAndEachIsRemovedAlone(t *testin
 	}
 	for _, task := range []struct{ branch, file string }{{"legion/WIDGETS-42.b", "b.txt"}, {"legion/WIDGETS-42.c.2", "c.txt"}} {
 		pushRemoteBranch(t, run.remote, task.branch, task.file)
-		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, task.branch, testAgent, req.Log); err != nil {
+		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, task.branch, req.Log); err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", task.branch, err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(filepath.Dir(issue.Dir), "widgets-420.b.agent.implementer"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(issue.Dir), "widgets-420.b"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	names := func(copies []Workspace) []string {
@@ -535,19 +491,18 @@ func TestTheWorkingCopiesOfAnIssuesTasksAreListedAndEachIsRemovedAlone(t *testin
 		return names
 	}
 	copies, err := TaskCopies(issue)
-	if err != nil || !slices.Equal(names(copies), []string{"widgets-42.b.agent.implementer", "widgets-42.c.2.agent.implementer"}) {
-		t.Fatalf("TaskCopies = %v, %v; want the implementer's copies of b and c.2", names(copies), err)
+	if err != nil || !slices.Equal(names(copies), []string{"widgets-42.b", "widgets-42.c.2"}) {
+		t.Fatalf("TaskCopies = %v, %v; want widgets-42.b and widgets-42.c.2", names(copies), err)
 	}
 	if copies[0].Clone != issue.Clone || copies[0].Bookmark != "legion/WIDGETS-42.b" || !copies[0].TaskCopy {
 		t.Fatalf("the working copy of b is listed as %+v, want a task's working copy of the issue's clone %s on legion/WIDGETS-42.b", copies[0], issue.Clone)
 	}
-	if located, err := TaskLocations(issue, "legion/WIDGETS-42.b", []claim.Agent{testAgent}); err != nil || len(located) != 2 || located[1] != copies[0] ||
-		filepath.Base(located[0].Dir) != "widgets-42.b" {
-		t.Fatalf("TaskLocations(legion/WIDGETS-42.b) = %+v, %v; want the shared copy and the working copy TaskCopies lists, %+v", located, err, copies[0])
+	if located, err := TaskLocation(issue, "legion/WIDGETS-42.b"); err != nil || located != copies[0] {
+		t.Fatalf("TaskLocation(legion/WIDGETS-42.b) = %+v, %v; want the working copy TaskCopies lists, %+v", located, err, copies[0])
 	}
 	for _, branch := range []string{"legion/WIDGETS-42", "legion/WIDGETS-43.b", "main"} {
-		if located, err := TaskLocations(issue, branch, []claim.Agent{testAgent}); err == nil {
-			t.Errorf("TaskLocations(%s) = %+v, want a refusal", branch, located)
+		if located, err := TaskLocation(issue, branch); err == nil {
+			t.Errorf("TaskLocation(%s) = %+v, want a refusal", branch, located)
 		}
 	}
 
@@ -563,8 +518,8 @@ func TestTheWorkingCopiesOfAnIssuesTasksAreListedAndEachIsRemovedAlone(t *testin
 		name, _, _ := strings.Cut(line, ":")
 		workspaces = append(workspaces, name)
 	}
-	if slices.Contains(workspaces, "widgets-42.b.agent.implementer") || !slices.Contains(workspaces, "widgets-42") || !slices.Contains(workspaces, "widgets-42.c.2.agent.implementer") {
-		t.Errorf("the clone's workspaces after the removal of b's = %q, want widgets-42 and the copy of c.2 and not the copy of b", workspaces)
+	if slices.Contains(workspaces, "widgets-42.b") || !slices.Contains(workspaces, "widgets-42") || !slices.Contains(workspaces, "widgets-42.c.2") {
+		t.Errorf("the clone's workspaces after the removal of b's = %q, want widgets-42 and widgets-42.c.2 and not widgets-42.b", workspaces)
 	}
 	entries := gitWorktreeLocks(t, issue.Clone)
 	if _, registered := entries[copies[0].Dir]; registered {
@@ -578,8 +533,8 @@ func TestTheWorkingCopiesOfAnIssuesTasksAreListedAndEachIsRemovedAlone(t *testin
 	if _, err := os.Stat(filepath.Join(copies[1].Dir, "c.txt")); err != nil {
 		t.Errorf("the working copy of c after the removal of b's: %v, want its checkout whole", err)
 	}
-	if again, err := TaskCopies(issue); err != nil || !slices.Equal(names(again), []string{"widgets-42.c.2.agent.implementer"}) {
-		t.Errorf("TaskCopies after the removal of b's = %v, %v; want the copy of c.2 alone", names(again), err)
+	if again, err := TaskCopies(issue); err != nil || !slices.Equal(names(again), []string{"widgets-42.c.2"}) {
+		t.Errorf("TaskCopies after the removal of b's = %v, %v; want widgets-42.c.2 alone", names(again), err)
 	}
 
 	odd := issue
@@ -705,7 +660,7 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 	if ran, let := slices.IndexFunc(lines, isToolRun), slices.Index(lines, "first lets go"); ran < 0 || ran < let {
 		t.Errorf("the second's first run of git or jj is line %d of %q, want one after the first let go (line %d)", ran, lines, let)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d.agent.implementer")); err != nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")); err != nil {
 		t.Errorf("the second's working copy: %v", err)
 	}
 }
@@ -743,7 +698,7 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 	const branch, otherBranch = "legion/WIDGETS-42.d", "legion/WIDGETS-42.e"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
 	pushRemoteBranch(t, run.remote, otherBranch, "e.txt")
-	dir, err := CopyDir(issue.Dir, branch, testAgent)
+	dir, err := TaskDir(issue.Dir, branch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -791,7 +746,7 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 	if ran, let := slices.IndexFunc(lines, runBy("second")), slices.Index(lines, "first lets go"); ran < 0 || ran < let {
 		t.Errorf("the second's first run of git or jj is line %d of %q, want one after the first let go (line %d)", ran, lines, let)
 	}
-	for _, file := range []string{filepath.Join(dir, "d.txt"), filepath.Join(filepath.Dir(dir), "widgets-42.e.agent.implementer", "e.txt")} {
+	for _, file := range []string{filepath.Join(dir, "d.txt"), filepath.Join(filepath.Dir(dir), "widgets-42.e", "e.txt")} {
 		if _, err := os.Stat(file); err != nil {
 			t.Errorf("a provisioned working copy holds no checkout of its branch: %v", err)
 		}
@@ -823,7 +778,7 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 	}
 	const branch = "legion/WIDGETS-42.d"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
-	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, testAgent, req.Log)
+	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
@@ -887,7 +842,7 @@ func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	const branch, otherBranch = "legion/WIDGETS-42.d", "legion/WIDGETS-42.e"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
 	pushRemoteBranch(t, run.remote, otherBranch, "e.txt")
-	dir, err := CopyDir(issue.Dir, branch, testAgent)
+	dir, err := TaskDir(issue.Dir, branch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -902,7 +857,7 @@ func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	defer cancel()
 	answer := make(chan error, 1)
 	go func() {
-		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, testAgent, req.Log)
+		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, req.Log)
 		answer <- err
 	}()
 	err = testwait.Receive(t, "ProvisionTask's answer once its context ended", answer)
@@ -927,10 +882,10 @@ func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 		again()
 		t.Errorf("the lock of the working copy %s was free after the refused wait, while its holder keeps it", dir)
 	}
-	if _, err := ProvisionTask(testwait.Context(t), context.Background(), run, issue.Dir, otherBranch, testAgent, req.Log); err != nil {
+	if _, err := ProvisionTask(testwait.Context(t), context.Background(), run, issue.Dir, otherBranch, req.Log); err != nil {
 		t.Errorf("ProvisionTask(%s) after the refused wait: %v", otherBranch, err)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "widgets-42.e.agent.implementer", "e.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "widgets-42.e", "e.txt")); err != nil {
 		t.Errorf("the working copy of %s holds no checkout of its branch: %v", otherBranch, err)
 	}
 }
@@ -957,12 +912,12 @@ func TestAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewritten
 	}
 	const branch = "legion/WIDGETS-42.d"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
-	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, testAgent, req.Log)
+	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
 	pruned := rewriteAndPrune(t, task.Dir, issue.Dir)
-	if _, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, testAgent, req.Log); err != nil {
+	if _, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log); err != nil {
 		t.Fatalf("ProvisionTask of the stale working copy whose git worktree entry went: %v", err)
 	}
 	pruned.requireOnItsRewrittenCommit(t)
@@ -981,10 +936,9 @@ func TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewritte
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	checkOutWhole(t, issue.Dir)
 	const branch = "legion/WIDGETS-42.d"
 	head := pushRemoteBranch(t, run.remote, branch, "d.txt")
-	other, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, testAgent, req.Log)
+	other, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
@@ -1082,7 +1036,7 @@ func TestHelperProvision(t *testing.T) {
 		// and removes when it lets go: in a scratch repository, `jj workspace update-stale`, `jj
 		// sparse reset` and `jj status` each waited on a flock of it held from outside jj, and a jj
 		// command run with --ignore-working-copy did not.
-		dir, err := CopyDir(issue, branch, testAgent)
+		dir, err := TaskDir(issue, branch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1119,7 +1073,7 @@ func TestHelperProvision(t *testing.T) {
 			}
 			tools[name] = wrapper
 		}
-		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, tools), issue, branch, testAgent, logged); err != nil {
+		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, tools), issue, branch, logged); err != nil {
 			appendLine(t, log, who+" failed: "+err.Error())
 			t.Fatalf("ProvisionTask: %v", err)
 		}

@@ -92,21 +92,15 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 			if !strings.HasPrefix(tc.kept[tc.at:], old) || tc.owners != strings.Contains(tc.kept, planted) {
 				t.Fatalf("the kept task %q, want it to name %q at byte %d, and the owner's line %q where it carries the owner's text: the case's own premise", tc.kept, old, tc.at, planted)
 			}
-			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, corrected, "")
+			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, corrected)
 			if want := tc.kept[:tc.at] + now + tc.kept[tc.at+len(old):]; sent != want {
 				t.Fatalf("the task sent after the correction = %q,\nwant %q: the working copy of zeta/tools in the daemon's line, every other byte as composed, the title too", sent, want)
 			}
 			if tc.owners && !strings.Contains(sent, "\n"+planted+"\n") {
 				t.Fatalf("the task sent after the correction = %q, want the owner's line %q inside its fence as the owner wrote it", sent, planted)
 			}
-			if again := engine.WorkingCopyAtSend(tc.kept, composed.Key, ghrepo.MustParse(composed.Repo), ""); again != tc.kept {
+			if again := engine.WorkingCopyAtSend(tc.kept, composed.Key, ghrepo.MustParse(composed.Repo)); again != tc.kept {
 				t.Fatalf("the task sent with no correction = %q, want it as it was composed, %q", again, tc.kept)
-			}
-			// Sent to the tester's session, the line names that session's own copy of the branch
-			// (workspace.CopyName), which its `legion working-copy` line makes.
-			own := "Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208.agent.tester."
-			if mine := engine.WorkingCopyAtSend(tc.kept, composed.Key, ghrepo.MustParse(composed.Repo), "tester"); mine != tc.kept[:tc.at]+own+tc.kept[tc.at+len(old):] {
-				t.Fatalf("the task sent to the tester's session = %q, want its line to name the tester's own copy: %q", mine, own)
 			}
 		})
 	}
@@ -114,7 +108,7 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 	// A text an earlier release composed: the continue line and no working copy line, with the
 	// owner's text after it, whose planted line is the owner's.
 	earlier := continueLine(composed, phase.Reviewing) + " Resume the existing phase work." + step.owners
-	if sent := engine.WorkingCopyAtSend(earlier, composed.Key, corrected, ""); sent != earlier {
+	if sent := engine.WorkingCopyAtSend(earlier, composed.Key, corrected); sent != earlier {
 		t.Fatalf("the earlier release's task sent after the correction = %q, want it as it was kept, %q", sent, earlier)
 	}
 }

@@ -4463,17 +4463,13 @@ func (outboxTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string,
 // token the outbox handed over, with the one-shot credential under the state directory itself,
 // and its Log relaying to the logger the outbox handed over (paneuser.Relay). The store lock takes
 // the clone's lock across processes as a daemon with no pane user takes it
-// (ownActs.CloneLockAcross). A removal of a removed task's copy goes to removeTaskCopy where the
-// test names one, with its lines relayed as ownActs relays them, and otherwise to remove, which
-// keeps no copy; an issue's removal hands remove each task copy and then the issue's own. An act
-// the test leaves nil does nothing and succeeds; no stand-in prepares a reviewer's commits, which
-// the act inventory and the bound rows drive on the daemon's own acts, and none warms a codegraph
-// index.
+// (ownActs.CloneLockAcross). An act the test leaves nil does nothing and succeeds; no stand-in
+// prepares a reviewer's commits, which the act inventory and the bound rows drive on the
+// daemon's own acts, and none warms a codegraph index.
 type outboxActs struct {
-	provision      func(context.Context, workspace.Request) (workspace.Workspace, error)
-	remove         func(context.Context, workspace.Workspace, sync.Locker) error
-	removeTaskCopy func(context.Context, workspace.Workspace, sync.Locker, func(string)) (string, error)
-	unprovisioned  func(context.Context, workspace.Workspace) (string, error)
+	provision     func(context.Context, workspace.Request) (workspace.Workspace, error)
+	remove        func(context.Context, workspace.Workspace, sync.Locker) error
+	unprovisioned func(context.Context, workspace.Workspace) (string, error)
 }
 
 func (a outboxActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {
@@ -4490,34 +4486,24 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) RemoveTaskCopy(ctx context.Context, copy workspace.Workspace, store sync.Locker, log paneuser.Lines) (string, error) {
-	if a.removeTaskCopy != nil {
-		relay := paneuser.NewRelay(log)
-		defer relay.End()
-		return a.removeTaskCopy(ctx, copy, store, relay.Line)
-	}
-	return "", a.removeWhole(ctx, copy, store)
-}
-
-// removeWhole is the test's remove of working, or nothing where the test names none.
-func (a outboxActs) removeWhole(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
+func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	if a.remove == nil {
 		return nil
 	}
 	return a.remove(ctx, working, store)
 }
 
-func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
+func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
 	copies, err := workspace.TaskCopies(working)
 	if err != nil {
 		return err
 	}
 	for _, task := range copies {
-		if err := a.removeWhole(ctx, task, store); err != nil {
+		if err := a.Remove(ctx, task, store, log); err != nil {
 			return err
 		}
 	}
-	return a.removeWhole(ctx, working, store)
+	return a.Remove(ctx, working, store, log)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
@@ -4526,6 +4512,8 @@ func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspa
 	}
 	return a.unprovisioned(ctx, working)
 }
+
+func (outboxActs) WarmCodegraphIndex(context.Context, string, string) error { return nil }
 
 func (outboxActs) CloneLockAcross(clone string) sync.Locker {
 	return ownActs{}.CloneLockAcross(clone)

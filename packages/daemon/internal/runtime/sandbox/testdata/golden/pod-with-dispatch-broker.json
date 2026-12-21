@@ -38,7 +38,6 @@
     "GOMODCACHE": "/legion/go/mod",
     "JJ_EMAIL": "1+legion-implement[bot]@users.noreply.github.com",
     "JJ_USER": "legion-implement[bot]",
-    "LEGION_AGENT": "tester",
     "LEGION_BOOT_TOKEN_FILE": "/var/run/legion/private/g1/LEGION_BOOT_TOKEN",
     "LEGION_DAEMON_URL": "http://192.0.2.250:13370",
     "LEGION_GENERATION": "1",
