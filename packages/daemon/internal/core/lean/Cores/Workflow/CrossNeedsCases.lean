@@ -74,19 +74,24 @@ theorem fence_control :
 
 private def planA : PlanTask :=
   { task := { ordinary with repository := "owner/lib" }, groups := [["build"]], explicitMerge := true }
+private def checkC : TaskRef := ⟨"SIBLING", "check"⟩
 private def planB : PlanTask :=
   { task := { selected := needB, repository := "owner/lib" }, groups := [["build"]],
-    explicitMerge := true, attesterReports := [⟨buildA, "build"⟩] }
+    explicitMerge := true, attesterReports := [⟨checkC, "check"⟩] }
+private def planC : PlanTask :=
+  { task := { selected := ⟨checkC, selection⟩, repository := "owner/lib",
+      needs := [planA.task.selected], attests := [buildB] }, groups := [["check"]] }
 
-/-- Each need list itself is acyclic. The qualified cycle runs through an implicit merge and
-attester-report wait. Removing that wait admits the same pair of tasks. -/
+/-- The explicit needs form C → A → B. C attests B, but cannot report until A starts;
+A cannot start until B merges, which in turn waits for C's report. -/
 theorem implicit_cycle_control :
-    (validate [planA, planB]).isCycle ∧
-    validate [planA, { planB with attesterReports := [] }] = .accepted := by decide
+    (validate [planA, planB, planC]).isCycle ∧
+    validate [planA, { planB with attesterReports := [] }, planC] = .accepted := by decide
 
 /-- The plant omits the attester-report wait. -/
 theorem implicit_cycle_plant :
-    validate [planA, { planB with attesterReports := [] }] ≠ validate [planA, planB] := by decide
+    validate [planA, { planB with attesterReports := [] }, planC] ≠
+      validate [planA, planB, planC] := by decide
 
 private def defaultB : PlanTask := { planB with explicitMerge := false, attesterReports := [] }
 
@@ -111,7 +116,7 @@ theorem inaccessible_source_control :
     needsDone [{ source with availability := .otherDaemon }] consumer = none ∧
     needsDone [{ source with selected := { needB with selection := { selection with version := 1 } } }]
       consumer = none ∧
-    validate [planA, { planB with availability := .otherDaemon }] = .invalidReference buildA buildB := by
+    validate [planA, { defaultB with availability := .otherDaemon }] = .invalidReference buildA buildB := by
   decide
 
 theorem missing_fence_plant :
