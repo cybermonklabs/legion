@@ -1279,6 +1279,44 @@ func TestCshapedPieceBootSettleWaitsForASettledKeptCount(t *testing.T) {
 	}
 }
 
+// TestCshapedPieceDryCopyAnalyzedBeforeItsGate runs copy-templates-h6.sh's build_copy_templates: a
+// dry run analyzes its restored copy before the copy's gate and fails the Job where it cannot, and a
+// run over a pinned copy gates the copy as restored.
+func TestCshapedPieceDryCopyAnalyzedBeforeItsGate(t *testing.T) {
+	t.Parallel()
+	fn := cshapedScriptFunc(t, "cshaped/copy-templates-h6.sh", "build_copy_templates")
+	const stubs = `
+say() { :; }
+main_change() { :; }
+newest_migration() { echo 7; }
+restore_copy() { echo "restore $1"; }
+q() { case $2 in 'select max(version)'*) echo 3 ;; *) echo "q $1 $2" >&2; [ -z "${Q_FAILS:-}" ] ;; esac; }
+copy_gate() { echo "gate $1"; }
+boot_settle() { echo "boot $1"; exit 0; }
+fail() { echo "FAILED $*"; exit 1; }
+BASE_NEWEST=7 DUMP_SCHEMA=3
+`
+	for _, c := range []struct {
+		dry, fails string
+		want       []string
+	}{
+		{"1", "", []string{"restore copy", "q copy analyze", "gate copy", "boot settle-base"}},
+		{"1", "1", []string{"restore copy", "q copy analyze", "FAILED analyze the dry run's restored copy"}},
+		{"0", "", []string{"restore copy", "gate copy", "boot settle-base"}},
+	} {
+		cmd := exec.Command("bash", "-c", stubs+"DRY_RUN="+c.dry+"\n"+fn+"build_copy_templates\n")
+		cmd.Env = append(os.Environ(), "Q_FAILS="+c.fails)
+		out, _ := cmd.CombinedOutput()
+		var got []string
+		for line := range strings.Lines(string(out)) {
+			got = append(got, strings.TrimSpace(line))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("DRY_RUN=%s Q_FAILS=%q: %q, want %q", c.dry, c.fails, got, c.want)
+		}
+	}
+}
+
 // TestCshapedKeptSettleKeysTheWorkersRow holds the wait's reading to the kept count worker's key
 // (refs/kept_counts_worker.go at b57518e8): an ask's row is target_kind 'ask' and its id as text.
 func TestCshapedKeptSettleKeysTheWorkersRow(t *testing.T) {

@@ -127,6 +127,10 @@ build_copy_templates() {
   restore_copy copy
   schema=$(q copy 'select max(version) from schema_migrations')
   [ "$schema" = "$DUMP_SCHEMA" ] || fail "the restored copy is at schema $schema, not DUMP_SCHEMA $DUMP_SCHEMA"
+  # A dry run's dump holds no planner statistics and restores in seconds, before autovacuum has
+  # analyzed it, and census.sql's issue part, planned without them over the dry copy's few heavily
+  # linked issues, outruns its 30 s statement timeout.
+  [ "${DRY_RUN:-0}" = 0 ] || q copy 'analyze' > /dev/null || fail "analyze the dry run's restored copy"
   copy_gate copy
   boot_settle settle-base /work/dispatch-base copy 8801 "$base_newest"
   q copy 'vacuum analyze' > /dev/null || fail "vacuum analyze copy"
