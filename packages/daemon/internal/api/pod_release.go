@@ -228,7 +228,7 @@ func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	s.confirmPodRelease(w, r, AnswerPodReleaseRecords, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		By: actor.by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+		By: actor.by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason}, actor.architect)
 }
 
 // operatorIssuePodReleaseConfirmation is `legion issue confirm-pod-release <issue> --pod-uid <uid>
@@ -244,7 +244,7 @@ func (s *server) operatorIssuePodReleaseConfirmation(w http.ResponseWriter, r *h
 		return
 	}
 	s.confirmPodRelease(w, r, answerUnparsed, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason}, "")
 }
 
 // podReleaseFields refuses the first blank field 400 MISSING_FIELD (requireFailureFields), and
@@ -274,7 +274,7 @@ func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue,
 // request while a role of the issue is in a turn (409 POD_IN_TURN), and a request that lacks what
 // consent needs (400 MISSING_FIELD). The same request for the same pod and fence answers the record
 // on file, its first person and moment kept. It stops no role and ends no turn.
-func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answer AnswerID, request store.PodReleaseRequest) {
+func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answer AnswerID, request store.PodReleaseRequest, architect claim.Token) {
 	refuse := func(status int, code, message string, args ...any) {
 		s.log.Info("api: refused a confirmation of the release of an issue pod", append([]any{"issue", request.Issue,
 			"pod", request.PodUID, "caller", string(request.By.Kind), "caller_session", request.By.Session, "code", code}, args...)...)
@@ -310,6 +310,12 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 			request.PodUID, request.Issue, current), "current_pod", current)
 		return
 	}
+	if architect != "" {
+		request.Architect = architect
+		request.CheckOwner = func(ctx context.Context, tx pgx.Tx) error {
+			return record.RequireOwningArchitect(ctx, s.records, tx, s.project, request.Issue, architect)
+		}
+	}
 	var confirmed store.PodReleaseConfirmation
 	var recorded bool
 	var records store.WorkspaceReleaseRecords
@@ -321,7 +327,10 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 		records, err = store.WorkspaceReleaseRecordsTx(ctx, tx, s.project, request.Issue)
 		return err
 	})
+	var ownerRefused *record.ArchitectActRefused
 	switch {
+	case errors.As(err, &ownerRefused):
+		s.refusePodOwner(w, r, architect, request.Issue, "confirms the release of the pod", podReleaseNothing, ownerRefused)
 	case errors.Is(err, store.ErrPodReleaseConsentMissing):
 		refuse(http.StatusBadRequest, "MISSING_FIELD", fmt.Sprintf(
 			"The confirmation of %s's pod %s needs the pod and a reason, and from the controller or the architect the person and the reference to that person's word.",

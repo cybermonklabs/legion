@@ -311,10 +311,7 @@ const DaemonLine = z.looseObject({
   report: z.string().optional(),
 });
 const nonEmpty = z.string().min(1);
-/** The keys a test handoff holds, as the tester role's prompt gives them, each with the shape the
- * score reads (TestHandoff): `head`, a `note` where the tester has one, and `implementerProof`,
- * `failures` and `failed`, which the prompt keeps in the handoff while the issue's checks hold no
- * results of them. */
+/** The test handoff fields (`TestHandoff`), as the `handoff_complete` tool describes them. */
 const TEST_HANDOFF_KEYS = {
   head: z.string().regex(RECORD_HEAD),
   note: z.string().optional(),
@@ -322,9 +319,8 @@ const TEST_HANDOFF_KEYS = {
   failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),
   failed: z.number().int().nonnegative().optional(),
 };
-/** The tester's handoff as the tester role's prompt spells it (the `test` shape; nothing in the
- * daemon holds it to one), as far as the score reads it: `head`, the commit the tester tested, as
- * 40 lower-case hexadecimal characters (pi-shared's `RECORD_HEAD`, as `recordHead` reads it); a
+/** The tester's handoff as `handoff_complete` describes it (the daemon accepts generic JSON):
+ * `head`, the commit the tester tested, as 40 lower-case hexadecimal characters (`recordHead`);
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the

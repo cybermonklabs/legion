@@ -90,6 +90,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `wrong-composition` | Gives the tester the merger's composition in the launch path, not the expectation composer. | `rebuilt-each-prompt-is-the-selected-composition` |
 | `unread-role-file` | Stops `specs.repositoryRole` from reading a repository role file. | `rebuilt-each-role-holds-its-repository-role-file` |
 | `role-file-first` | Places the repository file before Legion's role text. | `rebuilt-each-role-holds-its-repository-role-file` |
+| `guidance-in-generic-prompt` | Adds the scratch repository's architect marker to the built-in architect prompt without touching the repository file. | `repository-layer-generic-has-no-fixture-guidance` |
 | `precedence-reversed` | Reverses the repository precedence rule. | `rebuilt-each-repository-role-file-follows-the-precedence-line` |
 | `replace-keeps-role-text` | Keeps the whole role text under replace. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `replace-drops-the-shared-parts` | Drops the pod part from replace composition, and with it the handoff rule. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
@@ -136,7 +137,7 @@ note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 tree=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-controls.XXXXXXXX") || exit 1
 copy_control_tree "$root" "$tree"
-for control in wrong-composition unread-role-file role-file-first precedence-reversed replace-keeps-role-text \
+for control in wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text \
   replace-drops-the-shared-parts overlay-differs unread-controller-skills unfiltered-community-skills; do
   build_control_driver "$root" "$tree" "$control" "$bundle/driver-$control"
 done

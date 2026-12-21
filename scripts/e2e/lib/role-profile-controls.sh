@@ -34,6 +34,12 @@ control_mutation() {
       mutation_mark='// the negative control: the repository text before the role text'
       mutation_count=1
       ;;
+    guidance-in-generic-prompt)
+      mutation_file=packages/daemon/internal/prompts/roles/architect.md
+      mutation_sed='$a REPO_ONLY_11402_Q36K5Y8V'
+      mutation_mark='REPO_ONLY_11402_Q36K5Y8V'
+      mutation_count=1
+      ;;
     precedence-reversed)
       mutation_file=packages/daemon/internal/runtime/systemprompt.go
       mutation_sed="s#work it applies over the text above, \" +\$#work the text above applies over it, \" + // the negative control: the precedence reversed#"

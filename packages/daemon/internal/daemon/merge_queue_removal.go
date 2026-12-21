@@ -259,11 +259,12 @@ type heldMessage struct {
 // delivered unless the listener names a session other than the one the claim records, as the
 // daemon's forget reads the listener's holder (supervise's mayForget). A copy stored for
 // another session tells this launch nothing: the row waits, and its next attempt that composes the
-// same text goes under the same key (heldKey), so it is answered from the listener's record while
-// that session still holds the role, and forwarded to this launch's session once it claims the
-// role (the listener's settledBeforeForward). An attempt that composes another text, a reviewer's
-// contract naming a head that moved while the row waited among them, goes under a key of its own,
-// so the listener and the plugin do not drop the corrected copy as the one they hold.
+// same text goes under the same key, so it is answered from the listener's record while that
+// session still holds the role, and forwarded to this launch's session once it claims the role
+// (the listener's settledBeforeForward). A message without an added contract uses the row's key:
+// a previous daemon may have published it successfully but lost the separate finish. A message
+// with an added contract uses heldKey, so a changed contract (such as a new review head) is not
+// dropped as the older copy.
 //
 // Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
 // after the publish. The delivery credits the launch read before the publish if the listener
@@ -346,7 +347,13 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if m.mergeRules {
 		message = supervise.MergingTask(message, m.issue.Key, r.commentReviews())
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, heldKey(row.ID, message))
+	var key string
+	if message == m.message {
+		key = record.OutboxKey(row.ID)
+	} else {
+		key = heldKey(row.ID, message)
+	}
+	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, key)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
@@ -394,10 +401,9 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	return nil
 }
 
-// heldKey is the dedupe key a held message is published under: its row's key (record.OutboxKey),
-// a colon, and the first 12 hexadecimal characters of the SHA-256 of message, the text the attempt
-// composed (deliverHeld). An attempt that composes the same text repeats the key, and one whose
-// text changed has a key of its own.
+// heldKey distinguishes a held message with an added contract from the base notice and from a
+// retry whose contract changed. It appends the first 12 hexadecimal characters of the SHA-256
+// of the composed message to the row's key.
 func heldKey(row int64, message string) string {
 	sum := sha256.Sum256([]byte(message))
 	return record.OutboxKey(row) + ":" + hex.EncodeToString(sum[:6])

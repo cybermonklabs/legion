@@ -201,6 +201,7 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 		booted = append(booted, leg)
 		leg.drive()
 	}
+	r.checkRepositoryLayerIsolation(legs["rebuilt-no-role-files"].claim("sub-architect"), legs["rebuilt-overlay"].claim("sub-architect"))
 	r.check("rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text", func(c *roleProfileCheck) {
 		r.replaceHoldsItsFile(c, legs["rebuilt-replace"], legs["rebuilt"])
 	})

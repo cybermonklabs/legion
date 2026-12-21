@@ -649,6 +649,14 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 			if delivered[0].message != want {
 				t.Fatalf("the message held for the %s's claim under the %s's name is %q, want %q", tc.claimRole, tc.named, delivered[0].message, want)
 			}
+			legacyKey := record.OutboxKey(row.ID)
+			if tc.contract {
+				if !strings.HasPrefix(delivered[0].key, legacyKey+":") {
+					t.Fatalf("the reviewer contract was sent under %q, want a new key derived from %s", delivered[0].key, legacyKey)
+				}
+			} else if delivered[0].key != legacyKey {
+				t.Fatalf("the unchanged message was sent under %q, want %q", delivered[0].key, legacyKey)
+			}
 		})
 	}
 }
@@ -688,8 +696,8 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 		}
 		_, delivered := publisher.snapshot()
 		published := delivered[len(delivered)-1]
-		if !strings.HasPrefix(published.key, record.OutboxKey(row.ID)) {
-			t.Fatalf("%s went under key %q, want a key of its row, %s", what, published.key, record.OutboxKey(row.ID))
+		if !strings.HasPrefix(published.key, record.OutboxKey(row.ID)+":") {
+			t.Fatalf("%s went under key %q, want a new key derived from %s", what, published.key, record.OutboxKey(row.ID))
 		}
 		return published
 	}
@@ -704,5 +712,11 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	if changed.message == first.message || changed.key == first.key {
 		t.Fatalf("the attempt whose text changed went under key %q with the first attempt's key %q, want a new key for its new text",
 			changed.key, first.key)
+	}
+	sup.deps.CommentReviews = true
+	comment := attempt("the attempt with a new reviewer contract")
+	if comment.key == changed.key || !strings.Contains(comment.message, "Submit each review as a `COMMENT`") {
+		t.Fatalf("the new reviewer contract went under key %q with the previous attempt's key %q, want a new key and the comment contract",
+			comment.key, changed.key)
 	}
 }

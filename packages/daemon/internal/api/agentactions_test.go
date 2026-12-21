@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -598,8 +599,7 @@ func TestTheArchitectThatOwnsAnIssueResumesItsAgent(t *testing.T) {
 // the same test: an agent the daemon's idle release suspended is resumed by the same architect,
 // 202 launching.
 //
-// The negative control is the resume without its placer check (refusedPastThePlacer), the
-// architect's resume with the controller's reach: the controller's suspension is then lifted, 202.
+// Dropping the architect's authority from the event would let it lift the controller's hold.
 func TestTheArchitectsResumeLiftsOnlyASuspensionTheDaemonPlaced(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	root := treeArchitect(t, h)
@@ -628,12 +628,115 @@ func TestTheArchitectsResumeLiftsOnlyASuspensionTheDaemonPlaced(t *testing.T) {
 		http.StatusAccepted, AgentActionResponse{State: "launching"})
 }
 
+func TestTheArchitectsResumeRefusesANewerHold(t *testing.T) {
+	for _, by := range []supervise.SuspendSource{supervise.SuspendedByController, supervise.SuspendedByOperator} {
+		t.Run(string(by), func(t *testing.T) {
+			decisions := NewRouteDecisions()
+			race := &turnStartingStop{Context: context.Background(), decisions: decisions}
+			h := freshSessionHarnessStopping(t, &phaseRestarter{}, race, decisions)
+			root := treeArchitect(t, h)
+			token := daemonSuspendedImplementer(t, h)
+			m, _ := h.supervisor.Machine(token)
+
+			var stored, current supervise.Claim
+			var calls int
+			race.token = token
+			// startUnderWay checks whether the daemon is stopping after the route builds
+			// the event and before it posts it. Land the new hold between those acts.
+			race.startTurn = func() error {
+				if c := m.View().Claim; c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByReleased {
+					t.Fatalf("before the newer suspension the claim is %s suspended by %q, want the daemon's release", c.State, c.SuspendedBy)
+				}
+				if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: by, Reason: "a newer suspension"}); err != nil {
+					return err
+				}
+				stored, current, calls = h.stored(token), m.Claim(), len(h.runtime.Calls())
+				return nil
+			}
+
+			recorder := askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleImplementer)
+			if race.failed != nil {
+				t.Fatalf("placing the newer hold: %v", race.failed)
+			}
+			if stored.State != supervise.StateSuspended || stored.SuspendedBy != by || current.Holder() != by {
+				t.Fatalf("the newer hold did not land before the resume: stored state %s, stored source %q, holder %q; want suspended by %q",
+					stored.State, stored.SuspendedBy, current.Holder(), by)
+			}
+			caller := "the architect " + string(root.token)
+			switch by {
+			case supervise.SuspendedByController:
+				refusedSaying(t, recorder, http.StatusConflict, "SUSPENDED_BY_CONTROLLER",
+					string(token)+" is held by a suspension that the project's controller placed, which the architect's resume does not lift, so a resume by "+
+						caller+" is refused and nothing of the claim changed. The architect lifts only a suspension the daemon placed on its issue's agents; ask the project's controller to resume it")
+			case supervise.SuspendedByOperator:
+				refusedSaying(t, recorder, http.StatusConflict, "SUSPENDED_BY_OPERATOR", operatorHoldRefusal(token, "a resume", caller))
+			}
+			if after := h.stored(token); !reflect.DeepEqual(after, stored) {
+				t.Errorf("the refused resume changed the stored claim:\nbefore %+v\nafter  %+v", stored, after)
+			}
+			if after := m.Claim(); !reflect.DeepEqual(after, current) {
+				t.Errorf("the refused resume changed the machine's claim:\nbefore %+v\nafter  %+v", current, after)
+			}
+			if got := h.runtime.Methods()[calls:]; len(got) != 0 {
+				t.Errorf("the refused resume reached the runtime: %v", got)
+			}
+		})
+	}
+}
+
+func TestTheArchitectsResumeRefusesAnOwnerThatChangedAfterPrecheck(t *testing.T) {
+	decisions := NewRouteDecisions()
+	race := &turnStartingStop{Context: context.Background(), decisions: decisions}
+	h := freshSessionHarnessStopping(t, &phaseRestarter{}, race, decisions)
+	root := treeArchitect(t, h)
+	const issue = "LEGION-209"
+	token := daemonSuspendedImplementer(t, h)
+	m, _ := h.supervisor.Machine(token)
+	race.token = token
+
+	var child liveClaim
+	var stored, current supervise.Claim
+	var calls int
+	race.startTurn = func() error {
+		// The route has already accepted the root's grant. Only the owner changes here:
+		// the child architect becomes live, but the worker's step and daemon hold stay.
+		child = newLiveClaimIn(t, h, "LEGION-208", issue, claim.RoleArchitect)
+		worker := m.View().Claim
+		if worker.State != supervise.StateSuspended || worker.SuspendedBy != supervise.SuspendedByReleased {
+			t.Fatalf("after ownership changed the claim is %s suspended by %q, want the daemon's release", worker.State, worker.SuspendedBy)
+		}
+		stored, current, calls = h.stored(token), m.Claim(), len(h.runtime.Calls())
+		return nil
+	}
+
+	recorder := askAsArchitect(t, h, root, resumeRoute, issue, claim.RoleImplementer)
+	if race.failed != nil || child.token == "" {
+		t.Fatalf("the child did not take ownership between precheck and admission: %v", race.failed)
+	}
+	if text := refused(t, recorder, http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(child.token)) {
+		t.Fatalf("refusal = %q, want it to name the new owner %s", text, child.token)
+	}
+	if after := h.stored(token); !reflect.DeepEqual(after, stored) {
+		t.Fatalf("the refused resume changed the stored claim:\nbefore %+v\nafter  %+v", stored, after)
+	}
+	if after := m.Claim(); !reflect.DeepEqual(after, current) {
+		t.Fatalf("the refused resume changed the machine's claim:\nbefore %+v\nafter  %+v", current, after)
+	}
+	if got := h.runtime.Methods()[calls:]; len(got) != 0 {
+		t.Fatalf("the refused resume reached the runtime: %v", got)
+	}
+
+	wantAgentActionAnswer(t, askAsArchitect(t, h, child, resumeRoute, issue, claim.RoleImplementer),
+		http.StatusAccepted, AgentActionResponse{State: "launching"})
+	startEnded(h, token)
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 {
+		t.Fatalf("the current architect's resume made %d resumes of the session, want 1", len(resumes))
+	}
+}
+
 // The operator's own suspension refuses the architect's resume as it refuses the controller's,
 // 409 SUSPENDED_BY_OPERATOR, in a sentence that names the architect that asked and the operator's
 // resume as what lifts it, and nothing of the claim changes.
-//
-// The negative control is the door's hold check undone for the architect: the resume then lifts
-// the operator's suspension.
 func TestTheArchitectsResumeCannotGetPastTheOperatorsSuspension(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	root := treeArchitect(t, h)

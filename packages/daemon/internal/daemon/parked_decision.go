@@ -241,7 +241,7 @@ func unheardPodNoticeWords(issue string, notice record.Notice, architect claim.T
 		"The notice is written for the architect. Do its steps in the place of the architect:\n"+
 		"- Where the notice says to ask a person, you are that person. Decide here.\n"+
 		"- If the architect is suspended, resume it: `legion claims resume --claim %s`. It then takes its notices again.\n"+
-		"- To record that the workspace of the pod may go, run `legion issue confirm-pod-release %s --pod-uid <uid> --reason '<why>'`. "+
+		"- To record that the workspace of the pod may go, run `legion issue confirm-pod-release %s --pod-uid <uid> --reason '<why>' --operator-token-file <file>`. "+
 		"Do this only after the work on the pod is safe.\n"+
 		"- To have the pod replaced, ask the project's controller for a `replace_pod` of %s.\n"+
 		"- Do not delete the pod or its Sandbox.\n\n"+

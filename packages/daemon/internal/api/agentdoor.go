@@ -85,7 +85,7 @@ type ClaimRequest struct {
 // beside the controller's: the resume's alone (agentDoor, podOwner). That architect acts on its
 // own issue's pod itself, and the resume of a role of that issue is how it gets a role to push
 // the work in the pod where none runs, so it resumes the agents of the issue it owns. It lifts only
-// a suspension the daemon placed (resumeAgent, architectLifts): the controller's and the operator's
+// a suspension the daemon placed (supervise.RequestResume.Architect): the controller's and the operator's
 // decisions stand against it. ownAct is what the refusal of another issue's architect says an architect
 // does of its own issue only (ISSUE_NOT_OWNED).
 type agentAction struct {
@@ -122,13 +122,10 @@ type claimTarget struct {
 	request   *http.Request
 }
 
-// caller is who came through the door, in the words its refusals and its log lines name it by.
 func (t claimTarget) caller() string {
 	return callerWords(t.by, t.architect)
 }
 
-// callerWords is the architect that asked, by its claim, where one did, and otherwise the words of
-// the source by (callerName).
 func callerWords(by supervise.SuspendSource, architect claim.Token) string {
 	if architect != "" {
 		return "the architect " + string(architect)
@@ -147,9 +144,8 @@ func callerWords(by supervise.SuspendSource, architect claim.Token) string {
 // agent of its project. The resume also takes the grant of the architect that owns the issue
 // (agentAction.architectOwns): the end of the owner walk from the issue, which the pod routes
 // judge too (podOwner), so another architect is refused 403 ISSUE_NOT_OWNED, naming the owner,
-// and an issue the daemon records nothing of 404 ISSUE_NOT_FOUND. That architect asks with the
-// controller's source (by), so the operator's suspension refuses it as it refuses the controller,
-// and every other suspension is lifted by its resume. Every other grant is refused before the
+// and an issue the daemon records nothing of 404 ISSUE_NOT_FOUND. The architect can lift only
+// suspensions the daemon placed (supervise.RequestResume.Architect). Every other grant is refused before the
 // claim is looked up, so nothing of any claim is read or changed for it: 403 CONTROLLER_REQUIRED,
 // or at the resume 403 CONTROLLER_OR_ARCHITECT_REQUIRED.
 //

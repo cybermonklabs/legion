@@ -592,9 +592,11 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 	}
 
 	message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-	if want := "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again." +
-		noCommitAheadRemedy("LEGION-208"); message != want {
-		t.Fatalf("refusal = %q, want %q", message, want)
+	const opening = "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again."
+	remedy, ok := strings.CutPrefix(message, opening)
+	if !ok || !strings.Contains(remedy, `jj -R "$LEGION_WORKSPACE" new @- -m 'LEGION-208:`) ||
+		!strings.Contains(remedy, `then `+"`"+`jj -R "$LEGION_WORKSPACE" new`+"`") {
+		t.Fatalf("the refusal does not add the empty-commit remedy for the issue's working copy: %q", message)
 	}
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
 		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)

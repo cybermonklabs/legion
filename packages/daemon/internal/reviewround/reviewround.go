@@ -133,15 +133,17 @@ func Contract(head string, comment bool) string {
 	if head != "" {
 		read = "`" + head + "`"
 	}
-	rules := "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
-		"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `approve` or `request_changes`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
-		"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
-		"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
+	var rules string
 	if comment {
 		rules = "\n\nSubmit each review as a `COMMENT`, which decides nothing: the verdict of your `handoff_complete` decides your round. " +
 			"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `comment`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
 			"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
 			"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ", your verdict, `approve` or `changes`, and `commit` set to " + read + ". "
+	} else {
+		rules = "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
+			"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `approve` or `request_changes`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
+			"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
+			"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
 	}
 	return rules +
 		"Where your pull request's head is no longer " + read + ", end the turn with no review and no completion. " +
