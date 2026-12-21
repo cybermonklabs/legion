@@ -89,11 +89,23 @@ func r4PreparedObserveClaim(obs *r4Observation, name string, s *r4PreparedStack,
 
 func r4PreparedCreateIssue(t *testing.T, s *r4PreparedStack, title string) string {
 	t.Helper()
+	key, _, _, _ := r4PreparedCreateIssueAnswered(t, s, title)
+	return key
+}
+
+// r4PreparedCreateIssueAnswered creates an issue titled title in s's seed project as the personal
+// person, and answers its key, the create's answer, the request sent for it and the window it ran
+// over. A status other than 201 fails t by name.
+func r4PreparedCreateIssueAnswered(t *testing.T, s *r4PreparedStack, title string) (string, httpAnswer, identifierBuiltRequest, identifierTimeWindow) {
+	t.Helper()
 	s.ensureSeedProject(t, idRefProjectKey)
-	ans := s.call(t, credPersonalPerson, http.MethodPost, "/api/v1/issues", r4PreparedJSON(t, map[string]any{
+	req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Credential: credPersonalPerson, Body: r4PreparedJSON(t, map[string]any{
 		"project": idRefProjectKey, "title": title,
 		"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-	}), nil)
+	})}
+	win := identifierTimeWindow{Start: time.Now()}
+	ans := s.call(t, req.Credential, req.Method, req.Path, req.Body, nil)
+	win.End = time.Now()
 	if ans.status != http.StatusCreated {
 		t.Fatalf("%s create issue status=%d code=%s", s.Role, ans.status, ans.code())
 	}
@@ -103,7 +115,7 @@ func r4PreparedCreateIssue(t *testing.T, s *r4PreparedStack, title string) strin
 	if err := json.Unmarshal(ans.body, &created); err != nil || created.Key == "" {
 		t.Fatalf("%s decode created issue: %v", s.Role, err)
 	}
-	return created.Key
+	return created.Key, ans, req, win
 }
 
 // A donor claim was written by its native producer before this process booted. Copying it only
