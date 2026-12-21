@@ -604,16 +604,7 @@ pushTest(
             null
         )
       ).toBeNull();
-      expect(
-        await page.evaluate(async () => {
-          const script = "/push-label.js";
-          await import(script);
-          const scope: typeof globalThis & { dispatchPushLabel?: { read(): Promise<unknown> } } =
-            globalThis;
-          if (!scope.dispatchPushLabel) throw new Error("The device storage script did not load");
-          return scope.dispatchPushLabel.read();
-        })
-      ).toBeNull();
+      expect(await recordedEnrollment(page)).toBeNull();
       await toggle.click();
       await expect(toggle).toBeChecked();
       expect(await sqlAt(rig.database, ["select login from push_subscriptions"])).toBe("bob");
@@ -625,7 +616,7 @@ pushTest(
 
 // SLOW(>=2s): A session changes without running this browser's sign-out cleanup.
 pushTest(
-  "another login cannot restore or renew the opted-in person's subscription",
+  "a different login deactivates the previous person's browser endpoint",
   async ({ browser, rig }) => {
     const context = await signInAt(browser, rig.origin);
     try {
@@ -638,30 +629,51 @@ pushTest(
       await toggle().click();
       await expect(toggle()).toBeChecked();
       const replaced = await newSubscription(rig.push);
-      await page.close();
+      const worker = await registered(page);
       const response = await context.request.get(new URL(devSignInPath("bob"), rig.origin).href, {
         maxRedirects: 0,
       });
       expect(response.status(), await response.text()).toBe(302);
+      // Exercise the old enrollment under Bob's cookie before his page can clear it.
+      await renewInWorker(worker, replaced);
+      expect(
+        await sqlAt(rig.database, ["select login || '|' || endpoint from push_subscriptions"])
+      ).toBe(`alice|${original.endpoint}`);
+      await page.close();
       page = await context.newPage();
       await page.goto(`${rig.origin}${settings}`);
       await expect(toggle()).toBeEnabled();
       await expect(toggle()).not.toBeChecked();
-      await renewInWorker(await registered(page), replaced);
+      expect(
+        await page.evaluate(async () => {
+          const registration = await navigator.serviceWorker.ready;
+          return (await registration.pushManager.getSubscription())?.endpoint ?? null;
+        })
+      ).toBeNull();
+      expect(await recordedEnrollment(page)).toBeNull();
       expect(
         await sqlAt(rig.database, ["select login || '|' || endpoint from push_subscriptions"])
       ).toBe(`alice|${original.endpoint}`);
       await signIn(context, rig.origin);
       await page.reload();
-      await expect(toggle()).toBeChecked();
-      expect(
-        await sqlAt(rig.database, ["select login || '|' || endpoint from push_subscriptions"])
-      ).toBe(`alice|${original.endpoint}`);
+      await expect(toggle()).toBeEnabled();
+      await expect(toggle()).not.toBeChecked();
     } finally {
       await context.close();
     }
   }
 );
+
+async function recordedEnrollment(page: Page): Promise<unknown> {
+  return page.evaluate(async () => {
+    const script = "/push-label.js";
+    await import(script);
+    const scope: typeof globalThis & { dispatchPushLabel?: { read(): Promise<unknown> } } =
+      globalThis;
+    if (!scope.dispatchPushLabel) throw new Error("The device storage script did not load");
+    return scope.dispatchPushLabel.read();
+  });
+}
 
 async function renewInWorker(worker: Worker, replacement: FakePushSubscription): Promise<void> {
   await worker.evaluate(async (subscription) => {

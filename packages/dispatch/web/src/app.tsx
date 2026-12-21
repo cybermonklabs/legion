@@ -69,7 +69,7 @@ import { continuesExpiredFollowing } from "./features/issue-page/slots/following
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
-import { removePushForLogout } from "./features/push/browser-push";
+import { logoutWithPushCleanup } from "./features/push/browser-push";
 import { PushBrowser } from "./features/push/PushBrowser";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
@@ -989,11 +989,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     // them, says nothing of the session: that sign-out did not go through, and is refused with
     // Retry like any other refusal.
     write: (signingOut) =>
-      (navigator.serviceWorker
-        ? removePushForLogout(signingOut).then(() => api.logout())
-        : api.logout()
-      ).catch((error: unknown) =>
-        isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
+      (navigator.serviceWorker ? logoutWithPushCleanup(signingOut) : api.logout()).catch(
+        (error: unknown) => (isNoIdentity(error) ? { ok: true as const } : Promise.reject(error))
       ),
   });
   // A sign-out's refusal, and the Retry beside it, are the person's it was pressed for, so they go

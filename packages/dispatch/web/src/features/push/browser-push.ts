@@ -22,6 +22,7 @@ export function pushUnsupportedReason(): string | undefined {
   }
   if (
     !navigator.serviceWorker ||
+    !navigator.locks ||
     typeof PushManager === "undefined" ||
     typeof Notification === "undefined"
   ) {
@@ -114,6 +115,10 @@ async function storeSubscription({ label, login }: PushEnrollment, subscription:
   );
 }
 
+async function withPushLock<T>(work: () => Promise<T>): Promise<T> {
+  return navigator.locks ? navigator.locks.request("dispatch-push", work) : work();
+}
+
 export const pushConfigQuery = () =>
   queryOptions({
     queryKey: ["push-config"],
@@ -141,48 +146,61 @@ export const pushDeviceQuery = (login: string) =>
         if (pushUnsupportedReason() || Notification.permission !== "granted") {
           return { ...off, registration };
         }
-        subscription = await registration.pushManager.getSubscription();
-        if (!subscription) return { ...off, registration };
-        const storage = await enrollmentStorage();
-        const enrollment = await storage.read();
-        if (enrollment?.login !== login) return { ...off, registration };
-        const { public_key: key } = await client.fetchQuery(pushConfigQuery());
-        if (key === null) return { ...off, registration };
-        subscription = await subscribeForKey(registration, subscription, key, enrollment, true);
-        return { registration, subscription, on: true };
+        const ready = registration;
+        return await withPushLock(async () => {
+          subscription = await ready.pushManager.getSubscription();
+          if (!subscription) return { ...off, registration: ready };
+          const storage = await enrollmentStorage();
+          const enrollment = await storage.read();
+          if (enrollment?.login !== login) {
+            // Do not let a stale tab for another login unsubscribe the signed-in account.
+            const identity = await api.whoAmI();
+            if (identity.login === login && !identity.former) {
+              await subscription.unsubscribe();
+              await storage.write(null);
+            }
+            return { ...off, registration: ready };
+          }
+          const { public_key: key } = await client.fetchQuery(pushConfigQuery());
+          if (key === null) return { ...off, registration: ready };
+          subscription = await subscribeForKey(ready, subscription, key, enrollment, true);
+          return { registration: ready, subscription, on: true };
+        });
       } catch (error) {
         return { registration, subscription, on: false, error };
       }
     },
   });
 
-export async function enablePush(
+export function enablePush(
   registration: ServiceWorkerRegistration,
   publicKey: string,
   login: string
 ): Promise<PushDevice> {
-  // Ask before the click's transient activation expires on iOS.
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") throw new Error(permissionRefused);
-  const existing = await registration.pushManager.getSubscription();
-  const storage = await enrollmentStorage();
-  const previous = existing ? await storage.read() : null;
-  const enrollment = { login, label: await deviceLabel() };
-  const subscription = await subscribeForKey(
-    registration,
-    existing,
-    publicKey,
-    enrollment,
-    previous?.login === login
-  );
-  try {
-    await storage.write(enrollment);
-  } catch (error) {
-    await removePushEndpoint(subscription.endpoint, login);
-    await subscription.unsubscribe();
-    throw error;
-  }
-  return { registration, subscription, on: true };
+  // Ask in the click handler, not after waiting for the cross-tab lock.
+  const permission = Notification.requestPermission();
+  return withPushLock(async () => {
+    if ((await permission) !== "granted") throw new Error(permissionRefused);
+    const existing = await registration.pushManager.getSubscription();
+    const storage = await enrollmentStorage();
+    const previous = existing ? await storage.read() : null;
+    const enrollment = { login, label: await deviceLabel() };
+    const subscription = await subscribeForKey(
+      registration,
+      existing,
+      publicKey,
+      enrollment,
+      previous?.login === login
+    );
+    try {
+      await storage.write(enrollment);
+    } catch (error) {
+      await removePushEndpoint(subscription.endpoint, login);
+      await subscription.unsubscribe();
+      throw error;
+    }
+    return { registration, subscription, on: true };
+  });
 }
 
 async function subscribeForKey(
@@ -222,36 +240,44 @@ async function subscribeForKey(
   return subscription;
 }
 
-export async function disablePush(
+export function disablePush(
   registration: ServiceWorkerRegistration,
   subscription: PushSubscription,
   login: string
 ): Promise<PushDevice> {
-  await (await enrollmentStorage()).write(null);
-  // The worker may have replaced the endpoint since Settings read it.
-  const current = await registration.pushManager.getSubscription();
-  await current?.unsubscribe();
-  if (current && current.endpoint !== subscription.endpoint) {
-    await removePushEndpoint(current.endpoint, login);
-  }
-  await removePushEndpoint(subscription.endpoint, login);
-  for (const notification of await registration.getNotifications()) notification.close();
-  return { ...off, registration };
+  return withPushLock(async () => {
+    // The worker may have replaced the endpoint since Settings read it.
+    const current = await registration.pushManager.getSubscription();
+    await current?.unsubscribe();
+    await (await enrollmentStorage()).write(null);
+    if (current && current.endpoint !== subscription.endpoint) {
+      await removePushEndpoint(current.endpoint, login);
+    }
+    await removePushEndpoint(subscription.endpoint, login);
+    for (const notification of await registration.getNotifications()) notification.close();
+    return { ...off, registration };
+  });
 }
 
-export async function removePushForLogout(login: string): Promise<void> {
+export function logoutWithPushCleanup(login: string): Promise<{ ok: true }> {
+  return withPushLock(async () => {
+    await removePushForLogout(login);
+    // Keep the lock until the old session has ended, not just until its device is cleaned up.
+    return api.logout();
+  });
+}
+
+async function removePushForLogout(login: string): Promise<void> {
   const registration = await navigator.serviceWorker?.getRegistration("/");
-  if (!registration) return;
-  await (await enrollmentStorage()).write(null);
-  const subscription = await registration.pushManager?.getSubscription();
-  if (subscription) {
-    try {
-      await removePushEndpoint(subscription.endpoint, login);
-    } catch (error) {
-      if (!isNoIdentity(error)) throw error;
-    }
-    await subscription.unsubscribe();
+  const subscription = await registration?.pushManager?.getSubscription();
+  if (!registration || !subscription) return;
+  try {
+    await removePushEndpoint(subscription.endpoint, login);
+  } catch (error) {
+    if (!isNoIdentity(error)) throw error;
   }
+  await subscription.unsubscribe();
+  await (await enrollmentStorage()).write(null);
   for (const notification of (await registration.getNotifications?.()) ?? []) notification.close();
 }
 
