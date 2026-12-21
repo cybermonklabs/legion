@@ -380,9 +380,11 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 					return last, false
 				}
 				if err != nil {
-					// ctx ends at the give-up, where Until asks once more: that read's error
-					// is the give-up, which Until names.
-					if ctx.Err() != nil {
+					// ctx ends at the give-up, where Until asks once more: a read that fails from
+					// that moment on is the give-up, which Until names. The bus can end the read on
+					// a timer of its own, set to ctx's deadline, before ctx's own timer fires and
+					// while ctx.Err() is still nil, so the moment is read from the clock.
+					if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
 						return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, err), false
 					}
 					t.Fatalf("read the consumer of %s: %v", s2.id, err)

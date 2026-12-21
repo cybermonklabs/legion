@@ -228,7 +228,9 @@ func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
 		post.Header.Set("Content-Type", "application/json")
 		response, err := client.Do(post)
 		if err != nil {
-			if ctx.Err() != nil {
+			// A call that fails from ctx's deadline on, the give-up, is the give-up, which
+			// testwait.Until names, whatever ended the call; ctx.Err() names only ctx's own end.
+			if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
 				return fmt.Sprintf("%s (call %d had no answer by then: %v)", last, sent, err), false
 			}
 			t.Fatalf("call %d of %s: %v", sent, what, err)
