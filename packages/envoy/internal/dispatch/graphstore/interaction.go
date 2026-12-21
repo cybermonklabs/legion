@@ -124,10 +124,9 @@ func AgentRunAuthor(login string) model.Actor {
 	return model.Actor{Kind: "user", ID: model.CanonicalLogin(login), Proven: true}
 }
 
-// RetireAgentRunInteractions records the retention sweep as the writer of the gone state.
-func RetireAgentRunInteractions(ctx context.Context, tx pgx.Tx, nodes []Node, at time.Time) error {
-	_, err := WriteState(ctx, tx, nodes, StateGone, at, model.Actor{Kind: "system", ID: "going-sweep"})
-	return err
+// AgentRunSweepWriter identifies the system actor that expires a command-bar run.
+func AgentRunSweepWriter() model.Actor {
+	return model.Actor{Kind: "system", ID: "going-sweep"}
 }
 
 func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes) ([]Node, []Tuple) {
