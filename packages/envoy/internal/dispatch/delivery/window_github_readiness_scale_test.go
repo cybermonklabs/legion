@@ -26,6 +26,7 @@ func (c censusPacingClock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
+	t.Parallel()
 	const pulls, candidates = 1100, 578
 	const candidateRefs, rejectedRefs = 80, 70
 	const repo = "acme/widgets"
@@ -194,6 +195,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 }
 
 func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t, "acme/widgets", "acme/legacy")
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
@@ -215,6 +217,7 @@ func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {
 }
 
 func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	const repo = "acme/widgets"
 	r, fake := newReadinessTestReconcile(t)
