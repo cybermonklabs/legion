@@ -20,12 +20,13 @@ import (
 // The directory swap models an overlay's retained upper: neither its edits nor its .jj
 // can be inspected until the sidecar mounts it again.
 type retainedTaskMount struct {
-	mu      sync.Mutex
-	t       *testing.T
-	issue   Workspace
-	base    []byte
-	kept    string
-	mounted bool
+	mu             sync.Mutex
+	t              *testing.T
+	issue          Workspace
+	base           []byte
+	kept           string
+	mounted        bool
+	loseMountReply bool
 }
 
 func (m *retainedTaskMount) answer(request *vwsv1.Request) *vwsv1.Envelope {
@@ -36,8 +37,9 @@ func (m *retainedTaskMount) answer(request *vwsv1.Request) *vwsv1.Envelope {
 		if mount.Part != "plan-1" || !bytes.Equal(mount.CommitId, m.base) {
 			return vwstest.Failure(vwsv1.Error_INVALID, "task mount does not name its Git fork")
 		}
+		result := vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_MountTaskCopy{MountTaskCopy: &vwsv1.MountTaskCopyResult{WorkspacePath: path, MountId: []byte("task")}}})
 		if m.mounted {
-			return vwstest.Failure(vwsv1.Error_BUSY, "task is mounted already")
+			return result
 		}
 		if _, err := os.Stat(m.kept); err == nil {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -50,7 +52,11 @@ func (m *retainedTaskMount) answer(request *vwsv1.Request) *vwsv1.Envelope {
 			m.t.Error(err)
 		}
 		m.mounted = true
-		return vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_MountTaskCopy{MountTaskCopy: &vwsv1.MountTaskCopyResult{WorkspacePath: path, MountId: []byte("task")}}})
+		if m.loseMountReply {
+			m.loseMountReply = false
+			return nil
+		}
+		return result
 	}
 	if request.GetUnmountTaskCopy() != nil {
 		if m.mounted {
@@ -186,6 +192,56 @@ func TestVirtualTaskReadoptsRetainedRegistration(t *testing.T) {
 						t.Fatalf("retained edit = %q, %v", body, err)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestVirtualTaskRetriesCommittedMount(t *testing.T) {
+	// Redirects the pod layout and its role-visible socket.
+	for _, lost := range []bool{false, true} {
+		t.Run(map[bool]string{false: "interrupted before registration", true: "missing mount reply"}[lost], func(t *testing.T) {
+			run := newLocalRunner(t)
+			req := provisionRequest(t)
+			ctx := testwait.Context(t)
+			issue, err := Provision(ctx, run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			taskVirtualLayout(t, WorkspaceRoot(req.StateDir), req.StateDir)
+			branch := claim.TaskBranch("WIDGETS-42", "plan-1")
+			pushRemoteBranch(t, run.remote, branch, "task.txt")
+			m, client := taskMountFixture(t, issue, commitOf(t, issue.Clone, "main@origin"))
+			m.mu.Lock()
+			m.loseMountReply = lost
+			m.mu.Unlock()
+			path := issue.Dir + ".plan-1"
+			vrun := &k6Runner{recordingRunner: run}
+			if lost {
+				if _, err := ProvisionTask(ctx, testwait.Context(t), vrun, issue.Dir, branch, req.Log); err == nil {
+					t.Fatal("provision succeeded without a mount reply")
+				}
+			} else if _, err := client.MountTaskCopy(ctx, &vwsv1.MountTaskCopyRequest{Part: "plan-1", CommitId: m.base}); err != nil {
+				t.Fatal(err)
+			}
+			m.mu.Lock()
+			mounted := m.mounted
+			m.mu.Unlock()
+			if !mounted {
+				t.Fatal("first request did not commit the mount")
+			}
+			if _, err := os.Stat(filepath.Join(path, ".jj")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("task registered before retry: %v", err)
+			}
+			task, err := ProvisionTask(ctx, testwait.Context(t), vrun, issue.Dir, branch, req.Log)
+			if err != nil {
+				t.Fatalf("retry after committed mount: %v", err)
+			}
+			if task.Dir != path {
+				t.Fatalf("registered %s, want %s", task.Dir, path)
+			}
+			if _, err := os.Stat(filepath.Join(path, "task.txt")); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

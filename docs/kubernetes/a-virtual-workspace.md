@@ -128,8 +128,8 @@ It asks `record.sock` to mount that commit through `mount_task_copy`, and regist
 No full checkout or git worktree entry is made.
 After a mount restores a retained upper, the shim inspects its `.jj` before choosing registration or adoption.
 A task the clone still registers keeps that registration and its local edits.
-A successful mount followed by interruption before registration still needs sidecar support for safe repeated mounts: the current task-copy API returns `BUSY` and exposes no role-visible mount identity or base lookup.
-The shim does not bypass the admin mask or unmount an uncertain, potentially live task.
+If the shim is interrupted after mounting but before registration, it can repeat the request for the same part and commit on the record socket.
+The sidecar returns the existing mount and the shim registers the workspace without unmounting it or calling the admin socket.
 A retained upper whose stored base differs from the newly computed fork is also refused by the sidecar, not moved or discarded.
 
 A virtual role's mount namespace is a recursive slave of the container's mounts.
