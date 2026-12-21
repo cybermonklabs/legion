@@ -332,15 +332,15 @@ func replays(p *program.Program, api *program.Package, declaration *routes.Decla
 	return found
 }
 
-// innerLayers is each layer routeLayers wraps a route's handler in inside the fence's check: each
-// call before the call of fenceDaemonWrites whose result is stored in the variable that call's
-// result is stored in, in the order routeLayers wraps them, by the layer's constructor and the
-// handler it returns, not the handler it is handed (the route's own handler, the layer before it,
-// or the handler a nested call returns); and each call whose result such a call is handed as an
-// argument of a function type (program.Call's Returning), and so on down, by the handler it returns
-// alone: its body can hand a layer the route's own handler, which the walk takes from the route
-// table, where each route's refusals hold. A layer runs for every route it wraps, so the walk
-// judges it once for all of them. None where routeLayers or its call of fenceDaemonWrites is gone.
+// innerLayers is each layer routeLayers wraps a route's handler in inside the fence's check. A
+// layer is each call before the call of fenceDaemonWrites whose result is stored in the variable
+// that call's result is stored in, taken by its constructor and the handler it returns; and each
+// call whose result such a call is handed as an argument of a function type (program.Call's
+// Returning), and so on down, taken by the handler it returns alone: its body can hand a layer the
+// route's own handler, which the walk takes from the route table, where each route's refusals hold.
+// The handler variable a stored layer is handed is not followed: it holds the layers before it,
+// each taken on its own. A layer runs for every route it wraps, so the walk judges it once for all
+// of them, in any order. None where routeLayers or its call of fenceDaemonWrites is gone.
 func innerLayers(p *program.Program) []*program.Func {
 	layers := p.Func(routeLayers.Path, routeLayers.Name)
 	if layers == nil {
