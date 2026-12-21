@@ -38,14 +38,10 @@ exec /scratch/models run "$2" --depth "$3" --stage exhaustive --jobs 1`
 
 type object = map[string]any
 
-// Manifest returns a batch/v1 Job. The caller has validated the model and depth.
-func Manifest(model manifest.Model, budget *big.Int, o Options) map[string]any {
-	seconds, remainder := new(big.Int), new(big.Int)
-	seconds.QuoRem(budget, big.NewInt(int64(time.Second)), remainder)
-	deadline := 1800 + seconds.Int64()
-	if remainder.Sign() != 0 {
-		deadline++
-	}
+// Manifest returns a batch/v1 Job whose deadline gives the run worst, the end of its checks at
+// their bounds, and 1,800 s of setup. The caller has validated the model and depth.
+func Manifest(model manifest.Model, worst time.Duration, o Options) map[string]any {
+	deadline := 1800 + int64((worst+time.Second-1)/time.Second)
 	bounds := model.Depths[o.Depth].Exhaustive
 	resources := map[string]string{"cpu": bounds.Workers.String(), "memory": memory(bounds.Heap)}
 	container := object{

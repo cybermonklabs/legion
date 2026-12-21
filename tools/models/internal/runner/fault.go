@@ -213,7 +213,7 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 	}
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
-	out, build, _, env, err := s.leanBuild(ctx, m, dir)
+	out, build, _, env, err := s.leanBuild(ctx, m, dir, manifest.WarmLeanBuildBound)
 	if interruptErr(ctx) != nil {
 		return nil
 	}
@@ -263,7 +263,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	var buildOut checker.Output
 	if rebuild {
 		var build verdict.BuildResult
-		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir), manifest.WarmLeanBuildBound)
 		if interruptErr(ctx) != nil {
 			return nil
 		}

@@ -90,5 +90,6 @@ func writeJob(cmd *cobra.Command, dir string, stdout io.Writer, id string, opts 
 	}
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
-	return encoder.Encode(buildjob.Manifest(model.Model, catalog.ExhaustiveBudget(id, opts.Depth), opts))
+	// The Job's script runs the stage with --jobs 1 (buildjob), so its worst case is the serial one.
+	return encoder.Encode(buildjob.Manifest(model.Model, manifest.WorstCase(model.Model, opts.Depth, model.Stages, 1), opts))
 }

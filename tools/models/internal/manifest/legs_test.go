@@ -130,9 +130,9 @@ func TestDepthLegsKeepTheStagesThatDecideAPropertyInOneLeg(t *testing.T) {
 	})
 }
 
-// A deep depth in legs counts its bounds as it does without them: the leg that runs exhaustive runs
-// every TLC check of the depth.
-func TestDeepBudgetCountsALeggedDepthAsOne(t *testing.T) {
+// The fit rule judges each leg of a deep depth on its own, the one that runs exhaustive with every
+// TLC check of the depth.
+func TestFitJudgesEachDeepLeg(t *testing.T) {
 	f := legsFixture(t)
 	f.model["faults"] = []fields{}
 	delete(f.depth("ci"), "legs")
@@ -140,8 +140,12 @@ func TestDeepBudgetCountsALeggedDepthAsOne(t *testing.T) {
 		{"name": "quint", "stages": []string{"typecheck", "simulate", "exhaustive"}},
 		{"name": "go", "stages": []string{"go-tests"}},
 	}
-	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "300m", "transpile": "1m"}
-	f.valid(1) // The hold run and one transpile, 101 minutes: simulation decides the witness.
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "100m", "transpile": "1m"}
+	f.valid(1)
+	model := f.load().Models()[0]
+	if quint, goTests := Fit(model, "deep", "quint", HostedRunner), Fit(model, "deep", "go", HostedRunner); quint.WorstMinutes <= 100 || goTests.WorstMinutes >= 100 {
+		t.Fatalf("legs: quint %+v, go %+v; want the TLC checks in the quint leg alone", quint, goTests)
+	}
 	f.depth("deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "400m"
-	f.refused("depths.deep", "check bounds total 24060s, exceeding the 350-minute job limit (21000s)")
+	f.refused("depths.deep.legs[0]", "at --jobs 4, the time term")
 }

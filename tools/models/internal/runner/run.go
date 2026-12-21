@@ -532,7 +532,7 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	backend := "Lean " + strings.TrimSpace(string(toolchain))
 	buildCtx, buildMeter := metered(ctx)
 	start := time.Now()
-	out, baseline, exe, env, err := s.leanBuild(buildCtx, m, dir)
+	out, baseline, exe, env, err := s.leanBuild(buildCtx, m, dir, manifest.LeanBuildBound)
 	at := since(start)
 	if err := interruptErr(ctx); err != nil {
 		return "", err
@@ -594,9 +594,11 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	return exe, nil
 }
 
-func (s *session) leanBuild(ctx context.Context, m manifest.Model, dir string) (checker.Output, verdict.BuildResult, string, checker.Env, error) {
+// leanBuild runs `lake build` in dir within bound: manifest.LeanBuildBound for the model's own tree,
+// manifest.WarmLeanBuildBound for a fault's copy of the built tree.
+func (s *session) leanBuild(ctx context.Context, m manifest.Model, dir string, bound time.Duration) (checker.Output, verdict.BuildResult, string, checker.Env, error) {
 	env := s.leanEnv
-	out := s.capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
+	out := s.capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: bound})
 	baseline, err := verdict.LeanBuild(out, m.Lean.Proofs, dir)
 	exe := filepath.Join(dir, ".lake", "build", "bin", m.Lean.Exe)
 	if info, err := os.Stat(exe); baseline.Status == verdict.Pass && (err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0) {

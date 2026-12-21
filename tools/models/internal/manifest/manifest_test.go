@@ -37,7 +37,7 @@ func newFixture(t *testing.T) *fixture {
 		"faults":     []fields{{"name": "no-guard", "patch": fixturePatch, "violates": "mutex"}}, "inputs": []any{},
 		"depths": fields{
 			"ci":   fields{"limit": "1m", "simulate": fields{"seed": "0", "samples": 1, "steps": 1}, "exhaustive": fields{"workers": 1, "heap": "1G"}},
-			"deep": fields{"simulate": fields{"samples": 1, "steps": 1}, "exhaustive": fields{"workers": 1, "heap": "1G"}},
+			"deep": fields{"simulate": fields{"samples": 1, "steps": 1, "timeout": "1m"}, "exhaustive": fields{"workers": 1, "heap": "1G"}},
 		},
 	}}
 	f.data = fields{"schema": 1, "models": []fields{f.model}}
@@ -393,9 +393,8 @@ func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
 	})
 }
 
-func TestDeepBudgetIsPerModel(t *testing.T) {
+func TestFitIsPerModel(t *testing.T) {
 	f := newFixture(t)
-	// Each model's budget also counts the one transpile of its entry, here 1ns of the total.
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "200m", "transpile": "1ns"}
 	var second fields
 	data, err := json.Marshal(f.model)
@@ -408,8 +407,8 @@ func TestDeepBudgetIsPerModel(t *testing.T) {
 	second["id"] = "second"
 	f.add(second)
 	f.valid(2)
-	depth(second, "deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "350m"
-	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit (21000s)", "models[1] (second)")
+	depth(second, "deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "280m"
+	f.refused("depths.deep", "at --jobs 4, the time term", "models[1] (second)")
 }
 
 func TestLeanProofsAcceptUniversalNewlines(t *testing.T) {
@@ -497,17 +496,18 @@ func TestLeanWithFuzzTargetRequiresFuzzAtEachDepth(t *testing.T) {
 	}
 }
 
-func TestLeanDeepBudgetCountsFuzzPerTarget(t *testing.T) {
+// The fuzz targets run one after another, each for the depth's fuzz.
+func TestFitCountsLeanFuzzPerTarget(t *testing.T) {
 	f := newFixture(t)
 	lean := f.addLean()
 	f.addGo(lean, "one")["fuzz"] = "FuzzOne"
 	addComparison(lean, "compareOne", "one")
 	depth(lean, "ci")["fuzz"] = "1s"
-	depth(lean, "deep")["fuzz"] = "200m"
+	depth(lean, "deep")["fuzz"] = "150m"
 	f.valid(2)
 	f.addGo(lean, "two")["fuzz"] = "FuzzTwo"
 	addComparison(lean, "compareTwo", "two")
-	f.refused("depths.deep", "24000s, exceeding the 350-minute job limit (21000s)", "models[1] (lean)")
+	f.refused("depths.deep", "at --jobs 4, the time term", "models[1] (lean)")
 }
 
 func TestDepthWithoutSearchNamesDepth(t *testing.T) {

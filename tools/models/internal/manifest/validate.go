@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"iter"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -364,24 +363,10 @@ func (v validator) model(ctx context.Context, m object) error {
 		return err
 	}
 	facts := modelFacts{dir: dir, kind: kind, config: config, fuzz: fuzz, props: props, faults: faults}
-	tests, _ := m.get("go_tests").([]any)
-	for _, item := range tests {
-		test := item.(object)
-		if !test.has("fuzz") {
-			continue
-		}
-		for i, p := range props {
-			raw := m.get("properties").([]any)[i].(object)
-			if raw.text("go_test") == test.text("name") && p.routing().ChecksAt("deep") {
-				facts.deepFuzz++
-				break
-			}
-		}
-	}
 	if err := v.depths(m.get("depths"), facts); err != nil {
 		return err
 	}
-	if err := v.inputs(m, &facts); err != nil {
+	if err := v.inputs(m, facts); err != nil {
 		return err
 	}
 	if kind == "quint" {
@@ -392,7 +377,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err := v.legs(m, facts); err != nil {
 		return err
 	}
-	return v.budget(m.obj("depths").obj("deep"), &facts)
+	return v.fits(m)
 }
 
 func (v validator) code(m object, dir string) error {
@@ -850,7 +835,7 @@ func (v validator) checkPatch(ctx context.Context, path string) error {
 	return err
 }
 
-func (v validator) inputs(m object, facts *modelFacts) error {
+func (v validator) inputs(m object, facts modelFacts) error {
 	inputs, err := v.array(m, "inputs", "inputs")
 	if err != nil {
 		return err
@@ -862,7 +847,6 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 			if err := v.family(in, facts.kind, field, families); err != nil {
 				return err
 			}
-			facts.familyTimeout.Add(&facts.familyTimeout, big.NewInt(int64(duration(in.get("timeout")))))
 			continue
 		}
 		in, err := v.fields(item, field, "path depth use", "")
