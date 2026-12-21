@@ -128,7 +128,7 @@ test-x86_64's buildx builder (`docker/setup-buildx-action`) starts on the same r
 Its step took 10 s at the median and 13 s at p90 of the 15 test-x86_64 pull request legs below.
 
 What a skipped restore changes is speed alone, never a key or a result.
-The tests see the caches through `GOCACHE` and `GOMODCACHE` (`.bazelrc`'s `test:ci --test_env` lines), whose values setup-bazel's `export-go-env` reads from `go env` (with `GOROOT`) and which name the same paths with or without a restore; `GOPATH` is a bare `--test_env` that the job leaves unset.
+The tests see the caches through `GOCACHE` and `GOMODCACHE` (`.bazelrc`'s `test:ci --test_env` lines), whose values setup-bazel's `export-go-env` reads from `go env` and which name the same paths with or without a restore; `GOPATH` is a bare `--test_env` that the job leaves unset.
 `LEGION_RUNNER_TOOLS` hashes the `go` and `gofmt` that setup-bazel's `host-go` puts on PATH (Bazel's Go SDK, [a Bazel job's host go](#a-bazel-jobs-host-go-is-bazels-go-sdk)), outside both caches, and every leg that sets up still runs that step.
 Go keys each build cache entry by its inputs, and setup-bazel makes `GOCACHE` and `GOMODCACHE` writable paths of the sandbox, so a test whose host go finds an empty build cache compiles what a restore would have given it and gets the same result.
 
