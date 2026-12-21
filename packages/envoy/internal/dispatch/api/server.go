@@ -485,6 +485,11 @@ type DepsInput struct {
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.
 	EnvoyTimeout time.Duration
+	// EnvoyCallDeadline ends every listener call at its moment, or at no moment, in place of the
+	// client's window and EnvoyTimeout (envoy.WithCallDeadline); a call's own context still ends it
+	// first. The zero value keeps the window. Only a test sets it: one that holds a call at its
+	// stand-in listener until a fact it waits on gives its own give-up (testwait.GiveUpAt).
+	EnvoyCallDeadline clock.Deadline
 	// Docs is the document service the API serves documents through, and NewDeps refuses an input
 	// without one. Its caller builds it (docs.New; cmd/dispatch's newDocumentService) and shuts it
 	// down (docs.Service.Shutdown) once the server is done with it. NewDeps builds none of its own:
@@ -652,8 +657,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
 		}
+		if !input.EnvoyCallDeadline.IsZero() {
+			options = append(options, envoy.WithCallDeadline(input.EnvoyCallDeadline))
+		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
+		}
+		if input.TestHooksEnabled {
+			options = append(options, envoy.WithSendRecorder())
 		}
 		envoyClient = envoy.New(envoyURL, options...)
 	}
@@ -1362,7 +1373,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, route.Handler)
+	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}

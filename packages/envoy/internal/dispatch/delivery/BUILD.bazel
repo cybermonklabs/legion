@@ -196,6 +196,7 @@ go_test(
         "intake_reconnect_test.go",
         "intake_route_test.go",
         "intake_settings_first_read_test.go",
+        "intake_stale_take_test.go",
         "intake_stop_context_test.go",
         "intake_stop_handshake_test.go",
         "intake_takeover_cutoff_test.go",
@@ -301,6 +302,9 @@ go_test(
     race = "on",  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,441 MB at once (run 50601219288's test-arm64 (10),
+    # its leg's `ci-leg: machine` line at 08:38:55Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
