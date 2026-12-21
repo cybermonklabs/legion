@@ -55,22 +55,27 @@ func Probe(ctx context.Context, socket string) error {
 }
 
 // Relay carries one command over socket, with the relay process's own environment and working
-// directory. It disconnects when ctx ends, so a signal from the engine stops the remote command.
+// directory. When ctx ends it asks the runner to stop this invocation, then awaits its exit.
 // The caller exits when Relay returns, even if stdin is still open and quiet.
 func Relay(ctx context.Context, socket string, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return 1, err
 	}
+	id, evidence, env, err := relayEvidence(os.Environ())
+	if err != nil {
+		return 1, err
+	}
+	if evidence != nil {
+		defer evidence.Close()
+	}
 	conn, err := (&net.Dialer{Timeout: handshakeTimeout}).DialContext(ctx, "unix", socket)
 	if err != nil {
 		return 1, err
 	}
 	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
 	var request bytes.Buffer
-	if err := gob.NewEncoder(&request).Encode(invocation{Argv: argv, Env: os.Environ(), Dir: dir}); err != nil {
+	if err := gob.NewEncoder(&request).Encode(invocation{ID: id, Argv: argv, Env: env, Dir: dir}); err != nil {
 		return 1, err
 	}
 	if request.Len() > maxInvocation {
@@ -82,10 +87,18 @@ func Relay(ctx context.Context, socket string, argv []string, stdin io.Reader, s
 		return 1, err
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now().Add(ExitWait))
+		if err := frames.send(frameStop, id[:]); err != nil {
+			_ = conn.Close()
+		}
+	})
+	defer stop()
 	acks := make(chan struct{}, 1)
 	defer close(acks)
 	go relayStdin(conn, stdin, frames, acks)
 	var bodyBuffer []byte
+	var started childIdentity
 	for {
 		kind, body, err := readFrame(conn, streamChunk, bodyBuffer)
 		if err != nil {
@@ -101,11 +114,23 @@ func Relay(ctx context.Context, socket string, argv []string, stdin io.Reader, s
 			if _, err := stderr.Write(body); err != nil {
 				return 1, err
 			}
-		case frameExit:
-			if len(body) == 1 {
-				return int(body[0]), nil
+		case frameStarted:
+			child, ok := decodeChild(body)
+			if !ok || child.ID != id || started != (childIdentity{}) {
+				return 1, fmt.Errorf("invalid runner child identity")
 			}
-			return 1, fmt.Errorf("invalid exit status frame")
+			started = child
+		case frameExit:
+			child, code, ok := decodeExit(body)
+			if !ok || child != started {
+				return 1, fmt.Errorf("runner exit status does not identify the started child")
+			}
+			if evidence != nil {
+				if _, err := evidence.Write(body); err != nil {
+					return 1, fmt.Errorf("record runner exit status: %w", err)
+				}
+			}
+			return code, nil
 		case frameStdinAck:
 			if len(body) == 0 {
 				select {

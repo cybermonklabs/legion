@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "answerrunner",
     srcs = [
+        "evidence.go",
         "memory.go",
         "relay.go",
         "runner.go",
@@ -23,6 +24,7 @@ go_library(
 go_test(
     name = "answerrunner_test",
     srcs = [
+        "exit_test.go",
         "memory_test.go",
         "runner_test.go",
     ],

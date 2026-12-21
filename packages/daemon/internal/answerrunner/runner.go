@@ -91,8 +91,8 @@ func listen(socket string) (*net.UnixListener, error) {
 	return listener, nil
 }
 
-// serveCommand answers a ping or starts one command and sends its exit after its output. Closing
-// the connection ends the command's context, so procgroup.Configure stops its entire group.
+// serveCommand answers a ping or starts one command and reports its reaped child after output.
+// A stop request ends only that command; a disconnect stops it without promising delivery.
 func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.Starter, socketDir string, watch *memoryWatch) {
 	defer conn.Close()
 	stopClosing := context.AfterFunc(parent, func() { _ = conn.Close() })
@@ -113,15 +113,14 @@ func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.St
 	_ = conn.SetDeadline(time.Time{})
 	fail := func(err error) {
 		_, _ = frames.stream(frameStderr, fmt.Appendf(nil, "answer runner: %v\n", err))
-		_ = frames.send(frameExit, []byte{1})
 	}
 	var req invocation
 	if err := gob.NewDecoder(bytes.NewReader(body)).Decode(&req); err != nil {
 		fail(err)
 		return
 	}
-	if len(req.Argv) == 0 || !filepath.IsAbs(req.Argv[0]) || !filepath.IsAbs(req.Dir) {
-		fail(fmt.Errorf("the command needs an absolute executable path and working directory"))
+	if req.ID == (invocationID{}) || len(req.Argv) == 0 || !filepath.IsAbs(req.Argv[0]) || !filepath.IsAbs(req.Dir) {
+		fail(fmt.Errorf("the command needs an invocation ID, absolute executable path and working directory"))
 		return
 	}
 	// Only an answer's own working directory (the engine's engine/work/answer-*) gets a tmp/ of
@@ -157,25 +156,37 @@ func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.St
 	cmd.Stdin = stdin
 	cmd.Stdout, cmd.Stderr = output{frames, frameStdout}, output{frames, frameStderr}
 	stopped := procgroup.Configure(cmd)
+	// The exec copier goroutines must not get stdout or stderr ahead of frameStarted.
+	frames.mu.Lock()
 	done, err := start(cmd)
 	_ = stdin.Close()
 	if err != nil {
+		frames.mu.Unlock()
 		fail(err)
 		return
 	}
 	defer done()
+	ticks, identityErr := processStartTicks(cmd.Process.Pid)
+	child := childIdentity{ID: req.ID, PID: uint32(cmd.Process.Pid), StartTicks: ticks}
+	if identityErr == nil {
+		identityErr = frames.sendLocked(frameStarted, child.appendTo(nil))
+	}
+	frames.mu.Unlock()
+	if identityErr != nil {
+		cancel()
+		watch.logf("could not report answer child identity: %v", identityErr)
+	}
 	untrack := watch.track(cmd.Process)
 	input := make(chan []byte, 1)
 	var streams sync.WaitGroup
 	streams.Go(func() {
 		defer cancel()
-		defer conn.Close()
 		defer close(input)
-		readStdin(conn, input)
+		readStdin(conn, input, req.ID, cancel)
 	})
 	streams.Go(func() { feedStdin(feed, frames, input) })
 	defer func() { _ = conn.Close(); _ = feed.Close(); streams.Wait() }()
-	err = cmd.Wait()
+	_ = cmd.Wait()
 	groupEnded := work == nil || waitForGroup(cmd, stopped())
 	untrack()
 	if work != nil {
@@ -185,26 +196,25 @@ func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.St
 			watch.logf("remove working directory %s: %v", req.Dir, err)
 		}
 	}
-	if ctx.Err() == nil {
-		if cmd.ProcessState == nil {
-			fail(err)
-		} else if err == nil || procgroup.Ended(err).Exited != nil {
-			_ = frames.send(frameExit, []byte{byte(cmd.ProcessState.ExitCode())})
-		} else if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			_ = frames.send(frameExit, []byte{128 + byte(status.Signal())})
-		} else {
-			fail(err)
-		}
+	if status := procgroup.ExitStatus(cmd.ProcessState); identityErr == nil && status >= 0 && status <= 255 {
+		_ = frames.send(frameExit, encodeExit(child, byte(status)))
 	}
 }
 
-// readStdin detects a disconnect even if feedStdin is blocked. It refuses frames sent after EOF
-// or sent faster than the relay's acknowledgement rule allows.
-func readStdin(conn io.Reader, input chan<- []byte) {
+// readStdin detects a disconnect or an explicit stop even when feedStdin is blocked or stdin
+// has already closed. Only the invocation on this connection can be stopped here.
+func readStdin(conn io.Reader, input chan<- []byte, id invocationID, cancel context.CancelFunc) {
 	eof := false
 	for {
 		kind, body, err := readFrame(conn, streamChunk, nil)
-		if err != nil || kind != frameStdin || eof {
+		if err != nil {
+			return
+		}
+		if kind == frameStop && bytes.Equal(body, id[:]) {
+			cancel()
+			continue
+		}
+		if kind != frameStdin || eof {
 			return
 		}
 		eof = len(body) == 0

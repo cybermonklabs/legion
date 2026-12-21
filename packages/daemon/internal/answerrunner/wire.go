@@ -21,7 +21,7 @@ const (
 	frameStdout
 	// frameStderr carries bytes from the child's stderr or a runner error.
 	frameStderr
-	// frameExit carries the child's one-byte exit status after both output streams are drained.
+	// frameExit carries the exact child's identity and status after Wait.
 	frameExit
 	// framePing and framePong carry no payload. They prove readiness without starting a child.
 	framePing
@@ -29,6 +29,10 @@ const (
 	// frameStdinAck lets the relay send the next stdin frame. The runner can keep reading for a
 	// disconnect even while the previous frame is blocked on the child's stdin pipe.
 	frameStdinAck
+	// frameStarted binds this invocation to its actual child before any output can arrive.
+	frameStarted
+	// frameStop asks this connection's invocation to stop, without closing the socket.
+	frameStop
 )
 
 const (
@@ -40,12 +44,49 @@ const (
 
 // invocation carries the command exactly as the relay received it. Gob preserves non-UTF-8 bytes.
 type invocation struct {
+	ID invocationID
 	// Argv is the executable path followed by the arguments, excluding the relay's own flags.
 	Argv []string
 	// Env replaces the runner's environment, including when it is empty.
 	Env []string
 	// Dir is the working directory that already exists in both containers.
 	Dir string
+}
+
+type invocationID [16]byte
+
+type childIdentity struct {
+	ID         invocationID
+	PID        uint32
+	StartTicks uint64
+}
+
+const childIdentitySize = 16 + 4 + 8
+
+func (child childIdentity) appendTo(dst []byte) []byte {
+	dst = append(dst, child.ID[:]...)
+	dst = binary.BigEndian.AppendUint32(dst, child.PID)
+	return binary.BigEndian.AppendUint64(dst, child.StartTicks)
+}
+
+func decodeChild(body []byte) (childIdentity, bool) {
+	if len(body) != childIdentitySize {
+		return childIdentity{}, false
+	}
+	child := childIdentity{ID: invocationID(body[:16]), PID: binary.BigEndian.Uint32(body[16:20]), StartTicks: binary.BigEndian.Uint64(body[20:28])}
+	return child, child.ID != (invocationID{}) && child.PID > 1 && child.StartTicks != 0
+}
+
+func encodeExit(child childIdentity, status byte) []byte {
+	return append(child.appendTo(make([]byte, 0, childIdentitySize+1)), status)
+}
+
+func decodeExit(body []byte) (childIdentity, int, bool) {
+	if len(body) != childIdentitySize+1 {
+		return childIdentity{}, 0, false
+	}
+	child, ok := decodeChild(body[:childIdentitySize])
+	return child, int(body[childIdentitySize]), ok
 }
 
 // readFrame reads one complete frame. It refuses an oversized payload and reuses body where
@@ -81,6 +122,10 @@ type frameWriter struct {
 func (w *frameWriter) send(kind frameKind, payload []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.sendLocked(kind, payload)
+}
+
+func (w *frameWriter) sendLocked(kind frameKind, payload []byte) error {
 	w.header[0] = byte(kind)
 	binary.BigEndian.PutUint32(w.header[1:], uint32(len(payload)))
 	if _, err := w.out.Write(w.header[:]); err != nil || len(payload) == 0 {
