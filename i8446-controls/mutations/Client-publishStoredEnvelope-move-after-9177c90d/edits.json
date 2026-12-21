@@ -1,0 +1,12 @@
+[
+  {
+    "Start": 227709,
+    "End": 227810,
+    "Text": ""
+  },
+  {
+    "Start": 227810,
+    "End": 227867,
+    "Text": "\tmutationResult0, mutationResult1 := c.sendStored(ctx, msg, false, nats.Context(ctx))\n\tif err := checkEnvelopePayload(ctx, c.Connection(), msg); err != nil {\n\t\treturn StoredAck{}, err\n\t}\n\treturn mutationResult0, mutationResult1\n"
+  }
+]

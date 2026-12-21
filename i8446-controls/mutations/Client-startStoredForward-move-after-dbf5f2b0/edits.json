@@ -1,0 +1,12 @@
+[
+  {
+    "Start": 266915,
+    "End": 267002,
+    "Text": ""
+  },
+  {
+    "Start": 267135,
+    "End": 267135,
+    "Text": "\tif err := checkEnvelopePayload(ctx, conn, forward); err != nil {\n\t\t_ = replies.Unsubscribe()\n\t\treturn nil, err\n\t}\n"
+  }
+]
