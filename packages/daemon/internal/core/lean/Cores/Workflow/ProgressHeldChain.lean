@@ -347,13 +347,13 @@ def before (agent : String) : State :=
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2" },
     tasks := [{ (default : Task) with id := "a", line := [planS, testS agent, checkS], «at» := 1, state := TaskRunning },
               { (default : Task) with id := "b", line := [otherS], «at» := 1, state := TaskRunning }],
-    runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true },
-             { (default : Run) with task := "b", place := 1, role := Implementer, claim := "j", entry := 1,
-               given := true }],
-    openRuns := [{ generation := 3, task := "a", place := 1, role := Planner, claim := "p", entry := 1,
-                   retroOpen := false },
-                 { generation := 3, task := "b", place := 1, role := Implementer, claim := "j", entry := 1,
-                   retroOpen := false }],
+    runs := [
+      { (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true },
+      { (default : Run) with
+        task := "b", place := 1, role := Implementer, claim := "j", entry := 1, given := true }],
+    openRuns := [
+      { generation := 3, task := "a", place := 1, role := Planner, claim := "p", entry := 1, retroOpen := false },
+      { generation := 3, task := "b", place := 1, role := Implementer, claim := "j", entry := 1, retroOpen := false }],
     runningAgents := [{ task := "b", place := 1, agent := "x", claimAgent := "j", childrenHeld := false }] }
 
 /-- The planner's pass of entry 1 at the pull request's head. -/
@@ -469,11 +469,11 @@ theorem occupants_no_joins {s : State} (hj : NoJoinedLines s) (hn : (s.tasks.map
         intro o ho t hm he
         rcases hp o ho t hm he with he | hm'
         · exact he
-        · have hg := (C5Frames.memberStanding_parts hm').2.2.1
+        · have hg := (memberStanding_parts hm').2.2.1
           rw [grouped_no_joins t (hj t hm)] at hg
           cases hg
       rw [hown a ha ta hta haid, hown b hb tb htb hbid, ht] at hlt
-      exact absurd hlt (Int64.lt_irrefl _)
+      exact (Int64.lt_irrefl hlt).elim
   · intro h
     exact ⟨h.1.imp (fun h => Or.inl h), h.2⟩
 
@@ -488,13 +488,14 @@ def later (joined : Bool) : LineStep :=
   { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r", agent := "y", together := joined }
 
 def before (joined : Bool) : State :=
-  { (default : State) with issue := "L-7", generation := 3, lastEffect := 1, runningAgentsKnown := true,
+  { (default : State) with
+    issue := "L-7", generation := 3, lastEffect := 1, runningAgentsKnown := true,
     tasks := [{ (default : Task) with id := "a", state := TaskRunning, «at» := 1, line := [first, later joined] }],
     agentWaiters := [MW.waitOf "a" 2 (later joined) 1],
     runningAgents := [{ task := "a", place := 1, agent := "x", claimAgent := "t", childrenHeld := false }],
     runs := [{ (default : Run) with task := "a", place := 1, role := Tester, claim := "t", entry := 1, given := true }],
-    openRuns := [{ generation := 3, task := "a", place := 1, role := Tester, claim := "t", entry := 1,
-      retroOpen := false }],
+    openRuns := [
+      { generation := 3, task := "a", place := 1, role := Tester, claim := "t", entry := 1, retroOpen := false }],
     rows := [{ (default : Row) with task := "a", place := 2, role := Reviewer, decision.state := "approved" }] }
 
 def available : Event := NewAgentAvailable 300 3
@@ -544,21 +545,23 @@ def head : LineStep := MemberRelease.first
 def other (joined : Bool) : LineStep := { (MemberRelease.later joined) with agent := "x" }
 
 def task (joined : Bool) : Task :=
-  { (default : Task) with id := "a", state := TaskRunning, «at» := 1, line := [head, other joined],
+  { (default : Task) with
+    id := "a", state := TaskRunning, «at» := 1, line := [head, other joined],
     wait := if joined then "" else WaitAgent }
 
 def occupant : AgentOccupant :=
   { task := "a", place := 2, agent := "x", claimAgent := "r", childrenHeld := false }
 
 def before (joined : Bool) : State :=
-  { (default : State) with issue := "L-7", generation := 3, lastEffect := 1, runningAgentsKnown := true,
+  { (default : State) with
+    issue := "L-7", generation := 3, lastEffect := 1, runningAgentsKnown := true,
     tasks := [task joined], agentWaiters := [MW.waitOf "a" 1 head 1],
     runningAgents := if joined then [occupant] else [],
     runs := [{ (default : Run) with task := "a", place := 1, role := Tester, claim := "t", entry := 1, given := true },
       { (default : Run) with task := "a", place := 2, role := Reviewer, claim := "r", entry := 1, given := true }],
-    openRuns := [{ generation := 3, task := "a", place := 1, role := Tester, claim := "t", entry := 1,
-      retroOpen := false }, { generation := 3, task := "a", place := 2, role := Reviewer, claim := "r", entry := 1,
-      retroOpen := false }] }
+    openRuns := [
+      { generation := 3, task := "a", place := 1, role := Tester, claim := "t", entry := 1, retroOpen := false },
+      { generation := 3, task := "a", place := 2, role := Reviewer, claim := "r", entry := 1, retroOpen := false }] }
 
 def after (joined : Bool) : State := (step (before joined) MemberRelease.available).1
 

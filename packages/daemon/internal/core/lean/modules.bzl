@@ -1433,8 +1433,6 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressStalls": [
         "Cores.Workflow.ProgressClose",
-        "Cores.Workflow.ProgressStated",
-        "Cores.Workflow.ProgressWrites",
     ],
     "Cores.Workflow.ProgressStallsReview": [
         "Cores.Workflow.ProgressStalls",
