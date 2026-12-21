@@ -1866,6 +1866,57 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 	return blocks, err
 }
 
+// BlocksOfEach is Blocks of each document artifactIDs names, in their order, for a read of many
+// documents' blocks at once (api's documentBlockLists, which reads a list's page with include=blocks
+// and no text): each is read as Blocks reads it, its live tree rendered as the tree holds it, but
+// the stamp of each document that neither a transaction's fork nor a room of this process holds is
+// read beside the others' in one batch (VersionedStore.DocumentStamps), and each such document's
+// cold read looks it up in the read cache from there (coldReadAt), as TextsWithAsks reads them. It
+// answers the blocks of the documents before the first whose read fails, and that read's error.
+// TextsWithAsks' blocks are not these: it renders each ask block without the server-owned
+// attributes the tree can hold, so its byte ranges index other markdown.
+func (s *Service) BlocksOfEach(ctx context.Context, artifactIDs []string) ([][]model.ArtifactBlock, error) {
+	type heldRead struct {
+		read *documentRead
+		tree *pmdoc.Node
+		cold bool
+	}
+	held := make([]heldRead, 0, len(artifactIDs))
+	var cold []string
+	var heldErr error
+	for _, artifactID := range artifactIDs {
+		read, tree, isHeld, err := s.heldDocument(ctx, artifactID, readRendered)
+		if err != nil {
+			heldErr = err
+			break
+		}
+		held = append(held, heldRead{read: read, tree: tree, cold: !isHeld})
+		if !isHeld {
+			cold = append(cold, artifactID)
+		}
+	}
+	stamps, stampErr := s.persistence.DocumentStamps(ctx, cold)
+	lists := make([][]model.ArtifactBlock, 0, len(held))
+	for index, document := range held {
+		if document.cold {
+			var stamp DocumentStamp
+			err := stampErr
+			if len(stamps) > 0 {
+				stamp, err, stamps = stamps[0], nil, stamps[1:]
+			}
+			if document.read, document.tree, err = s.coldReadAt(ctx, artifactIDs[index], stamp, err); err != nil {
+				return lists, err
+			}
+		}
+		_, blocks, _, err := renderedWithBlocks(document.read, document.tree)
+		if err != nil {
+			return lists, err
+		}
+		lists = append(lists, blocks)
+	}
+	return lists, heldErr
+}
+
 // TextWithBlocks returns the canonical markdown and blocks of one document snapshot
 // (readDocument), so their byte ranges index that markdown. The block slice is the
 // caller's own: it may write into it (References). A document with no stored state answers ""
@@ -1884,9 +1935,18 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 // would stand for that version's stored markdown with no blocks, and be indexed or recorded so.
 func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
-	switch {
-	case err != nil:
+	if err != nil {
 		return "", nil, false, err
+	}
+	return renderedWithBlocks(read, tree)
+}
+
+// renderedWithBlocks is textWithBlocksAndState's answer of a document's read, read and tree as
+// readDocument answers them: the rendering's markdown and a copy of its blocks where read holds
+// one, tree rendered where it does not, and neither for a document with no stored state, which has
+// neither.
+func renderedWithBlocks(read *documentRead, tree *pmdoc.Node) (markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
+	switch {
 	case read != nil:
 		return read.markdown, slices.Clone(read.blocks), true, nil
 	case tree == nil:
