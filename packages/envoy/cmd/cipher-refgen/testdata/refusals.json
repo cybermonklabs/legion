@@ -653,11 +653,15 @@
       "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/requests/{id}/cancel": [
+      "400 INVALID_CANCEL",
       "400 REQUEST_ID_INPUT",
+      "400 SESSION_ID_INPUT",
       "401 PROOF_INVALID",
+      "403 NOT_THIS_SESSION",
       "403 NOT_YOURS",
       "404 NOT_FOUND",
       "409 REQUEST_TERMINAL",
+      "413 REQUEST_TOO_LARGE",
       "500 INTERNAL",
       "503 DATABASE_UNAVAILABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE",
@@ -746,6 +750,24 @@
       "code",
       "error",
       "max_lifetime_seconds"
+    ],
+    "NOT_THIS_SESSION": [
+      "code",
+      "error",
+      "reason",
+      "request_id",
+      "session_id",
+      "session_title",
+      "this_session"
+    ],
+    "REQUEST_PENDING": [
+      "code",
+      "error",
+      "reason",
+      "request_id",
+      "session_id",
+      "session_title",
+      "this_session"
     ],
     "SUCCESSOR_NOT_LATER": [
       "code",
