@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -4455,6 +4456,20 @@ func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload recor
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
+	}
+	if payload.Op == "start" && payload.RetroRun != 0 {
+		// Scratch only (INFRA-6469's proof): the retro's start runs only once the merger's prompt
+		// was acknowledged, and 2 s later, so the merger's turn is open when the retro is sent.
+		fmt.Fprintf(os.Stderr, "scratch-order: %s the outbox holds the retro's start of %s until the merger's prompt is acknowledged\n", time.Now().UTC().Format(time.RFC3339Nano), row.Issue)
+		select {
+		case <-supervise.ScratchMergerAcked(row.Issue):
+			time.Sleep(2 * time.Second)
+		case <-time.After(3 * time.Minute):
+			fmt.Fprintf(os.Stderr, "scratch-order: no merger prompt of %s was acknowledged within 3m\n", row.Issue)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		fmt.Fprintf(os.Stderr, "scratch-order: %s the outbox runs the retro's start of %s\n", time.Now().UTC().Format(time.RFC3339Nano), row.Issue)
 	}
 	// A pause's stop is fenced on its pause alone (pauseStop): it stops every live role of the
 	// project whatever the issue's generation, phase or tree, as the pause asked it to.
