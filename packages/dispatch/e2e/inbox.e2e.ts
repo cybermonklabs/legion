@@ -1943,6 +1943,7 @@ test("an ask card's time stays with its author, never opening a line of its own 
       ).size;
     });
     expect(ageLines, "the age itself stays on one line").toBe(1);
+    // The drawn age is visible on one line; measure where that line sits.
     const age = await time.boundingBox();
     if (age === null) throw new Error("the byline age has no box");
     const middle = age.y + age.height / 2;

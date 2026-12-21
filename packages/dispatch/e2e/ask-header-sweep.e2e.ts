@@ -265,14 +265,17 @@ function frameBoxes<Name extends string>(
 async function holdsQuestion(host: Locator, what: string, person = false): Promise<void> {
   await holdsTogether(frameSweeps(host, what, { person }));
   const head = frameHead(host);
+  // The card and byline sweep already settled the open row at its host width.
   const phoneStrip = (await readingView(host.page()).count()) > 0;
   const issue = head.locator("[data-ask-head-issue]");
   if (phoneStrip) await expect(issue).toHaveCount(0);
   else await expect(issue).toBeVisible();
+  // Read the drawn host's width to include it in the geometry sweep.
   const widest = Math.max(WIDEST, Math.round(await hostWidth(head, headFields())));
   const widths: number[] = [];
   for (let width = NARROWEST; width < widest; width += 4) widths.push(width);
   widths.push(widest);
+  // The open card is already visible; each requested width is measured in place.
   const readings = await frameBoxes(head, widths, {
     byline: BYLINE,
     controls: "[data-ask-head-controls]",
@@ -1033,12 +1036,14 @@ async function holdsMenuCopy(
     byline: BYLINE,
     copy: "[data-ask-more-menu] [data-copy-ref] button",
   };
+  // The open menu and visible copy button establish the baseline before the press.
   const before = await frameBoxes(head, widths, fields);
   await copy.click();
   const feedback = menu.locator(fails ? FAILED_COPY : COPIED);
   if (fails) {
     await expect(feedback).toContainText("Copy failed");
     await expectSelectableReference(feedback, reference ?? "", what);
+    // The displayed refusal is settled; these boxes measure its fit at each width.
     const positions = await frameBoxes(head, widths, {
       copy: fields.copy,
       failure: `[data-ask-more-menu] ${FAILED_COPY}`,

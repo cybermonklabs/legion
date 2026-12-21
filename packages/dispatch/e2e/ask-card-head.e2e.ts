@@ -9,7 +9,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { keptRewrite, rewriteRule, seedProject, seedSurface } from "./ask-card";
-import { registerCardHeadLiveLayout } from "./ask-card-head-fixes-layout";
+import { checkLiveDecision } from "./ask-card-head-fixes-layout";
 import { HEAD_WIDTHS, openCardHead, STUB_HEAD_SURFACES } from "./ask-card-head-surfaces";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
@@ -22,7 +22,12 @@ const agent = {
   as: "agent" as const,
 };
 test.use({ screenshot: "off" });
-registerCardHeadLiveLayout();
+
+// SLOW(>=2s): opens the synchronized decision editor at three widths.
+test(
+  "row 13: the Inbox decision draws the byline above the live editor's question @phone",
+  ({ page }, info) => checkLiveDecision(page, info)
+);
 
 async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   await page.goto("/?assignee=everyone");
@@ -35,6 +40,7 @@ async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
 
 async function position(part: Locator): Promise<number> {
   await expect(part).toBeVisible();
+  // The part is already visible; the box records its drawn position.
   const box = await part.boundingBox();
   if (box === null) throw new Error("the visible card part had no box");
   return box.y;
