@@ -138,13 +138,14 @@ class Probe:
              'not a GitHub request made by the intended identity')
         self.request_ids.add(req)
 
-    def merge(self, p, reason=None):
+    def merge(self, p, reason=None, *, direct=True):
         r = p['operation']
         self.receipt(r, 'PUT', f'/repos/{self.repo}/pulls/{p["number"]}/merge', 'merge')
         need(r['at'] >= p['at'] and r['request'] == {'sha': p['head'], 'merge_method': 'squash'},
              'merge request was not pinned to the tested head')
-        if reason:
+        if direct:
             self.live.direct(p)
+        if reason:
             message = r['body']['message']
             need(r['status'] in (405, 409, 422) and r['body'].get('merged') is not True
                  and re.search(reason, message, re.I) and not re.search('permission|bad credentials|not accessible|not authori[sz]ed|rate limit', message, re.I),
@@ -168,23 +169,20 @@ class Probe:
              and r['actor']['login'] == self.candidate['actors']['stage'], 'missing successful candidate staging run')
         need(len(s['posts']) == len(members) == len(operations), 'missing tested-head success publication')
         for post, member, op in zip(s['posts'], members, operations):
-            own = checks(member, 'merge-bot')
+            need(not checks(member, 'merge-bot'), 'staged member must have a pre-post head observation')
             need(post['number'] == member['number'] and post['head'] == member['head']
-                 and post['actor'] == self.candidate['actors']['post'] and s['passed'] <= post['at'] < op['at']
-                 and any(c['id'] == post['id'] and c['app']['id'] == member['rules']['checks']['merge-bot']
-                         and c['status'] == 'completed' and c['conclusion'] == 'success' for c in own),
+                 and post['actor'] == self.candidate['actors']['post'] and s['passed'] <= post['at'] <= op['at'],
                  'success was not published on the tested head between staging and merge')
-        need(max(op['at'] for op in operations) - s['started'] <= 300, 'group exceeded five minutes')
         self.live.stage(s, members, operations)
 
     def self_check(self, a):
         before = self.positive(a['absent'])
-        after = self.positive(a['tested'], own=True)
+        after = self.positive(a['tested'])
         matched(before, after)
         same_checks(before, after, ('merge-bot',))
         need(not checks(before, 'merge-bot'), 'head was not untouched')
         no = self.merge(before, r'required status check ["\']?merge-bot["\']? is expected')
-        yes = self.merge(after)
+        yes = self.merge(after, direct=False)
         s = a['staging']
         self.stage(s, [after], [yes])
         need(no['at'] < s['started'] and s['tree'] == after['commit']['tree'], 'untested denial or tested final tree is missing')
@@ -201,6 +199,8 @@ class Probe:
         self.required(bad, own=True, except_name='ci-ok')
         seen = checks(bad, 'ci-ok')
         if wrong_app:
+            need(all(c['app']['id'] != bad['rules']['checks']['ci-ok'] for c in seen),
+                 'a ci-ok from the pinned App also stands')
             need(not passed(bad, 'ci-ok') and any(c['app']['id'] != bad['rules']['checks']['ci-ok']
                  and c['status'] == 'completed' and c['conclusion'] == 'success' for c in seen),
                  'wrong-App check did not have a passing outcome')
@@ -219,7 +219,12 @@ class Probe:
             matched(good, p, 'reviewDecision')
             same_checks(good, p)
             need(p['reviewDecision'] == state, 'GitHub did not report the review control')
-            times.append(self.merge(p, r'approv(?:ing|al)|requested changes|changes (?:have been )?requested|review required')['at'])
+            if key == 'required':
+                reason = r'approving review|approval'
+            else:
+                self.live.standing_approvals(p)
+                reason = r'changes (?:have been )?requested|requested changes'
+            times.append(self.merge(p, reason)['at'])
         approved = self.positive(a['approved'], own=True)
         matched(good, approved)
         same_checks(good, approved)
@@ -252,9 +257,10 @@ class Probe:
 
     def fresh_base(self, a):
         before, stale, fresh = self.positive(a['before']), self.phase(a['stale'], False, stale=True), self.positive(a['fresh'])
-        need(stale['decision']['reason'] == 'fact_not_read', 'candidate did not report the stale readiness fact as unread')
+        need(stale['decision']['reason'] == 'fact_not_read' and stale['decision']['fact'] == 'state',
+             'candidate did not report the stale head/base state as unread')
         matched(before, fresh, 'base')
-        matched(before, stale, 'base', 'mergeable')
+        matched(before, stale, 'base')
         same_checks(before, stale)
         same_checks(before, fresh)
         need(before['base'] != fresh['base'] == stale['base'] and stale['decision']['base'] == before['base']
@@ -276,30 +282,47 @@ class Probe:
         need(no['at'] < yes['at'], 'owner-approved merge did not follow GitHub refusal')
         self.live.codeowner(a)
 
+    def enqueue(self, p, *, refused):
+        r = p['operation']
+        self.receipt(r, 'POST', '/graphql', 'enqueue')
+        need(r['status'] == 200 and r['request'] == {'head': p['head'], 'pullRequestId': p['node_id']}
+             and text(p['node_id']) and r['at'] >= p['at'], 'enqueue did not target this exact head')
+        self.live.direct(p)
+        response = r['body']
+        if refused:
+            errors = response['errors']
+            need(not (response.get('data') or {}).get('enqueuePullRequest')
+                 and len(errors) == 1 and errors[0]['type'] == 'UNPROCESSABLE'
+                 and errors[0]['path'] == ['enqueuePullRequest']
+                 and re.search(r'required status check ["\']?merge-window["\']?', errors[0]['message'], re.I),
+                 'no terminal enqueue refusal for the failed window check')
+            return None
+        entry = response['data']['enqueuePullRequest']['mergeQueueEntry']
+        need(text(entry['id']) and entry['enqueuer']['login'] == self.candidate['actors']['enqueue']
+             and not response.get('errors'), 'no terminal queue entry from the intended enqueuer')
+        return entry['id']
+
     def queue(self, a):
         p1, p2 = (self.positive(a[key]) for key in ('first', 'second'))
         winner = self.positive(a['winner'], own=True)
+        second_attempt = self.positive(a['second_attempt'])
+        matched(p2, second_attempt)
+        same_checks(p2, second_attempt)
         matched(p1, winner)
         matched(p1, p2, 'head', 'number')
         same_checks(p1, winner, ('merge-window',))
         need(p1['number'] != p2['number'] and p1['head'] != p2['head'] and p1['rules']['queue'] is True
-             and winner['decision']['slot'] is True and p2['decision']['slot'] is False
+             and p1['decision']['slot'] is True and winner['decision']['slot'] is True
+             and all(p['decision']['slot'] is False and {'number': winner['number'], 'head': winner['head']}
+                     in p['decision']['holders'] and not passed(p, 'merge-window') for p in (p2, second_attempt))
              and any(c['status'] == 'completed' and c['conclusion'] == 'failure'
                      and c['app']['id'] == p1['rules']['checks']['merge-window'] for c in checks(p1, 'merge-window'))
              and not passed(p1, 'merge-window'), 'no recovery from the failed window check or two candidates got a slot')
-        for p in (p1, winner):
-            r = p['operation']
-            self.receipt(r, 'POST', '/graphql', 'enqueue')
-            need(r['status'] == 200 and r['request'] == {'head': p['head'], 'pullRequestId': p['node_id']}
-                 and text(p['node_id']) and r['at'] >= p['at'], 'enqueue did not target this exact head')
-            self.live.direct(p)
-        errors = p1['operation']['body']['errors']
-        need(len(errors) == 1 and errors[0]['type'] == 'UNPROCESSABLE' and errors[0]['path'] == ['enqueuePullRequest']
-             and re.search(r'required status check ["\']?merge-window["\']?', errors[0]['message'], re.I),
-             'no terminal enqueue refusal for the failed window check')
-        r = winner['operation']
-        entry = r['body']['data']['enqueuePullRequest']['mergeQueueEntry']['id']
-        need(text(entry) and not r['body'].get('errors') and p1['operation']['at'] < r['at'], 'enqueue has no terminal successful entry')
+        self.enqueue(p1, refused=True)
+        entry = self.enqueue(winner, refused=False)
+        self.enqueue(second_attempt, refused=True)
+        need(p1['operation']['at'] < winner['operation']['at'] < second_attempt['operation']['at'],
+             'enqueue requests did not exercise the free place in order')
         before, after, cap = self.live.queue(a)
         need(ident(cap) and len(before) == cap - 1 and len(before) > 0 and len(after) == cap
              and after == before + [{'id': entry, 'number': winner['number'], 'head': winner['head']}]
@@ -308,7 +331,7 @@ class Probe:
              'not exactly one free place filled with retained entries unchanged')
 
     def group(self, a, stack):
-        one, two = [self.positive(p, own=True) for p in a['members']]
+        one, two = [self.positive(p) for p in a['members']]
         s = a['staging']
         need(one['number'] != two['number'] and one['head'] != two['head'], 'staging does not cover two exact heads')
         if stack:
@@ -324,9 +347,10 @@ class Probe:
                  and oid(terminal['body']['details']['sha']), 'stack lacks an exact-base terminal merge')
             first = self.live.merged(one)
             last = self.live.merged(two, terminal['body']['details']['sha'])
+            one['commit'], two['commit'] = first, last
             operations = [r, r]
         else:
-            ops = [self.merge(p) for p in (one, two)]
+            ops = [self.merge(p, direct=False) for p in (one, two)]
             first, last = one['commit'], two['commit']
             need(two['target'] == one['target'] and two['base'] == first['sha'] and ops[0]['at'] < two['at'] <= ops[1]['at'],
                  'second unit used a readiness verdict from before the base advanced')

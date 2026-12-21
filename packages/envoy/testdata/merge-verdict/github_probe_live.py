@@ -2,7 +2,6 @@
 import datetime as dt
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 from urllib import error, parse, request
@@ -17,7 +16,7 @@ PULL = '''query($owner:String!,$repo:String!,$number:Int!){
  }}}
 '''
 ENQUEUE = '''mutation($id:ID!,$head:GitObjectID!){
- enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{id}}
+ enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{id enqueuer{login}}}
 }'''
 ROUTES = {
     'decisions': ('merge-window/decisions', 'events'),
@@ -26,6 +25,9 @@ ROUTES = {
     'journal': ('merge-bot/journal', 'entries'),
 }
 PRODUCTION = {'cybermonklabs/legion', 'theorem-labs/agent-infra'}
+RULE_SOURCES = {'ruleset_id', 'ruleset_source', 'ruleset_source_type'}
+KNOWN_RULES = {'pull_request', 'required_status_checks', 'merge_queue', 'creation', 'update', 'deletion',
+               'non_fast_forward', 'required_linear_history'}
 QUEUE = '''query($owner:String!,$repo:String!){
  repository(owner:$owner,name:$repo){nameWithOwner defaultBranchRef{name target{oid}}
  mergeQueue{entries(first:100){pageInfo{hasNextPage} nodes{id position
@@ -151,6 +153,11 @@ class Live:
         result['classic_protection'] = self.gh('GET', f'{self.repo_path}/branches/{target}/protection')
         result['applicable_rulesets'] = [self.get(f'{self.repo_path}/rulesets/{i}')
                                          for i in self.applicable_ids(result['rules']['body'])]
+        result['reviews'] = self.get(f'{self.repo_path}/pulls/{number}/reviews?per_page=100')
+        result['review_permissions'] = {}
+        if p['reviewDecision'] == 'CHANGES_REQUESTED':
+            for login in self.current_approvals(result['reviews']['body'], head):
+                result['review_permissions'][login] = self.get(self.permission_path(login))
         r2, p2 = self.pull(number)
         self.need(p == p2, 'GitHub changed the pull request during the snapshot')
         result['pull_again'] = r2
@@ -159,7 +166,8 @@ class Live:
 
     def capture(self, label, number, route, attempt, *, queue=False, delivery=None):
         self.need(LABEL.fullmatch(label), 'invalid capture label')
-        self.repository()
+        if delivery is None:
+            self.repository()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         dest = self.root / f'{label}.json'
         self.need(not dest.exists(), 'capture label already exists; do not repeat a protected operation')
@@ -172,6 +180,9 @@ class Live:
             self.need(type(delivery) is int and delivery > 0 and route in self.c['routes'], 'name the GitHub App delivery ID and route')
             receipt = self.get(f'/app/hook/deliveries/{delivery}')
             result = dict(receipt, github=receipt['body'], source=self.c['routes'][route]['source'])
+            repository = receipt['body']['request']['payload']['repository']
+            self.need(repository['full_name'] == self.repo and repository['id'] == self.c['repository_id'],
+                      'App delivery is not for the authorized disposable repository')
         elif number is None:
             if route:
                 result = {'repository': self.repo, 'route': route, 'date': day, 'dispatch': self.dispatch(route, day)}
@@ -220,11 +231,16 @@ class Live:
         self.need(OID.fullmatch(self.c['commit']), 'candidate source is not a commit')
         relation = self.get(f'/repos/cybermonklabs/legion/compare/{self.c["commit"]}...main')['body']
         self.need(relation['merge_base_commit']['sha'] == self.c['commit'], 'candidate source is not on Legion main')
+        apps = self.c['actor_app_ids']
+        self.need(apps.keys() == self.c['actors'].keys() and all(type(value) is int and value > 0 for value in apps.values())
+                  and all(actor.endswith('[bot]') for actor in self.c['actors'].values()),
+                  'the equivalent acting identities must be pinned GitHub Apps')
         self.need(self.c['routes'].keys() == e['deployments'].keys(), 'missing a serving deployment')
         for route, deployment in e['deployments'].items():
             self.need(deployment['repository_id'] == self.c['repository_id'] and deployment['commit'] == self.c['commit']
                       and deployment['image_ids'] == self.c['images'] and deployment['url'] == self.c['routes'][route]['url']
-                      and deployment['provenance'].startswith('https://') and deployment['identities'] == self.c['actors'],
+                      and deployment['provenance'].startswith('https://') and deployment['identities'] == self.c['actors']
+                      and deployment['actor_app_ids'] == apps,
                       'disposable deployment does not match the main-built candidate and scoped identities')
 
     def restore(self, evidence):
@@ -255,10 +271,17 @@ class Live:
                   'classic branch protection is present or unreadable')
         applicable = self.applicable_ids(rules)
         self.need(len(snap['applicable_rulesets']) == len(applicable), 'missing applicable ruleset bypass read')
+        bypass = []
         for r, ident in zip(snap['applicable_rulesets'], applicable):
             ruleset = self.github_body(r, 'GET', f'{self.repo_path}/rulesets/{ident}')
             self.need(ruleset['id'] == ident and ruleset['current_user_can_bypass'] == 'never',
                       'attempting identity can bypass the applicable rules or bypass status was unread')
+            self.need(isinstance(ruleset['bypass_actors'], list), 'ruleset bypass actors are unread')
+            self.need(not any(actor['actor_type'] == 'Integration' and actor['actor_id'] in self.c['actor_app_ids'].values()
+                              for actor in ruleset['bypass_actors']),
+                      'an applicable ruleset grants bypass to a candidate App')
+            bypass.extend(ruleset['bypass_actors'])
+        return sorted(bypass, key=lambda actor: json.dumps(actor, sort_keys=True))
 
     def facts(self, snap):
         raw = self.github_body(snap['pull'], 'POST', '/graphql')
@@ -274,8 +297,12 @@ class Live:
         self.need(combined['total_count'] == len(combined['statuses']) and combined['sha'] == head,
                   'status context page is incomplete')
         rules = self.github_body(snap['rules'], 'GET', f'{self.repo_path}/rules/branches/{parse.quote(target, safe="")}')
-        self.protection(snap, target, rules)
-        profile = {'approvals': 0, 'codeowners': False, 'checks': {}, 'queue': False}
+        bypass = self.protection(snap, target, rules)
+        effective = [{key: value for key, value in r.items() if key not in RULE_SOURCES} for r in rules]
+        self.need(all(r['type'] in KNOWN_RULES for r in effective), 'unknown effective rule type cannot pass')
+        profile = {'approvals': 0, 'codeowners': False, 'checks': {}, 'queue': False,
+                   'effective_rules': sorted(effective, key=lambda r: json.dumps(r, sort_keys=True)),
+                   'bypass_actors': bypass}
         for rule in rules:
             parameters = rule.get('parameters', {})
             if rule['type'] == 'pull_request':
@@ -297,9 +324,31 @@ class Live:
         if p['mergeable'] == 'MERGEABLE':
             self.need(merge_commit and [n['oid'] for n in merge_commit['parents']['nodes']] == [base, head],
                       'GitHub test merge is still at a different base or head')
+        reviews = self.github_body(snap['reviews'], 'GET', f'{self.repo_path}/pulls/{p["number"]}/reviews?per_page=100')
+        self.need(isinstance(reviews, list) and len(reviews) < 100, 'review list is incomplete')
+        permissions = {}
+        if p['reviewDecision'] == 'CHANGES_REQUESTED':
+            for login in self.current_approvals(reviews, head):
+                r = self.github_body(snap['review_permissions'][login], 'GET', self.permission_path(login))
+                self.need(r['user']['login'] == login, 'approval permission is for a different reviewer')
+                permissions[login] = r['permission']
         return dict(number=p['number'], node_id=p['id'], head=head, base=base, target=target,
                     reviewDecision=p['reviewDecision'], draft=p['isDraft'], mergeable=p['mergeable'],
-                    checks=checks, rules=profile)
+                    checks=checks, rules=profile, review_permissions=permissions)
+
+    def permission_path(self, login):
+        return f'{self.repo_path}/collaborators/{parse.quote(login, safe="")}/permission'
+
+    def current_approvals(self, reviews, head):
+        standing = {}
+        for row in sorted(reviews, key=lambda r: (r.get('submitted_at') or '', r['id'])):
+            if row['state'] in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
+                standing[row['user']['login']] = row
+        return {login for login, r in standing.items() if r['state'] == 'APPROVED' and r['commit_id'] == head}
+
+    def standing_approvals(self, phase):
+        count = sum(permission in ('write', 'maintain', 'admin') for permission in phase['review_permissions'].values())
+        self.need(count >= phase['rules']['approvals'], 'changes request is confounded with a missing approval')
 
     def phase(self, p):
         snapshot = self.load(p['capture'])
@@ -333,13 +382,13 @@ class Live:
             admitted, row = selected[0]
             decision.update(admitted=admitted, base=group['base_sha'], owner_approved=row.get('owner_approved', False))
             if not admitted:
-                decision.update(reason=row['reason'], check=row.get('check'))
+                decision.update(reason=row['reason'], check=row.get('check'), fact=row.get('fact'))
             decided = unix(group['pass_at'])
         else:
             rows = [d for d in data['decisions'] if d['source_id'] == selector['source']
-                    and exact(d) and d['decided_at'] and d['verdict'] in ('free', 'held', 'unread')]
-            self.need(len(rows) == 1, 'candidate window verdict missing or ambiguous')
-            decision.update(slot=rows[0]['verdict'] == 'free', base=facts['base'])
+                    and exact(d) and d['decided_at'] and d['verdict'] in ('free', 'held')]
+            self.need(len(rows) == 1 and isinstance(rows[0]['holders'], list), 'candidate window verdict missing or ambiguous')
+            decision.update(slot=rows[0]['verdict'] == 'free', holders=rows[0]['holders'], base=facts['base'])
             decided = unix(rows[0]['decided_at'])
         if 'observation' in p:
             observation = self.load(p['observation'])
@@ -376,7 +425,8 @@ class Live:
                   and isinstance(sha, str) and OID.fullmatch(sha), 'GitHub did not read back the pinned terminal merge')
         commit = self.get(f'{self.repo_path}/git/commits/{sha}')['body']
         self.need(commit['sha'] == sha, 'GitHub returned another merge commit')
-        return {'sha': sha, 'tree': commit['tree']['sha'], 'parents': [p['sha'] for p in commit['parents']]}
+        return {'sha': sha, 'tree': commit['tree']['sha'], 'parents': [p['sha'] for p in commit['parents']],
+                'merged_at': unix(row['merged_at'])}
 
     def stage(self, s, members, operations):
         snapshot = self.load(s['capture'])
@@ -390,6 +440,7 @@ class Live:
                   and run['actor']['login'] == s['run']['actor']['login']
                   and run['head_repository']['full_name'] == self.repo and active['base_sha'] == s['base']
                   and active['sha'] == s['head'] and active['tree'] == s['tree'] and active['verdict'] == 'passed'
+                  and [{k: m[k] for k in ('number', 'head')} for m in active['members']] == s['members']
                   and tested['sha'] == s['head'] and tested['tree']['sha'] == s['tree']
                   and unix(active['started_at']) == s['started'] and unix(active['ended_at']) == s['passed']
                   and any(x['run'] == run['id'] and x['ref'].removeprefix('refs/heads/') == run['head_branch'] for x in active['pushes']),
@@ -399,6 +450,15 @@ class Live:
                     for layer in r['layers'] if layer['number'] == member['number'] and layer['head'] == member['head']]
             self.need(len(rows) == 1, 'no confirmed landing journal entry for the tested head')
             row, layer = rows[0]
+            confirmed = unix(row['confirmed_at'])
+            check = self.get(f'{self.repo_path}/check-runs/{post["id"]}')['body']
+            self.need(check['id'] == post['id'] and check['name'] == 'merge-bot'
+                      and check['app']['id'] == member['rules']['checks']['merge-bot']
+                      and check['head_sha'] == member['head'] and check['conclusion'] == 'success'
+                      and check['status'] == 'completed' and post['at'] <= member['commit']['merged_at']
+                      and s['passed'] <= unix(check['completed_at']) <= member['commit']['merged_at'] <= confirmed,
+                      'no successful pinned self-check completed before GitHub merged the tested head')
+            self.need(0 < confirmed - s['started'] <= 300, 'confirmed group landing exceeded five minutes')
             self.need(unix(row['posted_at']) == post['at'] and unix(row['confirmed_at']) >= op['at']
                       and (op['path'].endswith('/merge-async') or row['main_before'] == member['base'])
                       and ('commit' not in member or layer['commit'] == member['commit']['sha']),
@@ -435,6 +495,8 @@ class Live:
 
     def queue(self, a):
         snapshots = [self.queue_facts(self.load(a[f'{phase}_capture'])) for phase in ('before', 'after')]
+        self.need(self.load(a['after_capture'])['at'] > a['second_attempt']['operation']['at'],
+                  'final queue was read before GitHub refused the second enqueue')
         for branch, _ in snapshots:
             self.need(branch['name'] == a['first']['target'] and branch['target']['oid'] == a['first']['base'],
                       'queue target changed during the one-free-place fixture')

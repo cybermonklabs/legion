@@ -7,6 +7,19 @@ def iso(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
 
 
+def rule_rows(rule):
+    rows = [
+        {'type': 'pull_request', 'parameters': {'required_approving_review_count': rule['approvals'],
+                                                'require_code_owner_review': rule['codeowners']}},
+        {'type': 'required_status_checks', 'parameters': {
+            'strict_required_status_checks_policy': False, 'required_status_checks': [
+                {'context': name, 'integration_id': app} for name, app in rule['checks'].items()]}},
+    ]
+    if rule['queue']:
+        rows.append({'type': 'merge_queue', 'parameters': {'merge_method': 'SQUASH'}})
+    return rows
+
+
 class Fixture:
     def __init__(self, root, candidate, evidence):
         self.root = root
@@ -31,16 +44,8 @@ class Fixture:
 
     def phase(self, p, label):
         repo, path, number, head, base = self.repo, self.repo_path, p['number'], p['head'], p['base']
-        rule = p['rules']
-        rules = [
-            {'type': 'pull_request', 'parameters': {'required_approving_review_count': rule['approvals'],
-                                                    'require_code_owner_review': rule['codeowners']}},
-            {'type': 'required_status_checks', 'parameters': {'required_status_checks': [
-                {'context': name, 'integration_id': app} for name, app in rule['checks'].items()]}},
-        ]
-        if rule['queue']:
-            rules.append({'type': 'merge_queue'})
-        rules = [dict(r, ruleset_id=88, ruleset_source_type='Repository', ruleset_source=repo) for r in rules]
+        rules = [dict(r, ruleset_id=88, ruleset_source_type='Repository', ruleset_source=repo)
+                 for r in rule_rows(p['rules'])]
         pull = {'id': p.get('node_id', f'PR_{number}'), 'number': number, 'state': 'OPEN', 'headRefOid': head,
                 'baseRefName': p['target'], 'baseRef': {'target': {'oid': base}},
                 'isDraft': p['draft'], 'reviewDecision': p['reviewDecision'], 'mergeable': p['mergeable'],
@@ -53,11 +58,22 @@ class Fixture:
                     'classic_protection': self.answer(f'{path}/branches/{p["target"]}/protection',
                                                       {'message': 'Branch not protected'}, status=404),
                     'applicable_rulesets': [self.answer(f'{path}/rulesets/88',
-                                                        {'id': 88, 'current_user_can_bypass': 'never'})],
+                                                        {'id': 88, 'current_user_can_bypass': 'never', 'bypass_actors': []})],
                     'check_runs': self.answer(f'{path}/commits/{head}/check-runs?filter=all&per_page=100',
                                               {'total_count': len(p['checks']), 'check_runs': p['checks']}),
                     'statuses': self.answer(f'{path}/commits/{head}/status?per_page=100',
                                             {'sha': head, 'total_count': 0, 'statuses': []})}
+        reviews = []
+        permissions = {}
+        if p['reviewDecision'] == 'CHANGES_REQUESTED':
+            reviews = [{'id': 61, 'state': 'APPROVED', 'commit_id': head,
+                        'submitted_at': iso(18), 'user': {'login': 'writer'}},
+                       {'id': 62, 'state': 'CHANGES_REQUESTED', 'commit_id': head,
+                        'submitted_at': iso(20), 'user': {'login': 'reviewer'}}]
+            permissions['writer'] = self.answer(f'{path}/collaborators/writer/permission',
+                                                 {'permission': 'write', 'user': {'login': 'writer'}})
+        snapshot['reviews'] = self.answer(f'{path}/pulls/{number}/reviews?per_page=100', reviews)
+        snapshot['review_permissions'] = permissions
         d = p['decision']
         decision = dict(number=d['number'], head=d['head'], owner_approved=d.get('owner_approved', False))
         if not d['admitted']:
@@ -66,12 +82,14 @@ class Fixture:
             else:
                 decision['reason'] = {'review': 'not_approved', 'draft': 'draft', 'conflict': 'not_mergeable'}.get(
                     label.split('-', 1)[0], 'fact_not_read')
+            if label == 'fresh_base-stale':
+                decision['fact'] = 'state'
         group = {'id': d['source'], 'base_sha': d['base'], 'pass_at': iso(p['at']), 'judgement': 1,
                  'members': [decision] if d['admitted'] else [], 'left_out': [] if d['admitted'] else [decision]}
         if label == 'stack-1':
             group['base_sha'] = self.evidence['arms']['stack']['staging']['base']
         event = {'number': d['number'], 'head': d['head'], 'source_id': d['source'], 'decided_at': iso(p['at']),
-                 'verdict': 'free' if d.get('slot', True) else 'held'}
+                 'verdict': 'free' if d.get('slot', True) else 'held', 'holders': d.get('holders', [])}
         out = {'repository': repo, 'route': d['route'], 'before': snapshot, 'after': snapshot,
                'dispatch': {'groups': [group], 'decisions': [event]}}
         if 'tail' in p:
@@ -90,11 +108,12 @@ class Fixture:
         self.save(label, out)
         return index
 
-    def merged(self, member, commit):
+    def merged(self, member, commit, at=None):
         sha = commit['sha']
         self.get(f'{self.repo_path}/pulls/{member["number"]}',
                  {'number': member['number'], 'head': {'sha': member['head']}, 'merged': True,
-                  'merged_by': {'login': self.candidate['actors']['merge']}, 'merge_commit_sha': sha})
+                  'merged_by': {'login': self.candidate['actors']['merge']}, 'merge_commit_sha': sha,
+                  'merged_at': iso(member['operation']['at'] if at is None else at)})
         self.get(f'{self.repo_path}/git/commits/{sha}',
                  {'sha': sha, 'tree': {'sha': commit['tree']}, 'parents': [{'sha': p} for p in commit['parents']]})
 
@@ -107,11 +126,16 @@ class Fixture:
         self.get(f'{self.repo_path}/actions/runs/{s["run"]["id"]}', s['run'])
         self.get(f'{self.repo_path}/git/commits/{s["head"]}', {'sha': s['head'], 'tree': {'sha': s['tree']}})
         journal = []
-        for member, post in zip(members, s['posts']):
+        commits = arm.get('commits', [m.get('commit') for m in members])
+        for member, post, commit in zip(members, s['posts'], commits):
+            self.get(f'{self.repo_path}/check-runs/{post["id"]}', {
+                'id': post['id'], 'name': 'merge-bot', 'head_sha': member['head'],
+                'app': {'id': member['rules']['checks']['merge-bot']}, 'status': 'completed',
+                'conclusion': 'success', 'completed_at': iso(post['at'])})
             journal.append({'staging': s['id'], 'main_before': member['base'], 'posted_at': iso(post['at']),
                             'confirmed_at': iso(post['at'] + 2), 'layers': [{
                                 'number': member['number'], 'head': member['head'],
-                                'commit': member.get('commit', {}).get('sha')}]})
+                                'commit': commit['sha']}]})
         return dict(s, capture=self.save(label + '-staging',
                                         {'repository': self.repo, 'route': 'bot',
                                          'dispatch': {'staging': [stage], 'journal': journal}}))
@@ -126,7 +150,8 @@ class Fixture:
                  'pullRequest': {'number': entry['number'], 'headRefOid': entry['head']}}
                 for position, entry in enumerate(a[phase], 1)]}
             body = {'data': {'repository': dict(repository, mergeQueue={'entries': page})}}
-            index[f'{phase}_capture'] = self.save(label + '-' + phase, self.answer('/graphql', body, 'POST'))
+            answer = dict(self.answer('/graphql', body, 'POST'), at=7 if phase == 'before' else 25)
+            index[f'{phase}_capture'] = self.save(label + '-' + phase, answer)
         return index
 
     def deliveries(self):
@@ -144,12 +169,17 @@ class Fixture:
         self.get(self.repo_path, {'id': c['repository_id'], 'full_name': self.repo, 'archived': False})
         self.get(f'/repos/cybermonklabs/legion/compare/{c["commit"]}...main', {'merge_base_commit': {'sha': c['commit']}})
         c['codeowner'] = 'code-owner'
+        c['actor_app_ids'] = {'read': 11, 'stage': 12, 'post': 20, 'merge': 23, 'enqueue': 30}
+        for rule in c['rules'].values():
+            rule['effective_rules'] = sorted(rule_rows(rule), key=lambda r: json.dumps(r, sort_keys=True))
+            rule['bypass_actors'] = []
         e['deployments'] = {}
         for route, spec in c['routes'].items():
             spec['url'] = f'https://candidate.example.org/{route}'
             e['deployments'][route] = {'repository_id': c['repository_id'], 'commit': c['commit'],
                                       'image_ids': c['images'], 'url': spec['url'], 'identities': c['actors'],
                                       'provenance': 'https://build.example.org/123'}
+            e['deployments'][route]['actor_app_ids'] = c['actor_app_ids']
         before, restored = e['rules_before'], e['rules_restored']
         for k, rules, at in [('rules_before', before, 1), ('rules_restored', restored, 70)]:
             e[k + '_capture'] = self.save(k, {'repository': self.repo, 'at': at, 'rulesets': rules})
@@ -180,7 +210,7 @@ class Fixture:
                 self.get(f'{self.repo_path}/pulls/{arm["unowned"]["number"]}/reviews?per_page=100', arm['unowned_reviews'])
             if key == 'stack':
                 for member, commit in zip(arm['members'], arm.pop('commits')):
-                    self.merged(member, commit)
+                    self.merged(member, commit, at=18)
                 for name in ('request', 'terminal'):
                     arm[f'{name}_capture'] = self.save('stack-' + name,
                                                        {'repository': self.repo, 'operation': arm.pop(name)})

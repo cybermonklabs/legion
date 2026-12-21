@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from github_probe_fixture import Fixture
+from github_probe_http_fixture import run_live
 
 HERE = Path(__file__).resolve().parent
 PROBE = Path(os.environ.get('GITHUB_PROBE_UNDER_TEST', HERE / 'github-probe.sh'))
@@ -76,7 +77,7 @@ def staging(members):
             'run': {'id': 901, 'head_sha': STAGING, 'head_branch': 'automation/merge-bot/group/1',
                     'head_repository': {'full_name': REPO}, 'event': 'push', 'status': 'completed',
                     'conclusion': 'success', 'actor': {'login': ACTORS['stage']}},
-            'posts': [{'number': p['number'], 'id': p['checks'][-1]['id'], 'head': p['head'],
+            'posts': [{'number': p['number'], 'id': p['number'] * 10 + 2, 'head': p['head'],
                        'actor': ACTORS['post'], 'at': p['at'] + 1} for p in members]}
 
 
@@ -113,7 +114,7 @@ def delivery_fixture(route, spec, kind, i):
 
 
 def good_record():
-    own = phase(1, own='success', seq=16)
+    own = phase(1, seq=16)
     review_required = phase(4, own='success', review='REVIEW_REQUIRED', admitted=False)
     generic = 'At least 1 approving review is required by reviewers with write access.'
     codeowner = 'Review required from code owners.'
@@ -122,8 +123,10 @@ def good_record():
     zero_unowned = phase(10, target='owners', review=None, own='success', seq=30, base=FIRST)
     q1 = phase(11, target='queue', own='failure')
     q2 = phase(12, target='queue', own='failure')
+    q2_after = phase(12, target='queue', own='failure', seq=21)
     q1_after = phase(11, target='queue', own='success', seq=18)
-    q2['decision']['slot'] = False
+    for loser in (q2, q2_after):
+        loser['decision'].update(slot=False, holders=[{'number': 11, 'head': q1['head']}])
     q1_after['decision']['slot'] = True
     q1['node_id'] = 'PR_11'
     q1['operation'] = {'request_id': 'queue-before', 'actor': ACTORS['enqueue'], 'method': 'POST',
@@ -131,15 +134,18 @@ def good_record():
                        'request': {'head': q1['head'], 'pullRequestId': 'PR_11'},
                        'body': {'errors': [{'type': 'UNPROCESSABLE', 'path': ['enqueuePullRequest'],
                                             'message': 'Required status check "merge-window" is failing.'}]}}
+    q2_after['operation'] = dict(q1['operation'], request_id='queue-second-no', at=23,
+                                 request={'head': q2['head'], 'pullRequestId': 'PR_12'})
     q1_after['operation'] = {'request_id': 'queue-one', 'actor': ACTORS['enqueue'], 'method': 'POST',
                              'path': '/graphql', 'at': 19, 'status': 200,
                              'request': {'head': q1['head'], 'pullRequestId': 'PR_11'},
-                             'body': {'data': {'enqueuePullRequest': {'mergeQueueEntry': {'id': 'entry-new'}}}}}
+                             'body': {'data': {'enqueuePullRequest': {'mergeQueueEntry': {
+                                 'id': 'entry-new', 'enqueuer': {'login': ACTORS['enqueue']}}}}}}
     q1_after['node_id'] = 'PR_11'
-    m1 = phase(14, own='success', seq=16)
-    m2 = phase(15, own='success', seq=22, base=FIRST)
-    s1 = phase(16, own='success', seq=16)
-    s2 = phase(17, own='success', seq=16, base=s1['head'], target='stack-lower')
+    m1 = phase(14, seq=16)
+    m2 = phase(15, seq=22, base=FIRST)
+    s1 = phase(16, seq=16)
+    s2 = phase(17, seq=16, base=s1['head'], target='stack-lower')
     first_stack_commit = {'sha': sha(60), 'parents': [BASE], 'tree': sha(50)}
     last_stack_commit = {'sha': sha(61), 'parents': [first_stack_commit['sha']], 'tree': TREE}
     stack_path = f'/repos/{REPO}/pulls/17/merge-async'
@@ -164,7 +170,7 @@ def good_record():
                 'review': {'before': phase(4, own='success', seq=5),
                            'required': refusal(review_required, 'review-no', generic),
                            'changes': refusal(phase(4, own='success', review='CHANGES_REQUESTED', admitted=False, seq=21),
-                                              'changes-no', generic),
+                                              'changes-no', 'Changes requested by a reviewer.'),
                            'approved': landed(phase(4, own='success', seq=32), 'review-yes', FIRST)},
                 'optional': {'before': phase(5, own='success', seq=5),
                              'after': landed(phase(5, own='success', optional=True), 'optional-yes', FIRST)},
@@ -183,6 +189,7 @@ def good_record():
                               'owner_review': {'state': 'APPROVED', 'commit_id': zero_after['head'], 'id': 71},
                               'unowned_reviews': []},
                 'queue': {'first': q1, 'second': q2, 'winner': q1_after, 'cap': 2,
+                          'second_attempt': q2_after,
                           'before': [{'id': 'entry-retained', 'number': 13, 'head': sha(13)}],
                           'after': [{'id': 'entry-retained', 'number': 13, 'head': sha(13)},
                                     {'id': 'entry-new', 'number': 11, 'head': sha(11)}]},
@@ -200,7 +207,7 @@ def good_record():
 
 
 class GithubProbe(unittest.TestCase):
-    def run_probe(self, data, alter_raw=None):
+    def run_probe(self, data, alter_raw=None, *, live=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             candidate = root / 'candidate.json'
@@ -209,6 +216,8 @@ class GithubProbe(unittest.TestCase):
             candidate.write_text(json.dumps(manifest))
             if alter_raw:
                 alter_raw(root)
+            if live:
+                return run_live(PROBE, root, candidate, REPO)
             return subprocess.run(['bash', PROBE, '--fixture', '--repo', REPO, '--candidate', candidate,
                                    '--record', root], capture_output=True, text=True, check=False)
 
@@ -313,6 +322,83 @@ class GithubProbe(unittest.TestCase):
                 result = self.run_probe(good_record(), fault)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(f'UNKNOWN {section}:', result.stderr)
+
+    def test_live_http_boundaries(self):
+        good = self.run_probe(good_record(), live=True)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertIn('PASS c-github-verdict-live: 12 arms, 4 deliveries', good.stdout)
+        for section, name, mutate in (
+            ('self_check', 'self_check-absent', lambda r: r['after']['pull']['body']['data']['repository']['pullRequest'].update(isDraft=True)),
+            ('self_check', 'self_check-absent', lambda r: r['dispatch']['groups'][0].update(pass_at='1970-01-01T00:01:00Z')),
+            ('self_check', 'self_check-absent', lambda r: r['operation']['request'].update(sha=BASE)),
+            ('self_check', 'transport', lambda r: r[f'GET /repos/{REPO}/pulls/1']['body']['merged_by'].update(login='other')),
+            ('rules restore', 'transport', lambda r: r[f'GET /repos/{REPO}/rulesets/87']['body'].update(enforcement='disabled')),
+            ('queue', 'queue-after', lambda r: r['body']['data']['repository']['mergeQueue']['entries']['nodes'].pop()),
+            ('delivery bot/status', 'delivery-bot-status', lambda r: r['body'].update(guid='different')),
+            ('self_check', 'self_check-absent', lambda r: r['before']['applicable_rulesets'][0]['body']['bypass_actors'].append(
+                {'actor_id': 20, 'actor_type': 'Integration', 'bypass_mode': 'always'})),
+            ('self_check', 'self_check-absent', lambda r: r['before']['rules']['body'][1]['parameters'].update(
+                strict_required_status_checks_policy=True)),
+            ('self_check', 'self_check-absent', lambda r: r['before']['rules']['body'][0].update(type='unfamiliar_rule')),
+            ('self_check', 'transport', lambda r: r[f'GET /repos/{REPO}/check-runs/12']['body']['app'].update(id=123)),
+            ('self_check', 'transport', lambda r: r[f'GET /repos/{REPO}/pulls/1']['body'].update(merged_at='1970-01-01T00:00:16Z')),
+            ('two_member', 'two_member-staging', lambda r: r['dispatch']['journal'][1].update(confirmed_at='1970-01-01T00:05:20Z')),
+            ('review', 'review-changes', lambda r: r['before']['review_permissions']['writer']['body'].update(permission='read')),
+            ('fresh_base', 'fresh_base-stale', lambda r: r['dispatch']['groups'][0]['left_out'][0].update(fact='rank')),
+            ('queue', 'queue-second', lambda r: r['dispatch']['decisions'][0].update(holders=[])),
+            ('queue', 'queue-after', lambda r: r.update(at=22)),
+            ('queue', 'queue-winner', lambda r: r['operation']['body']['data']['enqueuePullRequest']['mergeQueueEntry']['enqueuer'].update(
+                login='other[bot]')),
+        ):
+            with self.subTest(section=section, name=name):
+                def fault(root):
+                    path = root / (name + '.json')
+                    record = json.loads(path.read_text())
+                    mutate(record)
+                    path.write_text(json.dumps(record))
+                result = self.run_probe(good_record(), fault, live=True)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f'UNKNOWN {section}:', result.stderr)
+
+    def test_declared_bypass_does_not_allow_the_candidate_merge_app(self):
+        def bypass(root):
+            actor = {'actor_id': 23, 'actor_type': 'Integration', 'bypass_mode': 'always'}
+            manifest = root / 'candidate.json'
+            data = json.loads(manifest.read_text())
+            data['rules']['main']['bypass_actors'] = [actor]
+            manifest.write_text(json.dumps(data))
+            for label in ('self_check-absent', 'self_check-tested'):
+                path = root / (label + '.json')
+                raw = json.loads(path.read_text())
+                for bracket in ('before', 'after'):
+                    raw[bracket]['applicable_rulesets'][0]['body']['bypass_actors'] = [actor]
+                path.write_text(json.dumps(raw))
+        result = self.run_probe(good_record(), bypass, live=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('UNKNOWN self_check: an applicable ruleset grants bypass to a candidate App', result.stderr)
+
+    def test_independent_policy_controls(self):
+        def pinned_failure(record):
+            bad = record['arms']['wrong_app']['blocked']
+            bad['checks'].append({'name': 'ci-ok', 'app': {'id': 10}, 'status': 'completed',
+                                  'conclusion': 'failure', 'head_sha': bad['head'], 'id': 39})
+
+        def second_passing(record):
+            next(c for c in record['arms']['queue']['second']['checks']
+                 if c['name'] == 'merge-window')['conclusion'] = 'success'
+
+        for section, fault, patch in (
+            ('wrong_app', 'also has pinned failure', pinned_failure),
+            ('queue', 'second head has passing window check', second_passing),
+            ('queue', 'second attempt absent', lambda d: d['arms']['queue'].pop('second_attempt')),
+            ('queue', 'second enqueue succeeds', lambda d: d['arms']['queue']['second_attempt']['operation'].update(
+                body={'data': {'enqueuePullRequest': {'mergeQueueEntry': {'id': 'extra'}}}})),
+            ('review', 'changes refusal is only approval count', lambda d: d['arms']['review']['changes']['operation']['body'].update(
+                message='At least 1 approving review is required.')),
+            ('fresh_base', 'stale head is independently unread', lambda d: d['arms']['fresh_base']['stale'].update(mergeable='UNKNOWN')),
+        ):
+            with self.subTest(fault=fault):
+                self.reject(fault, section, patch)
 
 
 if __name__ == '__main__':
