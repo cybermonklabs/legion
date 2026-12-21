@@ -842,21 +842,6 @@ go_test_part(
     tags = [],
 )
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
-        "//packages/envoy/internal/dispatch/docs/docstest:all_files",
-        "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
-
 # The concurrent_witness planted faults of packages/dispatch patch this file, so the check that
 # applies every planted fault (//packages/dispatch:e2e_planted_faults_apply) copies it.
 # keep
