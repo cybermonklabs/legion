@@ -520,4 +520,21 @@ select pg_try_advisory_lock(0x5245544952454958) \g /dev/null
 \echo '# captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)'
 select 'index-retirement', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
+
+-- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:197, the kept backlink counts' try of the
+-- expansion of the pending rows
+begin;
+select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0) \g /dev/null
+\echo '# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:197)'
+select 'backlink-counts-expansion', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:253,317, the try of an ask's key in the
+-- where of the recount's select, over one marked ask; the fill's try of an ask is the same key
+\set ask 00000000-0000-4000-8000-000000000002
+begin;
+select m.target_id from (values (:'ask')) m (target_id) where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id)) \g /dev/null
+\echo '# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:253)'
+select 'backlink-counts-ask', 'tried', 'transaction', 'ask=' || :'ask', * from fixture_advisory_locks;
+rollback;
 \endif

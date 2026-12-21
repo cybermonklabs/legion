@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // KeptCounts is one process's worker of the ask's kept count. Each unit of its work is one
@@ -193,8 +194,8 @@ func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var mine bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0)`).Scan(&mine); err != nil {
+	mine, err := advisorystore.TryBacklinkCountsExpansion().Try(ctx, tx)
+	if err != nil {
 		return false, fmt.Errorf("take the expansion of the pending backlink marks: %w", err)
 	}
 	if !mine {
@@ -247,10 +248,12 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `
+	lock := advisorystore.TryBacklinkCountsMarkedAsks()
+	try, _ := lock.Fragment()
+	rows, err := lock.Embed(`
 		select m.target_id from (
 			select distinct target_id from backlink_marks where target_kind = 'ask' order by target_id limit $1
-		) m where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`, keptCountBatch)
+		) m where `+try, keptCountBatch).Query(ctx, tx)
 	if err != nil {
 		return false, fmt.Errorf("read the marked asks: %w", err)
 	}
@@ -308,13 +311,15 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Another process can have filled an ask of the batch since the list was read.
-	rows, err := tx.Query(ctx, `
+	lock := advisorystore.TryBacklinkCountsAsksToFill()
+	try, _ := lock.Fragment()
+	rows, err := lock.Embed(`
 		select a from unnest($1::text[]) a
 		where not exists (
 			select 1 from backlink_counts c
 			where c.target_kind = 'ask' and c.target_id = a and c.storage = `+keptCountStorage+`
 				and (c.definition = $2 or c.counted_at > now() - $3::interval))
-		and pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`, batch, keptAskCountDefinition(), keptCountRoll.String())
+		and `+try, batch, keptAskCountDefinition(), keptCountRoll.String()).Query(ctx, tx)
 	if err != nil {
 		return false, fmt.Errorf("take the asks to fill: %w", err)
 	}

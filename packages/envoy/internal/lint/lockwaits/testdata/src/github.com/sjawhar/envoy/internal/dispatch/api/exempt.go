@@ -54,6 +54,39 @@ func embeddedWithNoBound(ctx context.Context, tx pgx.Tx, key string) error {
 	return take.Embed("select 2; "+lock, args...).Exec(ctx, tx) // want `^lockwaits: internal/dispatch/api/exempt\.go embeddedWithNoBound is in lockwaits\.Exemptions as a lock behind the statement_timeout its own statement list sets, but its statement does not set its statement_timeout ahead of its lock: select 2;$`
 }
 
+// tryInItsSelect embeds a registry try in the where of the select it filters.
+func tryInItsSelect(ctx context.Context, tx pgx.Tx) error {
+	take := advisorystore.OwnerTry()
+	try, _ := take.Fragment()
+	return take.Embed(`select id from messages where `+try).Exec(ctx, tx) // allowed: an embedded try, which waits for nothing
+}
+
+// tryBesideARowLock embeds a registry try in a select that also locks the rows it reads.
+func tryBesideARowLock(ctx context.Context, tx pgx.Tx) error {
+	take := advisorystore.OwnerTry()
+	try, _ := take.Fragment()
+	return take.Embed(`select m.id from (select id from messages for update) m where `+try).Exec(ctx, tx) // want `^lockwaits: internal/dispatch/api/exempt\.go tryBesideARowLock is in lockwaits\.Exemptions as an embedded try of an advisory lock, which answers at once and waits for nothing, but its statement takes a lock that waits beside the try: select m\.id from \(select id from messages for update\) m where$`
+}
+
+// tryAndAnotherEmbed embeds the try its entry names, and a registry take that no entry names.
+func tryAndAnotherEmbed(ctx context.Context, tx pgx.Tx, key string) error {
+	take := advisorystore.OwnerTry()
+	try, _ := take.Fragment()
+	if err := take.Embed(`select id from messages where `+try).Exec(ctx, tx); err != nil { // allowed: its entry names it
+		return err
+	}
+	write := advisorystore.OwnerWrite(key)
+	lock, args := write.Fragment()
+	return write.Embed("select 3; "+lock, args...).Exec(ctx, tx) // want `^lockwaits: internal/dispatch/api/exempt\.go tryAndAnotherEmbed takes a lock that waits, outside the lock-wait helpers, and no entry of its location in lockwaits\.Exemptions names it: select 3;\.`
+}
+
+// tryUnlisted embeds a registry try in a function that no entry names.
+func tryUnlisted(ctx context.Context, tx pgx.Tx) error {
+	take := advisorystore.OwnerTry()
+	try, _ := take.Fragment()
+	return take.Embed(`select body from messages where `+try).Exec(ctx, tx) // want `^lockwaits: internal/dispatch/api/exempt\.go tryUnlisted takes a lock that waits, outside the lock-wait helpers and on neither list: select body from messages where\. Take an advisory lock through its advisorystore row without Embed`
+}
+
 func readTwoAnswers(ctx context.Context, tx pgx.Tx, id string) error { // want `^lockwaits: internal/dispatch/api/exempt\.go readTwoAnswers's entry "where id = \$1 for update" in lockwaits\.Exemptions names 2 locks that wait there: make it name one$`
 	var body, target string
 	if err := tx.QueryRow(ctx, `select body from messages where id = $1 for update`, id).Scan(&body); err != nil {

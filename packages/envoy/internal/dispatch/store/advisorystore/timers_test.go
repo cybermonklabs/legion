@@ -267,6 +267,29 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&OwnerIssue, 1, 0)
 			r.counts(&OwnerProject, 1, 1)
 		}},
+		{"a select that answers its grants holds the key of each ask it answers", func(r timerTest) {
+			holder, tx, refused := r.tx(), r.tx(), r.tx()
+			r.sql(holder, `select pg_advisory_xact_lock(hashtext('backlink_counts'), hashtext($1))`, "ask-2")
+			fill := func(q Querier, asks ...string) []string {
+				lock := TryBacklinkCountsAsksToFill()
+				try, _ := lock.Fragment()
+				rows, err := lock.Embed(`select a from unnest($1::text[]) a where `+try, asks).Query(r.ctx, q)
+				must(r.t, err)
+				taken, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				must(r.t, err)
+				return taken
+			}
+			if taken := fill(tx, "ask-1", "ask-2"); !slices.Equal(taken, []string{"ask-1"}) {
+				r.t.Fatalf("the select took %q; want ask-1 alone, since another transaction holds ask-2's key", taken)
+			}
+			r.counts(&BacklinkCountsAsk, 1, 0)
+			if taken := fill(refused, "ask-2"); len(taken) != 0 {
+				r.t.Fatalf("the select took %q; want none, since another transaction holds ask-2's key", taken)
+			}
+			r.counts(&BacklinkCountsAsk, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&BacklinkCountsAsk, 1, 1)
+		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
 			lock := LockDocumentRoom("the-room", Exclusive, Session)

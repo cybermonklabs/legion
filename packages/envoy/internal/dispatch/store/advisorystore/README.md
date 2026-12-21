@@ -103,6 +103,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `merge-window-post-budget`
 - `merge-bot-staging-start`
 - `ci-merged-head`
+- `backlink-counts-expansion`
+- `backlink-counts-ask`
 - `search-coverage-counts`
 - `files-backfill`
 - `duty-lease`
@@ -202,6 +204,8 @@ A second read under the project's owner lock would make each scoped write wait o
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
 A take that goes out alone, a try or a statement that embeds a take, is timed by the client, from its send to its answer.
+A select that embeds a try of `backlink-counts-ask` for each of its rows times, holds and records the key of each ask it answers.
+A key that Postgres tries on a row the select then drops, such as an ask the fill's `not exists` drops after the try, is held to the commit and never timed or recorded; since every take of the row is a try, that hold makes nothing wait.
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
 A take in a batch, where every take that waits goes, is timed on the server's clock instead (`Batch.Send`).

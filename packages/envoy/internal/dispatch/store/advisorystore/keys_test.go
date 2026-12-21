@@ -266,6 +266,17 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
 		return LockClickHouseMigration()
+	case &BacklinkCountsExpansion:
+		return TryBacklinkCountsExpansion()
+	case &BacklinkCountsAsk:
+		if statement.sql == backlinkCountsAskToFillTry {
+			take := TryBacklinkCountsAsksToFill()
+			try, _ := take.Fragment()
+			return take.Embed(`select a from unnest($1::text[]) a where `+try, []string{in["ask"]})
+		}
+		take := TryBacklinkCountsMarkedAsks()
+		try, _ := take.Fragment()
+		return take.Embed(`select m.target_id from (values ($1::text)) m (target_id) where `+try, in["ask"])
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
@@ -430,6 +441,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			}
 			rows.Close()
 			must(t, rows.Err())
+		case take.answersGrants:
+			rows, err := take.Query(ctx, q)
+			must(t, err)
+			asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			must(t, err)
+			if !slices.Equal(asks, []string{want.input["ask"]}) {
+				t.Fatalf("an uncontended try of an ask's key answered %q, want the ask %q", asks, want.input["ask"])
+			}
 		case take.firstRefused:
 			rows, err := take.Query(ctx, q)
 			must(t, err)

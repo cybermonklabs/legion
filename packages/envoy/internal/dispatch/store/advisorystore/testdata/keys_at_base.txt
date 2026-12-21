@@ -95,3 +95,7 @@ issue-rank|tried|transaction|project=ACME|advisory|4294967295|4189522129|1|Exclu
 clickhouse-migration|tried|session||advisory|1128813379|1212501313|1|ExclusiveLock
 # captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)
 index-retirement|tried|session||advisory|1380275273|1380272472|1|ExclusiveLock
+# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:197)
+backlink-counts-expansion|tried|transaction||advisory|2422881690|0|2|ExclusiveLock
+# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:253)
+backlink-counts-ask|tried|transaction|ask=00000000-0000-4000-8000-000000000002|advisory|2422881690|3607216778|2|ExclusiveLock

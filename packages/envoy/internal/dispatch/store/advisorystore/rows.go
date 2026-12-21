@@ -256,6 +256,12 @@ const (
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
+	backlinkCountsExpansionTry    = `select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0)`
+	// backlinkCountsMarkedAskTry and backlinkCountsAskToFillTry try an ask's backlink-count key in
+	// the where of a select over asks, each over the column its select names the ask by: the
+	// recount's marked asks m(target_id), and the fill's elements a of its array.
+	backlinkCountsMarkedAskTry = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`
+	backlinkCountsAskToFillTry = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`
 )
 
 // The two storetest template locks take their class as $1, so a scheme of storetest's own rows
@@ -610,6 +616,23 @@ var (
 		KeyCapturedAt: "23442222",
 		Statements:    []Statement{{Tried, Session, hnswFreezeWorkTry}, {Exclusive, Session, hnswFreezeWorkExclusive}}, unlockSQL: hnswFreezeWorkUnlock,
 	}
+	// The kept counts' worker (refs.KeptCounts), which every process runs, tries
+	// BacklinkCountsExpansion before it turns pending rows into marks, and BacklinkCountsAsk for each
+	// ask it counts, in the where of the select that picks the asks.
+	BacklinkCountsExpansion = Row{
+		Name: "backlink-counts-expansion", Key: pair(hashName("backlink_counts"), literal(0)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The kept backlink counts' expansion: a unit of the worker turns the oldest pending rows (backlink_pending) into marks of the asks they reach, and deletes them.",
+		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (40001), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
+		KeyCapturedAt: "848e8ab9",
+		Statements:    []Statement{{Tried, Transaction, backlinkCountsExpansionTry}},
+	}
+	BacklinkCountsAsk = Row{
+		Name: "backlink-counts-ask", Key: pair(hashName("backlink_counts"), hashInput("")), Modes: Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (40001).",
+		ChanceMeeting: chance32 + " An ask whose id hashes to 0 gives backlink-counts-expansion's key. Every take of either row is a try, so such a meeting only leaves an ask's count, or the expansion, to a later unit.",
+		KeyCapturedAt: "848e8ab9",
+		Statements:    []Statement{{Tried, Transaction, backlinkCountsMarkedAskTry}, {Tried, Transaction, backlinkCountsAskToFillTry}},
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -623,7 +646,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement,
+	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

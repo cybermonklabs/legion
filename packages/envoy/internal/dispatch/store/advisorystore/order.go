@@ -473,12 +473,13 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // take it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet
 // cache's publication, the write of a merged head's kept CI runs, the meaning vector partition's
 // attach, the meaning vector index build, the index retirement and the ClickHouse migration runner
-// take their lock with no other; an HNSW freeze pass tries its work guard under its duty lease, on
-// a connection of its own; a move between equal neighbours tries its issue rank keys after its
-// owner locks (boardrank.TryRankKeys), which a try may do, since it waits for nothing; and the
-// priority members' lock comes after every lock a transaction takes, since the deferred triggers
-// of priority_members and issue_resolved take it at the commit and each boot fill's batch takes
-// no other.
+// take their lock with no other; the kept backlink counts' worker tries the expansion's key, or the
+// keys of the asks it counts, with no other lock; an HNSW freeze pass tries its work guard under
+// its duty lease, on a connection of its own; a move between equal neighbours tries its issue rank
+// keys after its owner locks (boardrank.TryRankKeys), which a try may do, since it waits for
+// nothing; and the priority members' lock comes after every lock a transaction takes, since the
+// deferred triggers of priority_members and issue_resolved take it at the commit and each boot
+// fill's batch takes no other.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -526,6 +527,8 @@ var Order = []string{
 	MergeWindowPostBudget.Name,
 	MergeBotStagingStart.Name,
 	CIMergedHead.Name,
+	BacklinkCountsExpansion.Name,
+	BacklinkCountsAsk.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
 	DutyLease.Name,

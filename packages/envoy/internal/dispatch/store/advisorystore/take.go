@@ -56,7 +56,11 @@ type Take struct {
 	// firstRefused marks a try of several keys that answers the first key it was not granted, and
 	// no row where it was granted every key (TryIssueRanks).
 	firstRefused bool
-	embedded     bool // Embed gave it a statement of the caller's
+	// answersGrants marks a try of a key for each row of a select of the caller's, whose every row
+	// names in its first column the input of a key it was granted (TryBacklinkCountsMarkedAsks):
+	// keys gathers those inputs as the rows are read.
+	answersGrants bool
+	embedded      bool // Embed gave it a statement of the caller's
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -414,6 +418,29 @@ func LockHNSWFreezeWork(mode Mode) Take {
 	return take(&HNSWFreezeWork, mode, Session, "", HNSWFreezeWorkNamespace)
 }
 
+// TryBacklinkCountsExpansion tries the key of the kept backlink counts' expansion, for its
+// transaction.
+func TryBacklinkCountsExpansion() Take {
+	return take(&BacklinkCountsExpansion, Tried, Transaction, "")
+}
+
+// TryBacklinkCountsMarkedAsks is the try of each marked ask's key in the where of the recount's
+// select, over m(target_id), the marked asks. TryBacklinkCountsAsksToFill is the try of each ask's
+// key in the where of the fill's select, over a, the elements of its array of asks. Embed the
+// fragment (Fragment) in that select, whose every row names in its first column an ask whose key
+// it was granted, and read the select through Query: it goes out alone, never in a batch. The
+// registry times, holds and records only the keys of the asks the select answers, and a select
+// that answers no row observes no wait.
+func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsAsk.Statements[0]) }
+
+func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
+
+// answeringGrants is a take of statement, a try of an ask's key for each row of a select
+// (answersGrants), which has gathered no key yet.
+func answeringGrants(statement Statement) Take {
+	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
+}
+
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
 // around its wait (lockwait.go), all in one round trip, and is timed on the server's clock as a
 // batch's take is (Batch.Send); a try, or a statement of the caller's that embeds the take (Embed),
@@ -569,10 +596,11 @@ type unlockResult struct {
 // a Scan or Values failure lets pgx end the statement and the tracer end the take (attempt.finish):
 // a batched take's clock, which its timed statement answers first in each row (timedStatement), the
 // last row's being its grant, and a traced try's answer, which tells the tracker whether it took its
-// key: an owner try's granted keys, a scalar try's boolean, and the row of the key a try of several
-// keys was refused (TryIssueRanks). The blocking owner statement returns only a fleet flag, so it
-// needs no key read. A batched take's rows hide the clock: their columns, field descriptions, raw
-// and decoded values and Scan are the statement's own. Scan runs a single
+// key: an owner try's granted keys, a scalar try's boolean, the row of the key a try of several
+// keys was refused (TryIssueRanks), and the key each row of a select that answers its grants names
+// (answersGrants). The blocking owner statement returns only a fleet flag, so it needs no key read.
+// A batched take's rows hide the clock: their columns, field descriptions, raw and decoded values
+// and Scan are the statement's own. Scan runs a single
 // pgx.RowScanner through the statement's own Scan on these rows, keeping the clock hidden while
 // letting pgx retain its failure and close the rows. Next decodes the clock and a scalar try's
 // answer through that Scan too, so a decode failure ends the rows before the tracer ends the take.
@@ -600,7 +628,7 @@ func (r *takeRows) Next() bool {
 		column = 1
 	}
 	tried := a.traced && a.take.statement.Mode == Tried
-	scalar := tried && !a.take.owners && !a.take.firstRefused
+	scalar := tried && !a.take.owners && !a.take.firstRefused && !a.take.answersGrants
 	if timed || scalar {
 		if cap(r.dest) < len(values) {
 			r.dest = make([]any, len(values))
@@ -631,6 +659,9 @@ func (r *takeRows) Next() bool {
 	}
 	if tried && a.take.firstRefused {
 		a.refused = true
+	}
+	if tried && a.take.answersGrants {
+		a.take.keys = append(a.take.keys, string(values[column]))
 	}
 	return true
 }
