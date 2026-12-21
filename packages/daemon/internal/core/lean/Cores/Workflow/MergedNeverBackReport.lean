@@ -128,7 +128,7 @@ inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
       MReach s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
-  | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : C5Reach.Pre s t r st →
+  | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
       MReach s t r (rerunPassed st (Case.index s r) place w)
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
       onMain (Case.task s r) = false → C5Reach.Pre s t r st →
@@ -333,6 +333,7 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   all_goals first
     | (apply C5Reach.Pre.base'; rfl)
     | exact moves_of_rerun ‹_›
+    | exact moves_of_rerun (C5Reach.rerun_of_and ‹_›)
     | exact moves_of_one g3 (stand_of_phase ‹_› ‹_›) (by decide)
     | exact moves_of_two g3 (stands_of_phase ‹_› ‹_›) (by decide) (by decide)
     | exact moves_of_review g3 ‹_›
@@ -441,7 +442,9 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
       simp only [Workflow.clearRound, putTask, List.length_set]; exact hti
     have hg := clearRound_getD_self hti
     exact KeepsMerged.settleRound hC hti' hl (by rw [hg]; exact hok) (by rw [hg]; exact hN)
-  | rerunPassed place w hp => exact KeepsMerged.rerunPassed (pre_keeps hc.1 hp)
+  | rerunPassed place w hm hp =>
+    obtain ⟨-, hl, -, -⟩ := move_facts hc hO hm hp
+    exact KeepsMerged.rerunPassed (pre_keeps hc.1 hp) hl
   | rerunReturn c reason n w hnm hp =>
     have hk := pre_keeps hc.1 hp
     have hC := KeepsMerged.clearReruns (ti := Case.index s r) hk

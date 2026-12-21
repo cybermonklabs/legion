@@ -2833,15 +2833,17 @@ theorem Ok.clearReruns {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (
 /-- S3: a stale step passed again at the merge: it leaves the reruns, the next runs, the merger is told. -/
 theorem Ok.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Ok s e A st)
     (hev : RerunEvent s e) : Ok s e A (rerunPassed st ti place w) := by
-  have h1 : Ok s e A { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with
-      reruns := (st.s.tasks.getD ti default).reruns.drop 1 } } :=
-    ok_write h (C5Frames.lines_putTask h.lines (C5Frames.linked_reruns (C5Frames.linked_getD h.lines ti) rfl rfl
-      (fun p hp => Or.inl (List.mem_of_mem_drop hp)))) id
-  unfold Workflow.rerunPassed
-  dsimp only [Id.run, pure, bind]
+  have hL : C5Frames.Linked s (Rows.passedRerun st ti) :=
+    C5Frames.linked_reruns (C5Frames.linked_getD h.lines ti) rfl rfl (fun p hp => Or.inl (List.mem_of_mem_drop hp))
+  have h1 : Ok s e A { st with s.tasks := putTask st.s.tasks ti (Rows.passedRerun st ti) } :=
+    ok_write h (C5Frames.lines_putTask h.lines hL) id
+  have hE : Ok s e A (Rows.rerunEnded st ti w) := ok_emit' (Ok.forgetRunningAgent h1) rfl
+  rw [Rows.rerunPassed_eq]
   split
   · exact h
-  · exact Ok.tellMerger (Ok.oweRerun (ok_emit' (Ok.forgetRunningAgent h1) rfl) hev)
+  · split
+    · exact Ok.takeMerge hE hL
+    · exact Ok.tellMerger (Ok.oweRerun hE hev)
 
 /-- The task's round cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
 theorem Ok.clearRound {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (clearRound st ti) := by

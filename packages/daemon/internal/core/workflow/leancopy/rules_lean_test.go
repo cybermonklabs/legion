@@ -2094,6 +2094,46 @@ func TestLean_Faults_OnMainOutsideMoves_control_clarify_here(t *testing.T) {
 	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.control_clarify_here")
 }
 
+// bc1627a4 (kept at 1d26d7c0): the old pass of a stale step at the merge, which leaves a merge already made untaken
+// after the last rerun passed, refuted by LastRerunTakes, with the copy's controls on the take test's three cases.
+
+var faultsLastRerunIdles = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LastRerunIdles",
+	"Workflow.Faults.LastRerunIdles.rerunPassed_last_takes",
+	"Workflow.Faults.LastRerunIdles.fires",
+	"Workflow.Faults.LastRerunIdles.refutes",
+	"Workflow.Faults.LastRerunIdles.control",
+	"Workflow.Faults.LastRerunIdles.control_here",
+	"Workflow.Faults.LastRerunIdles.control_open",
+	"Workflow.Faults.LastRerunIdles.control_stale")
+
+func TestLean_Faults_LastRerunIdles_rerunPassed_last_takes(t *testing.T) {
+	faultsLastRerunIdles.Check(t, "Workflow.Faults.LastRerunIdles.rerunPassed_last_takes")
+}
+
+func TestLean_Faults_LastRerunIdles_fires(t *testing.T) {
+	faultsLastRerunIdles.Check(t, "Workflow.Faults.LastRerunIdles.fires")
+}
+
+func TestLean_Faults_LastRerunIdles_refutes(t *testing.T) {
+	faultsLastRerunIdles.Check(t, "Workflow.Faults.LastRerunIdles.refutes")
+}
+
+func TestLean_Faults_LastRerunIdles_control(t *testing.T) {
+	faultsLastRerunIdles.Check(t, "Workflow.Faults.LastRerunIdles.control")
+}
+
+func TestLean_Faults_LastRerunIdles_control_here(t *testing.T) {
+	faultsLastRerunIdles.Check(t, "Workflow.Faults.LastRerunIdles.control_here")
+}
+
+func TestLean_Faults_LastRerunIdles_control_open(t *testing.T) {
+	faultsLastRerunIdles.Check(t, "Workflow.Faults.LastRerunIdles.control_open")
+}
+
+func TestLean_Faults_LastRerunIdles_control_stale(t *testing.T) {
+	faultsLastRerunIdles.Check(t, "Workflow.Faults.LastRerunIdles.control_stale")
+}
+
 // W2: a review decides the members of the round alone, and only members wait on GitHub (CoreDeletions' gap 8); the
 // table on the step, and the old readings planted, each refuted by its rule, with the copy's controls.
 

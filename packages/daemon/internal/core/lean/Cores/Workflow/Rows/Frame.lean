@@ -179,6 +179,26 @@ theorem taskIndex_getD_self (l : List Task) (id : String) :
     | nil => simp [taskIndex_eq, firstIndex]
     | cons a as => simp [taskIndex_eq, firstIndex]
 
+/-- The id of a task of the list finds a task of the list with that id. -/
+theorem taskIndex_found_id {l : List Task} {i : Nat} (hi : i < l.length) :
+    (taskIndex l (l.getD i default).id).1 < l.length ∧
+      (l.getD (taskIndex l (l.getD i default).id).1 default).id = (l.getD i default).id := by
+  have hget : l.getD i default = l[i] := by simp [List.getD_eq_getElem?_getD, hi]
+  have hmem : (l.getD i default).id ∈ l.map (·.id) :=
+    List.mem_map.mpr ⟨_, by rw [hget]; exact List.getElem_mem hi, rfl⟩
+  cases hf : firstIndex (l.getD i default).id (l.map (·.id)) with
+  | none => exact absurd hmem (firstIndex_none hf)
+  | some k =>
+    have hk : (taskIndex l (l.getD i default).id).1 = k := by rw [taskIndex_eq, hf]; rfl
+    rw [hk]
+    have hg := firstIndex_some_get hf
+    simp only [List.getElem?_map, Option.map_eq_some_iff] at hg
+    obtain ⟨u, hu, hid⟩ := hg
+    have hkl : k < l.length := (List.getElem?_eq_some_iff.mp hu).1
+    refine ⟨hkl, ?_⟩
+    rw [List.getD_eq_getElem?_getD, hu, Option.getD_some]
+    exact hid
+
 /-! ## The frame -/
 
 /-- What `enter` keeps of each task: its id, place, count of returns and line. -/
@@ -432,6 +452,100 @@ theorem takeMerge_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : St
       putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_tasks, tellEnded_tasks]
+
+/-! ### A stale step's pass at the merge (`rerunPassed`), by its three exits (CoreDeletions-2's bc1627a4) -/
+
+/-- The task a stale step's pass at the merge writes at `ti`: its reruns but the first. -/
+def passedRerun (st : Stepping) (ti : Nat) : Task :=
+  { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 }
+
+/-- The stepping a stale step's pass leaves before its last line: the task written (`passedRerun`), its running agent
+forgotten, its run ended passed. -/
+def rerunEnded (st : Stepping) (ti : Nat) (w : StepRecord) : Stepping :=
+  (emit (forgetRunningAgent { st with s.tasks := putTask st.s.tasks ti (passedRerun st ti) } (passedRerun st ti).id)
+    { (default : Effect) with kind := EffectEndStep, step := { w with result := ResultPassed } }).2
+
+/-- The pass takes the merge already made (bc1627a4): the task's place is a step of its line and `takesMergeNow` (its own
+pull request merged to main, no close held, no rerun left). -/
+def rerunTakes (st : Stepping) (ti : Nat) (w : StepRecord) : Bool :=
+  (stepAt (passedRerun st ti) (passedRerun st ti).«at»).2 && takesMergeNow (rerunEnded st ti w).s (passedRerun st ti)
+
+theorem rerunPassed_eq (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
+    rerunPassed st ti place w =
+      if ((st.s.tasks.getD ti default).reruns.head? != some place) = true then st
+      else if rerunTakes st ti w = true then
+        takeMerge (rerunEnded st ti w) (passedRerun st ti) (stepAt (passedRerun st ti) (passedRerun st ti).«at»).1
+          (claimOf (rerunEnded st ti w).s (passedRerun st ti) (passedRerun st ti).«at») default
+      else tellMerger (oweRerun (rerunEnded st ti w) ti (rerunEnded st ti w).s.pullRequest.resetWhy) ti := by
+  unfold rerunPassed rerunTakes rerunEnded passedRerun
+  rfl
+
+theorem rerunEnded_tasks (st : Stepping) (ti : Nat) (w : StepRecord) :
+    (rerunEnded st ti w).s.tasks = putTask st.s.tasks ti (passedRerun st ti) := by
+  unfold rerunEnded
+  simp only [emit_tasks, forgetRunningAgent_tasks]
+
+theorem rerunTakes_reruns {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true) :
+    (passedRerun st ti).reruns = [] := by
+  unfold rerunTakes takesMergeNow at h
+  simp only [Bool.and_eq_true, List.isEmpty_iff] at h
+  exact h.2.2
+
+theorem rerunTakes_onMain {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true) :
+    onMainByOwnPullRequest (passedRerun st ti) = true := by
+  unfold rerunTakes takesMergeNow takesMergeAtMove at h
+  simp only [Bool.and_eq_true] at h
+  exact h.2.1.1
+
+/-- A stale step that passes is the first of the reruns of a task of the list. -/
+theorem rerunPassed_lt {st : Stepping} {ti : Nat} {place : Int64}
+    (h : ¬ ((st.s.tasks.getD ti default).reruns.head? != some place) = true) : ti < st.s.tasks.length := by
+  refine Classical.byContradiction fun hge => h ?_
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
+  rfl
+
+/-- What a stale step's pass writes of the tasks: nothing, its task's reruns, or, where it takes the merge already made
+(`rerunTakes`), its task's reruns and then that task, verifying, at its id's index. -/
+theorem rerunPassed_tasks (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
+    (rerunPassed st ti place w).s.tasks = st.s.tasks ∨
+      (rerunPassed st ti place w).s.tasks = putTask st.s.tasks ti (passedRerun st ti) ∨
+      (rerunTakes st ti w = true ∧ ti < st.s.tasks.length ∧
+        (rerunPassed st ti place w).s.tasks = putTask (putTask st.s.tasks ti (passedRerun st ti))
+          (taskIndex (putTask st.s.tasks ti (passedRerun st ti)) (passedRerun st ti).id).1
+          { passedRerun st ti with state := TaskVerifying }) := by
+  rw [rerunPassed_eq]
+  split
+  · exact Or.inl rfl
+  · rename_i hh
+    split
+    · rename_i ht
+      refine Or.inr (Or.inr ⟨ht, rerunPassed_lt hh, ?_⟩)
+      rw [takeMerge_tasks, rerunEnded_tasks]
+    · refine Or.inr (Or.inl ?_)
+      rw [tellMerger_tasks, oweRerun_tasks, rerunEnded_tasks]
+
+/-- Where the pass takes the merge, the task at `ti` afterwards owes no rerun, whichever index the take wrote. -/
+theorem reruns_take {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true)
+    (hlt : ti < st.s.tasks.length) (k : Nat) :
+    ((putTask (putTask st.s.tasks ti (passedRerun st ti)) k
+      { passedRerun st ti with state := TaskVerifying }).getD ti default).reruns = [] := by
+  have hr := rerunTakes_reruns h
+  have hl : ti < (putTask st.s.tasks ti (passedRerun st ti)).length := by
+    simp only [putTask, List.length_set]; exact hlt
+  by_cases hk : k = ti
+  · subst hk
+    have hU : ((st.s.tasks.set k (passedRerun st k)).set k { passedRerun st k with state := TaskVerifying }).getD k
+        default = { passedRerun st k with state := TaskVerifying } := by
+      rw [List.set_set]
+      simp [List.getD_eq_getElem?_getD, hlt]
+    simp only [putTask]
+    rw [hU]
+    exact hr
+  · have hP : (putTask st.s.tasks ti (passedRerun st ti)).getD ti default = passedRerun st ti := by
+      simp only [putTask] at hl ⊢
+      simp [List.getD_eq_getElem?_getD, hlt]
+    rw [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne hk, ← List.getD_eq_getElem?_getD, hP]
+    exact hr
 
 /-- `enterReady` writes at most the task at its id's index, keeping its key. -/
 theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)

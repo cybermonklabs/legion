@@ -1391,15 +1391,24 @@ theorem Adds.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRe
   frame_unfold [Workflow.rerunPassed]
   repeat' frame_step
 
-/-- A stale step's pass at the merge keeps the count of returns of its task: it writes only the task's reruns. -/
+/-- A stale step's pass at the merge keeps the count of returns of its task: it writes only the task's reruns, and the
+take of a merge already made (bc1627a4) only its state. -/
 theorem rerunPassed_pass (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord)
     (hti : ti < st.s.tasks.length) :
     ((rerunPassed st ti place w).s.tasks.getD ti default).pass = (st.s.tasks.getD ti default).pass := by
-  unfold rerunPassed
-  simp only [Id.run_pure, Id.run_bind]
-  split
-  · rfl
-  · simp [Rows.tellMerger_tasks, Rows.oweRerun_tasks, Workflow.emit, putTask, hti, Rows.forgetRunningAgent_tasks]
+  have hP : (putTask st.s.tasks ti (Rows.passedRerun st ti)).getD ti default = Rows.passedRerun st ti := by
+    simp [putTask, List.getD_eq_getElem?_getD, hti]
+  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, -, e⟩
+  · rw [e]
+  · rw [e, hP]; rfl
+  · rw [e]
+    generalize (taskIndex (putTask st.s.tasks ti (Rows.passedRerun st ti)) (Rows.passedRerun st ti).id).1 = k
+    by_cases hk : k = ti
+    · subst hk
+      simp [putTask, List.getD_eq_getElem?_getD, hti, Rows.passedRerun]
+    · simp only [putTask] at hP ⊢
+      rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne hk, ← List.getD_eq_getElem?_getD, hP]
+      rfl
 
 /-! ### `Keys`: the functions of the merge's gate and of the reviewer's tell -/
 

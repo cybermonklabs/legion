@@ -719,18 +719,25 @@ theorem KeepsDone.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : 
 theorem KeepsDone.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (clearReruns x ti) :=
   KeepsDone.put (i := ti) h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl)
 
-/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts. -/
+/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts, or, past
+the last rerun of a task whose own pull request merged to main, the merge already made is taken (bc1627a4). -/
 theorem KeepsDone.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KeepsDone a x) :
     KeepsDone a (rerunPassed x ti place w) := by
-  unfold Workflow.rerunPassed
-  simp only [Id.run_pure, Id.run_bind]
+  rw [Rows.rerunPassed_eq]
   split
   · exact h
-  · have hp : KeepsDone a
-        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
-          reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
+  · rename_i hh
+    have hp : KeepsDone a { x with s.tasks := putTask x.s.tasks ti (Rows.passedRerun x ti) } :=
       KeepsDone.put (i := ti) h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl)
-    exact KeepsDone.tellMerger (KeepsDone.oweRerun (KeepsDone.emit (KeepsDone.forgetRunningAgent hp)))
+    have hE : KeepsDone a (Rows.rerunEnded x ti w) := KeepsDone.emit (KeepsDone.forgetRunningAgent hp)
+    split
+    · have hk : (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 = ti := by
+        rw [← h.index]; exact Rows.taskIndex_nodup h.nodup (Rows.rerunPassed_lt hh)
+      refine KeepsDone.takeMerge hE ?_
+      show TaskOK a.s (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 _
+      rw [hk]
+      exact TaskOK.congr (h.task ti) rfl rfl rfl
+    · exact KeepsDone.tellMerger (KeepsDone.oweRerun hE)
 
 theorem KeepsDone.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsDone a x) :
     KeepsDone a (roundOpens x ti by_ w) := by

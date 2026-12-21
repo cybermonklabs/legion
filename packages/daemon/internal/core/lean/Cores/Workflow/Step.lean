@@ -581,14 +581,20 @@ def clearReruns (st : Stepping) (ti : Nat) : Stepping :=
 
 /-- S3 (LEGION, 2026-12-17 23:31Z, point 2): the stale step at `place` passed again in place at the merge. Its run ends
 passed, so the task no longer holds that step's agent (S3OnMain's finding of 2026-12-20 10:58Z: kept, two tasks'
-crossed reruns each waited for the other's finished agent), it leaves the task's reruns, and the next stale step runs,
-or with none left the merger is told (A8). -/
+crossed reruns each waited for the other's finished agent), it leaves the task's reruns, and the next stale step runs.
+With none left the merge already made of the task's own pull request is taken here (`takesMergeNow`), since the move
+that would have taken it ran before that merge (CoreDeletions-2's bc1627a4, CHECK's stall of 2026-12-20 22:09Z; Go
+`approval.go:224-247` at bc1627a4); else the merger is told (A8). -/
 def rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (worked : StepRecord) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   if t.reruns.head? != some place then return st
-  let st := { st with s.tasks := putTask st.s.tasks ti { t with reruns := t.reruns.drop 1 } }
+  let t := { t with reruns := t.reruns.drop 1 }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
   let st := forgetRunningAgent st t.id
   let st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
+  let (step, ok) := stepAt t t.«at»
+  if ok && takesMergeNow st.s t then
+    return takeMerge st t step (claimOf st.s t t.«at») default
   return tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
 
 /-- `settleRound`'s round stuck other than on the merge state (doc.go:746-755): a review deferred or owed a merge

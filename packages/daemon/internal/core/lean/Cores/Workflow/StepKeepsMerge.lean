@@ -720,12 +720,16 @@ theorem HoldsOf.drop {t : Task} (h : HoldsOf id t) : HoldsOf id { t with reruns 
     rw [hr]
     rfl
 
-/-- S3 (point 2): a stale step's pass keeps the task's place and drops its own place from the reruns. -/
+/-- S3 (point 2): a stale step's pass keeps the task's place and drops its own place from the reruns; where it passes
+the last rerun of a task whose own pull request merged to main it takes that merge, the task owing no rerun
+(CoreDeletions-2's bc1627a4). -/
 theorem Stays.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Stays id x) :
     Stays id (rerunPassed x ti place w) := by
-  rcases C5Reach.rerunPassed_tasks x ti place w with e | e
+  rcases Rows.rerunPassed_tasks x ti place w with e | e | ⟨ht, -, e⟩
   · exact Stays.tasks h e
   · exact Stays.ofList (StaysIn.set h (HoldsOf.drop (h.getD ti))) e
+  · exact Stays.ofList (StaysIn.set (StaysIn.set h (HoldsOf.drop (h.getD ti)))
+      (HoldsOf.free (Rows.rerunTakes_reruns ht))) e
 
 set_option maxHeartbeats 2000000 in
 theorem Stays.enter {x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}

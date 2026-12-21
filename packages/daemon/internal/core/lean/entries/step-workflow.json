@@ -190,6 +190,7 @@
       "Cores.Workflow.ClarifyFailure",
       "Cores.Workflow.Faults.ClarifySilent",
       "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "Cores.Workflow.Faults.LastRerunIdles",
       "Cores.Workflow.Witnesses.ClearedEntryReview",
       "Cores.Workflow.Faults.ClearedEntryMoves",
       "Cores.Workflow.RoundMembers",
@@ -5868,6 +5869,41 @@
       "name": "Workflow.Faults.OnMainOutsideMoves.control_clarify_here",
       "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
       "test": "TestLean_Faults_OnMainOutsideMoves_control_clarify_here"
+    },
+    {
+      "name": "Workflow.Faults.LastRerunIdles.rerunPassed_last_takes",
+      "module": "Cores.Workflow.Faults.LastRerunIdles",
+      "test": "TestLean_Faults_LastRerunIdles_rerunPassed_last_takes"
+    },
+    {
+      "name": "Workflow.Faults.LastRerunIdles.fires",
+      "module": "Cores.Workflow.Faults.LastRerunIdles",
+      "test": "TestLean_Faults_LastRerunIdles_fires"
+    },
+    {
+      "name": "Workflow.Faults.LastRerunIdles.refutes",
+      "module": "Cores.Workflow.Faults.LastRerunIdles",
+      "test": "TestLean_Faults_LastRerunIdles_refutes"
+    },
+    {
+      "name": "Workflow.Faults.LastRerunIdles.control",
+      "module": "Cores.Workflow.Faults.LastRerunIdles",
+      "test": "TestLean_Faults_LastRerunIdles_control"
+    },
+    {
+      "name": "Workflow.Faults.LastRerunIdles.control_here",
+      "module": "Cores.Workflow.Faults.LastRerunIdles",
+      "test": "TestLean_Faults_LastRerunIdles_control_here"
+    },
+    {
+      "name": "Workflow.Faults.LastRerunIdles.control_open",
+      "module": "Cores.Workflow.Faults.LastRerunIdles",
+      "test": "TestLean_Faults_LastRerunIdles_control_open"
+    },
+    {
+      "name": "Workflow.Faults.LastRerunIdles.control_stale",
+      "module": "Cores.Workflow.Faults.LastRerunIdles",
+      "test": "TestLean_Faults_LastRerunIdles_control_stale"
     },
     {
       "name": "Workflow.step_merged_never_back",
@@ -12304,6 +12340,16 @@
       "test": "TestLean_Faults_OnMainOutsideMoves_refutes_clarify",
       "valid": "Workflow.Faults.OnMainOutsideMoves.control_clarify",
       "valid_test": "TestLean_Faults_OnMainOutsideMoves_control_clarify"
+    },
+    {
+      "id": "last-rerun-idles",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LastRerunIdles",
+      "refutes": "Workflow.Faults.LastRerunIdles.rerunPassed_last_takes",
+      "witness": "Workflow.Faults.LastRerunIdles.refutes",
+      "test": "TestLean_Faults_LastRerunIdles_refutes",
+      "valid": "Workflow.Faults.LastRerunIdles.control",
+      "valid_test": "TestLean_Faults_LastRerunIdles_control"
     },
     {
       "id": "merged-passed-pull-request-moves",
