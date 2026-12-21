@@ -84,8 +84,20 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual((sample['id'], sample['metadata']['sample_commit']), ('case1', 'rev1'))
         self.assertEqual(sample['scores']['label']['value'], 'bad_count')
         self.assertEqual(sample['scores']['label']['explanation'], 'The output is not a pass.')
+        self.assertEqual(sample['scores']['label']['answer'], 'Evidence lines: 2')
         call, result, correction, answer = sample['messages']
         self.assertEqual(call['tool_calls'][0]['id'], result['tool_call_id'])
         self.assertEqual(result['content'], 'exited 1')
         self.assertEqual(correction['content'], 'Read the result before reporting.')
         self.assertEqual(answer['content'], 'I will fix the failed check.')
+
+    def test_export_preserves_tool_errors_and_distinguishes_background_results(self):
+        from export import build_packet
+        item = episode(1)
+        item['before'][1]['raw'] = {'content': 'exited 1', 'toolCallId': 'call', 'isError': True}
+        item['after'].append({'kind': 'async_result', 'raw_line': 5, 'text': 'Delayed check failed'})
+        [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
+        self.assertEqual(sample['messages'][1]['error']['type'], 'unknown')
+        self.assertEqual(sample['messages'][1]['content'], 'exited 1')
+        self.assertNotEqual(sample['messages'][-1]['role'], 'user')
+        self.assertIn('Delayed check failed', sample['messages'][-1]['content'])

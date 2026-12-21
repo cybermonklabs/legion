@@ -105,11 +105,13 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None, *, 
             f'Owner messages: {len(in_window)}. Classified: {sum(r["status"] == "classified" for r in results)}.',
             'Counts describe the messages read in this window, not a causal comparison.',
             'For each kind, a broadcast sent to several sessions counts as one correction.',
-            f'Eligible for independent reading: {sum(e["status"] == "linked" and e["id"] in in_window for e in episodes)} linked messages.',
-            '',
-            '## Exclusions and gaps', '', '| Reason | Count |', '| --- | ---: |']
+            f'Eligible for independent reading: {sum(e["status"] == "linked" and e["id"] in in_window for e in episodes)} linked messages.']
     if 'classifier' in metadata:
         text.insert(6, f'Classifier: {CLASSIFIERS[metadata["classifier"]]}.')
+    if reviews and reviews.dismissed:
+        text.append(f'Authenticated page reviews rejected {len(reviews.dismissed)} proposed labels. '
+                    'The counts exclude them; the independent reading compares the original classifier.')
+    text += ['', '## Exclusions and gaps', '', '| Reason | Count |', '| --- | ---: |']
     text.extend(f'| {_cell(key.replace("_", " "))} | {value} |' for key, value in sorted(exclusions.items()))
     if coverage := metadata.get('source_coverage'):
         text += ['', '## Source coverage', '',

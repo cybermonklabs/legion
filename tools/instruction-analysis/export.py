@@ -44,9 +44,13 @@ def _turn(row):
             {'id': row['tool_call_id'], 'function': row['role'], 'arguments': {'raw': text}}]}
     if kind in {'tool_result', 'async_result'}:
         if call_id := raw.get('toolCallId') or row.get('tool_call_id'):
-            return {'role': 'tool', 'content': text, 'tool_call_id': call_id,
-                    'function': raw.get('toolName') or row.get('role')}
-        return {'role': 'user', 'content': text}
+            message = {'role': 'tool', 'content': text, 'tool_call_id': call_id,
+                       'function': raw.get('toolName') or row.get('role')}
+            if raw.get('isError') is True:
+                message['error'] = {'type': 'unknown', 'message': 'The tool reported a failure.'}
+            return message
+        marker = 'Background tool result' if kind == 'async_result' else 'Unlinked tool result'
+        return {'role': 'assistant', 'content': f'[{marker}]\n{text}'}
     message = {'role': 'assistant', 'content': text}
     if isinstance(content, list):
         calls = [{'id': part['id'], 'function': part['name'], 'arguments': _arguments(part['arguments'])}
@@ -72,6 +76,7 @@ def build_packet(batch, dataset):
                                          'session_id': episode['session_id'], 'raw_file': episode.get('raw_file'),
                                          'raw_line': episode['message']['raw_line']},
                             'scores': {'label': {'value': proposal['kind'], 'explanation': proposal['reason'],
+                                                 'answer': 'Evidence lines: ' + ', '.join(map(str, proposal['lines'])),
                                                  'metadata': {'lines': proposal['lines']}}}})
     if not samples:
         raise SourceError('no classified cases in the review batch')
@@ -121,6 +126,7 @@ def run(args):
         batch = weekly_batch(read_rows(args.input / 'episodes.jsonl'), read_rows(args.input / 'labels.jsonl'),
                              args.week_start, seed=args.seed)
         packet = build_packet(batch, args.dataset)
+        packet['eval']['metadata']['review_batch'] = {'week_start': args.week_start.isoformat(), 'seed': args.seed}
         write_packet(args.output, packet)
     except (ValueError, OSError, SourceError) as exc:
         print(f'export: {exc}', file=sys.stderr)
