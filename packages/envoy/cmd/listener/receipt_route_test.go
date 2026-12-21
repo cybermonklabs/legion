@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -122,21 +121,14 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 	}
 }
 
-// publishForReceipts sends body to the publish route on rig's broker-token listener, under the
-// broker token token, or under the shared bearer when token is empty: the bearer any caller of the
-// route can present, which a row uses to name a daemon's session without the daemon's token.
+// publishForReceipts sends body to the publish route under the broker token token, or, when token is
+// empty, under the shared bearer on the listener that requires it and takes broker tokens beside it
+// (rig.daemon): the bearer every caller of that listener holds, which a row presents to name a
+// daemon's session without the daemon's token.
 func publishForReceipts(t *testing.T, rig *brokerRig, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	var request *http.Request
 	if token != "" {
-		request = brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/publish", token, body)
-	} else {
-		request = httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body))
-		request.Host = "127.0.0.1:9020"
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+		return rig.send(t, token, "/v1/messages/publish", body)
 	}
-	recorder := httptest.NewRecorder()
-	rig.handler.ServeHTTP(recorder, request)
-	return recorder
+	return publishAs(rig.daemon, []byte(body), "Bearer "+listenerTestToken)
 }
