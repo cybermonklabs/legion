@@ -1087,9 +1087,10 @@ export function createLegionTool(deps: {
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps, from their joined work. A task without implementation can name a subset of its `needs` in `attests`, using the same references. " +
-        "An implementing task's testing and review attest its own work, so it cannot name `attests`. A dependency's pass is not an attestation permitting merge. Independent tasks " +
-        "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
+        "passes its own steps, from their joined work. A task without implementation can use `attests` to select the implementation tasks it directly needs, using the same references as `needs`. " +
+        "An implementing task's testing and review attest its own work, so it cannot name `attests`. " +
+        "Give a later version without `attests` if the issue's run started before task attestations. " +
+        "A dependency's pass is not an attestation permitting merge. Independent tasks run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +

@@ -258,11 +258,12 @@ steps. Each task has its own branch; a later task can join the work of its neede
 and review, and its attestation of their joined work gates the merge.
 
 An integration task has testing or review steps and no implementation step.
-To attest only some of the tasks it needs, list those task references in `attests`, in the same form as `needs`.
+To attest only some of the implementation tasks it directly needs, list those task references in `attests`, in the same form as `needs`.
 For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
 Without `attests`, Legion resolves attestation targets from `needs`, including implementation tasks reached through integration tasks.
-Legion refuses a target that the task does not need or that names no task in the plan.
+Legion refuses a target that the task does not need, that names no task in the plan, or that names a task with no implementation step.
 A task with an implementation step attests its own work, so it cannot name `attests`.
+An issue that started before task attestations keeps its original completion rules. Give a later plan for that run without `attests`.
 
 A testing or review step cannot use the same agent key as an implementation step of a task it attests.
 Give the attester a different key or leave its key empty.

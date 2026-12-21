@@ -817,6 +817,77 @@ func TestRegisterPlanRefusesInvalidExplicitAttestationTargets(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRefusesToAttestANonImplementingDependency(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a := taskBlock("a", "implementer reviewer")
+	b := needing(taskBlock("b", "tester"), "a")
+	review := needing(taskBlock("review", "reviewer"), "b")
+	review.Attributes["attests"] = "b"
+	w.h.handoffs.givePlan(childDoc, 1, a, b, review)
+	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+	requireAttestationRefusal(t, answer, "review", "task b", "has no implementation step", "Remove b from attests")
+	if versions := w.versionsOf(t, 1); len(versions) != 0 {
+		t.Errorf("the refused plan recorded versions %+v", versions)
+	}
+}
+
+func TestRegisterPlanDoesNotSilentlyIgnoreAttestsInAStartedRun(t *testing.T) {
+	for _, legacy := range []bool{true, false} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			a, b := taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer")
+			integration := needing(taskBlock("integration", "tester"), "a b")
+			w.h.handoffs.givePlan(childDoc, 1, a, b, integration)
+			grant := w.root.grant(t)
+			if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+				t.Fatalf("register first plan = %d: %s", answer.Code, answer.Body)
+			}
+			if legacy {
+				if _, err := w.h.store.Pool().Exec(t.Context(), "alter table run_retros alter column task_attestations set default false"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.firstStep(t)
+			read := func() *record.StoredPlan {
+				t.Helper()
+				var stored *record.StoredPlan
+				if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					stored, err = record.NewStore().Plan(ctx, tx, "LEGION-209", 1)
+					return err
+				}); err != nil || stored == nil {
+					t.Fatalf("read plan after the run started: %v", err)
+				}
+				return stored
+			}
+			before := read()
+			target, _ := before.TaskOf("a")
+			attester, _ := before.TaskOf("integration")
+			if before.TaskAttestations == legacy || target.State != record.TaskRunning || attester.State != record.TaskWaiting {
+				t.Fatalf("wrong run for the control: mode=%t, a=%s, integration=%s", before.TaskAttestations, target.State, attester.State)
+			}
+			integration.Attributes["attests"] = "a"
+			w.h.handoffs.givePlan(childDoc, 2, a, b, integration)
+			answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
+			if legacy {
+				requireAttestationRefusal(t, answer, "integration", "run started without task attestations", "Remove attests")
+				if versions := w.versionsOf(t, 1); len(versions) != 1 {
+					t.Errorf("the refused plan recorded versions %+v", versions)
+				}
+				return
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register later plan = %d: %s", answer.Code, answer.Body)
+			}
+			if got := read().AttestedInputs("integration", 1); !slices.Equal(got, []string{"a"}) {
+				t.Errorf("later plan's integration task attests %q, want [a]", got)
+			}
+		})
+	}
+}
+
 func TestRegisterPlanRefusesAnImplementationTaskExcludedByExplicitAttests(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()

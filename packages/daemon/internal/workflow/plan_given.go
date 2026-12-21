@@ -273,6 +273,11 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if given.taken {
 		return given, nil, nil
 	}
+	if given.recorded && (given.stored == nil || !given.stored.TaskAttestations) {
+		if refusal, err := e.legacyAttestsRefusal(ctx, tx, &fact); err != nil || refusal != nil {
+			return givenVersion{}, refusal, err
+		}
+	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	if !generatedOwnerAlone {
 		if refused := versionAttestationRefusals(fact.Plan.Tasks, given.steps, given.stored); len(refused) != 0 {
@@ -310,6 +315,25 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	return given, nil, nil
+}
+
+func (e *Engine) legacyAttestsRefusal(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven) (*intake.Refusal, error) {
+	at := slices.IndexFunc(fact.Plan.Tasks, func(task plan.Task) bool { return task.Attests != nil })
+	if at < 0 {
+		return nil, nil
+	}
+	// A missing run row leaves the mode undecided. Changing the mode of a started run
+	// would reinterpret the task states and passed heads it has already recorded.
+	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil || run == nil || run.TaskAttestations {
+		return nil, err
+	}
+	task := fact.Plan.Tasks[at].ID
+	return intake.PlanRefused([]plan.Refusal{{
+		Task: task,
+		Reason: fmt.Sprintf("task %s names attests, but the run started without task attestations. "+
+			"Remove attests from the plan. Give the revised version.", task),
+	}}), nil
 }
 
 // nameClaims is issue's stored claims by name, each with its role and the key whose agent's
