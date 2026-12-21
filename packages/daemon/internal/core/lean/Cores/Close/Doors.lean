@@ -20,6 +20,8 @@ control.
   judged. The judge closes on the checks only where its wait is done.
 - A person's todo on an active wait is a request for new work; every other status is set back.
 - The merge enters verifying, where the judge decides, in a tree that lingers too.
+- A task completion that would write done leaves an active next change to its judge. Otherwise,
+  if this generation's own pull request merged in its run, it enters verifying and starts the wait.
 
 `doors_sound`: a door writes done for a merged issue only as the close on its checks of a done
 wait, or as a person's close. `doors_done_means`: with guarantee 7b's first statement, a done
@@ -42,6 +44,15 @@ inductive Writer where
   | controller
   deriving DecidableEq, Repr
 
+/-- The standing and merge facts read by `putScopeAt` after a task's move. -/
+structure TaskCompletion where
+  wouldStandDone : Bool
+  inWorkflow : Bool
+  phase : String
+  worksOpenChange : Bool
+  ownPullRequestMergedInRun : Bool
+  deriving DecidableEq, Repr
+
 /-- A door to the close of a merged issue whose close waits. -/
 inductive Door where
   /-- A status `status` written in Dispatch by `writer`. -/
@@ -52,6 +63,8 @@ inductive Door where
   | judge
   /-- An authorized todo that resumes a controller's park, after validating the parked issue. -/
   | resumeParked
+  /-- The common standing writer after a task completion, including the core adapter's move. -/
+  | taskCompletion (completion : TaskCompletion)
   deriving DecidableEq, Repr
 
 /-- What a door does. -/
@@ -74,6 +87,12 @@ inductive Action where
   | parkWait
   /-- Leave the park using the rule for the place that was paused. -/
   | resumeWait
+  /-- Start the close's wait when writing the last task's derived standing. -/
+  | enterVerifyingAndWait
+  /-- Leave an active next change to `judgeOpenChange`; only `endChange` clears it. -/
+  | judgeOpenChange
+  /-- No close-specific diversion; the standing writer keeps its ordinary decision. -/
+  | writeTaskStanding
   deriving DecidableEq, Repr
 
 /-- How a door wrote done. -/
@@ -97,6 +116,12 @@ def decide : Door → Action
   | .merge _ => .enterVerifying
   | .judge => .judgeClose
   | .resumeParked => .resumeWait
+  | .taskCompletion c =>
+    if c.wouldStandDone && c.inWorkflow && c.phase != "verifying" then
+      if c.worksOpenChange then .judgeOpenChange
+      else if c.ownPullRequestMergedInRun then .enterVerifyingAndWait
+      else .writeTaskStanding
+    else .writeTaskStanding
 
 /-- The done an action writes for the issue whose close reads `f`: the judge closes on the checks
 of a done wait (`closeOnChecks`), a person's close ends the wait, and the merge's own row closes on
@@ -106,7 +131,43 @@ def writesDone (a : Action) (f : Rules.Facts) : Option DoneBy :=
   | .setBackAndJudge | .judgeClose => if (Rules.closeWaitOf f).done then some .closeOnChecks else none
   | .personsClose => some .personsClose
   | .closeAtMerge => if (Rules.closeWaitOf f).done then some .atMerge else none
-  | .request | .setBack | .enterVerifying | .parkWait | .resumeWait => none
+  | .request | .setBack | .enterVerifying | .parkWait | .resumeWait
+  | .enterVerifyingAndWait | .judgeOpenChange | .writeTaskStanding => none
+
+/-- The part of a task completion's standing changed by the close: its phase, whether its
+change is open, and whether this action enters a fresh verification wait. -/
+structure CompletionStanding where
+  phase : String
+  openChange : Bool
+  enteredWait : Bool
+  deriving DecidableEq, Repr
+
+/-- `endsChange` is the open-change judge's verdict that calls `endChange`: no own pull request
+opened and all carried reasons are resolved. An unresolved change keeps its earlier phase. -/
+def completionAfter (a : Action) (c : TaskCompletion) (endsChange : Bool) : CompletionStanding :=
+  match a with
+  | .enterVerifyingAndWait => ⟨"verifying", c.worksOpenChange, true⟩
+  | .judgeOpenChange =>
+    if endsChange then ⟨"verifying", false, true⟩ else ⟨c.phase, c.worksOpenChange, false⟩
+  | _ => ⟨c.phase, c.worksOpenChange, false⟩
+
+def LeavesChangeToJudge (route : Door → Action) : Prop :=
+  ∀ c : TaskCompletion, c.wouldStandDone = true → c.inWorkflow = true → c.phase ≠ "verifying" →
+    c.worksOpenChange = true →
+    route (.taskCompletion c) = .judgeOpenChange ∧
+      completionAfter (route (.taskCompletion c)) c false = ⟨c.phase, true, false⟩ ∧
+      completionAfter (route (.taskCompletion c)) c true = ⟨"verifying", false, true⟩
+
+theorem task_completion_leaves_change_to_judge : LeavesChangeToJudge decide := by
+  intro c hd hi hp ho
+  simp [decide, completionAfter, hd, hi, hp, ho]
+
+theorem task_completion_enters_wait (c : TaskCompletion)
+    (hd : c.wouldStandDone = true) (hi : c.inWorkflow = true) (hp : c.phase ≠ "verifying")
+    (ho : c.worksOpenChange = false) (hm : c.ownPullRequestMergedInRun = true) :
+    decide (.taskCompletion c) = .enterVerifyingAndWait ∧
+      completionAfter (decide (.taskCompletion c)) c false = ⟨"verifying", false, true⟩ := by
+  simp [decide, completionAfter, hd, hi, hp, ho, hm]
 
 /-- The place the issue paused, which determines how it returns from the park. -/
 inductive WaitPlace where
@@ -176,6 +237,9 @@ theorem doors_sound : DoorsSound decide := by
     simp only [decide, writesDone] at h
     split at h <;> simp_all
   | resumeParked => simp [decide, writesDone] at h
+  | taskCompletion c =>
+    simp only [decide] at h
+    split at h <;> (try split at h) <;> (try split at h) <;> simp [writesDone] at h
 
 /-- A done written by any door but a person's close means guarantee 7b's `DoneMeans`. -/
 theorem doors_done_means (d : Door) (f : Rules.Facts) (by_ : DoneBy) (h : writesDone (decide d) f = some by_) :
