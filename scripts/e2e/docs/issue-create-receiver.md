@@ -1,7 +1,7 @@
 # issue-create-receiver.sh
 
 This proof runs the real Dispatch server, the real broker and the repository's `dispatch` command.
-Only the external identity providers are local fixtures.
+The external identity providers are local fixtures, and so are the Kubernetes issuer and the daemon's registration of each pod's session ([the controller pod and the issue pod](#the-controller-pod-and-the-issue-pod)).
 No trusted identity header, stub introspection answer, shared agent credential or hand-written token row supplies a probe's authority.
 
 ## Run on a build runner
@@ -21,7 +21,7 @@ bash scripts/e2e/issue-create-receiver.sh
 ```
 
 The script builds the pre-migration producer, the receiver, the broker and one Go driver.
-It reuses that driver, producer and broker binary for the baseline and all seven controls.
+It reuses that driver and producer for the baseline and all seven controls, and each control replaces only the binary its patch changes: the broker for `pod-name`, the receiver for the others.
 The hosted runner's 120-minute outer limit accommodates compilation and all eight cases, each independently bounded by `-test.timeout 12m`.
 Go uses `GOCACHE` and `GOMODCACHE` when supplied, otherwise caches below `TMPDIR`.
 Missing `node_modules` runs `bun install --frozen-lockfile --ignore-scripts`.
@@ -71,12 +71,12 @@ The broker's `BROKER_EXCHANGE_ACCOUNTS` lists that account once, for project `RC
 `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names the controller's pod, `legion-rcvr-controller`, for that account.
 That is the name the daemon gives project `rcvr`'s controller pod (`SandboxName(claim.ControllerToken("rcvr"))` in `packages/daemon/internal/runtime/sandbox`); the issue pod is `legion-rcvr-rcvr-1`, the name the daemon gives the pod of issue `RCVR-1`.
 
-Kubernetes is a stand-in here: a local issuer signs each pod's projected tokens, one for the registration audience and one for the exchange audience.
-Each carries the claims the Kubernetes API server signs into a token bound to a pod (`Claims` in Kubernetes' `pkg/serviceaccount/claims.go`): `iss`, `sub`, `aud`, `iat`, `nbf`, `exp`, `jti`, and under `kubernetes.io` the namespace, and the service account, the pod and its node, each by name and uid.
+A local issuer signs each pod's tokens, one for the registration audience and one for the exchange audience, with the claims the Kubernetes API server signs into a token bound to a pod (`Claims` in Kubernetes' `pkg/serviceaccount/claims.go`): `iss`, `sub`, `aud`, `iat`, `nbf`, `exp`, `jti`, and under `kubernetes.io` the namespace, and the service account, the pod and its node, each by name and uid.
 The broker reads the pod's name and uid from `kubernetes.io` → `pod`, where the API server writes them.
-A stand-in and not a cluster, so the proof runs on a hosted runner with no container: the broker decides from the token's signed claims and the pod's registration alone, and never reads the cluster.
+The proof needs no cluster: for an account `BROKER_EXCHANGE_ACCOUNTS` lists, the broker decides from the token's signed claims and the pod's registration alone and reads nothing from the cluster, so the proof runs on a hosted runner with no container.
 
-The daemon is a stand-in too: the client registers each pod's session as the daemon's registrar does, at `POST /v1/oauth/exchange/pod-sessions` under the registrar's own token, with the body the daemon sends (`podSessionBody` in `packages/daemon/internal/cipher/client.go`): the pod's registration token, the session name, the thumbprint of the role's own key and the launch generation.
+No daemon runs, because the daemon launches pods only through a cluster's API and this proof has no cluster; [`issue-create-production-kind.sh`](issue-create-production-kind.md) runs the real daemon on a kind cluster.
+The client registers each pod's session as the daemon's registrar does, at `POST /v1/oauth/exchange/pod-sessions` under the registrar's own token, with the body the daemon sends (`podSessionBody` in `packages/daemon/internal/cipher/client.go`): the pod's registration token, the session name, the thumbprint of the role's own key and the launch generation.
 The daemon never registers a session without a thumbprint, and the broker grants `issue-create` only on a registration bound to the key the trade proves.
 Each pod's role then exchanges its exchange-audience token through the production client, proved with its own key, and the real `dispatch` command trades the same way.
 The supplied role or session label alone gives no authority.
@@ -84,7 +84,8 @@ The supplied role or session label alone gives no authority.
 Broker introspection must report exactly `issue-create` for the controller and no OAuth scope for the issue pod.
 Both `whoami` reads must name project `RCVR`, with those same scope sets.
 The controller's credential creates in `RCVR` under every setting.
-With enforcement on, the issue pod is refused, and the controller is refused in `RCVO`, a second public project, with 403 `ISSUE_CREATE_SCOPE_REQUIRED` and a reason that names another project.
+With enforcement on, the issue pod is refused in `RCVR`.
+With enforcement on, the controller is also refused in `RCVO`, a second public project, with 403 `ISSUE_CREATE_SCOPE_REQUIRED` and a reason that names another project.
 With enforcement unset or off, the controller's credential creates in `RCVO` too: its token may write in another public project, and only enforcement holds its creates to its own.
 A broker that does not read `BROKER_EXCHANGE_ISSUE_CREATE_PODS` grants the controller no scope, so the controller's assertions fail against it; `BROKER_BIN` runs the proof against such a broker.
 
@@ -102,7 +103,7 @@ The invalid `yes` boot must exit nonzero within 15 seconds, name `DISPATCH_ISSUE
 
 Before the upgrade and after it, the driver reads every `agent_tokens` row's id, name and scopes, with no filter.
 The two complete arrays must match.
-Neither probe setup nor baseline execution grants `issue-create`.
+Neither probe setup nor baseline execution grants `issue-create` to a personal token.
 
 ## Controls
 

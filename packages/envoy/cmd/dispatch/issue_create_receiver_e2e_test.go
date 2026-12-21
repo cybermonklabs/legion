@@ -5,8 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/hosttool"
@@ -76,9 +75,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	cluster := oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "receiver-cluster")
 	const apiAccount = "system:serviceaccount:receiver:dispatch"
-	const registrarAccount = "system:serviceaccount:receiver:controller"
+	// The daemon's own account, which registers each pod's session.
+	const registrarAccount = "system:serviceaccount:receiver:daemon"
 	// The project's one worker account: its controller pod and its issue pods all run as it.
-	const roleAccount = "system:serviceaccount:receiver:issue-pods"
+	const roleAccount = "system:serviceaccount:receiver:worker"
 	const audience = "receiver-enrollment"
 	const exchangeAudience = "receiver-exchange"
 	// The daemon names project rcvr's controller pod SandboxName(claim.ControllerToken("rcvr")) and
@@ -90,8 +90,9 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		issued := time.Now().Add(-5 * time.Second).Unix()
 		claims["iat"] = issued
 		if pod != nil {
+			// A pod's token carries what the API server signs into a token bound to a pod.
 			claims["nbf"] = issued
-			claims["jti"] = receiverTokenID(t)
+			claims["jti"] = uuid.NewString()
 			claims["kubernetes.io"] = receiverPodClaims(account, *pod)
 		}
 		return cluster.Mint(t, clusterKey, claims)
@@ -133,7 +134,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + audience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
-		"BROKER_SERVICE_LOGINS=receiver-controller=" + registrarAccount,
+		"BROKER_SERVICE_LOGINS=receiver-daemon=" + registrarAccount,
 		"BROKER_POD_REGISTRARS=" + registrarAccount + "=" + roleAccount,
 		// One entry for the shared account, with no fixed session, as every pod of it trades.
 		"BROKER_EXCHANGE_ACCOUNTS=" + roleAccount + "=RCVR=" + cookiePerson,
@@ -442,14 +443,11 @@ type receiverClientConfig struct {
 	Setting               string `json:"setting,omitempty"`
 }
 
-// receiverPod is one pod of the shared worker account, by the name and uid the API server binds
-// into each token it projects for the pod.
 type receiverPod struct{ name, uid string }
 
 // receiverPodClaims is the kubernetes.io claim the Kubernetes API server writes into a token bound
-// to pod (pkg/serviceaccount's Claims, with ServiceAccountTokenPodNodeInfo on): the namespace, and
-// the service account, the pod and its node, each by name and uid. account is
-// system:serviceaccount:<namespace>:<name>.
+// to pod (pkg/serviceaccount's Claims, with ServiceAccountTokenPodNodeInfo on), so the broker reads
+// the pod's name where it reads a real pod's. account is system:serviceaccount:<namespace>:<name>.
 func receiverPodClaims(account string, pod receiverPod) map[string]any {
 	parts := strings.SplitN(account, ":", 4)
 	return map[string]any{
@@ -458,18 +456,6 @@ func receiverPodClaims(account string, pod receiverPod) map[string]any {
 		"pod":            map[string]any{"name": pod.name, "uid": pod.uid},
 		"node":           map[string]any{"name": "receiver-node", "uid": "8e4b2d6f-1a3c-4b59-b7d0-2f6e9a1c5d38"},
 	}
-}
-
-// receiverTokenID is a fresh jti, a random UUID, as the API server gives each token it signs.
-func receiverTokenID(t *testing.T) string {
-	t.Helper()
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal("draw a token id")
-	}
-	raw[6], raw[8] = raw[6]&0x0f|0x40, raw[8]&0x3f|0x80
-	id := hex.EncodeToString(raw)
-	return id[0:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 }
 
 func receiverClient(t *testing.T, config *receiverClientConfig, mode string) {

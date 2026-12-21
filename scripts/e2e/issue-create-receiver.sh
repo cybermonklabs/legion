@@ -154,6 +154,7 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
   run_case "$control" "$binary" "$broker" || status=$?
   print_log "$evidence/$control.log"
   [ "$status" -ne 0 ] || fail 'the mutation passed the real-process check'
+  cause=''
   case "$control" in
     v1-only) assertion='ASSERT on-p0-only-v2-root FAIL' ;;
     owner) assertion='ASSERT on-p0-only-v1-root FAIL' ;;
@@ -161,10 +162,15 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
     no-person) assertion='ASSERT on-person-v1-root FAIL' ;;
     backfill) assertion='ASSERT migration-preserves-every-token-scope: before and after differ' ;;
     other-project) assertion='ASSERT on-controller-other-project-v1-root FAIL' ;;
-    pod-name) assertion='ASSERT on-issue-pod-v1-root FAIL' ;;
+    # The issue pod's create can fail for any reason; the cause must be the scope the broker gave it.
+    pod-name)
+      assertion='ASSERT on-issue-pod-v1-root FAIL'
+      cause='ASSERT issue-pod-real-credential-scopes ok=false {"status":200,"scopes":["issue-create"]'
+      ;;
   esac
   # Read fixed assertions, not an arbitrary nonzero exit, skip, build error or harness failure.
   grep -F -- "$assertion" "$evidence/$control.log" || fail 'mutation missed its intended assertion'
+  [ -z "$cause" ] || grep -F -- "$cause" "$evidence/$control.log" >/dev/null || fail 'mutation failed its assertion for another cause'
   grep -F -- 'ASSERT unrelated-public-project-read ok=true' "$evidence/$control.log" >/dev/null || fail 'unrelated passing assertion is missing'
   grep -F -- '--- FAIL: TestIssueCreateReceiverLive' "$evidence/$control.log" >/dev/null || fail 'no actual receiver test failed'
   printf 'ok control-%s: %s\n' "$control" "$assertion"

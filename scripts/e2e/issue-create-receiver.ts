@@ -131,23 +131,41 @@ function personEnvironment(): Env {
     [DEVICE_LOGIN_FILE_VAR]: join(input.private, "person-login.json"),
   };
 }
+// The two pods of the project's one worker account: each pod's session, the token Kubernetes
+// projects for it for each audience, and the directory of its role's own key. Registration and
+// every trade of the pod read the same entry.
+type Pod = {
+  label: string;
+  session: string;
+  enrollment: string;
+  subjectFile: string;
+  keyDirectory: string;
+};
+const issuePod: Pod = {
+  label: "issue-pod",
+  session: "receiver-role",
+  enrollment: input.podEnrollment,
+  subjectFile: input.roleSubjectFile,
+  keyDirectory: "role-key",
+};
+const controllerPod: Pod = {
+  label: "controller",
+  session: "receiver-controller",
+  enrollment: input.controllerEnrollment,
+  subjectFile: input.controllerSubjectFile,
+  keyDirectory: "controller-key",
+};
 // A pod's role trades the token Kubernetes projects for its pod, proved with the role's own key.
-function podEnvironment(session: string, subjectFile: string, keyDirectory: string): Env {
+function podEnvironment(pod: Pod): Env {
   return {
-    ...environment(session),
+    ...environment(pod.session),
     DISPATCH_TOKEN_BROKER: "1",
     [BROKER_URL_VAR]: input.broker,
     [IDENTITY_VAR]: IDENTITY_KUBERNETES,
-    [MACHINE_TOKEN_FILE_VAR]: subjectFile,
-    [KEY_DIR_VAR]: join(input.private, keyDirectory),
+    [MACHINE_TOKEN_FILE_VAR]: pod.subjectFile,
+    [KEY_DIR_VAR]: join(input.private, pod.keyDirectory),
     [PERSON_TRADE_VAR]: "off",
   };
-}
-function roleEnvironment(): Env {
-  return podEnvironment("receiver-role", input.roleSubjectFile, "role-key");
-}
-function controllerEnvironment(): Env {
-  return podEnvironment("receiver-controller", input.controllerSubjectFile, "controller-key");
 }
 async function runCLI(args: string[], env: Env, approve?: (code: string) => Promise<void>) {
   const child = Bun.spawn([process.execPath, cli, ...args], {
@@ -439,36 +457,21 @@ async function seed() {
   await privateJSON("parent.json", { key: parentIssue.key });
 
   stage = "real-issue-pod-registration";
-  await registerPod(
-    "role-key",
-    input.podEnrollment,
-    "receiver-role",
-    "real-broker-register-role-key"
-  );
-  const role = await brokerClient(roleEnvironment(), "receiver-role");
-  await introspect(role, "issue-pod", [], false);
+  await registerPod(issuePod);
+  const role = await brokerClient(podEnvironment(issuePod), issuePod.session);
+  await introspect(role, issuePod.label, [], false);
 
   stage = "real-controller-pod-registration";
-  await registerPod(
-    "controller-key",
-    input.controllerEnrollment,
-    "receiver-controller",
-    "real-broker-register-controller-key"
-  );
-  const controller = await brokerClient(controllerEnvironment(), "receiver-controller");
-  await introspect(controller, "controller", ["issue-create"], false);
+  await registerPod(controllerPod);
+  const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
+  await introspect(controller, controllerPod.label, ["issue-create"], false);
   await unrelatedPublicProjectRead();
 }
 
-// registerPod makes the role's own key in keyDirectory and registers the pod podToken names for
-// session, bound to that key's thumbprint, as the daemon registers each role it starts.
-async function registerPod(
-  keyDirectory: string,
-  podToken: string,
-  session: string,
-  assertion: string
-) {
-  const directory = join(input.private, keyDirectory);
+// registerPod makes the pod's role key and registers the pod's session, bound to that key's
+// thumbprint, as the daemon registers each role it starts.
+async function registerPod(pod: Pod) {
+  const directory = join(input.private, pod.keyDirectory);
   await mkdir(directory, { mode: 0o700 });
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -482,28 +485,40 @@ async function registerPod(
     `${input.broker}/v1/oauth/exchange/pod-sessions`,
     "POST",
     { Authorization: `Bearer ${input.registrarToken}` },
-    { pod_token: podToken, session, thumbprint, generation: 1 }
+    { pod_token: pod.enrollment, session: pod.session, thumbprint, generation: 1 }
   );
-  need(registered.response.status === 200 || registered.response.status === 201, assertion);
+  need(
+    registered.response.status === 200 || registered.response.status === 201,
+    `real-broker-register-${pod.keyDirectory}`
+  );
 }
 
-type Row = { name: string; client: BrokerTokenClient | string; env: Env; session: string };
+// enforced is the status a row's own-project create must get with enforcement on.
+type Row = {
+  name: string;
+  client: BrokerTokenClient | string;
+  env: Env;
+  session: string;
+  enforced: 201 | 403;
+};
+type CreatePath = "v1" | "v2" | "cli-external";
+const createPaths: CreatePath[] = ["v1", "v2", "cli-external"];
 
 async function matrix() {
   stage = "receiver-matrix";
   const person = await brokerClient(personEnvironment(), "receiver-person");
-  const role = await brokerClient(roleEnvironment(), "receiver-role");
-  const controller = await brokerClient(controllerEnvironment(), "receiver-controller");
+  const role = await brokerClient(podEnvironment(issuePod), issuePod.session);
+  const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
   await introspect(person, "person", ["person", "p0"]);
-  await introspect(role, "issue-pod", [], false);
-  await introspect(controller, "controller", ["issue-create"], false);
+  await introspect(role, issuePod.label, [], false);
+  await introspect(controller, controllerPod.label, ["issue-create"], false);
   const personal = await readFile(join(input.private, "p0-token"), "utf8");
   await keepSecret(personal);
   await whoami("minting-browser");
   await whoami("consented-person", person, ["person", "p0"]);
   await whoami("personal-p0", personal, ["p0"]);
-  await whoami("issue-pod", role, [], { project: "RCVR" });
-  await whoami("controller", controller, ["issue-create"], { project: "RCVR" });
+  await whoami(issuePod.label, role, [], { project: "RCVR" });
+  await whoami(controllerPod.label, controller, ["issue-create"], { project: "RCVR" });
   const meta = tokenSchema.parse(
     JSON.parse(await readFile(join(input.private, "p0-token-metadata.json"), "utf8"))
   );
@@ -519,13 +534,20 @@ async function matrix() {
     .parse(JSON.parse(await readFile(join(input.private, "parent.json"), "utf8"))).key;
   let serial = 0;
   const controllerRow: Row = {
-    name: "controller",
+    name: controllerPod.label,
     client: controller,
-    env: controllerEnvironment(),
-    session: "receiver-controller",
+    env: podEnvironment(controllerPod),
+    session: controllerPod.session,
+    enforced: 201,
   };
   const rows: Row[] = [
-    { name: "person", client: person, env: personEnvironment(), session: "receiver-person" },
+    {
+      name: "person",
+      client: person,
+      env: personEnvironment(),
+      session: "receiver-person",
+      enforced: 201,
+    },
     {
       name: "p0-only",
       client: personal,
@@ -534,41 +556,60 @@ async function matrix() {
         DISPATCH_TOKEN_FILE: join(input.private, "p0-token"),
       },
       session: "receiver-personal",
+      enforced: 403,
     },
-    { name: "issue-pod", client: role, env: roleEnvironment(), session: "receiver-role" },
+    {
+      name: issuePod.label,
+      client: role,
+      env: podEnvironment(issuePod),
+      session: issuePod.session,
+      enforced: 403,
+    },
     controllerRow,
   ];
   for (const row of rows) {
-    for (const path of ["v1", "v2", "cli-external"]) {
+    for (const path of createPaths) {
       for (const child of [false, true]) {
-        const holdsCreate = row.name === "person" || row.name === "controller";
-        const want = input.setting === "on" && !holdsCreate ? 403 : 201;
-        await create(row, "RCVR", path, child ? parent : null, want, ++serial);
+        await create(row, {
+          project: "RCVR",
+          path,
+          parent: child ? parent : null,
+          want: input.setting === "on" ? row.enforced : 201,
+          serial: ++serial,
+        });
       }
     }
   }
   // The controller's issue-create names RCVR alone: with enforcement on, it creates nowhere else,
   // though its token may write in another public project.
-  for (const path of ["v1", "v2", "cli-external"]) {
-    const want = input.setting === "on" ? 403 : 201;
-    await create(controllerRow, OTHER_PROJECT, path, null, want, ++serial, "another project");
+  for (const path of createPaths) {
+    await create(controllerRow, {
+      project: OTHER_PROJECT,
+      path,
+      parent: null,
+      want: input.setting === "on" ? 403 : 201,
+      serial: ++serial,
+      refusal: "another project",
+    });
   }
   await unrelatedPublicProjectRead();
 }
 
-// create makes one create as row in project through path (v1, v2 or the real CLI), under parent
-// where one is given, and records it. Want 201 adds exactly that issue to the project. Want 403
-// is refused ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, with the project's issues and every
-// durable count unchanged, and with the words refusal in the reason where it is given.
+// create records one create as row. A 201 must add exactly that issue to the project; a 403 must
+// be ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, with nothing written and, where refusal is
+// given, with those words in the reason.
 async function create(
   row: Row,
-  project: string,
-  path: string,
-  parent: string | null,
-  want: 201 | 403,
-  serial: number,
-  refusal?: string
+  options: {
+    project: string;
+    path: CreatePath;
+    parent: string | null;
+    want: 201 | 403;
+    serial: number;
+    refusal?: string;
+  }
 ) {
+  const { project, path, parent, want, serial, refusal } = options;
   const where = project === "RCVR" ? "" : "-other-project";
   const assertion = `${input.setting}-${row.name}${where}-${path}-${parent ? "child" : "root"}`;
   const title = `Receiver ${assertion.replaceAll("-", " ")}`;
@@ -626,16 +667,18 @@ async function create(
   const untouched =
     JSON.stringify(beforeList) === JSON.stringify(afterList) &&
     JSON.stringify(beforeCounts) === JSON.stringify(afterCounts);
+  const namesRefusal = refusal === undefined ? null : reason.includes(refusal);
   const outcome =
     want === 201
       ? created.length === 1 && created[0]?.title === title && created[0]?.parent === parent
       : wire.code === "ISSUE_CREATE_SCOPE_REQUIRED" &&
         wire.names_scope &&
         untouched &&
-        (refusal === undefined || reason.includes(refusal));
+        namesRefusal !== false;
   record(assertion, wire.status === want && outcome && cliOK, {
     ...wire,
     project,
+    names_refusal: namesRefusal,
     expected_status: want,
     cli_ok: cliOK,
     before_counts: beforeCounts,
