@@ -1422,8 +1422,8 @@ def completionLinked (decides : Bool) (initial : List PullRequest) (t : Task) (e
     let (i, found) := linkedIndex linked read.repo read.number
     if found && read.head != "" then
       let pr := linked.getD i default
-      let d := { takenBack pr.decision with state := decision.state, head := read.head,
-        body := decision.body, entry := entry.entry }
+      let d := { takenBack pr.decision with
+        state := decision.state, head := read.head, body := decision.body, entry := entry.entry }
       linked := linked.set i { pr with decision := d }
   return linked
 

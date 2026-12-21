@@ -300,15 +300,13 @@ def linkedRounds («at» : Core.Time) (row : Row) (entry : Run) : List PullReque
       else linkedRounds «at» row entry rest (index + 1) (chooseLinkedRound current next)
     else linkedRounds «at» row entry rest (index + 1) current
 
-def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round := Id.run do
-  if !roundStands t || !reviewRerunDecisionCurrent s t row then
-    return default
-  let own := if s.pullRequest.state != "" then some s.pullRequest else none
-  let r := pullRound «at» row row.decision own true
-  if r.outcome == .roundRejected || !worksLinks t then
-    return r
-  let (entry, _) := entryRun s.runs t.id row.place row.role
-  return linkedRounds «at» row entry s.linked 1 r
+def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round :=
+  if !roundStands t || !reviewRerunDecisionCurrent s t row then default
+  else
+    let own := if s.pullRequest.state != "" then some s.pullRequest else none
+    let r := pullRound «at» row row.decision own true
+    if r.outcome == .roundRejected || !worksLinks t then r
+    else linkedRounds «at» row (entryRun s.runs t.id row.place row.role).1 s.linked 1 r
 
 def openMergeForHead (pr : PullRequest) : Bool :=
   let mf := pr.mergeForward
