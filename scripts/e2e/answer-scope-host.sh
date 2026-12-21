@@ -143,6 +143,10 @@ fi
 pass
 
 begin config-check-scope-line
+a27_late_scope_warning() {
+  grep -Fq -- "$shared_line"'systemd-run probe failed:' "$1"
+}
+
 # Runtime tmux reads local session files, so this host check needs no conversation database or
 # worker image. Config validation only resolves gh and the leak checker. It runs omp --version.
 mkdir -p "$work/home" "$work/state/bin"
@@ -175,7 +179,16 @@ env -i PATH="$work/state/bin:$PATH" HOME="$work/home" TMPDIR="$work" \
 
 if grep -Fxq -- "$scoped_line" "$evidence/config-check.log"; then
   pass
-elif [ "$control" = 1 ] && grep -Fq -- "$shared_line"'systemd-run probe failed:' "$evidence/config-check.log"; then
+elif [ "$control" = 1 ] && a27_late_scope_warning "$evidence/config-check.log"; then
+  # This config has no Dispatch URL. Keep the successful check output but suppress only its
+  # no-scope warning, and require the same reader to reject that result.
+  warning_removed="$evidence/config-check-no-shared-memory-warning.log"
+  grep -Fv -- "$shared_line" "$evidence/config-check.log" >"$warning_removed" ||
+    fail 'warning removal must leave the rest of the stock config output intact'
+  if a27_late_scope_warning "$warning_removed"; then
+    fail 'the no-scope reader accepted config output with the warning suppressed'
+  fi
+  printf '%s\n' 'A27 suppressed shared-memory warning was rejected'
   fail "$no_manager_failure"
 elif [ "$control" = 2 ] && grep -Fxq -- "$shared_line$unlimited_reason" "$evidence/config-check.log"; then
   # Keep going so the same mutation must fail the driver's probe independently.
@@ -216,6 +229,8 @@ run_control() {
 if [ "$control" = 0 ]; then
   begin negative-control-no-user-manager
   run_control 1 "$check" "config-check-scope-line: $no_manager_failure"
+  grep -Fxq -- 'A27 suppressed shared-memory warning was rejected' "$evidence/$check/arm-output.log" ||
+    fail 'the no-user-manager arm did not run the suppressed-warning control'
   pass
 
   begin negative-control-no-memory-max

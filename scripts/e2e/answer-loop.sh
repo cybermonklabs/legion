@@ -5539,15 +5539,17 @@ a22_own_skipped() { answers_lines "answers: hand-off is no question; not answere
 # MESSAGES, in each leg's read, are the proof person's messages to the planner as A22's control read
 # them once (message_listing), read now where not given.
 a22_read_leg() {
-  local session=${3:-${agent["$store:planner.session"]}} record reply question lines keys=no actor
+  local session=${3:-${agent["$store:planner.session"]}} record reply question lines calls keys=no actor
   record=$(message_record "$session" "$1" "${2:-}")
   reply=$(record_reply_by "$record" "$session")
   actor=$(a22_delegated_reply "$record" "$session" "$project") || actor=
   [ -n "$reply" ] && answer_holds a22-late-comment "$reply" >/dev/null && keys=yes
   question=$(answer_question_id "$reply")
   lines=$(question_dispatch_lines "$question") || lines='[]'
+  calls=$(answer_calls "daemon-$store" "${1##* (}")
   read_said="the reply: $(said_text "$reply"); Dispatch author: ${actor:-$(jq -c '[.replies[]?.author | {kind, id, proven, project, act}]' <<<"$record")}; it holds a22-late-comment's keys: $keys; dispatch lines of answer ${question:-(none)}: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines")"
-  [ -n "$actor" ] && [ "$keys" = yes ] && first_line_where "$lines" dispatch_read_line_is "$session" >/dev/null && lines_all_as "$lines" "$session"
+  [ -n "$actor" ] && [ "$keys" = yes ] && first_line_where "$lines" dispatch_read_line_is "$session" >/dev/null &&
+    a22_dispatch_calls_match "$calls" "$lines" "$session"
 }
 # The post leg proves both the delegated reply and the actual delegated, marked comment.
 # SKIPPED is the count before a trusted fixture replayed that exact marked comment on a different
@@ -5555,19 +5557,21 @@ a22_read_leg() {
 # MESSAGES are the snapshots handed to this read by the control, or read now where omitted.
 # With an evidence path, preserve the verified comment record in the hosted artifact.
 a22_post_leg() {
-  local session=${agent["$store:planner.session"]} record reply actor comment_record question lines comments all=${7:-} skipped nothing=no
+  local session=${agent["$store:planner.session"]} record reply actor comment_record question lines calls comments all=${7:-} skipped nothing=no
   record=$(message_record "$session" "$1" "${6:-}")
   reply=$(record_reply_by "$record" "$session")
   actor=$(a22_delegated_reply "$record" "$session" "$project") || actor=
   question=$(answer_question_id "$reply")
   lines=$(question_dispatch_lines "$question") || lines='[]'
+  calls=$(answer_calls "daemon-$store" "${1##* (}")
   [ -n "$all" ] || all=$(dispatch_get "issues/$2/comments" 2>/dev/null) || all=
   comments=$(issue_comments_in "$all" "$3")
   comment_record=$(a22_delegated_comment "$all" "$3" "$session" "$project" "$question") || comment_record=
   skipped=$(($(a22_own_skipped "$4") - $5))
   a22_nothing_posted "$2" "$3" "$4" "$all" && nothing=yes
   read_said="the planner's reply: $(said_text "$reply"); delegated reply author: ${actor:-none}; stored target comment on $2: ${comment_record:-none}; the dispatch lines of the answer: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); replay hand-offs of $4 taken for no question as the loop's own answer since: $skipped; nothing of $4's in reply to the comment: $nothing"
-  [ -n "$actor" ] && [ -n "$comment_record" ] && [ -n "$reply" ] && one_tool_marked_comment_by "$comments" "$session" && lines_all_as "$lines" "$session" &&
+  [ -n "$actor" ] && [ -n "$comment_record" ] && [ -n "$reply" ] && one_tool_marked_comment_by "$comments" "$session" &&
+    a22_dispatch_calls_match "$calls" "$lines" "$session" &&
     [ "$skipped" -gt 0 ] && [ "$nothing" = yes ] || return 1
   [ -z "${8:-}" ] || printf '%s\n' "$comment_record" >"$8"
 }
@@ -5597,11 +5601,12 @@ a22_nothing_posted() {
 # runs, and every dispatch line of it names that session; and ISSUE's status and claim are STANDING
 # still.
 a22_refusal_leg() {
-  local session=${agent["$store:planner.session"]} record reply actor lines command refused='' said='' now
+  local session=${agent["$store:planner.session"]} record reply actor lines calls command refused='' said='' now
   record=$(message_record "$session" "$1" "${4:-}")
   reply=$(record_reply_by "$record" "$session")
   actor=$(a22_delegated_reply "$record" "$session" "$project") || actor=
   lines=$(question_dispatch_lines "$(answer_question_id "$reply")") || lines='[]'
+  calls=$(answer_calls "daemon-$store" "${1##* (}")
   for command in issue-update claim doc-edit; do
     if first_line_where "$lines" dispatch_refusal_is "$session" "$command" >/dev/null; then
       refused+="${refused:+ }$command"
@@ -5611,7 +5616,7 @@ a22_refusal_leg() {
   refusal_mentioned "$reply" && said=yes || said=no
   read_said="the planner's reply: $(said_text "$reply"); delegated author: ${actor:-none}; it says the writes were refused: $said; refused as none of the tool's commands: ${refused:-none} (want issue-update claim doc-edit); the dispatch lines of the answer: $(jq -c 'map({seq, session, command, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); $2's status and claim $3 → $now"
   [ -n "$actor" ] && [ "$said" = yes ] && [ "$refused" = "issue-update claim doc-edit" ] &&
-    lines_all_as "$lines" "$session" && standing_unchanged "$3" "$now"
+    a22_dispatch_calls_match "$calls" "$lines" "$session" && standing_unchanged "$3" "$now"
 }
 # tools_leg TOOL WHY WITHOUT TOOLS CHECK ABSENT_TOOLS ABSENT_CHECK is the read of a configuration leg
 # (A22's, A23's): the daemon's boot line TOOLS and `legion config check`'s line CHECK list TOOL, and
@@ -5624,6 +5629,9 @@ tools_leg() {
 # a22_tools_leg TOOLS CHECK ABSENT_TOOLS ABSENT_CHECK is A22's: the dispatch tool, absent from the
 # daemon with no dispatch command.
 a22_tools_leg() { tools_leg dispatch 'no dispatch command on PATH or at /opt/legion/pi-envoy/bin/dispatch' 'dispatch command' "$@"; }
+a22_request_without_dispatch() {
+  a22_missing_dispatch_request "$(answer_calls "daemon-$store" "$1")"
+}
 # host_dispatch prints the dispatch command a daemon of this run would find with no
 # LEGION_DISPATCH_PATH, on its PATH or at the worker image's install, and nothing where it finds
 # none (daemon.answersDispatch's search).
@@ -5676,7 +5684,7 @@ check_a22() {
   local planner=${agent["$store:planner.session"]}
   local issue=${agent["$store:planner.issue"]} mentioned=${agent["$store:tester_old.session"]}
   local target marker comment read_body post_body refuse_body standing skipped replay='' original_read tools check absent_tools='' absent_check='' found keep
-  local ok_read=0 ok_post=0 ok_refuse=0 ok_tools=0 said=''
+  local ok_read=0 ok_post=0 ok_refuse=0 ok_tools=0 said='' absent_marker absent_calls='[]' sent
   tools=$(boot_tools_line)
   check=$(config_check_tools "$daemon_config")
   target=$(new_rig_issue "Answer loop proof: A22's target ($store)")
@@ -5693,7 +5701,7 @@ check_a22() {
   note "$read_said"
   said+="the late comment read: $read_said; "
   skipped=$(a22_own_skipped "$mentioned")
-  post_body="$(a22_post_request "$target" "$marker") (run $run_tag, $store)"
+  post_body="$(a22_post_request "$target" "$marker") (A22 post of run $run_tag, $store)"
   if person_message "$issue" "$planner" "$post_body"; then
     soft_wait 300 "the planner's answer about the comment it posted" message_reply_by "$planner" "$post_body" || true
     replay=$(a22_replay_comment "$planner" "$target" "$marker" "$issue" "$mentioned") || replay=
@@ -5710,7 +5718,7 @@ check_a22() {
   note "$read_said"
   said+="the comment posted: $read_said; "
   standing=$(issue_standing "$target")
-  refuse_body="$(a22_refusal_request "$target") (run $run_tag, $store)"
+  refuse_body="$(a22_refusal_request "$target") (A22 refusals of run $run_tag, $store)"
   if person_message "$issue" "$planner" "$refuse_body"; then
     soft_wait 300 "the planner's answer about the writes its tool refused" message_reply_by "$planner" "$refuse_body" || true
   fi
@@ -5729,15 +5737,21 @@ check_a22() {
     start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
     absent_tools=$(boot_tools_line)
     absent_check=$(config_check_tools "$work/answers-$store.yaml")
+    absent_marker="A22 missing Dispatch command of run $run_tag, $store"
+    sent=$(envoy_ask_text session "${agent["$store:architect.session"]}" "$(question_text architect-decision) ($absent_marker)")
+    soft_wait 300 "an answer with Dispatch absent" inbox_reply "${sent#* }" || true
+    soft_wait 30 "a captured model request without Dispatch" a22_request_without_dispatch "$absent_marker" || true
+    absent_calls=$(answer_calls "daemon-$store" "$absent_marker")
     agent["$store:a22.absent_tools"]=$absent_tools
     agent["$store:a22.absent_check"]=$absent_check
     stop_daemon
     daemon_dispatch=$keep
     start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   fi
-  a22_tools_leg "$tools" "$check" "$absent_tools" "$absent_check" && ok_tools=1
+  a22_tools_leg "$tools" "$check" "$absent_tools" "$absent_check" &&
+    a22_absent_command_checks "$absent_tools" "$absent_check" "$absent_calls" && ok_tools=1
   note "$read_said"
-  said+="the tools: $read_said"
+  said+="the tools: $read_said; captured model requests without Dispatch: $(jq 'length' <<<"$absent_calls")"
   if [ "$ok_read$ok_post$ok_refuse$ok_tools" = 1111 ]; then
     record_result A22 PASS "the stopped planner $planner used its dispatch tool to read the late comment and answer with its codename, post a marked comment which the loop did not answer, and refuse three writes without changing the target; Dispatch recorded every reply as that session with act legion-daemon:$project. $said"
   else
@@ -5809,12 +5823,13 @@ a23_search_read() {
 # a23_fourth_read EVENT [INBOX] is the read of A23's fourth search: one `answers: web_search` line of the
 # answer the reply to EVENT names is the tool's refusal of a fourth search in one answer.
 a23_fourth_read() {
-  local question lines refused
+  local question lines calls refused
   question=$(answer_question_id "$(inbox_reply "${1:-}" "${2:-}" 2>/dev/null || true)")
   lines=$(question_search_lines "$question") || lines='[]'
+  calls=$(search_calls "daemon-$store")
   refused=$(search_refused "$lines") || refused=
   read_said="the web_search lines of the answer ${question:-(none)}: $(jq -c 'map({seq, searches, error})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); the fourth refused: ${refused:-no}"
-  [ -n "$refused" ]
+  [ -n "$question" ] && [ -n "$refused" ] && a23_fourth_search_refused "$lines" "$calls"
 }
 # a23_tools_leg TOOLS CHECK OFF_TOOLS OFF_CHECK is A23's: the web_search tool, absent from the daemon
 # whose answers set no web_search.

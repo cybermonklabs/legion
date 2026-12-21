@@ -616,6 +616,63 @@ host.describe("the daemon's log, boot by boot", () => {
     expect(run(`check_tools_absent '' dispatch ''`).code).toBe(1);
   });
 
+  test("A22 correlates every Dispatch invocation, rejecting missing or swapped sessions after the first", () => {
+    const uses = [
+      { type: "tool_use", id: "prior", name: "dispatch", input: { args: ["read", "LEGION-1"] } },
+      { type: "tool_use", id: "current-1", name: "dispatch", input: { args: ["read", "LEGION-2"] } },
+      { type: "tool_use", id: "current-2", name: "dispatch", input: { args: ["claim", "LEGION-2"] } },
+    ];
+    const calls = [
+      { request_body: { content: uses.slice(0, 1) } },
+      { request_body: { content: uses } },
+    ];
+    const lines = [
+      { seq: 2, session: "planner", args: ["read", "LEGION-2"] },
+      { seq: 3, session: "planner", args: ["claim", "LEGION-2"] },
+    ];
+    const verify = (log: unknown) =>
+      run(
+        `a22_dispatch_calls_match ${shq(JSON.stringify(calls))} ${shq(JSON.stringify(log))} planner`
+      ).code;
+    expect(verify([lines[0], { ...lines[1], session: undefined }])).toBe(1);
+    expect(verify([lines[0], { ...lines[1], session: "architect" }])).toBe(1);
+    expect(verify(lines.slice(0, 1))).toBe(1);
+    expect(verify(lines)).toBe(0);
+  });
+
+  test("A22 independently rejects missing boot warning, missing config warning, and Dispatch listed in request", () => {
+    const why = "no dispatch command on PATH or at /opt/legion/pi-envoy/bin/dispatch";
+    const boot = { msg: "answers: tools", tools: ["gh"], dispatch: why };
+    const config = `answers: tools [gh]; dispatch: ${why}`;
+    const verify = (bootLine: unknown, configLine: string, tools: string[]) =>
+      run(
+        `a22_absent_command_checks ${shq(JSON.stringify(bootLine))} ${shq(configLine)} ${shq(
+          JSON.stringify([{ request_body: { tools: tools.map((name) => ({ name })) } }])
+        )}`
+      ).code;
+    expect(verify({ ...boot, dispatch: undefined }, config, ["reply", "gh"])).toBe(1);
+    expect(verify(boot, "answers: tools [gh]", ["reply", "gh"])).toBe(1);
+    expect(verify(boot, config, ["reply", "gh", "dispatch"])).toBe(1);
+    expect(verify(boot, config, ["reply", "gh"])).toBe(0);
+  });
+
+  test("A23 rejects a fourth provider search even with the fourth refusal preserved", () => {
+    const refusal = "refused: this answer has made its 3 web searches";
+    const lines = [1, 2, 3, 4].map((seq) => ({
+      seq,
+      query: `search ${seq}`,
+      searches: seq === 4 ? 0 : 1,
+      error: seq === 4 ? refusal : "",
+    }));
+    const calls = lines.map(({ query }) => ({ query, status: 200, searches: 1 }));
+    const verify = (runCalls: unknown) =>
+      run(
+        `a23_fourth_search_refused ${shq(JSON.stringify(lines))} ${shq(JSON.stringify(runCalls))}`
+      ).code;
+    expect(verify(calls)).toBe(1);
+    expect(verify(calls.slice(0, 3))).toBe(0);
+  });
+
   // A22: the dispatch tool's one line a call names the session it ran as, its command, its exit
   // and whether it ran. A read of the comment written after the agent stopped is one that ran as
   // the agent's session and exited 0.
