@@ -566,7 +566,8 @@ stands (`afterMemberReport` of `reportOn` under the group's take), and a member'
 theorem report_branches (s : State) (t : Core.Time) (r : Report) :
     (reportMember s r).2 = 0 ∧ report s t r = (reportOn { s, effects := [], «at» := t } r).out ∨
     (∃ ti m, reportMember s r = (ti, m) ∧ m ≠ 0 ∧ memberStanding (s.tasks.getD ti default) m = true ∧
-      report s t r = (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at»).out) ∨
+      report s t r =
+        (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at» s.agentWaiters).out) ∨
     (∃ ti m, reportMember s r = (ti, m) ∧ m ≠ 0 ∧ memberStanding (s.tasks.getD ti default) m = false ∧
       report s t r = lateMember { s, effects := [], «at» := t } r ti) := by
   rcases hm : reportMember s r with ⟨ti, m⟩
