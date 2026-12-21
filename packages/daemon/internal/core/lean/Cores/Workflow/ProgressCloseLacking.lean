@@ -713,12 +713,11 @@ theorem verifyingHeld_wait {X : Task} (ha : Attesting (verifyingHeld X)) : (veri
     exact absurd (holdable_of_attesting ha) hh
 
 /-- **What the settle leaves of each task of its result** `Z`, where one more pass changes nothing (`hfix`,
-`settleFix_fixpoint`): a passed task whose attestation is complete would be made done, a task the rule rejoins (its
-first attesting place a step) would be rejoined, or, while a task verifies, held for that verifying (`verifyingHeld`),
-and a task the rule moves on would move, unless its merge's gate is read and shut (`SettleAttest.settle_rule`); none of
-these holds but the shut gate and a hold already recorded. The gate is read on `Z` itself: a gate is read only for the
-task that merges (`GateRead`), the one merge (`hM`), so before it the pass moves no task, and the stepping it reaches
-the task with is the finish of `Z`, which makes no task done. -/
+`settleFix_fixpoint`): a passed task whose attestation is complete would be made done; an eligible rejoin with a
+valid first attesting step must see a verifying task at its turn and already stand as `verifyingHeld` leaves it;
+and a task the rule moves on would move unless its merge's gate is read and shut (`SettleAttest.settle_rule`).
+Only the task that merges can read a gate (`GateRead`, `hM`), so before it the pass moves no task. At that task the
+stepping is the finish of `Z`, which makes no task done, so the gate is read on `Z` itself. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
     (hl : Z.s.lingers = false) (hfix : settlePass Z = Z)
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
@@ -728,7 +727,8 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
       ((SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD j default) ∨
           SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD j default)) →
         (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false ∨
-          verifyingHeld (Z.s.tasks.getD j default) = Z.s.tasks.getD j default) ∧
+          aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = true ∧
+            verifyingHeld (Z.s.tasks.getD j default) = Z.s.tasks.getD j default) ∧
       (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
         SettleAttest.GateRead (Z.s.tasks.getD j default) ∧
           ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) := by
@@ -770,7 +770,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     by_cases hg : SettleAttest.GateRead (Z.s.tasks.getD k default)
     · exact ⟨hg, fun ho => movedOn_ne ((hR k hk).2.2.1 hmv (Or.inr ho)).2 hrun (hout k)⟩
     · exact absurd (hout k) (movedOn_ne ((hR k hk).2.2.1 hmv (Or.inl hg)).2 hrun)
-  refine ⟨fun hp hc => ?_, fun hr => (noRej j hj hr).imp id (fun h => h.2), fun hmv => ?_⟩
+  refine ⟨fun hp hc => ?_, noRej j hj, fun hmv => ?_⟩
   · have h := congrArg Task.state ((hR j hj).1 hp hc)
     rw [hout] at h
     simp only at h

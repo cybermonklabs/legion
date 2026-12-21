@@ -458,15 +458,13 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
-each of its attesting tasks that waits for no verifying: the last pass writes the rows of the tasks it returns, the
-engine's acts and the release of the agents those of tasks that run and do not attest (`MidKeeps`, over the acts before
-the `AgentAvailable`, the release, and the acts after it), which keep what `MidKeeps` reads from the state the settle
-leaves. -/
+each of its attesting tasks. While a task verifies, the last pass only writes tasks; otherwise it writes rows only
+for a return or a rejoin into a step. The engine's acts and the release of agents preserve the attesters' rows
+from the last pass's result (`MidKeeps`). -/
 theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
-      (∀ j, Attesting ((closeFact step s «at» mid post).tasks.getD j default) →
-        ((closeFact step s «at» mid post).tasks.getD j default).wait ≠ WaitVerifying → ∀ p r,
+      (∀ j, Attesting ((closeFact step s «at» mid post).tasks.getD j default) → ∀ p r,
         rowOf (closeFact step s «at» mid post).rows ((closeFact step s «at» mid post).tasks.getD j default).id p r =
           rowOf (settleInput s «at»).s.rows ((closeFact step s «at» mid post).tasks.getD j default).id p r) ∧
       MidKeeps (settleOutput s «at») (closeFact step s «at» mid post) := by
@@ -497,7 +495,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hver hrows6 hev6 hat6 hli6 hrun6 hoo6 hlp0
   have hA6 : settleOutput s «at» = (returnLacking A5).s := by rw [← hA5]; rfl
   rw [hA6] at hS hMid hPost ⊢
-  generalize (returnLacking A5).s = A6 at hlen6 hall6 hver hrows6 hev6 hat6 hli6 hrun6 hoo6 hS hMid hPost hlp0 ⊢
+  generalize hResult : (returnLacking A5).s = A6 at hlen6 hall6 hver hrows6 hev6 hat6 hli6 hrun6 hoo6 hS hMid hPost hlp0 ⊢
   generalize runActs step A6 mid = X at hS hMid hPost ⊢
   obtain ⟨-, -, -, hbeS, hreS, hocS, -, -, -, -⟩ := agentAvailable_fields X «at» A6.generation
   have hNH := hS.2.1
@@ -570,34 +568,34 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   generalize runActs step (agentAvailable X «at» A6.generation none).1 post = S at hS hM6 ⊢
   have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := hM6.moved
   have hNS : (S.tasks.map (·.id)).Nodup := by rw [hM6.ids, hids6]; exact hc5.1
-  refine ⟨⟨hM6.length.trans hlen6, fun j => (closeLeaves_of_lastPass (hlp j).1).trans_moved (hXS j),
+  have hLeaves : ∀ j, CloseLeaves (A5.s.tasks.getD j default) (S.tasks.getD j default) :=
+    fun j => (closeLeaves_of_lastPass (hlp j).1).trans_moved (hXS j)
+  refine ⟨⟨hM6.length.trans hlen6, hLeaves,
     fun j ha hw => ?_, fun hv j => ⟨(hlp0 hv j).1.trans (hXS j), fun hw => (hlp0 hv j).2 (hM6.holds j hw)⟩,
     hM6.evidence.trans hev6, hM6.attests.trans hat6,
     hM6.lingers.trans hli6, hM6.outOfWorkflow.trans hoo6,
-    fun id p h => hM6.runs id p (hrun6 id p h)⟩, fun j ha hw p r => ?_, hM6⟩
+    fun id p h => hM6.runs id p (hrun6 id p h)⟩, fun j ha p r => ?_, hM6⟩
   · have he := closeMoved_attesting (hXS j) ha
     rw [he] at ha hw
     exact (hlp j).2 ha hw
-  · -- the attesting task at `j` is the last pass's input's, and only it bears its id
+  · -- only the attesting task at `j` bears its id
     have hjS : j < S.tasks.length := by
       refine Classical.byContradiction fun hj => ?_
       rw [show S.tasks.getD j default = default by
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]] at ha
       rcases ha with hp | ⟨hp, -⟩ <;> exact absurd hp (by decide)
-    have hSA6 : S.tasks.getD j default = A6.tasks.getD j default := closeMoved_attesting (hXS j) ha
-    have haA6 : Attesting (A6.tasks.getD j default) := hSA6 ▸ ha
-    have hwA6 : (A6.tasks.getD j default).wait ≠ WaitVerifying := hSA6 ▸ hw
-    have hA65 : A6.tasks.getD j default = A5.s.tasks.getD j default := by
-      rcases (hlp j).1 with h | ⟨-, -, hs, hw'⟩ | ⟨-, h⟩
-      · exact h
-      · exact absurd haA6 (not_attesting_of_running hs hw')
-      · exact absurd ((congrArg Task.wait h).trans rfl) hwA6
     have honly : ∀ u ∈ S.tasks, u.id = (S.tasks.getD j default).id → u = S.tasks.getD j default := fun u hu he =>
       C5Frames.eq_of_ids_nodup hNS hu (Rows.getD_mem hjS) he
     have h1 := hM6.rows (S.tasks.getD j default).id (fun u hu he => by rw [honly u hu he]; exact ha) p r
-    have hj5 : j < A5.s.tasks.length := by rw [← hlen6, ← hM6.length]; exact hjS
-    have h3 := hrows6 j hj5 ((hlp j).2 haA6 hwA6).1 ((hlp j).2 haA6 hwA6).2 p r
-    rw [h1, show (S.tasks.getD j default).id = (A5.s.tasks.getD j default).id by rw [hSA6, hA65], h3]
+    rw [h1]
+    cases hv : aTaskVerifies A5.s.tasks
+    · have hj5 : j < A5.s.tasks.length := by rw [← hlen6, ← hM6.length]; exact hjS
+      have haA6 : Attesting (A6.tasks.getD j default) := closeMoved_attesting (hXS j) ha ▸ ha
+      obtain ⟨hret, hrej⟩ := (hlp j).2 haA6 (hlp0 hv j).2
+      rw [(hLeaves j).view.1]
+      exact hrows6 j hj5 hret hrej p r
+    · obtain ⟨L, hL, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
+      rw [← hResult, hL]
 
 /-- A task the carried joins wrote is moved from the settle's stepping's (`CloseMoved`): of the same view, running,
 waiting for its join. -/
@@ -624,7 +622,7 @@ theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv 
     exact closeMoved_joined _
   exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans_leaves (hR.moved j),
     hR.evidence.trans hev, hR.attests.trans hat, hR.lingers.trans hli, hR.outOfWorkflow.trans hoo,
-    fun j ha hw p r => (hrows j ha hw p r).trans (by rw [hrw]), settleFix_fixpoint s «at» (nodup_of_inv hs),
+    fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), settleFix_fixpoint s «at» (nodup_of_inv hs),
     fun hv j => by
       have hv5 : aTaskVerifies (settleInput s «at»).s.tasks = false := by
         rw [settleInput_verifies s «at» hs hM.1]; exact hv
