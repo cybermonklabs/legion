@@ -335,7 +335,7 @@ test("replay writes answer each route of the set in the shape its route declares
     version: 3,
   });
   expect(served(writes, "/api/v1/issues/DEMO-21").body).toMatchObject({
-    children: [{ key: "DEMO-30", status: "done" }],
+    children: [{ key: "DEMO-30", status: "done", blockers: [] }],
     open_asks: [{ kind: "approval", state: "open" }],
   });
 });

@@ -2879,7 +2879,7 @@ var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`,
 				from issues where parent_key = s.key
 				offset 0
 			) i on true`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, `issues`)
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
 
 // issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof). At a cut
 // parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
@@ -2908,7 +2908,7 @@ var issueChildrenStatementAtCut = issueChildrenSelect(
 			cross join lateral `+issueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
 	`rollup r
 		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
-	``, `issues`)
+	``)
 
 // issueChildrenStatementAt is the children's statement for a read under ctx:
 // issueChildrenStatementAtCut when ctx carries a cut, else issueChildrenStatement.
@@ -2925,9 +2925,9 @@ func issueChildrenStatementAt(ctx context.Context) string {
 // reads unqualified; step is the from list of the walk's recursive term, which joins each walked
 // issue, aliased s, to its own children, aliased i; answers is the from list of the direct
 // children the statement answers, aliased i, each joined to its rollup, aliased r; answered is
-// the statement's where clause with a space after it ("" for none); blockerIssues is the relation
-// holding blocker issue rows. The lateral fences each target lookup at a cut.
-func issueChildrenSelect(children, step, answers, answered, blockerIssues string) string {
+// the statement's where clause with a space after it ("" for none). The blocker lookup reads
+// issues, which is shadowed at a cut. The lateral fences each lookup.
+func issueChildrenSelect(children, step, answers, answered string) string {
 	return `
 		with recursive subtree as (
 			select key as root, key, 1 as depth, status, updated_at from ` + children + `
@@ -2954,7 +2954,7 @@ func issueChildrenSelect(children, step, answers, answered, blockerIssues string
 			                         order by b.key) filter (where b.key is not null), '[]') as details
 			from issue_links l
 			left join lateral (
-				select b.key, b.title, b.status from ` + blockerIssues + ` b
+				select b.key, b.title, b.status from issues b
 				where b.key = l.target_key offset 0
 			) b on true
 			where l.issue_key = i.key and l.kind = 'blocked_by'

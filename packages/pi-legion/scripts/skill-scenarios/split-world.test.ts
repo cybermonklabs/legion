@@ -102,9 +102,21 @@ function readsOf(schema = SCHEMA): CapturedRead[] {
         { id: "art-plan", slug: "plan-md" },
       ],
       children: [
-        { key: "INFRA-6419", status: "done", title: "The renderer" },
-        { key: "INFRA-6424", status: "in_progress", title: "The title of INFRA-6424" },
-        { key: "INFRA-6429", status: "todo", title: "The title of INFRA-6429" },
+        { key: "INFRA-6419", status: "done", title: "The renderer", blockers: [] },
+        {
+          key: "INFRA-6424",
+          status: "in_progress",
+          title: "The title of INFRA-6424",
+          blockers: [{ key: "INFRA-6419", status: "done", title: "The renderer" }],
+        },
+        {
+          key: "INFRA-6429",
+          status: "todo",
+          title: "The title of INFRA-6429",
+          blockers: [
+            { key: "INFRA-6424", status: "in_progress", title: "The title of INFRA-6424" },
+          ],
+        },
       ],
     }),
     capturedAnswer("/api/v1/issues/INFRA-6073/comments", []),

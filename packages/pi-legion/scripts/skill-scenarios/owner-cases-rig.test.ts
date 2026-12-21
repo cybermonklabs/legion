@@ -3214,8 +3214,8 @@ describe("owner-cases-run.ts", () => {
         plan_artifact_id: "art-plan",
         artifacts: [{ id: "art-plan", slug: "plan-md", name: "plan.md" }],
         children: [
-          { key: "INFRA-6680", status: "in_progress" },
-          { key: "INFRA-7000", status: "todo" },
+          { key: "INFRA-6680", status: "in_progress", blockers: [] },
+          { key: "INFRA-7000", status: "todo", blockers: [] },
         ],
       }),
       capturedAnswer("/api/v1/artifacts/art-plan/text", {
