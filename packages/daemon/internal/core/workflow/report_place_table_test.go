@@ -319,6 +319,38 @@ func TestRepeatedRoleReturnUsesReportingPlace(t *testing.T) {
 	})
 }
 
+func TestCurrentReportAtPlaceZeroValidatesReturnFromItsRun(t *testing.T) {
+	t.Parallel()
+
+	// At place 0 the task stands at Admitted, the phase the reporting run recorded.
+	run := olRun("a", 2, "next", rpNext, 1)
+	run.Phase = Admitted
+	start := rpState(rpLine(), 0, false, run)
+	report := olReport("next-fail", rpNext, "next", "a", 1, VerdictFail, "next failed", 1)
+	got, effects := Step(start, NewReport(200, report))
+	if len(effects) != 0 {
+		t.Fatalf("report from step 2 returning to step 1 emitted %s, want no effects", encoded(effects))
+	}
+	want := with(start, func(s *State) {
+		s.Applied = []Applied{{Key: "next-fail"}}
+		s.MovedAt = 200
+		s.Rows = []Row{{Task: "a", Place: 2, Role: "next", Claim: rpNext, Commit: "h2",
+			Verdict: VerdictFail, Summary: "next failed", Completed: 200}}
+	})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("accepted report left state %s, want it recorded at step 2 without moving the task: %s", encoded(got), encoded(want))
+	}
+
+	report.ReturnTo = 2
+	got, effects = Step(start, NewReport(200, report))
+	if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "RETURN_REFUSED" {
+		t.Fatalf("return to the reporting place emitted %s, want RETURN_REFUSED", encoded(effects))
+	}
+	if want := spent(start, 1, report); !reflect.DeepEqual(got, want) {
+		t.Fatalf("refused report left state %s, want it spent without a row or move: %s", encoded(got), encoded(want))
+	}
+}
+
 // An issue with no plan rows walks one task of id "" on today's line; rule 9a refuses there too,
 // and its words name the issue, not a task. The reviewer, no role of that line, passes the task at
 // its tester's step 3 from a claim that runs no run; read by its phase alone, it would move the
