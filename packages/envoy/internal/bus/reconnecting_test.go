@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,17 +17,19 @@ import (
 
 // A JetStream send made while nats.go reconnects the connection fails at once by name, at the one
 // place its kind of send names its error: an answer to a pulled message (sessionAck), a session
-// consumer's pull request (SessionPull.pull), and a request through the client's JetStream
-// context or through a context a caller hands a bucket call (namedRequests). Each error is
-// ErrReconnecting, reads `bus: NATS is reconnecting` and nothing more, so nothing named it twice,
-// and still unwraps to the error nats.go gave. Most sends nats.go refuses with "nats: outbound
-// buffer limit exceeded", since the client keeps no reconnect buffer. A KV bucket's lookup it
-// refuses before it sends, with "nats: key-value requires at least server version 2.6.2", since a
-// reconnecting connection reports no server version; the context names that from the
-// connection's state. EnsureKeyValue's create of a bucket's stream (createBucket, over
-// createBucketStream) makes nats.go's requests one at a time: its account read is a request of
-// the context, and its own check of the server's version refuses as nats.go's does, which the
-// step names from the connection's state too.
+// consumer's pull request (SessionPull.pull), a request through the client's JetStream context or
+// through a context a caller hands a bucket call (namedRequests), and a call through a bucket's
+// handle (watchedOn): its status, its stream's state, the open of its jetstream handle, and a
+// watcher's stop, the delete of the consumer nats.go made for the watch, which nats.go sends
+// through a context of its own. Each error is ErrReconnecting, reads `bus: NATS is reconnecting`
+// and nothing more, so nothing named it twice, and still unwraps to the error nats.go gave. Most
+// sends nats.go refuses with "nats: outbound buffer limit exceeded", since the client keeps no
+// reconnect buffer. A KV bucket's lookup it refuses before it sends, with "nats: key-value requires
+// at least server version 2.6.2", since a reconnecting connection reports no server version; the
+// context names that from the connection's state. EnsureKeyValue's create of a bucket's stream
+// (createBucket, over createBucketStream) makes nats.go's requests one at a time: its account read
+// is a request of the context, and its own check of the server's version refuses as nats.go's
+// does, which the step names from the connection's state too.
 func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
@@ -68,8 +71,25 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a JetStream context of the test's own: %v", err)
 	}
-	if _, err := handed.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket}); err != nil {
+	created, err := handed.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
+	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
+	}
+	kv, err := OpenKeyValue(ensured, owner.Conn, owner.JS(), bucket)
+	if err != nil {
+		t.Fatalf("open the bucket through the client: %v", err)
+	}
+	watchCtx, endWatch := context.WithCancel(ctx)
+	t.Cleanup(endWatch)
+	watcher, err := kv.WatchKeys(watchCtx, jetstream.AllKeys)
+	if err != nil {
+		t.Fatalf("watch the bucket's keys: %v", err)
+	}
+	t.Cleanup(func() { go DrainWatcher(watcher) })
+	for entry := range watcher.Updates() {
+		if entry == nil {
+			break
+		}
 	}
 
 	srv.Stop(t)
@@ -131,6 +151,19 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 			}
 			return err
 		}, want: named},
+		{what: "a watcher's stop, the delete of the consumer nats.go made for its watch", send: watcher.Stop, want: named, refused: true},
+		{what: "a bucket's status through its handle", send: func() error {
+			_, err := kv.Status()
+			return err
+		}, want: named, refused: true},
+		{what: "a bucket's stream state through its handle", send: func() error {
+			_, err := kv.ReadStreamState(ctx)
+			return err
+		}, want: named, refused: true},
+		{what: "a bucket handle's wrap on the client's connection", send: func() error {
+			_, err := WrapKeyValue(owner.Conn, created)
+			return err
+		}, want: "open the jetstream handle of KV bucket " + bucket + ": " + named, refused: true},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			err := row.send()

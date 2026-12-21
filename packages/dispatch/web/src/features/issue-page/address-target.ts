@@ -103,7 +103,7 @@ export function outlineItemRoute(
  * document it is the address of - `?ask=` or `?comment=`, as `documentItemPath` writes it -
  * which this page reads as the item's node of the outline again (`issueAddress`): the node the
  * tree does not hold, so the landing sent the reader there again and again. That one is the
- * document's address with the item marked (`?mark=`), the address "View in document" builds,
+ * document's address with the item marked (`?mark=`), the address "Open in document" builds,
  * which opens the document with the item beside it (`documentItem`) and asks for no node.
  */
 export function landingPath(to: string): string {
