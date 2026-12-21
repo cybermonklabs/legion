@@ -69,6 +69,40 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 	return []Call{{Method: change.route.Method, Path: path, Body: body}}, nil
 }
 
+// CheckVisibility confirms that a saved row still names visible records. It
+// neither rebuilds the observation nor rechecks whether the change could run.
+func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
+	tool, args, err := fieldArguments(row)
+	if err != nil {
+		return err
+	}
+	var item, issue string
+	if tool.Class == goingtools.Link {
+		ask, err := readPlanItem[askTarget](ctx, lookups, "ask", args["ask"].(string))
+		if err != nil {
+			return err
+		}
+		item = ask.ID
+		if ask.IssueKey != nil {
+			issue = *ask.IssueKey
+		}
+	} else {
+		change, err := prepareFieldChange(ctx, lookups, row, tool, args, true)
+		if err != nil {
+			return err
+		}
+		if tool.Class == goingtools.CreatePlain {
+			item = change.project
+		} else {
+			item, issue = change.issue.Key, change.issue.Key
+		}
+	}
+	if item != row.Item || issue != row.Issue {
+		return refusal("the target does not exist or is not available to this person")
+	}
+	return nil
+}
+
 func fieldArguments(row Row) (goingtools.Tool, map[string]any, error) {
 	tool, ok := registeredWrites[row.Tool]
 	if !ok || (row.Class != "" && row.Class != tool.Class) {

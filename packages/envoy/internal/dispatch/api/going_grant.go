@@ -135,7 +135,7 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 	}
 	switch grant.kind {
 	case goingGrantSignIn:
-		if err := s.goingSignInStands(ctx, grant); err != nil {
+		if err := s.goingSignInStands(ctx, grant, hold); err != nil {
 			return resolvedCaller{}, err
 		}
 	case goingGrantIAP:
@@ -160,12 +160,30 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 // the generation of the person's sign-ins is still the grant's, the cookie's expiry is ahead, and
 // the membership check passes (goingMembershipStands). A deployment that no longer names its
 // people by a session cookie checks no cookie, so the sign-in has ended there.
-func (s *server) goingSignInStands(ctx context.Context, grant goingGrant) error {
+func (s *server) goingSignInStands(ctx context.Context, grant goingGrant, hold bool) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
 	}
-	generation, found, err := people.Sessions.CurrentSessionGeneration(ctx, grant.login)
+	if err := goingSignInCurrent(ctx, people.Sessions, grant); err != nil {
+		return err
+	}
+	if people.Membership == nil {
+		return nil
+	}
+	if err := s.goingMembershipStands(ctx, grant.login); err != nil {
+		return err
+	}
+	if hold {
+		// Membership may block. Neither the earlier generation read nor the
+		// locked grant row proves that the cookie is still live now.
+		return goingSignInCurrent(ctx, people.Sessions, grant)
+	}
+	return nil
+}
+
+func goingSignInCurrent(ctx context.Context, sessions auth.SessionStore, grant goingGrant) error {
+	generation, found, err := sessions.CurrentSessionGeneration(ctx, grant.login)
 	if err != nil {
 		return fmt.Errorf("read the generation of the person's sign-ins: %w", err)
 	}
@@ -175,7 +193,7 @@ func (s *server) goingSignInStands(ctx context.Context, grant goingGrant) error 
 	if !time.Now().Before(*grant.expires) {
 		return goingGrantEnded{Reason: goingGrantSignInExpired}
 	}
-	return s.goingMembershipStands(ctx, grant.login)
+	return nil
 }
 
 // goingMembershipStands checks that login may still use Dispatch, with the check the deployment's

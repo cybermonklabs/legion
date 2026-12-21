@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
@@ -75,33 +74,44 @@ func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
 	return r, err
 }
 
-// KeepPlan stores the first proposal for a run step. The caller owns the transaction
-// and holds the live run lease and grant. The new plan frame is nil on replay.
-func KeepPlan(ctx context.Context, tx pgx.Tx, login string, step int, proposal agentwire.PlanProposal, plan Plan) (*Plan, []goingrun.Frame, error) {
+// KeepPlan replays the original proposal or builds and inserts a new one. The caller
+// holds the live lease and grant and rechecks saved rows' visibility before release.
+func KeepPlan(ctx context.Context, tx pgx.Tx, run, login string, step int, proposal agentwire.PlanProposal, build func() (Plan, error)) (plan *Plan, inserted bool, err error) {
 	input, err := json.Marshal(proposal)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	var same bool
-	err = tx.QueryRow(ctx, `select proposal = $3::jsonb from going_plans where run_id = $1::uuid and step = $2`, plan.Run, step, input).Scan(&same)
+	err = tx.QueryRow(ctx, `select proposal = $3::jsonb from going_plans where run_id = $1::uuid and step = $2`, run, step, input).Scan(&same)
 	switch {
 	case err == nil:
 		if !same {
-			return nil, nil, refusal("this step already saved a different proposal")
+			return nil, false, refusal("this step already saved a different proposal")
 		}
-		saved, err := planOfStep(ctx, tx, plan.Run, login, step)
+		saved, err := planOfStep(ctx, tx, run, login, step)
 		if err == nil && saved == nil {
 			err = errors.New("saved plan has no rows")
 		}
-		return saved, nil, err
+		return saved, false, err
 	case !errors.Is(err, pgx.ErrNoRows):
-		return nil, nil, err
+		return nil, false, err
 	}
+	built, err := build()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := insertPlan(ctx, tx, step, input, &built); err != nil {
+		return nil, false, err
+	}
+	return &built, true, nil
+}
+
+func insertPlan(ctx context.Context, tx pgx.Tx, step int, input []byte, plan *Plan) error {
 	if err := tx.QueryRow(ctx, `
 		insert into going_plans (run_id, plan, state, step, summary, version, proposal)
 		select $1::uuid, coalesce(max(plan), 0) + 1, $2, $3, $4, $5, $6::jsonb
 		from going_plans where run_id = $1::uuid returning plan`, plan.Run, plan.State, step, plan.Summary, plan.Version, input).Scan(&plan.Number); err != nil {
-		return nil, nil, fmt.Errorf("store the plan: %w", err)
+		return fmt.Errorf("store the plan: %w", err)
 	}
 	type storedRow struct {
 		Row    int          `json:"row"`
@@ -116,20 +126,13 @@ func KeepPlan(ctx context.Context, tx pgx.Tx, login string, step int, proposal a
 	}
 	encoded, err := json.Marshal(rows)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
 		select $1::uuid, $2, row, change, needs, state, shown
 		from json_to_recordset($3::json) as n(row integer, change json, needs integer[], state text, shown json)`, plan.Run, plan.Number, encoded); err != nil {
-		return nil, nil, fmt.Errorf("store the plan's rows: %w", err)
+		return fmt.Errorf("store the plan's rows: %w", err)
 	}
-	data, err := json.Marshal(struct {
-		Plan  int    `json:"plan"`
-		State string `json:"state"`
-	}{plan.Number, plan.State})
-	if err != nil {
-		return nil, nil, err
-	}
-	return &plan, []goingrun.Frame{{Name: "plan", Data: data}}, nil
+	return nil
 }

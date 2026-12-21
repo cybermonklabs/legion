@@ -362,6 +362,31 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 		t.Fatalf("private blocker must still be linked: %t, %v", stillLinked, err)
 	}
 
+	// Replay the original step after the visibility change, before replacing the latest plan.
+	var replay agentwire.PlanAnswer
+	saved := read()
+	if err := json.Unmarshal(saved.Body, &replay); err != nil || replay.Plan != 1 || len(replay.Rows) != 1 {
+		t.Fatalf("socket did not replay plan 1: %s, %v", saved.Body, err)
+	}
+	e4RequireBlockers(t, "replayed socket before", replay.Rows[0].Now, kept)
+	if strings.Contains(string(saved.Body), hidden) {
+		t.Errorf("socket replay disclosed the existing private blocker %s: %s", hidden, saved.Body)
+	}
+	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+	reopened := dispatchRequest(t, mux, http.MethodGet, commandBarRuns+"/"+id+"/plan", nil, "bob")
+	var savedPlan struct {
+		Plan int
+		Rows []struct{ Before, After json.RawMessage }
+	}
+	if reopened.Code != http.StatusOK || json.Unmarshal(reopened.Body.Bytes(), &savedPlan) != nil || savedPlan.Plan != 1 || len(savedPlan.Rows) != 1 {
+		t.Fatalf("opening the saved plan after access changed: %d %s", reopened.Code, reopened.Body)
+	}
+	if strings.Contains(reopened.Body.String(), hidden) {
+		t.Errorf("opening the saved plan disclosed the private blocker %s: %s", hidden, reopened.Body)
+	}
+	e4RequireBlockers(t, "reopened before", savedPlan.Rows[0].Before, kept)
+	e4RequireBlockers(t, "reopened after", savedPlan.Rows[0].After, kept, added)
+
 	req.Step++
 	reply := read()
 	var plan agentwire.PlanAnswer
@@ -396,13 +421,14 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 		e4RequireBlockers(t, response.surface+" before", view.Rows[0].Before, kept)
 		e4RequireBlockers(t, response.surface+" after", view.Rows[0].After, kept, added)
 	}
-	var before, after []byte
-	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after'
-		from going_plan_rows where run_id=$1 and plan=2 and row=0`, id).Scan(&before, &after); err != nil {
+	var before, after, arguments []byte
+	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after', change->'arguments'
+		from going_plan_rows where run_id=$1 and plan=2 and row=0`, id).Scan(&before, &after, &arguments); err != nil {
 		t.Fatal(err)
 	}
 	e4RequireBlockers(t, "stored before", before, kept)
 	e4RequireBlockers(t, "stored after", after, kept, added)
+	e4RequireBlockers(t, "stored delta arguments, not the visible replacement list", arguments, added)
 }
 
 func e4RequireBlockers(t *testing.T, surface string, value json.RawMessage, want ...string) {
@@ -535,6 +561,14 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	replay, err = client.Call(ctx, req)
 	e4RequirePlanRefusal(t, replay, err, agentwire.CodeCallRefused, "")
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+	path := commandBarRuns + "/" + id
+	hiddenPlan := dispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
+	if hiddenPlan.Code != http.StatusNotFound || strings.Contains(hiddenPlan.Body.String(), issue) {
+		t.Errorf("owner read disclosed the saved plan's inaccessible target: %d %s", hiddenPlan.Code, hiddenPlan.Body)
+	}
+	if raw := e4RunView(t, mux, id, "bob"); len(raw) != 0 && string(raw) != "null" {
+		t.Errorf("owner run disclosed a plan with an inaccessible target: %s", raw)
+	}
 }
 
 func e4RequirePlanRefusal(t *testing.T, reply agentwire.CallAnswer, err error, code, reason string) {
@@ -578,6 +612,17 @@ func TestE4PlanAuthorityRejectsGenericPlanFrames(t *testing.T) {
 	readEvents(&after)
 	if before != 1 || after != before {
 		t.Errorf("generic batch changed the event table: before=%d after=%d, want 1 and 1", before, after)
+	}
+	step := agentwire.StepRequest{Run: id, LeaseToken: req.LeaseToken, Step: 987654,
+		Kind: "model", Body: json.RawMessage(`{}`), Frames: frames.Frames}
+	savedStep, err := client.Step(ctx, step)
+	if !errors.As(err, &refusal) || savedStep.Sequence != 0 {
+		t.Errorf("mixed worker step with a reserved plan frame was not refused: %+v, %v", savedStep, err)
+	}
+	readEvents(&after)
+	var steps int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from going_run_steps where run_id=$1`, id).Scan(&steps); err != nil || steps != 0 || after != before {
+		t.Errorf("generic step changed stored steps or events: steps=%d, events=%d (was %d), err=%v", steps, after, before, err)
 	}
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 
@@ -705,7 +750,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 					t.Fatal(err)
 				}
 			}
-			// The socket checks membership before dispatch, before building, and once more before commit.
+			// The socket checks before dispatch, before building, and once more after appending the plan event.
 			membership.remaining.Store(3)
 			result := e4CallPlanAsynchronously(ctx, client, req)
 			select {
@@ -717,6 +762,14 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				t.Fatalf("proposal answered before its final membership check: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
 			case <-ctx.Done():
 				t.Fatal("proposal never reached its final membership check")
+			}
+			var appended bool
+			if err := db.Pool.QueryRow(ctx, `select exists (
+				select from pg_locks where locktype='relation' and granted and mode='RowExclusiveLock'
+					and database=(select oid from pg_database where datname=current_database())
+					and relation='going_run_events'::regclass
+			)`).Scan(&appended); err != nil || !appended {
+				t.Fatalf("final confirmation did not hold the transaction after event append: %t, %v", appended, err)
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 			switch tc.reason {

@@ -244,9 +244,10 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	`, id, token).Scan(&held)
 }
 
-// WithLeasedFrames stores a worker record and its frames in the same transaction.
-// The callback runs under the run's lease lock and must not make external writes.
-func WithLeasedFrames(ctx context.Context, pool *store.Pool, id, token string, keep func(pgx.Tx) ([]Frame, error)) error {
+// WithLeasedPlan saves a proposal and publishes its event in the same transaction.
+// keep runs under the lease lock and returns the inserted plan number, or zero on replay.
+// confirm rechecks the caller's grant after any blocking append and before commit.
+func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, keep func(pgx.Tx) (int, error), confirm func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -255,20 +256,32 @@ func WithLeasedFrames(ctx context.Context, pool *store.Pool, id, token string, k
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
-	frames, err := keep(tx)
+	plan, err := keep(tx)
 	if err != nil {
 		return err
 	}
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
-	if err := validateWorkerFrames(frames); err != nil {
-		return err
-	}
-	if len(frames) != 0 {
-		if _, err := appendFrames(ctx, tx, id, frames); err != nil {
+	if plan != 0 {
+		var data []byte
+		if err := tx.QueryRow(ctx, `
+			select jsonb_build_object('plan', plan, 'state', state) from going_plans
+			where run_id = $1::uuid and plan = $2`, id, plan).Scan(&data); err != nil {
 			return err
 		}
+		if _, err := appendFrames(ctx, tx, id, []Frame{{Name: framePlan, Data: data}}); err != nil {
+			return err
+		}
+	}
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	if err := confirm(tx); err != nil {
+		return err
+	}
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

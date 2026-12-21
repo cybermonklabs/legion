@@ -34,6 +34,11 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 	if credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly {
 		return nil, goingplan.Refusal{Reason: "the run credential does not permit changes"}
 	}
+	return s.goingPlanReader(ctx, q, person)
+}
+
+func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
+	credential := person.Credential
 	reader := person
 	if credential == personCredential {
 		// The acting mark records the command bar. The sign-in still grants the
@@ -188,7 +193,33 @@ func goingPlanPermission(err error) error {
 }
 
 func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
-	return goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
+	shown, err := goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
+	if err != nil {
+		return goingplan.Observation{}, err
+	}
+	if err := shown.FilterRelationships(ctx, b.visibleIssues); err != nil {
+		return goingplan.Observation{}, err
+	}
+	return shown, nil
+}
+
+// Release a saved plan without using any current business state as a replacement
+// for the evidence the original proposal stored.
+func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
+	for i := range plan.Rows {
+		row := &plan.Rows[i]
+		if err := goingplan.CheckVisibility(ctx, b.lookups, *row); err != nil {
+			var refused goingplan.Refusal
+			if errors.As(err, &refused) {
+				return planTargetRefusal()
+			}
+			return err
+		}
+		if err := row.FilterRelationships(ctx, b.visibleIssues); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *planBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
