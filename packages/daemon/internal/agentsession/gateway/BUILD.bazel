@@ -14,6 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/gateway",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/envoy/legionacp",
@@ -25,6 +26,7 @@ go_library(
 go_test(
     name = "gateway_test",
     srcs = [
+        "actors_test.go",
         "gateway_test.go",
         "rig_test.go",
     ],
@@ -32,6 +34,7 @@ go_test(
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     deps = [
+        "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/testpg/testdb",

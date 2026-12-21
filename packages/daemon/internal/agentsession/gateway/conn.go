@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -22,9 +24,8 @@ import (
 type conn struct {
 	g *Gateway
 	// id names the connection in the delivery id a request that names none gets (deliveryReader).
-	id uuid.UUID
-	// token is the listener's token a client authenticates with; nil on stdio, which needs none.
-	token []byte
+	id      uuid.UUID
+	callers []tokenCaller
 	// side is the connection's client side; ready closes once it is set.
 	side  *acp.AgentSideConnection
 	ready chan struct{}
@@ -38,10 +39,9 @@ type conn struct {
 	// mine holds the delivery ids of the inputs this connection sent, oldest first: the client
 	// shows those itself, so its streams do not send them back.
 	mine []string
-	// legion says the client opted in to the Legion notification at initialize; authed, that it
-	// authenticated with the listener's token.
+	// actor is set at most once: by stdio configuration or the first successful authenticate.
+	actor  event.Actor
 	legion bool
-	authed bool
 	// arrivals counts the prompt and cancel lines the connection read, in the order it read them;
 	// uncommitted holds, by session id, the prompts read whose input has not committed yet, by
 	// arrival (ordered); promptIDs finds one of them by its JSON-RPC id (responseWatch).
@@ -69,10 +69,10 @@ var (
 	_ acp.ExtensionMethodHandler = (*conn)(nil)
 )
 
-func newConn(ctx context.Context, g *Gateway, token []byte) *conn {
+func newConn(ctx context.Context, g *Gateway, callers []tokenCaller, actor event.Actor) *conn {
 	ctx, cancel := context.WithCancel(ctx)
 	return &conn{
-		g: g, id: uuid.New(), token: token, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
+		g: g, id: uuid.New(), callers: callers, actor: actor, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
 		streams: map[uuid.UUID]*stream{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
 	}
 }
@@ -221,15 +221,30 @@ func arrivalOf(meta acp.Meta) int64 {
 	return arrival
 }
 
-// authorize refuses every request of a listener's connection whose client has not authenticated
-// with the listener's token. Any such client may act on every session: Slice B narrows it.
-func (c *conn) authorize() error {
+func (c *conn) actorOf(meta acp.Meta) (event.Actor, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token != nil && !c.authed {
-		return authRequired("authenticate with " + legionacp.AuthMethodToken + " first")
+	actor := c.actor
+	c.mu.Unlock()
+	if actor.Kind == "" {
+		return event.Actor{}, authRequired("authenticate with " + legionacp.AuthMethodToken + " first")
 	}
-	return nil
+
+	if _, ok := meta[legionacp.KeyActingFor]; !ok {
+		return actor, nil
+	}
+	var name string
+	if err := metaValue(meta, legionacp.KeyActingFor, &name); err != nil {
+		return actor, err
+	}
+	target, err := event.ParseActor(name)
+	if err != nil || target.Kind == event.ActorService {
+		return actor, invalidParams("%s %q must name a person or session", legionacp.KeyActingFor, name)
+	}
+	if actor.Kind != event.ActorService {
+		return actor, sessionlog.ErrForbidden
+	}
+	target.Via = actor.ID
+	return target, nil
 }
 
 func (c *conn) close() {
@@ -242,7 +257,8 @@ func (c *conn) close() {
 	c.streams = map[uuid.UUID]*stream{}
 }
 
-// stream is the connection's stream of sid, started at seq next if it has none yet.
+// The stream sends live events for sid without another authorization check. Open it only after
+// creating sid or obtaining read permission for the request's actor.
 func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -285,7 +301,7 @@ func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ ac
 		AgentInfo:         &acp.Implementation{Name: "legion", Title: acp.Ptr("Legion harness"), Version: c.g.opts.Version},
 		AuthMethods:       []acp.AuthMethod{},
 	}
-	if c.token != nil {
+	if len(c.callers) != 0 {
 		resp.AuthMethods = []acp.AuthMethod{{Agent: &acp.AuthMethodAgent{Id: legionacp.AuthMethodToken, Name: legionacp.AuthMethodTokenName}}}
 	}
 	if err := resp.Meta.Set(legionacp.SteeringKey, legionacp.SteeringSupported{Supported: true}); err != nil {
@@ -294,22 +310,30 @@ func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ ac
 	return resp, nil
 }
 
-// Authenticate takes the listener's token, compared in constant time.
 func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (_ acp.AuthenticateResponse, err error) {
 	defer asRefusal(&err)
-	if c.token == nil || params.MethodId != legionacp.AuthMethodToken {
+	if len(c.callers) == 0 || params.MethodId != legionacp.AuthMethodToken {
 		return acp.AuthenticateResponse{}, invalidParams("this connection offers no authentication method %q", params.MethodId)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.actor.Kind != "" {
+		return acp.AuthenticateResponse{}, invalidParams("this connection is already authenticated")
 	}
 	var token string
 	if err := metaValue(params.Meta, legionacp.KeyToken, &token); err != nil {
 		return acp.AuthenticateResponse{}, err
 	}
-	if subtle.ConstantTimeCompare([]byte(token), c.token) != 1 {
-		return acp.AuthenticateResponse{}, authRequired("the token is not the listener's")
+	digest := sha256.Sum256([]byte(token))
+	selected := -1
+	for i := range c.callers {
+		match := subtle.ConstantTimeCompare(digest[:], c.callers[i].digest[:])
+		selected = subtle.ConstantTimeSelect(match, i, selected)
 	}
-	c.mu.Lock()
-	c.authed = true
-	c.mu.Unlock()
+	if selected == -1 {
+		return acp.AuthenticateResponse{}, authRequired("the token does not match a caller")
+	}
+	c.actor = c.callers[selected].actor
 	return acp.AuthenticateResponse{}, nil
 }
 
@@ -320,8 +344,9 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
 // session/new answers the first session.
 func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
 	defer asRefusal(&err)
-	if err := c.authorize(); err != nil {
-		return acp.NewSessionResponse{}, err
+	actor, err := c.actorOf(params.Meta)
+	if err != nil {
+		return acp.NewSessionResponse{}, actorError("", actor, err)
 	}
 	if len(params.McpServers) > 0 {
 		return acp.NewSessionResponse{}, invalidParams("this harness takes no MCP servers from the client yet")
@@ -358,9 +383,9 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	case !named && params.Cwd != "" && c.g.opts.Executor != "":
 		spec.Workspace = &event.WorkspaceRef{ExecutorID: c.g.opts.Executor, Dir: params.Cwd}
 	}
-	sid, err := c.g.log.Create(ctx, spec)
+	sid, err := c.g.log.Create(ctx, actor, spec)
 	if err != nil {
-		return acp.NewSessionResponse{}, fmt.Errorf("create the session: %w", err)
+		return acp.NewSessionResponse{}, logError(sid, err)
 	}
 	snap, err := c.g.log.Load(ctx, sid)
 	if err != nil {
@@ -376,8 +401,9 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 // the events after that seq, for a client that saw the rest.
 func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (_ acp.LoadSessionResponse, err error) {
 	defer asRefusal(&err)
-	if err := c.authorize(); err != nil {
-		return acp.LoadSessionResponse{}, err
+	actor, err := c.actorOf(params.Meta)
+	if err != nil {
+		return acp.LoadSessionResponse{}, actorError(string(params.SessionId), actor, err)
 	}
 	sid, err := sessionID(params.SessionId)
 	if err != nil {
@@ -386,6 +412,9 @@ func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (
 	var afterSeq *int64
 	if err := metaValue(params.Meta, legionacp.KeyAfterSeq, &afterSeq); err != nil {
 		return acp.LoadSessionResponse{}, err
+	}
+	if err := c.g.log.Permit(ctx, sid, actor, access.Read); err != nil {
+		return acp.LoadSessionResponse{}, logError(sid, err)
 	}
 	snap, err := c.g.log.Load(ctx, sid)
 	if err != nil {
@@ -454,8 +483,9 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	defer asRefusal(&err)
 	arrival := arrivalOf(params.Meta)
 	defer c.committed(string(params.SessionId), arrival)
-	if err := c.authorize(); err != nil {
-		return acp.PromptResponse{}, err
+	actor, err := c.actorOf(params.Meta)
+	if err != nil {
+		return acp.PromptResponse{}, actorError(string(params.SessionId), actor, err)
 	}
 	sid, err := sessionID(params.SessionId)
 	if err != nil {
@@ -472,8 +502,11 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	if err := c.g.log.Permit(c.ctx, sid, actor, access.Read); err != nil {
+		return acp.PromptResponse{}, logError(sid, err)
+	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendRequest(c.ctx, sid, event.KindInput, in, sessionlog.AppendOpts{})
+	seq, dup, err := c.appendRequest(c.ctx, sid, actor, event.KindInput, in, sessionlog.AppendOpts{})
 	c.committed(string(params.SessionId), arrival)
 	if err != nil {
 		return acp.PromptResponse{}, err
@@ -555,12 +588,12 @@ func answers(ev event.Event, seq int64) (turnEnd, bool) {
 // appendRequest commits a gateway input of kind with body to sid's log under opts. Each body names
 // its delivery id: the log keeps one entry per delivery id and answers a repeat with its seq. The
 // log refuses every gateway input to an ended session.
-func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
+func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
 	ev, err := event.New(kind, event.AuthorGateway, body)
 	if err != nil {
 		return 0, false, err
 	}
-	seq, dup, err := c.g.log.AppendInput(ctx, sid, ev, opts)
+	seq, dup, err := c.g.log.AppendInput(ctx, sid, actor, ev, opts)
 	if err != nil {
 		return 0, false, logError(sid, err)
 	}
@@ -571,29 +604,42 @@ func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, kind event.Kind
 // it reads it. It commits after the inputs of the prompts this connection read before it, so it
 // cancels the turn they start. session/cancel is a notification, with no JSON-RPC id to derive a
 // delivery id from, so each gets a new one.
-func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) (err error) {
-	defer asRefusal(&err)
-	if err := c.authorize(); err != nil {
-		return err
+func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) error {
+	actor, err := c.actorOf(params.Meta)
+	if err == nil {
+		err = c.cancelRequest(ctx, params, actor)
+	} else {
+		err = actorError(string(params.SessionId), actor, err)
 	}
+	if err != nil {
+		c.g.opts.Logger.WarnContext(ctx, "session/cancel refused", "actor", actor.String(), "via", actor.Via, "sessionId", params.SessionId, "error", err)
+	}
+	return nil
+}
+
+func (c *conn) cancelRequest(ctx context.Context, params acp.CancelNotification, actor event.Actor) error {
 	sid, err := sessionID(params.SessionId)
 	if err != nil {
 		return err
 	}
 	c.awaitPrompts(c.ctx, string(params.SessionId), arrivalOf(params.Meta))
 	body := event.CancelRequested{DeliveryID: "acp:" + c.id.String() + ":cancel:" + uuid.NewString()}
-	_, _, err = c.appendRequest(context.WithoutCancel(ctx), sid, event.KindCancelRequested, body, sessionlog.AppendOpts{})
+	_, _, err = c.appendRequest(context.WithoutCancel(ctx), sid, actor, event.KindCancelRequested, body, sessionlog.AppendOpts{})
 	return err
 }
 
 // CloseSession asks the session's driver to end it, as legionacp.MethodClose does.
 func (c *conn) CloseSession(ctx context.Context, params acp.CloseSessionRequest) (_ acp.CloseSessionResponse, err error) {
 	defer asRefusal(&err)
+	actor, err := c.actorOf(params.Meta)
+	if err != nil {
+		return acp.CloseSessionResponse{}, actorError(string(params.SessionId), actor, err)
+	}
 	var deliveryID string
 	if err := metaValue(params.Meta, legionacp.KeyDeliveryID, &deliveryID); err != nil {
 		return acp.CloseSessionResponse{}, err
 	}
-	_, err = c.closeSession(ctx, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
+	_, err = c.closeSession(ctx, actor, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
 	return acp.CloseSessionResponse{}, err
 }
 

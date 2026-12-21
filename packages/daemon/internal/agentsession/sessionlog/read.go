@@ -12,9 +12,40 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
+
+func (l *PG) Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error {
+	return l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var ownerText string
+		var ancestors []uuid.UUID
+		err := tx.QueryRow(ctx, pg.Read(`select owner, ancestors from sessions where id = $1`, sid)).Scan(&ownerText, &ancestors)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoSession
+		}
+		if err != nil {
+			return err
+		}
+		owner, err := event.ParseActor(ownerText)
+		if err != nil {
+			return err
+		}
+		relation := access.None
+		if actor.CanAct() {
+			relation = access.Relate(sid, owner, ancestors, l.operators, actor)
+		}
+		if !access.Permits(relation, action) {
+			return forbidden(sid, actor, relation, action)
+		}
+		return nil
+	})
+}
+
+func forbidden(sid uuid.UUID, actor event.Actor, relation access.Relation, action access.Action) error {
+	return fmt.Errorf("%s, %s to session %s, may not %s: %w", actor, relation, sid, action, ErrForbidden)
+}
 
 // Load reads a session's snapshot in one REPEATABLE READ transaction, so the head row, the
 // checkpoint and the tail are one moment of the log. Each read goes by the primary key or the call
@@ -130,24 +161,29 @@ func (l *PG) Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to 
 // readHead reads session sid's row.
 func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	var (
-		h         Head
-		workspace []byte
-		env       []byte
-		owner     *string
-		expires   *time.Time
-		state     string
+		h          Head
+		workspace  []byte
+		env        []byte
+		leaseOwner *string
+		owner      string
+		expires    *time.Time
+		state      string
 	)
 	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, detached, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
-			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at
+			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
-		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &owner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
+		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CompactPending, &h.ClosePending,
-		&h.CreatedAt)
+		&h.CreatedAt, &owner, &h.Ancestors)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
+	if err != nil {
+		return Head{}, err
+	}
+	h.Owner, err = event.ParseActor(owner)
 	if err != nil {
 		return Head{}, err
 	}
@@ -160,8 +196,8 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	if err := json.Unmarshal(env, &h.Spec.Env); err != nil {
 		return Head{}, fmt.Errorf("env: %w", err)
 	}
-	if owner != nil {
-		h.LeaseOwner = *owner
+	if leaseOwner != nil {
+		h.LeaseOwner = *leaseOwner
 	}
 	if expires != nil {
 		h.ExpiresAt = *expires
@@ -173,7 +209,7 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 // queryEvents reads session sid's events that where selects ($1 is sid), and the size of the bodies
 // and raw bytes it read.
 func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, args ...any) ([]event.Event, int64, error) {
-	rows, err := tx.Query(ctx, pg.Read(`select seq, kind, at, author, epoch, body, raw from events
+	rows, err := tx.Query(ctx, pg.Read(`select seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, '') from events
 		where session_id = $1 and `+where, append([]any{sid}, args...)...))
 	if err != nil {
 		return nil, 0, err
@@ -185,10 +221,18 @@ func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, arg
 	)
 	for rows.Next() {
 		ev := event.Event{Session: sid}
-		var kind, author string
+		var kind, author, actor, via string
 		var body []byte
-		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.Raw); err != nil {
+		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.Raw, &actor, &via); err != nil {
 			return nil, 0, err
+		}
+		if actor != "" {
+			var err error
+			ev.Actor, err = event.ParseActor(actor)
+			if err != nil {
+				return nil, 0, err
+			}
+			ev.Actor.Via = via
 		}
 		ev.Kind, ev.Author, ev.Body = event.Kind(kind), event.Author(author), body
 		bytes += int64(len(body) + len(ev.Raw))

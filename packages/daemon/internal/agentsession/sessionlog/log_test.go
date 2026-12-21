@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+var testOwner = event.Person("test-owner@example.com")
+
 // openLog is a migrated log on a database of the test's own, with leases of lease.
 func openLog(t *testing.T, lease time.Duration) *PG {
 	t.Helper()
@@ -57,7 +59,7 @@ func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buf
 
 func newSession(t *testing.T, l *PG) uuid.UUID {
 	t.Helper()
-	sid, err := l.Create(testwait.Context(t), SessionSpec{Agent: "implementer", AgentDigest: "sha256:test", Tools: []string{"bash"}})
+	sid, err := l.Create(testwait.Context(t), testOwner, SessionSpec{Agent: "implementer", AgentDigest: "sha256:test", Tools: []string{"bash"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +327,7 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range senders {
 		wg.Go(func() {
-			seq, dup, err := l.AppendInput(ctx, sid, input(t, "delivery-1", true, "hello"), AppendOpts{})
+			seq, dup, err := l.AppendInput(ctx, sid, testOwner, input(t, "delivery-1", true, "hello"), AppendOpts{})
 			answers[i] = answer{seq, dup, err}
 		})
 	}
@@ -342,7 +344,7 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	if firsts != 1 {
 		t.Fatalf("%d sends were not repeats, want 1", firsts)
 	}
-	if seq, dup, err := l.AppendInput(ctx, sid, input(t, "delivery-1", true, "hello again"), AppendOpts{}); err != nil || seq != 1 || !dup {
+	if seq, dup, err := l.AppendInput(ctx, sid, testOwner, input(t, "delivery-1", true, "hello again"), AppendOpts{}); err != nil || seq != 1 || !dup {
 		t.Fatalf("a later repeat answered %d, %v, %v; want 1, true", seq, dup, err)
 	}
 
@@ -351,7 +353,7 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	for g := range senders {
 		wg.Go(func() {
 			for i := range 10 {
-				seq, dup, err := l.AppendInput(ctx, sid, input(t, uuid.NewString(), g%2 == 0, "x"), AppendOpts{})
+				seq, dup, err := l.AppendInput(ctx, sid, testOwner, input(t, uuid.NewString(), g%2 == 0, "x"), AppendOpts{})
 				if err != nil || dup {
 					t.Errorf("append %d of sender %d: %d, %v, %v", i, g, seq, dup, err)
 					return
@@ -443,7 +445,7 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range drivers {
 		wg.Go(func() {
-			id, err := l.Create(ctx, child)
+			id, err := l.Create(ctx, testOwner, child)
 			if err != nil {
 				t.Errorf("create %d: %v", i, err)
 			}
@@ -458,7 +460,7 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 	}
 	other := child
 	other.Key = "task-call-2"
-	second, err := l.Create(ctx, other)
+	second, err := l.Create(ctx, testOwner, other)
 	if err != nil || second == ids[0] {
 		t.Fatalf("a create under another key: %s, %v; want a new child", second, err)
 	}
@@ -474,8 +476,8 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 		t.Fatalf("the child's head: key %q, root %s, %v", snap.Head.Spec.Key, snap.Head.Spec.Root, err)
 	}
 	rootSpec := SessionSpec{Key: "session-new-1", Agent: "a", AgentDigest: "d"}
-	rootA, errA := l.Create(ctx, rootSpec)
-	rootB, errB := l.Create(ctx, rootSpec)
+	rootA, errA := l.Create(ctx, testOwner, rootSpec)
+	rootB, errB := l.Create(ctx, testOwner, rootSpec)
 	if errA != nil || errB != nil || rootA != rootB {
 		t.Fatalf("two root creates under one key: %s, %v and %s, %v; want one session", rootA, errA, rootB, errB)
 	}
@@ -500,14 +502,14 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := l.AppendInput(ctx, sid, input(t, "early", true, "an input no turn took"), AppendOpts{}); err != nil {
+	if _, _, err := l.AppendInput(ctx, sid, testOwner, input(t, "early", true, "an input no turn took"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
 		event.ToolPlanned{Turn: 1, CallID: "open-call", Name: "bash", Placement: event.PlacementExecutor})); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := l.AppendInput(ctx, sid, input(t, "quiet-early", false, "a quiet input, in the window"), AppendOpts{}); err != nil {
+	if _, _, err := l.AppendInput(ctx, sid, testOwner, input(t, "quiet-early", false, "a quiet input, in the window"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -667,7 +669,7 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 
 	in := input(t, "odd", true, string(odd))
-	seq, _, err := l.AppendInput(ctx, sid, in, AppendOpts{})
+	seq, _, err := l.AppendInput(ctx, sid, testOwner, in, AppendOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,7 +758,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	}
 
 	first := newSession(t, l)
-	if _, _, err := l.AppendInput(ctx, first, input(t, "d1", false, "hi"), AppendOpts{}); err != nil {
+	if _, _, err := l.AppendInput(ctx, first, testOwner, input(t, "d1", false, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	next("the first session's commit", func(id uuid.UUID) bool { return id == first })
@@ -776,14 +778,14 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	next("uuid.Nil after the redial", func(id uuid.UUID) bool { return id == uuid.Nil })
 
 	second := newSession(t, l)
-	if _, _, err := l.AppendInput(ctx, second, input(t, "d2", false, "hi"), AppendOpts{}); err != nil {
+	if _, _, err := l.AppendInput(ctx, second, testOwner, input(t, "d2", false, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	next("the second session's commit, after the redial", func(id uuid.UUID) bool { return id == second })
 
 	third := newSession(t, l)
 	epoch := acquire(t, l, third, "driver")
-	if _, _, err := l.AppendInput(ctx, third, input(t, "d3", true, "hi"), AppendOpts{}); err != nil {
+	if _, _, err := l.AppendInput(ctx, third, testOwner, input(t, "d3", true, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	next("the third session's commit", func(id uuid.UUID) bool { return id == third })
@@ -811,7 +813,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 				return
 			case <-time.After(300 * time.Millisecond):
 			}
-			if _, _, err := l.AppendInput(ctx, first, input(t, fmt.Sprint("chatter-", i), false, "x"), AppendOpts{}); err != nil {
+			if _, _, err := l.AppendInput(ctx, first, testOwner, input(t, fmt.Sprint("chatter-", i), false, "x"), AppendOpts{}); err != nil {
 				t.Errorf("chatter: %v", err)
 				return
 			}
@@ -829,7 +831,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	close(stop)
 	chatter.Wait()
 
-	child, err := l.Create(ctx, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
+	child, err := l.Create(ctx, testOwner, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +841,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := l.AppendInput(ctx, child, input(t, "during-last-turn", true, "x"), AppendOpts{}); err != nil {
+	if _, _, err := l.AppendInput(ctx, child, testOwner, input(t, "during-last-turn", true, "x"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
@@ -875,7 +877,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
 			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
 	}
-	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); !errors.Is(err, ErrEnded) {
+	if _, _, err := l.AppendInput(ctx, child, testOwner, input(t, "late", true, "to an ended child"), AppendOpts{}); !errors.Is(err, ErrEnded) {
 		t.Fatalf("a wake input to an ended child: %v, want ErrEnded", err)
 	}
 	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {

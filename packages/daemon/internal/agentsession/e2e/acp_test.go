@@ -17,8 +17,7 @@ import (
 )
 
 // client is an ACP client on the SDK's client side, connected to the harness's gateway over
-// loopback TCP. It authenticates with the gateway's token, opts in to the Legion extensions as the
-// daemon and Dispatch do, and records what the gateway sends it.
+// loopback TCP. It opts in to the Legion extensions and records what the gateway sends it.
 type client struct {
 	ctx  context.Context
 	nc   net.Conn
@@ -29,8 +28,16 @@ type client struct {
 	ends    []legionacp.TurnEnded
 }
 
-// connect dials the rig's gateway, initializes and authenticates.
+// connect authenticates as the owner used by the other harness tests.
 func (r *rig) connect(ctx context.Context) (*client, error) {
+	return r.connectAs(ctx, "owner")
+}
+
+func (r *rig) connectAs(ctx context.Context, name string) (*client, error) {
+	token, ok := r.callerTokens[name]
+	if !ok {
+		return nil, fmt.Errorf("no gateway caller named %q", name)
+	}
 	nc, err := net.DialTimeout("tcp", r.gatewayAddr, 10*time.Second)
 	if err != nil {
 		return nil, err
@@ -48,7 +55,7 @@ func (r *rig) connect(ctx context.Context) (*client, error) {
 		return nil, fmt.Errorf("initialize: %w", err)
 	}
 	auth := acp.AuthenticateRequest{MethodId: legionacp.AuthMethodToken}
-	if err := auth.Meta.Set(legionacp.KeyToken, r.token); err != nil {
+	if err := auth.Meta.Set(legionacp.KeyToken, token); err != nil {
 		nc.Close()
 		return nil, err
 	}
@@ -59,12 +66,16 @@ func (r *rig) connect(ctx context.Context) (*client, error) {
 	return c, nil
 }
 
-// dial is connect for the test's goroutine, closed when the test ends.
+// dial and dialAs close their connection when the test ends.
 func (r *rig) dial() *client {
+	return r.dialAs("owner")
+}
+
+func (r *rig) dialAs(name string) *client {
 	r.t.Helper()
-	c, err := r.connect(r.ctx)
+	c, err := r.connectAs(r.ctx, name)
 	if err != nil {
-		r.t.Fatal(err)
+		r.t.Fatalf("dial as %s: %v", name, err)
 	}
 	r.t.Cleanup(c.close)
 	return c

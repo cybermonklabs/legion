@@ -540,7 +540,7 @@ func TestACancelStopsTheModelCall(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "think hard")
 	testwait.Eventually(t, "the model call to start", func() bool { return len(r.model.seen()) == 1 })
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
@@ -585,7 +585,7 @@ func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
 	r.send(sid, "d1", "go")
 	testwait.Receive(t, "the loop to feed tool_started", held)
 	r.await(sid, "the tool's result", kind(event.KindToolResult))
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
 		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -669,7 +669,7 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "go")
 	testwait.Receive(t, "the loop to feed the first tool_planned", held)
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
 		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -807,7 +807,7 @@ func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
 		event.CompactRequested{DeliveryID: "c1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +947,7 @@ func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
 		Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{
 			{Type: "input_text", Text: "look"}, {Type: "input_image", ImageURL: noisePNG(t, 64)},
 		}}}})
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, look, sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, look, sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	end := r.await(sid, "turn 2 to end", turnEnded(2))
@@ -1160,6 +1160,18 @@ func TestChildAuthority(t *testing.T) {
 		head.Spec.Depth != 1 || !slices.Equal(head.Spec.Tools, []string{"read"}) || head.Spec.Key != "t1s2_c2" {
 		t.Fatalf("the child's row is %+v, want parent %s, the parent's root, depth 1, tools [read], key t1s2_c2", head.Spec, parent)
 	}
+	if head.Owner != r.head(parent).Owner || !slices.Equal(head.Ancestors, []uuid.UUID{parent}) {
+		t.Fatalf("child owner and ancestors: %s, %v; want the parent's owner and [%s]", head.Owner, head.Ancestors, parent)
+	}
+	task := r.await(child, "the parent's task input", func(ev event.Event) bool {
+		return ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceParent
+	})
+	if want := event.SessionActor(parent); task.Actor != want {
+		t.Errorf("the task input's actor is %s, want %s", task.Actor, want)
+	}
+	if want := event.SessionActor(child); childEnd.Actor != want {
+		t.Errorf("the child-end input's actor is %s, want %s", childEnd.Actor, want)
+	}
 	if de := decode[event.Input](t, childEnd); de.DeliveryID != event.ChildEndDeliveryID(child) || !de.Wake {
 		t.Fatalf("the child's end is %+v, want delivery %s that wakes", de, event.ChildEndDeliveryID(child))
 	}
@@ -1224,7 +1236,7 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		}
 		return n == 2
 	})
-	if _, _, err := r.log.AppendInput(testwait.Context(t), parent, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), parent, testOwner, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
 		event.CloseRequested{DeliveryID: "close-1", Reason: "the test closes it"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1234,6 +1246,10 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		t.Fatalf("the parent has children %v, %v; want 2", children, err)
 	}
 	for _, child := range children {
+		closeReq := r.await(child, "the parent's request to close the child", kind(event.KindCloseRequested))
+		if want := event.SessionActor(parent); closeReq.Actor != want {
+			t.Errorf("child %s close actor is %s, want %s", child, closeReq.Actor, want)
+		}
 		r.await(child, "child "+child.String()+" to mark its end published", kind(event.KindChildEndPublished))
 		if b := decode[event.SessionEnded](t, r.await(child, "child "+child.String()+" to end", kind(event.KindSessionEnded))); b.Code != event.CodeClosed {
 			t.Errorf("child %s ended %s, want closed", child, b.Code)
@@ -1282,7 +1298,7 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	if offered := r.model.seen()[0].tools; !slices.Equal(offered, []string{"task", "notes", "history"}) {
 		t.Fatalf("the session with no workspace was offered %v, want only the driver's task, notes and history", offered)
 	}
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
 		event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}

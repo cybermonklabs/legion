@@ -1,10 +1,10 @@
 --- a/packages/daemon/internal/agentsession/gateway/legion.go
 +++ b/packages/daemon/internal/agentsession/gateway/legion.go
-@@ -121,15 +121,8 @@
+@@ -133,15 +133,8 @@
  		return legionacp.SubmitResult{}, err
  	}
  	c.own(in.DeliveryID)
--	seq, dup, err := c.appendRequest(ctx, sid, event.KindInput, in, opts)
+-	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)
 -	if err != nil {
 -		return legionacp.SubmitResult{}, err
 -	}
@@ -13,7 +13,7 @@
 -		return legionacp.SubmitResult{}, err
 -	}
 -	return legionacp.SubmitResult{Seq: seq, Dup: dup, JoinedTurn: turn}, nil
-+	go func() { _, _, _ = c.appendRequest(context.WithoutCancel(ctx), sid, event.KindInput, in, opts) }()
++	go func() { _, _, _ = c.appendRequest(context.WithoutCancel(ctx), sid, actor, event.KindInput, in, opts) }()
 +	return legionacp.SubmitResult{}, nil
  }
  

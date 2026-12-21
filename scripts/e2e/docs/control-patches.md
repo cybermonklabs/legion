@@ -49,6 +49,7 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `act-before-saving`, `rerun-in-doubt` | `//packages/daemon/internal/agentsession/driver:control_simulation_*` |
 | | `result-after-cancel` | `//packages/daemon/internal/core/agentsession:control_simulation_result_after_cancel` |
 | [`packages/daemon/internal/agentsession/e2e/controls.sh`](../../../packages/daemon/internal/agentsession/e2e/controls.sh) | `driver-ignores-record`, `driver-keeps-history`, `driver-reads-whole-log` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_*` |
+| | `authenticate-first-caller`, `log-permits-every-actor` | `//packages/daemon/internal/agentsession/e2e:control_e2e_authenticate_first_caller`, `//packages/daemon/internal/agentsession/e2e:control_e2e_log_permits_every_actor` |
 
 The harness's patches sit beside `controls.sh` under `packages/daemon/internal/agentsession/e2e/controls/`, outside the directories the inventory reads, so the inventory does not count them; each has its control test all the same.
 

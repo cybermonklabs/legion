@@ -29,9 +29,9 @@ legion harness
 legion harness client	--agent string	--connect string	--legion bool	--token-file string
 legion harness driver	--agents-dir string	--compact-at int	--config string	--cost-limit float64	--lease duration	--models-file string	--output-tokens int	--owner string	--postgres-dsn-file string	--renew duration	--skills-dir stringArray	--stop duration	--tool-env stringArray
 legion harness executor	--config string	--executor-dir string	--executor-id string	--executor-listen string	--executor-token-file string	--executor-url string	--postgres-dsn-file string	--toolwrap string	--workdir string
-legion harness gateway	--agent string	--config string	--executor-id string	--listen string	--postgres-dsn-file string	--stdio bool	--token-file string
+legion harness gateway	--agent string	--caller stringArray	--config string	--executor-id string	--listen string	--operator stringArray	--postgres-dsn-file string	--stdio bool	--stdio-actor string
 legion harness migrate	--config string	--postgres-dsn-file string
-legion harness run	--agent string	--agents-dir string	--compact-at int	--config string	--cost-limit float64	--executor-dir string	--executor-id string	--lease duration	--listen string	--models-file string	--output-tokens int	--owner string	--postgres-dsn-file string	--renew duration	--skills-dir stringArray	--stdio bool	--stop duration	--token-file string	--tool-env stringArray	--toolwrap string	--workdir string
+legion harness run	--agent string	--agents-dir string	--caller stringArray	--compact-at int	--config string	--cost-limit float64	--executor-dir string	--executor-id string	--lease duration	--listen string	--models-file string	--operator stringArray	--output-tokens int	--owner string	--postgres-dsn-file string	--renew duration	--skills-dir stringArray	--stdio bool	--stdio-actor string	--stop duration	--tool-env stringArray	--toolwrap string	--workdir string
 legion harness tool	hidden
 legion intake
 legion intake discard	--config string	--consumer string	--give-up int64	--operator-token-file string	--port int	--reason string	--through-seq uint64

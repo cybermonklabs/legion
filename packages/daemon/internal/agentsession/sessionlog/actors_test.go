@@ -1,0 +1,565 @@
+package sessionlog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func openActorLog(t *testing.T, operators []string) *PG {
+	t.Helper()
+	l, err := Open(testwait.Context(t), testdb.Database(t, "legion_sessionlog"), Config{
+		Operators: operators,
+		Log:       slog.New(slog.NewTextHandler(new(testlog.Buffer), nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	return l
+}
+
+func migratedActorLog(t *testing.T, operators ...string) *PG {
+	t.Helper()
+	l := openActorLog(t, operators)
+	if _, err := l.Migrate(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func createAs(t *testing.T, l *PG, actor event.Actor, spec SessionSpec) uuid.UUID {
+	t.Helper()
+	sid, err := l.Create(testwait.Context(t), actor, spec)
+	if err != nil {
+		t.Fatalf("create as %s: %v", actor, err)
+	}
+	return sid
+}
+
+func actorHead(t *testing.T, l *PG, sid uuid.UUID) Head {
+	t.Helper()
+	snap, err := l.Load(testwait.Context(t), sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap.Head
+}
+
+func mustEnd(t *testing.T, l *PG, sid uuid.UUID) {
+	t.Helper()
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+}
+
+func TestActorTable(t *testing.T) {
+	t.Parallel()
+	operators := []string{"op@example.com"}
+	l := migratedActorLog(t, operators...)
+	operators[0] = "stranger@example.com"
+	ctx := testwait.Context(t)
+	owner, op, stranger := event.Person("owner@example.com"), event.Person("op@example.com"), event.Person("stranger@example.com")
+	r := createAs(t, l, owner, SessionSpec{})
+	c := createAs(t, l, event.SessionActor(r), SessionSpec{Parent: &r})
+	g := createAs(t, l, event.SessionActor(c), SessionSpec{Parent: &c})
+	p := createAs(t, l, event.Person("other@example.com"), SessionSpec{})
+
+	for i, row := range []struct {
+		name, relation string
+		sid            uuid.UUID
+		actor          event.Actor
+		allow          [6]bool
+	}{
+		{"owner on root", "owner", r, owner, [6]bool{true, true, true, true, true, true}},
+		{"owner on child", "owner", c, owner, [6]bool{true, true, true, true, true, true}},
+		{"owner on grandchild", "owner", g, owner, [6]bool{true, true, true, true, true, true}},
+		{"operator on root", "operator", r, op, [6]bool{true, true, true, true, true, true}},
+		{"operator on grandchild", "operator", g, op, [6]bool{true, true, true, true, true, true}},
+		{"root on grandchild", "ancestor", g, event.SessionActor(r), [6]bool{true, true, true, true, false, false}},
+		{"parent on grandchild", "ancestor", g, event.SessionActor(c), [6]bool{true, true, true, true, false, false}},
+		{"grandchild on self", "self", g, event.SessionActor(g), [6]bool{true, true, false, false, true, false}},
+		{"a peer", "other", c, event.SessionActor(p), [6]bool{true, true, false, false, false, false}},
+		{"grandchild on root", "other", r, event.SessionActor(g), [6]bool{true, true, false, false, false, false}},
+		{"service on root", "other", r, event.Service("dispatch"), [6]bool{true, true, false, false, false, false}},
+		{"stranger on root", "none", r, stranger, [6]bool{false, false, false, false, false, false}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			id := fmt.Sprintf("table-%d-", i)
+			ws := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/" + row.sid.String()}
+			for j, cell := range []struct {
+				name, action string
+				ev           event.Event
+			}{
+				{"wake input", "message", input(t, id+"wake", true, "wake")},
+				{"quiet input", "message", input(t, id+"quiet", false, "quiet")},
+				{"cancel", "cancel", mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: id + "cancel"})},
+				{"close", "close", mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: id + "close"})},
+				{"compact", "compact", mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: id + "compact"})},
+				{"workspace", "workspace", mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: id + "ws", Workspace: ws, Reason: event.WorkspacePause})},
+			} {
+				t.Run(cell.name, func(t *testing.T) {
+					before := actorHead(t, l, row.sid).HeadSeq
+					seq, dup, err := l.AppendInput(ctx, row.sid, row.actor, cell.ev, AppendOpts{})
+					after := actorHead(t, l, row.sid).HeadSeq
+					if row.allow[j] {
+						if err != nil || dup || seq != before+1 || after != seq {
+							t.Fatalf("%s may %s: got (%d, %t, %v), head %d -> %d", row.name, cell.action, seq, dup, err, before, after)
+						}
+						return
+					}
+					if !errors.Is(err, ErrForbidden) || seq != 0 || dup || after != before {
+						t.Fatalf("%s may not %s: got (%d, %t, %v), head %d -> %d; want ErrForbidden without an append", row.name, cell.action, seq, dup, err, before, after)
+					}
+					if detail := err.Error(); !strings.Contains(detail, row.actor.String()) || !strings.Contains(detail, row.relation+" to session ") || !strings.Contains(detail, "may not "+cell.action) {
+						t.Fatalf("refusal does not name actor, relation and action: %s", detail)
+					}
+				})
+			}
+		})
+	}
+
+	for _, actor := range []event.Actor{event.SessionActor(c), owner, op} {
+		sid := createAs(t, l, actor, SessionSpec{Parent: &c})
+		h := actorHead(t, l, sid)
+		if h.Owner != owner || !slices.Equal(h.Ancestors, []uuid.UUID{r, c}) {
+			t.Fatalf("child created by %s: owner %v, ancestors %v; want %v, [%s %s]", actor, h.Owner, h.Ancestors, owner, r, c)
+		}
+	}
+	for _, actor := range []event.Actor{event.SessionActor(r), stranger} {
+		if _, err := l.Create(ctx, actor, SessionSpec{Parent: &c}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("%s creating a child of %s: %v; want ErrForbidden", actor, c, err)
+		}
+	}
+	missing := uuid.New()
+	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &missing}); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("create with a missing parent: %v; want ErrNoSession", err)
+	}
+	for _, sid := range []uuid.UUID{r, c, g} {
+		for _, actor := range []event.Actor{owner, op} {
+			if err := l.Permit(ctx, sid, actor, access.Read); err != nil {
+				t.Fatalf("%s may read %s: %v", actor, sid, err)
+			}
+		}
+	}
+	for _, row := range []struct {
+		sid   uuid.UUID
+		actor event.Actor
+	}{
+		{g, event.SessionActor(r)}, {g, event.SessionActor(g)}, {r, event.Service("dispatch")}, {r, stranger},
+	} {
+		if err := l.Permit(ctx, row.sid, row.actor, access.Read); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("%s reading %s: %v; want ErrForbidden", row.actor, row.sid, err)
+		}
+	}
+	if err := l.Permit(ctx, missing, owner, access.Read); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("read of a missing session: %v; want ErrNoSession", err)
+	}
+}
+
+func TestForbiddenBeforeDuplicate(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	owner, stranger := event.Person("owner@example.com"), event.Person("stranger@example.com")
+	r := createAs(t, l, owner, SessionSpec{})
+	in := input(t, "d1", true, "hi")
+	first, dup, err := l.AppendInput(ctx, r, owner, in, AppendOpts{})
+	if err != nil || dup || first != 1 {
+		t.Fatalf("first append: (%d, %t, %v); want (1, false, nil)", first, dup, err)
+	}
+	cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "d1"})
+	if seq, dup, err := l.AppendInput(ctx, r, stranger, cancel, AppendOpts{}); !errors.Is(err, ErrForbidden) || seq != 0 || dup {
+		t.Fatalf("stranger's duplicate: (%d, %t, %v); want ErrForbidden, not a duplicate", seq, dup, err)
+	}
+	if seq, dup, err := l.AppendInput(ctx, r, event.Service("dispatch"), in, AppendOpts{}); !errors.Is(err, ErrDeliveryTaken) || seq != 0 || dup {
+		t.Fatalf("service's duplicate: (%d, %t, %v); want ErrDeliveryTaken, not a duplicate", seq, dup, err)
+	}
+	if seq, dup, err := l.AppendInput(ctx, r, owner, in, AppendOpts{}); err != nil || seq != first || !dup {
+		t.Fatalf("owner's duplicate: (%d, %t, %v); want (%d, true, nil)", seq, dup, err, first)
+	}
+	relayed := event.Actor{Kind: event.ActorPerson, ID: "owner@example.com", Via: "dispatch"}
+	if seq, dup, err := l.AppendInput(ctx, r, relayed, in, AppendOpts{}); !errors.Is(err, ErrDeliveryTaken) || seq != 0 || dup {
+		t.Fatalf("relayed duplicate: (%d, %t, %v); want ErrDeliveryTaken, not a duplicate", seq, dup, err)
+	}
+	mustEnd(t, l, r)
+	if _, _, err := l.AppendInput(ctx, r, stranger, input(t, "d2", false, "hi"), AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("stranger messaging an ended session: %v; want ErrForbidden", err)
+	}
+	if _, _, err := l.AppendInput(ctx, r, owner, input(t, "d2", false, "hi"), AppendOpts{}); !errors.Is(err, ErrEnded) {
+		t.Fatalf("owner messaging an ended session: %v; want ErrEnded", err)
+	}
+}
+
+func TestActorRecorded(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t, "op@example.com")
+	ctx := testwait.Context(t)
+	owner := event.Person("owner@example.com")
+	actor := event.Actor{Kind: event.ActorPerson, ID: "op@example.com", Via: "dispatch"}
+	r := createAs(t, l, owner, SessionSpec{})
+	in := input(t, "d1", true, "hi")
+	first, _, err := l.AppendInput(ctx, r, actor, in, AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := acquire(t, l, r, "driver")
+	turn := mustWrite(t, l, r, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{first}}))[0]
+	evs, err := l.Range(ctx, r, first, turn)
+	if err != nil || len(evs) != 2 || evs[0].Actor != actor || evs[1].Actor != (event.Actor{}) {
+		t.Fatalf("Range: %+v, %v; want actor %+v on input and no actor on turn start", evs, err, actor)
+	}
+	var stored, via *string
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select actor, actor_via from events where session_id = $1 and seq = $2`, r, first)).Scan(&stored, &via)
+	})
+	if err != nil || stored == nil || *stored != "person:op@example.com" || via == nil || *via != "dispatch" {
+		t.Fatalf("storage of the input actor: %v, %v, %v; want person:op@example.com via dispatch", stored, via, err)
+	}
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select actor, actor_via from events where session_id = $1 and seq = $2`, r, turn)).Scan(&stored, &via)
+	})
+	if err != nil || stored != nil || via != nil {
+		t.Fatalf("storage of the turn's actor: %v, %v, %v; want nulls", stored, via, err)
+	}
+	for _, invalid := range []event.Actor{
+		{}, event.Person("Owner@example.com"), event.Person("owner"), {Kind: event.ActorService, ID: "daemon", Via: "dispatch"},
+	} {
+		if _, _, err := l.AppendInput(ctx, r, invalid, in, AppendOpts{}); !errors.Is(err, ErrWriter) {
+			t.Fatalf("append as %+v: %v; want ErrWriter", invalid, err)
+		}
+	}
+	in.Actor = owner
+	if _, _, err := l.AppendInput(ctx, r, owner, in, AppendOpts{}); !errors.Is(err, ErrWriter) {
+		t.Fatalf("append with a caller-supplied event actor: %v; want ErrWriter", err)
+	}
+	if _, err := l.Create(ctx, event.Actor{}, SessionSpec{}); !errors.Is(err, ErrWriter) {
+		t.Fatalf("create as the zero actor: %v; want ErrWriter", err)
+	}
+	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`insert into events (session_id, seq, kind, author, epoch, body, actor, actor_via)
+			values ($1, $2, 'turn_started', 'driver', 1, '{}', null, 'dispatch')`, r, turn+1))
+		return err
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "events_actor" || pgErr.Code != "23514" {
+		t.Fatalf("raw insert with a via and no actor: %v; want the events_actor check to refuse", err)
+	}
+}
+
+func TestRootKeyPerOwner(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	a, b := event.Person("a@example.com"), event.Person("b@example.com")
+	spec := SessionSpec{Key: "k"}
+	first := createAs(t, l, a, spec)
+	if again := createAs(t, l, a, spec); again != first {
+		t.Fatalf("same owner's key created %s; want %s", again, first)
+	}
+	if second := createAs(t, l, b, spec); second == first {
+		t.Fatalf("different owner's key returned %s; want a new session", first)
+	}
+	if again := createAs(t, l, a, spec); again != first {
+		t.Fatalf("same owner's key after another owner used it returned %s; want %s", again, first)
+	}
+}
+
+func TestWorkspaceOfAnotherOwner(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t, "op@example.com")
+	ctx := testwait.Context(t)
+	a, b, op := event.Person("a@example.com"), event.Person("b@example.com"), event.Person("op@example.com")
+	e1s := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/s"}
+	s := createAs(t, l, a, SessionSpec{Workspace: e1s})
+	for _, dir := range []string{"/w/s", "/w/s/sub", "/w", "/w/another/../s/"} {
+		if _, err := l.Create(ctx, b, SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: "E1", Dir: dir}}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), s.String()) {
+			t.Fatalf("different owner claiming E1:%s: %v; want ErrForbidden naming %s", dir, err, s)
+		}
+	}
+	e1t := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/t"}
+	createAs(t, l, b, SessionSpec{Workspace: e1t})
+	createAs(t, l, b, SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: "E2", Dir: "/w/s"}})
+	createAs(t, l, b, SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/sibling"}})
+	same := createAs(t, l, a, SessionSpec{Workspace: e1s})
+	operator := createAs(t, l, op, SessionSpec{Workspace: e1s})
+	mustEnd(t, l, operator)
+	fork := createAs(t, l, event.SessionActor(s), SessionSpec{Workspace: e1s})
+	if h := actorHead(t, l, fork); h.Owner.String() != "session:"+s.String() {
+		t.Fatalf("fork owner: %s; want session:%s", h.Owner, s)
+	}
+	chain := createAs(t, l, event.SessionActor(fork), SessionSpec{Workspace: e1s})
+	if _, _, err := l.AppendInput(ctx, fork, event.SessionActor(s), mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway,
+		event.WorkspaceSet{DeliveryID: "fork-ws", Workspace: e1s, Reason: event.WorkspacePause}), AppendOpts{}); err != nil {
+		t.Fatalf("session actor sets its own fork's directory: %v", err)
+	}
+	forkDir := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/only-fork"}
+	if _, _, err := l.AppendInput(ctx, fork, event.SessionActor(s), mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway,
+		event.WorkspaceSet{DeliveryID: "fork-move", Workspace: forkDir, Reason: event.WorkspacePause}), AppendOpts{}); err != nil {
+		t.Fatalf("session actor moves its own fork's directory: %v", err)
+	}
+	if _, err := l.Create(ctx, b, SessionSpec{Workspace: forkDir}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), fork.String()) {
+		t.Fatalf("different owner claiming the fork's directory: %v; want ErrForbidden naming %s", err, fork)
+	}
+	createAs(t, l, a, SessionSpec{Workspace: forkDir})
+	mustEnd(t, l, same)
+	mustEnd(t, l, fork)
+	mustEnd(t, l, chain)
+
+	bs := createAs(t, l, b, SessionSpec{})
+	for _, row := range []struct {
+		id    string
+		actor event.Actor
+		ws    *event.WorkspaceRef
+		want  error
+	}{
+		{"borrow", b, e1s, ErrForbidden}, {"own", b, e1t, nil}, {"operator", op, e1s, nil},
+	} {
+		ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: row.id, Workspace: row.ws, Reason: event.WorkspacePause})
+		before := actorHead(t, l, bs).HeadSeq
+		seq, dup, err := l.AppendInput(ctx, bs, row.actor, ev, AppendOpts{})
+		h := actorHead(t, l, bs)
+		if !errors.Is(err, row.want) || dup {
+			t.Fatalf("%s workspace_set: (%d, %t, %v); want %v", row.id, seq, dup, err, row.want)
+		}
+		if row.want != nil {
+			if !strings.Contains(err.Error(), s.String()) || h.HeadSeq != before || h.Spec.Workspace != nil {
+				t.Fatalf("refused workspace_set changed the head or did not name %s: %+v, %v", s, h, err)
+			}
+		} else if seq != before+1 || h.HeadSeq != seq || h.Spec.Workspace == nil || *h.Spec.Workspace != *row.ws {
+			t.Fatalf("%s workspace_set did not commit: seq %d, head %+v", row.id, seq, h)
+		}
+	}
+	mustEnd(t, l, bs)
+	mustEnd(t, l, s)
+	createAs(t, l, b, SessionSpec{Workspace: e1s})
+
+	testConcurrentWorkspaceClaims(t, l)
+}
+
+func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var writers [2]*PG
+	var pids [2]int32
+	for i := range writers {
+		cfg := l.pool.Config()
+		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = 1, 0, 0
+		raw, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writers[i] = &PG{pool: pg.Wrap(raw)}
+		t.Cleanup(writers[i].Close)
+		err = writers[i].pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select pg_backend_pid()`)).Scan(&pids[i])
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Hold the same lock the creators must queue on. A barrier alone doesn't make their SQL overlap.
+	release := make(chan struct{})
+	unlock := sync.OnceFunc(func() { close(release) })
+	defer unlock()
+	held, holderDone := make(chan int32, 1), make(chan error, 1)
+	go func() {
+		holderDone <- l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			if _, err := tx.Exec(ctx, pg.Write(`select pg_advisory_xact_lock(hashtextextended('agentsession-workspace:E1', 0))`)); err != nil {
+				return err
+			}
+			var pid int32
+			if err := tx.QueryRow(ctx, pg.Read(`select pg_backend_pid()`)).Scan(&pid); err != nil {
+				return err
+			}
+			held <- pid
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	var holder int32
+	select {
+	case holder = <-held:
+	case err := <-holderDone:
+		t.Fatalf("hold the workspace lock: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	start := make(chan struct{})
+	result := make(chan error, 2)
+	for i, actor := range []event.Actor{event.Person("c@example.com"), event.Person("d@example.com")} {
+		go func() {
+			<-start
+			_, err := writers[i].Create(ctx, actor, SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: "E1", Dir: "/x"}})
+			result <- err
+		}()
+	}
+	close(start)
+	testwait.Eventually(t, "both workspace creates to queue for the executor lock", func() bool {
+		select {
+		case err := <-result:
+			t.Fatalf("concurrent workspace claims: a create finished while the executor lock was held: %v", err)
+		default:
+		}
+		var waiting bool
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select array[$3::int, $2::int] && pg_blocking_pids($1)
+				and array[$3::int, $1::int] && pg_blocking_pids($2)`, pids[0], pids[1], holder)).Scan(&waiting)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	unlock()
+	if err := testwait.Receive(t, "the workspace lock holder to commit", holderDone); err != nil {
+		t.Fatal(err)
+	}
+	first := testwait.Receive(t, "one workspace create to answer", result)
+	second := testwait.Receive(t, "the other workspace create to answer", result)
+	if !(first == nil && errors.Is(second, ErrForbidden) || second == nil && errors.Is(first, ErrForbidden)) {
+		t.Fatalf("concurrent workspace claims: %v, %v; want one success and one ErrForbidden", first, second)
+	}
+}
+
+func TestActorsMigration(t *testing.T) {
+	t.Parallel()
+	l := openActorLog(t, []string{"op@example.com"})
+	ctx := testwait.Context(t)
+	all, err := loadMigrations(migrationFiles)
+	if err != nil || len(all) == 0 || all[0].name != "20261220101640_log.up.sql" {
+		t.Fatalf("load migrations beginning with the original log: %v, %v", all, err)
+	}
+	if n, err := l.migrate(ctx, all[:1]); err != nil || n != 1 {
+		t.Fatalf("apply the original migration: %d, %v", n, err)
+	}
+	root, child := uuid.New(), uuid.New()
+	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(ctx, pg.Write(`insert into sessions (id, parent_id, root_id, depth, agent, agent_digest, head_seq, workspace, create_key)
+			values ($1, null, $1, 0, 'a', 'd', 1, '{"executor_id":"E1","dir":"/w/legacy"}', 'legacy-root'), ($2, $1, $1, 1, 'a', 'd', 0, null, null)`, root, child)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, pg.Write(`insert into events (session_id, seq, kind, author, epoch, body)
+			values ($1, 1, 'input', 'gateway', 0, '{"delivery_id":"old","source":"acp","wake":false,"items":[]}')`, root))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.Migrate(ctx); err != nil || n != len(all)-1 || n == 0 {
+		t.Fatalf("migrate past the original schema: %d, %v", n, err)
+	}
+	for _, row := range []struct {
+		sid       uuid.UUID
+		ancestors []uuid.UUID
+	}{{root, nil}, {child, []uuid.UUID{root}}} {
+		h := actorHead(t, l, row.sid)
+		if h.Owner.String() != "service:unrecorded" || !slices.Equal(h.Ancestors, row.ancestors) {
+			t.Fatalf("migrated session %s: owner %s, ancestors %v; want service:unrecorded, %v", row.sid, h.Owner, h.Ancestors, row.ancestors)
+		}
+	}
+	legacyWorkspace := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/legacy"}
+	if _, err := l.Create(ctx, event.Service("dispatch"), SessionSpec{Workspace: legacyWorkspace}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), root.String()) {
+		t.Fatalf("service claiming the migrated root's directory: %v; want ErrForbidden naming %s", err, root)
+	}
+	if sid, err := l.Create(ctx, event.Service("unrecorded"), SessionSpec{Key: "legacy-root"}); sid != uuid.Nil || !errors.Is(err, ErrWriter) {
+		t.Fatalf("the migration marker with the migrated root's key returned %s, %v; want ErrWriter and no session id", sid, err)
+	}
+	evs, err := l.Range(ctx, root, 1, 1)
+	if err != nil || len(evs) != 1 || evs[0].Actor.String() != "service:unrecorded" || evs[0].Actor.Via != "" {
+		t.Fatalf("migrated input: %+v, %v; want service:unrecorded", evs, err)
+	}
+	relay := event.Service("dispatch")
+	seq, dup, err := l.AppendInput(ctx, root, relay, input(t, "relayed", false, "a new message"), AppendOpts{})
+	if seq != 2 || dup || err != nil {
+		t.Fatalf("service messaging the migrated root: (%d, %t, %v); want (2, false, nil)", seq, dup, err)
+	}
+	evs, err = l.Range(ctx, root, seq, seq)
+	if err != nil || len(evs) != 1 || evs[0].Actor != relay {
+		t.Fatalf("new input in migrated log: %+v, %v; want an input from %s", evs, err, relay)
+	}
+	for _, actor := range []event.Actor{event.Service("unrecorded"), {Kind: event.ActorPerson, ID: "op@example.com", Via: "unrecorded"}} {
+		if _, _, err := l.AppendInput(ctx, root, actor, input(t, "invalid-actor", false, "not a live actor"), AppendOpts{}); !errors.Is(err, ErrWriter) {
+			t.Fatalf("appending from or through the migration marker %+v: %v; want ErrWriter", actor, err)
+		}
+	}
+	if err := l.Permit(ctx, root, event.Service("unrecorded"), access.Read); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("reading as the migration marker: %v; want ErrForbidden", err)
+	}
+	closeReq := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close"})
+	if _, _, err := l.AppendInput(ctx, root, event.Person("x@example.com"), closeReq, AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("an unlisted person closing a migrated root: %v; want ErrForbidden", err)
+	}
+	if seq, dup, err := l.AppendInput(ctx, root, event.Person("op@example.com"), closeReq, AppendOpts{}); seq != 3 || dup || err != nil {
+		t.Fatalf("operator closing the migrated root: (%d, %t, %v); want (3, false, nil)", seq, dup, err)
+	}
+}
+
+func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
+	child := createAs(t, l, event.SessionActor(parent), SessionSpec{Parent: &parent})
+	old := acquire(t, l, child, "old-driver")
+	mustWrite(t, l, child, old, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() where id = $1`, child))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if next := acquire(t, l, child, "new-driver"); next <= old {
+		t.Fatalf("the new driver's lease has epoch %d, want greater than %d", next, old)
+	}
+	if err := l.Renew(ctx, child, old); !errors.Is(err, ErrFenced) {
+		t.Fatalf("the old driver's lease renewal: %v, want ErrFenced", err)
+	}
+
+	actor := event.SessionActor(child)
+	delivery := event.ChildEndDeliveryID(child)
+	in := mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
+		DeliveryID: delivery, Source: event.SourceChildEnd, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, "the child ended")},
+	})
+	first, dup, err := l.AppendInput(ctx, parent, actor, in, AppendOpts{})
+	if first != 1 || dup || err != nil {
+		t.Fatalf("first child end after lease loss: (%d, %t, %v); want (1, false, nil)", first, dup, err)
+	}
+	again, dup, repeatErr := l.AppendInput(ctx, parent, actor, in, AppendOpts{})
+	close := mustEvent(t, event.KindCloseRequested, event.AuthorDriver, event.CloseRequested{DeliveryID: "close-parent"})
+	seq, closeDup, closeErr := l.AppendInput(ctx, parent, actor, close, AppendOpts{})
+	evs, err := l.Range(ctx, parent, 1, 10)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("the parent's log has %d events after cross-session writes (%v), want exactly one child end", len(evs), err)
+	}
+	if again != first || !dup || repeatErr != nil {
+		t.Fatalf("the repeated child end: (%d, %t, %v); want (%d, true, nil)", again, dup, repeatErr, first)
+	}
+	if seq != 0 || closeDup || !errors.Is(closeErr, ErrForbidden) {
+		t.Fatalf("a child closing its parent: (%d, %t, %v); want ErrForbidden and no append", seq, closeDup, closeErr)
+	}
+	if ev := evs[0]; ev.Seq != first || ev.Actor != actor || ev.Kind != event.KindInput {
+		t.Fatalf("parent's committed input: %+v; want child %s at seq %d", ev, actor, first)
+	}
+}

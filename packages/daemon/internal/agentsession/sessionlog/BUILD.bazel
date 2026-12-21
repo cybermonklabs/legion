@@ -10,12 +10,14 @@ go_library(
         "read.go",
         "registry.go",
         "wake.go",
+        "workspace.go",
     ],
     # The migrations by the package's own //go:embed pattern, so a new migration needs no line here.
     embedsrcs = glob(["migrations/*.up.sql"]),  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/platform/pg",
         "//packages/envoy/pgdsn",
@@ -28,6 +30,7 @@ go_library(
 go_test(
     name = "sessionlog_test",
     srcs = [
+        "actors_test.go",
         "contract_test.go",
         "log_test.go",
     ],
@@ -37,6 +40,7 @@ go_test(
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/platform/pg",
@@ -46,6 +50,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The Legion harness records who sent each input and checks what that actor may do before storing the input. Configure named callers and token files with `harness.gateway.callers` or `--caller ACTOR=FILE`, operators with `harness.operators` or `--operator EMAIL`, and the terminal identity with `harness.stdio_actor` or `--stdio-actor ACTOR`. The gateway no longer accepts a single shared `--token-file`.
+time: 2026-12-21T03:25:37Z
+custom:
+    Issue: INFRA-9156

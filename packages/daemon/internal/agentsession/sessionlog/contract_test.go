@@ -28,7 +28,7 @@ import (
 
 func mustAppend(t *testing.T, l *PG, sid uuid.UUID, ev event.Event, opts AppendOpts) (int64, bool) {
 	t.Helper()
-	seq, dup, err := l.AppendInput(testwait.Context(t), sid, ev, opts)
+	seq, dup, err := l.AppendInput(testwait.Context(t), sid, testOwner, ev, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid, err := gw.Create(ctx, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1"})
+	sid, err := gw.Create(ctx, testOwner, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		t.Fatalf("the reader read the chunks %q, %v", out, err)
 	}
 
-	if _, _, err := rd.AppendInput(ctx, sid, input(t, "d2", true, "x"), AppendOpts{}); !isPermissionDenied(err) {
+	if _, _, err := rd.AppendInput(ctx, sid, testOwner, input(t, "d2", true, "x"), AppendOpts{}); !isPermissionDenied(err) {
 		t.Fatalf("the reader's append: %v, want permission denied", err)
 	}
 	if _, err := gw.Acquire(ctx, sid, "gateway"); !isPermissionDenied(err) {
@@ -245,11 +245,11 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 	sid := newSession(t, l)
 
 	mustAppend(t, l, sid, input(t, "quiet", false, "x"), AppendOpts{IfIdle: true})
-	if _, _, err := l.AppendInput(ctx, sid, input(t, "b0", false, "x"), AppendOpts{IfBusy: true}); !errors.Is(err, ErrIdle) {
+	if _, _, err := l.AppendInput(ctx, sid, testOwner, input(t, "b0", false, "x"), AppendOpts{IfBusy: true}); !errors.Is(err, ErrIdle) {
 		t.Fatalf("IfBusy on an idle session: %v, want ErrIdle", err)
 	}
 	wake, _ := mustAppend(t, l, sid, input(t, "w1", true, "x"), AppendOpts{})
-	if _, _, err := l.AppendInput(ctx, sid, input(t, "w2", true, "x"), AppendOpts{IfIdle: true}); !errors.Is(err, ErrBusy) {
+	if _, _, err := l.AppendInput(ctx, sid, testOwner, input(t, "w2", true, "x"), AppendOpts{IfIdle: true}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("IfIdle with a wake input waiting: %v, want ErrBusy", err)
 	}
 	if seq, dup := mustAppend(t, l, sid, input(t, "w1", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != wake {
@@ -258,11 +258,11 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 	mustAppend(t, l, sid, input(t, "b1", false, "x"), AppendOpts{IfBusy: true})
 	epoch := acquire(t, l, sid, "driver")
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{wake}}))
-	if _, _, err := l.AppendInput(ctx, sid, input(t, "w3", true, "x"), AppendOpts{IfIdle: true}); !errors.Is(err, ErrBusy) {
+	if _, _, err := l.AppendInput(ctx, sid, testOwner, input(t, "w3", true, "x"), AppendOpts{IfIdle: true}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("IfIdle with a turn open: %v, want ErrBusy", err)
 	}
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone, InputSeqs: []int64{wake}}))
-	if _, _, err := l.AppendInput(ctx, sid, input(t, "b2", false, "x"), AppendOpts{IfBusy: true}); !errors.Is(err, ErrIdle) {
+	if _, _, err := l.AppendInput(ctx, sid, testOwner, input(t, "b2", false, "x"), AppendOpts{IfBusy: true}); !errors.Is(err, ErrIdle) {
 		t.Fatalf("IfBusy after the turn ended: %v, want ErrIdle", err)
 	}
 	mustAppend(t, l, sid, input(t, "w4", true, "x"), AppendOpts{IfIdle: true})
@@ -307,13 +307,13 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 	if snap, err = l.Load(ctx, parent); err != nil || snap.Head.Spec.Workspace != nil {
 		t.Fatalf("after a release the workspace is %+v, %v", snap.Head.Spec.Workspace, err)
 	}
-	if _, _, err := l.AppendInput(ctx, parent, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{}), AppendOpts{}); !errors.Is(err, ErrWriter) {
+	if _, _, err := l.AppendInput(ctx, parent, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{}), AppendOpts{}); !errors.Is(err, ErrWriter) {
 		t.Fatalf("a cancel with no delivery id: %v, want ErrWriter", err)
 	}
 
 	var children []uuid.UUID
 	for i, detached := range []bool{false, true, false} {
-		child, err := l.Create(ctx, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Detached: detached, Agent: "a", AgentDigest: "d", Depth: 1})
+		child, err := l.Create(ctx, testOwner, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Detached: detached, Agent: "a", AgentDigest: "d", Depth: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +347,7 @@ func TestIfBusyRacesATurnEnd(t *testing.T) {
 		for g := range senders {
 			wg.Go(func() {
 				for i := range each {
-					seq, _, err := l.AppendInput(ctx, sid, input(t, fmt.Sprintf("r%d-g%d-%d", round, g, i), false, "x"), AppendOpts{IfBusy: true})
+					seq, _, err := l.AppendInput(ctx, sid, testOwner, input(t, fmt.Sprintf("r%d-g%d-%d", round, g, i), false, "x"), AppendOpts{IfBusy: true})
 					mu.Lock()
 					switch {
 					case err == nil:
@@ -588,7 +588,7 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 		mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-after"}),
 		mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-after"}),
 	} {
-		if _, _, err := l.AppendInput(ctx, sid, in, AppendOpts{}); !errors.Is(err, ErrEnded) {
+		if _, _, err := l.AppendInput(ctx, sid, testOwner, in, AppendOpts{}); !errors.Is(err, ErrEnded) {
 			t.Fatalf("a %s after the end: %v, want ErrEnded", in.Kind, err)
 		}
 	}

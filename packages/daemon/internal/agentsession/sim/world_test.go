@@ -617,9 +617,9 @@ type gatewayLog struct {
 	committed map[string]int64
 }
 
-func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
 	if in.Kind != event.KindInput {
-		return l.Log.AppendInput(ctx, sid, in, opts)
+		return l.Log.AppendInput(ctx, sid, actor, in, opts)
 	}
 	body, err := event.Decode[event.Input](in.Body)
 	if err != nil {
@@ -631,7 +631,7 @@ func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Ev
 			return 0, false, err
 		}
 	}
-	seq, dup, err := l.Log.AppendInput(ctx, sid, in, opts)
+	seq, dup, err := l.Log.AppendInput(ctx, sid, actor, in, opts)
 	if err != nil {
 		return 0, false, err
 	}
@@ -668,10 +668,12 @@ type front struct {
 	cancel context.CancelFunc
 }
 
+var simOwner = event.Person("test-owner@example.com")
+
 func newFront(t *testing.T, log *gatewayLog, executorName string) *front {
 	t.Helper()
 	ctx := testwait.Context(t)
-	g, err := gateway.New(ctx, log, gateway.Options{Agent: "sim", Executor: executorName, Version: "sim", Logger: testLogger(t)})
+	g, err := gateway.New(ctx, log, gateway.Options{Agent: "sim", Executor: executorName, Version: "sim", Logger: testLogger(t), StdioActor: simOwner})
 	if err != nil {
 		t.Fatal(err)
 	}

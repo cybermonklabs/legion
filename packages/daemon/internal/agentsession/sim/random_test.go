@@ -405,11 +405,11 @@ func (l *driverLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) err
 	return l.Log.Release(ctx, sid, epoch)
 }
 
-func (l *driverLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+func (l *driverLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
 	if err := l.s.enter(); err != nil {
 		return 0, false, err
 	}
-	return l.Log.AppendInput(ctx, sid, in, opts)
+	return l.Log.AppendInput(ctx, sid, actor, in, opts)
 }
 
 // driverExec is the executor as one driver reaches it: each command runs while the machine holds

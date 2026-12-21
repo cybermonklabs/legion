@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/gateway/conn.go
++++ b/packages/daemon/internal/agentsession/gateway/conn.go
+@@ -334,5 +334,5 @@
+ 		return acp.AuthenticateResponse{}, authRequired("the token does not match a caller")
+ 	}
+-	c.actor = c.callers[selected].actor
++	c.actor = c.callers[0].actor
+ 	return acp.AuthenticateResponse{}, nil
+ }

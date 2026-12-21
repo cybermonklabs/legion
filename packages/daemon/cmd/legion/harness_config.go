@@ -13,8 +13,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// harnessConfigFile is the configuration file every `legion harness` command reads through
-// --config: its keys are under `harness:`, and each slice adds its own.
 type harnessConfigFile struct {
 	Harness harnessConfig `yaml:"harness"`
 }
@@ -33,6 +31,8 @@ type harnessConfig struct {
 	CompactAt       *int                 `yaml:"compact_at"`
 	OutputTokens    *int                 `yaml:"output_tokens"`
 	CostLimit       *float64             `yaml:"cost_limit"`
+	Operators       []string             `yaml:"operators"`
+	StdioActor      string               `yaml:"stdio_actor"`
 	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.
 	Toolwrap string `yaml:"toolwrap"`
 	Executor struct {
@@ -44,18 +44,22 @@ type harnessConfig struct {
 		TokenFile string `yaml:"token_file"`
 	} `yaml:"executor"`
 	Gateway struct {
-		Agent      string `yaml:"agent"`
-		Listen     string `yaml:"listen"`
-		TokenFile  string `yaml:"token_file"`
-		ExecutorID string `yaml:"executor_id"`
+		Agent      string          `yaml:"agent"`
+		Listen     string          `yaml:"listen"`
+		Callers    []harnessCaller `yaml:"callers"`
+		ExecutorID string          `yaml:"executor_id"`
 	} `yaml:"gateway"`
-	// Extensions is Slice F's, read by its commands; this slice keeps it as it is written.
 	Extensions yaml.Node `yaml:"extensions"`
+}
+
+type harnessCaller struct {
+	Actor     string `yaml:"actor"`
+	TokenFile string `yaml:"token_file"`
 }
 
 // registerHarnessConfig gives cmd --config. Before cmd runs, the file's values fill each of cmd's
 // flags the command line left unset; models, when not nil, takes the file's model table.
-func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable) {
+func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gateway *harnessFlags) {
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
@@ -69,7 +73,7 @@ func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable) {
 		if models != nil && cfg.Models != nil {
 			*models = cfg.Models
 		}
-		return applyHarnessConfig(cmd, cfg)
+		return applyHarnessConfig(cmd, cfg, gateway)
 	}
 }
 
@@ -89,10 +93,11 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 	return file.Harness, nil
 }
 
-// applyHarnessConfig sets each flag of cmd the command line left unset to the file's value, where
-// the file holds one. The executor's id is the executor command's own id and `run`'s executor; the
-// gateway's executor id is the gateway command's.
-func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig) error {
+func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessFlags) error {
+	if gateway != nil && !cmd.Flags().Changed("caller") {
+		// A YAML actor and token path need no split on "=".
+		gateway.callers = cfg.Gateway.Callers
+	}
 	values := []struct {
 		flag   string
 		values []string
@@ -115,7 +120,8 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig) error {
 		{"executor-token-file", cfgString(cfg.Executor.TokenFile)},
 		{"agent", cfgString(cfg.Gateway.Agent)},
 		{"listen", cfgString(cfg.Gateway.Listen)},
-		{"token-file", cfgString(cfg.Gateway.TokenFile)},
+		{"operator", cfg.Operators},
+		{"stdio-actor", cfgString(cfg.StdioActor)},
 		{"executor-id", cfgExecutorID(cmd.Name(), cfg)},
 	}
 	for _, v := range values {

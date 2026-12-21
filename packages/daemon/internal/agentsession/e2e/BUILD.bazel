@@ -1,4 +1,4 @@
-load("//bazel/controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 # The long tests, each a part of its own with a deadline of its own.
@@ -12,6 +12,7 @@ go_test(
     name = "e2e_test",
     srcs = [
         "acp_test.go",
+        "actors_test.go",
         "footprint_test.go",
         "model_test.go",
         "recovery_test.go",
@@ -80,9 +81,6 @@ go_test_part(
     deadline = 2400,
 )
 
-# The control patches controls.sh runs against the driver, each applied to a copy of the driver
-# package and the copy compiled (bazel/controls.bzl), so a change to the driver that breaks a
-# patch fails here, naming the control.
 # keep
 go_control_test(
     name = "control_e2e_driver_ignores_record",
@@ -105,4 +103,20 @@ go_control_test(
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/driver-reads-whole-log.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_log_permits_every_actor",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/access",
+    patch = "controls/log-permits-every-actor.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_authenticate_first_caller",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/authenticate-first-caller.patch",
 )

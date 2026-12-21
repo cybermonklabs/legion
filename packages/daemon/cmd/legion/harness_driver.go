@@ -198,7 +198,7 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	hf.register(cmd)
 	df.register(cmd)
 	ef.register(cmd)
-	registerHarnessConfig(cmd, &df.models)
+	registerHarnessConfig(cmd, &df.models, &hf)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil {
@@ -211,7 +211,8 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executorFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
-	if err := hf.check(); err != nil {
+	endpoint, err := hf.check()
+	if err != nil {
 		return err
 	}
 	stopTracing, err := startTracing(ctx, "run")
@@ -219,7 +220,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		return err
 	}
 	defer stopTracing()
-	log, err := dialHarnessLog(ctx, hf, sessionlog.Config{Lease: df.lease})
+	log, err := dialHarnessLog(ctx, hf, sessionlog.Config{Lease: df.lease, Operators: hf.operators})
 	if err != nil {
 		return err
 	}
@@ -237,7 +238,9 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	defer ex.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	g, err := gateway.New(ctx, log, gateway.Options{Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), Logger: logger})
+	g, err := gateway.New(ctx, log, gateway.Options{
+		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
+	})
 	if err != nil {
 		return err
 	}
@@ -252,7 +255,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	driverCtx, stopDriver := context.WithCancel(ctx)
 	driven := make(chan error, 1)
 	go func() { driven <- d.Run(driverCtx) }()
-	served := serveGateway(ctx, g, hf, stdin, stdout, logger)
+	served := serveGateway(ctx, g, endpoint, stdin, stdout, logger)
 	stopDriver()
 	if err := <-driven; err != nil && served == nil {
 		return err
@@ -272,7 +275,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	var df driverFlags
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, reached directly, not through a transaction pooler, since the driver LISTENs")
 	df.register(cmd)
-	registerHarnessConfig(cmd, &df.models)
+	registerHarnessConfig(cmd, &df.models, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessDriver(ctx, dsnFile, df, logger); err != nil {
@@ -326,7 +329,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&tokenFile, "executor-token-file", "", "the file holding the bearer token a driver sends")
 	cmd.Flags().StringVar(&url, "executor-url", "", "the URL drivers reach this executor at; http://<the address it listens on> when empty")
 	ef.register(cmd)
-	registerHarnessConfig(cmd, nil)
+	registerHarnessConfig(cmd, nil, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil {
@@ -414,7 +417,7 @@ func newHarnessMigrateCommand(stdout, stderr io.Writer) *cobra.Command {
 	}
 	var dsnFile string
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, as a login that owns its schema")
-	registerHarnessConfig(cmd, nil)
+	registerHarnessConfig(cmd, nil, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		if dsnFile == "" {
 			fmt.Fprintln(stderr, "legion harness migrate: --postgres-dsn-file names no file")

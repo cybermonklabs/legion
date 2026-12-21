@@ -837,7 +837,7 @@ func (r *replayRun) probe(s modelState) error {
 			continue
 		}
 		in := mustEvent(r.t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: e.Delivery, Source: event.SourceACP, Wake: true, Items: []event.Item{}})
-		seq, dup, err := r.db.log.AppendInput(r.ctx, r.sid, in, sessionlog.AppendOpts{})
+		seq, dup, err := r.db.log.AppendInput(r.ctx, r.sid, simOwner, in, sessionlog.AppendOpts{})
 		if err != nil || !dup || seq != int64(i+1) {
 			return fmt.Errorf("delivery %s again answered seq %d dup %t err %v, want seq %d dup", e.Delivery, seq, dup, err, i+1)
 		}

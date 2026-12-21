@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
@@ -36,6 +37,17 @@ func methodNotFound(method string) error {
 	return refusal(codeMethodNotFound, "Method not found", legionacp.ErrorData{Code: legionacp.ErrMethodNotFound, Detail: method})
 }
 
+func actorRefusal(sid, code, detail string) error {
+	return refusal(codeInvalidRequest, "Invalid request", legionacp.ErrorData{Code: code, SessionID: sid, Detail: detail})
+}
+
+func actorError(sid string, actor event.Actor, err error) error {
+	if errors.Is(err, sessionlog.ErrForbidden) {
+		return actorRefusal(sid, legionacp.ErrForbidden, fmt.Sprintf("%s may not set %s", actor, legionacp.KeyActingFor))
+	}
+	return err
+}
+
 // endedError refuses a request on an ended session, naming the session and its state.
 func endedError(sid uuid.UUID, detail string) error {
 	return refusal(codeInvalidRequest, "Invalid request", legionacp.ErrorData{Code: legionacp.ErrSessionEnded, SessionID: sid.String(), State: string(sessionlog.StateEnded), Detail: detail})
@@ -49,6 +61,14 @@ func logError(sid uuid.UUID, err error) error {
 		return refusal(codeResourceNotFound, "Resource not found", legionacp.ErrorData{Code: legionacp.ErrSessionNotFound, SessionID: sid.String()})
 	case errors.Is(err, sessionlog.ErrEnded):
 		return endedError(sid, "the session has ended and takes no input")
+	case errors.Is(err, sessionlog.ErrForbidden):
+		id := ""
+		if sid != uuid.Nil {
+			id = sid.String()
+		}
+		return actorRefusal(id, legionacp.ErrForbidden, err.Error())
+	case errors.Is(err, sessionlog.ErrDeliveryTaken):
+		return actorRefusal(sid.String(), legionacp.ErrDeliveryTaken, err.Error())
 	case errors.Is(err, sessionlog.ErrIdle):
 		return err
 	}

@@ -200,9 +200,11 @@ func (w testWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+var testOwner = event.Person("test-owner@example.com")
+
 func (r *rig) session(spec sessionlog.SessionSpec) uuid.UUID {
 	r.t.Helper()
-	sid, err := r.log.Create(testwait.Context(r.t), spec)
+	sid, err := r.log.Create(testwait.Context(r.t), testOwner, spec)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -215,7 +217,7 @@ func (r *rig) send(sid uuid.UUID, delivery, text string) int64 {
 	ev := mustEvent(r.t, event.KindInput, event.AuthorGateway, event.Input{
 		DeliveryID: delivery, Source: event.SourceACP, Wake: true, Items: []event.Item{event.Text(event.RoleUser, text)},
 	})
-	seq, _, err := r.log.AppendInput(testwait.Context(r.t), sid, ev, sessionlog.AppendOpts{})
+	seq, _, err := r.log.AppendInput(testwait.Context(r.t), sid, testOwner, ev, sessionlog.AppendOpts{})
 	if err != nil {
 		r.t.Fatal(err)
 	}
