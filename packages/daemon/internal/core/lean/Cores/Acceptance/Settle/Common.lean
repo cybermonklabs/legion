@@ -37,14 +37,16 @@ def SettlePassesFor (f : State → Core.Time → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
     ∃ A B C D : Stepping,
       AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s t = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧
+        f s t = ((returnLacking (oweCarriedReruns D)).s, (returnLacking (oweCarriedReruns D)).effects)
 
 /-- Control: the registered theorem's proof term proves `SettlePassesFor` of the copy's `settle`. -/
 theorem settlePassesFor_copy : SettlePassesFor settle := fun s t hN => settle_passes s t hN
 
 /-- The copy's `settle` (Step.lean) with its first pass `p`. -/
 def settleWith (p : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (p { s, effects := [], «at» := at_ }) none)))
+  let st := returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro
+    (endOverRuns (p { s, effects := [], «at» := at_ }) none))))
   (st.s, st.effects)
 
 /-- Control: with the copy's first pass, `settleWith` is the copy's `settle`. -/
@@ -116,24 +118,24 @@ copy's later passes on `out`. -/
 theorem settleWith_at (p : Stepping → Stepping) (bad out : Stepping) (hp : p bad = out)
     (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) :
     settleWith p bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) := by
+      ((returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).s,
+       (returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).effects) := by
   unfold settleWith
   rw [← hb, hp]
 
 /-- At `bad`, the planted `settle` with the planted pass runs the copy's later passes on `out`. -/
 theorem settleWith_patched_at (bad out : Stepping) (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) :
     settleWith (patched bad out) bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) :=
+      ((returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).s,
+       (returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).effects) :=
   settleWith_at _ bad out (patched_bad bad out) hb
 
 /-- At `bad`, the planted `settle` with the planted settle of the attestations runs the copy's later passes on `out`. -/
 theorem settleWith_patchedSettle_at (bad out : Stepping)
     (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) :
     settleWith (patchedSettle bad out) bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) :=
+      ((returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).s,
+       (returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).effects) :=
   settleWith_at _ bad out (patchedSettle_bad bad out) hb
 
 instance (T : Task) (m : List Effect) : Decidable (AsksJoin T m) := by

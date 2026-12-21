@@ -204,6 +204,8 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
+  if step.phase == Merging && !t.reruns.isEmpty then
+    return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
@@ -288,11 +290,12 @@ def RejoinsWaiting (s : State) (t : Task) : Prop :=
     (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
 
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
-own pull request merged to main. -/
+own pull request merged to main; since S3 not at its merge while a stale step still has to pass again there (LEGION
+2026-12-18 16:27Z, decision (b): the merge waits until every owed rerun passed again; A8). -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
     ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
-    ReviewLets s t
+    ReviewLets s t ∧ ¬ ((stepAt t t.«at»).1.phase = Merging ∧ t.reruns ≠ [])
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
@@ -306,10 +309,12 @@ instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold Re
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
-asked. -/
+asked. Since LEGION's answer (a) of 2026-12-18 16:54Z the rejoin is a return out of wherever `t` stood, so it leaves its
+owed reruns behind (`reruns := []`, LEGION's Q2). Since INFRA-6532 spec R7, revised 2026-12-19, it leaves its round too:
+an open round obligation ends with the rejoin (`round := 0`; the copy moots that episode, `rejoinAttester`). -/
 def Rejoined (t : Task) : Task :=
   { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-           joinAttempt := t.joinAttempt + 1 }
+           joinAttempt := t.joinAttempt + 1, reruns := [], round := 0 }
 
 /-- The join asked for `t` at its first attesting place, its attempt raised. -/
 def AsksJoin (t : Task) (l : List Effect) : Prop :=

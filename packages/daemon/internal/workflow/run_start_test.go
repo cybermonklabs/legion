@@ -12,10 +12,11 @@ import (
 // A merge GitHub made in the second its issue's run began is of the run: GitHub gives merged_at to
 // the second and the record holds the run's start to the microsecond, so a merged_at in the second
 // of the start cannot be placed before the start (changedInRun, madeBeforeStart). LEGION-209's run
-// starts at 09:00:00.600, and the run reaches merging within that second. GitHub merges its own #43,
-// and the event carries merged_at 09:00:00, the second the run began: the merge is recorded, it
-// moves LEGION-209 into verifying as a merge of the run does, and the read of its checks opens the
-// check of #43 at merge-43.
+// starts at 09:00:00.600, and the run reaches merging within that second. GitHub merges its own #43
+// at the head its review approved, and the event carries merged_at 09:00:00, the second the run
+// began: the merge is recorded, it moves LEGION-209 into verifying as a merge of the run does, and
+// the read of its checks opens the check of #43 at merge-43. A merge at a head nobody reviewed
+// waits at the merge for the review to pass again (TestAMergeThatFirstShowsNewWorkWaitsAtItsSavedRerun).
 //
 // The fault it catches: a rule that places a change against the run's start to the microsecond
 // (made.Before(run.StartedAt)), under which the merge, which GitHub made after the run began, reads
@@ -39,7 +40,7 @@ func TestAMergeInTheSecondTheRunBeganIsOfTheRun(t *testing.T) {
 
 	merge := started.Truncate(time.Second)
 	mustSpend(t, "the merge of #43", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
-		HeadSHA: "head-" + child, MergedAt: merge}))
+		HeadSHA: retroHead(43), MergedAt: merge}))
 	if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-43" {
 		t.Fatalf("after its merge at %s, in the second %s's run began at %s, #43 is %+v, want it merged at merge-43",
 			merge.Format(time.RFC3339), child, started.Format(time.RFC3339Nano), pr)
@@ -66,9 +67,9 @@ func TestAMergeInTheSecondTheRunBeganIsOfTheRun(t *testing.T) {
 //
 //   - a person sets LEGION-209 done with #43 open: the leave opens the check of #6990 at
 //     merge-6990, the newest merge of the run;
-//   - GitHub merges #43 at 10:30: LEGION-209 moves into verifying at #43's merge, the newest merge
-//     of the run, made after #6990's, and the read of its checks opens the check of each merge of
-//     the run, #43's at merge-43 and #6990's at merge-6990.
+//   - GitHub merges #43 at 10:30, at the head the record holds: LEGION-209 moves into verifying at
+//     #43's merge, the newest merge of the run, made after #6990's, and the read of its checks opens
+//     the check of each merge of the run, #43's at merge-43 and #6990's at merge-6990.
 //
 // The fault it catches: a retro step that writes the run's first start at its own start
 // (MarkRetroStarted's insert, with no runStart), under which the run starts at 10:00 and #6990's
@@ -95,7 +96,7 @@ func TestARunsFirstStartWrittenAtItsRetroKeepsTheMergesItCounted(t *testing.T) {
 		{name: "the own merge after the linked one", end: func(t *testing.T, r *retroRig) {
 			r.at(time.Hour + 30*time.Minute)
 			mustSpend(t, "the merge of #43", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
-				HeadSHA: "head-" + child, MergedAt: retroOpened.Add(time.Hour + 30*time.Minute)}))
+				HeadSHA: retroHead(43), MergedAt: retroOpened.Add(time.Hour + 30*time.Minute)}))
 			if got := issueAt(t, r.pool, child); got != phase.Verifying {
 				t.Fatalf("after the merge of #43 %s stands in %s, want verifying: nothing of its set holds its close", child, got)
 			}

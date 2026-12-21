@@ -1,7 +1,10 @@
 -- 20261221053235_pull_request_approval.up.sql — the workflow core's approval and a task's reruns.
 --
 -- The approval column is null on existing rows. A prior review can supply approval only
--- when it recorded an approval at the head from which a forward merge started.
+-- when it recorded an approval at the head from which a forward merge started. The reruns
+-- column takes '{}' on existing rows and on rows the preceding release writes; it is nullable,
+-- as an added not-null column is refused before a switch (INFRA-4192's c38-store-before-b),
+-- and the store reads a null as no reruns.
 --
 -- Way back, with every daemon sharing this database stopped: the preceding release reads
 -- neither column and cannot end a round obligation. Retire round points and table entries
@@ -44,4 +47,4 @@
 -- delete from schema_version where version = 20261221053235;
 -- commit;
 alter table pull_requests add column approval jsonb;
-alter table plan_tasks add column reruns bigint[] not null default '{}';
+alter table plan_tasks add column reruns bigint[] default '{}';

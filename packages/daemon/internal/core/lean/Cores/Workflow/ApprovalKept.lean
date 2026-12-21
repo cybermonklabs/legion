@@ -326,6 +326,17 @@ theorem Ak.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h :
   ok_unfold [Workflow.closeOwed]
   repeat' ak_step
 
+/-- The leave of a place (`leftFrom`, LEGION 2026-12-19 04:37:14Z) moots owed starts: no pull request. -/
+theorem Ak.leftFrom {st : Stepping} {t : Task} {place : Int64} (h : Ak A st) : Ak A (leftFrom st t place) := by
+  ok_unfold [Workflow.leftFrom]
+  repeat' ak_step
+
+/-- The round clear of a rejoin (`clearRejoinedRound`) writes rows and linked pull requests: not the issue's own. -/
+theorem Ak.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Ak A st) :
+    Ak A (clearRejoinedRound st t place step) := by
+  rw [clearRejoinedRound_eq]
+  exact h
+
 theorem Ak.forgetRunningAgent {st : Stepping} {task : String} (h : Ak A st) : Ak A (forgetRunningAgent st task) := by
   rw [forgetRunningAgent_spec]
   exact h
@@ -356,7 +367,7 @@ theorem Ak.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : 
 
 theorem Ak.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Ak A st) :
     Ak A (mootAgentTask st task by_) := by
-  ok_unfold [Workflow.mootAgentTask]
+  ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
   repeat' ak_step
 
 theorem Ak.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Ak A st) :
@@ -405,13 +416,13 @@ theorem Ak.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' ak_step
 
-theorem Ak.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ak A st) : Ak A (awaitChildren st ti t mb c n) := by
+theorem Ak.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Ak A st) : Ak A (awaitChildren st ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ak_step
 
-theorem Ak.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Ak A st) :
-    Ak A (holdsStart st t mb c n).2 := by
+theorem Ak.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Ak A st) : Ak A (holdsStart st t mb c reason n).2 := by
   show AkP A _
   ok_unfold [Workflow.holdsStart]
   repeat' ak_step
@@ -421,10 +432,11 @@ theorem Ak.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' ak_step
 
-theorem Ak.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : Ak A st) : Ak A (tellReviewerOnce st t row other kind words) := by
-  ok_unfold [Workflow.tellReviewerOnce]
-  repeat' ak_step
+theorem Ak.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : Ak A st) : Ak A (tellReviewerOnce st t row other kind prompt words) := by
+  by_cases hp : prompt = true
+  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  all_goals repeat' ak_step
 
 theorem Ak.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ak A st) :
     Ak A (tellClarification st t row inputs) := by
@@ -440,12 +452,14 @@ theorem Ak.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
   ok_unfold [Workflow.stuckRound]
   repeat' ak_step
 
-theorem Ak.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ak A st) :
-    Ak A (tellRejection st t row other) := by
+theorem Ak.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Ak A st) :
+    Ak A (tellRejection st t row other by_) := by
   unfold Workflow.tellRejection
   split
   · split
-    · exact Ak.tellClarification h
+    · split
+      · exact Ak.tellClarification h
+      · exact h
     · exact Ak.tellReviewerOnce h
   · exact h
 
@@ -554,6 +568,21 @@ theorem Ak.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Ak A st) : Ak
   ok_unfold [Workflow.oweRerun]
   repeat' ak_step
 
+theorem Ak.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Ak A st) :
+    Ak A (withdrawAgentWaits st which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' ak_step
+
+theorem Ak.supersedeReruns {st : Stepping} {t : Task} (h : Ak A st) : Ak A (supersedeReruns st t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' ak_step
+
+/-- A reset's rerun writes the reruns, the starts and the merger's mark (`tellMerger`): it keeps the approval. -/
+theorem Ak.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Ak A st) : Ak A (rerunAgain st ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' ak_step
+
 theorem Ak.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Ak A st) : Ak A (afterEntry st t step) := by
   ok_unfold [Workflow.afterEntry]
   repeat' ak_step
@@ -635,16 +664,6 @@ theorem Ak.clearRound {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (clearRoun
   ok_unfold [Workflow.clearRound]
   repeat' ak_step
 
-/-- The round's wait on GitHub: the end of the round obligation, then the read of GitHub's merge state
-(`read_merge_state`); neither writes the pull request. -/
-theorem Ak.waitOnGitHub {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (waitOnGitHub st ti) := by
-  have h1 := Ak.endRound (ti := ti) h
-  unfold Workflow.waitOnGitHub
-  dsimp only
-  split
-  · exact ak_emit h1
-  · exact h1
-
 theorem Ak.decideEach {st : Stepping} {t : Task} {rv : Review} {d : ReviewDecision} {own : Bool} {li : Nat}
     {linked : Bool} {entry : Run} (h : Ak A st) : Ak A (decideEach st t rv d own li linked entry) := by
   ok_unfold [Workflow.decideEach]
@@ -656,9 +675,13 @@ theorem Ak.roundAfter {A : Frame} {st : Stepping} {ti : Nat} {by_ : String} (h :
   ok_unfold [Workflow.roundAfter]
   repeat' ak_step
 
-theorem Ak.settleAttestations {st : Stepping} (h : Ak A st) : Ak A (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Ak.settlePass {st : Stepping} (h : Ak A st) : Ak A (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' ak_step
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem Ak.settleAttestations {st : Stepping} (h : Ak A st) : Ak A (settleAttestations st) :=
+  SettleRepeat.settle_inv (Ak A) (fun _ hx => Ak.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed work and the effects (`RunsEnded`), not the pull request. -/
 theorem Ak.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ak A st) : Ak A (endOverRuns st p) := by
@@ -730,7 +753,7 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | rerunPassed _ _ _ _ ih => exact Ak.rerunPassed ih
   | clearReruns _ _ ih => exact Ak.clearReruns ih
   | clearRound _ _ ih => exact Ak.clearRound ih
-  | waitOnGitHub _ _ ih => exact Ak.waitOnGitHub ih
+  | endRound _ _ ih => exact Ak.endRound ih
   | lateReview _ _ _ _ _ ih => exact Ak.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Ak.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact ak_ite iha ihb
@@ -739,7 +762,7 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 and a taken report moves and settles its attestations. -/
 theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) : ApprovalKept s (report s t r) := by
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact approvalKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -754,6 +777,8 @@ theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) : ApprovalK
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
     rw [hw]; exact approvalKept_refuse (Ak.spend h0)
   · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]; exact approvalKept_refuse h0
+  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
     rw [hw]; exact approvalKept_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact approvalKept_refuse h0
@@ -820,8 +845,8 @@ theorem awaitAgent_approvalKept (s : State) (t : Core.Time) (start : Owe) : Appr
   · exact approvalKept_of (Ak.waitAgent (Ak.forgetRunningAgent (Ak.mootOwed h0)))
 
 theorem settle_approvalKept (s : State) (t : Core.Time) : ApprovalKept s (settle s t) :=
-  approvalKept_of (Ak.returnLacking (Ak.joinCarried (Ak.releaseHeldRetro (Ak.endOverRuns
-    (Ak.settleAttestations (ak_init s t))))))
+  approvalKept_of (Ak.returnLacking (Rows.oweCarriedReruns_induct _ (Ak.joinCarried (Ak.releaseHeldRetro
+    (Ak.endOverRuns (Ak.settleAttestations (ak_init s t))))) (fun _ _ _ hx => Ak.oweRerun hx)))
 
 theorem settleStart_approvalKept (s : State) (t : Core.Time) (p : StartPlace) : ApprovalKept s (settleStart s t p) :=
   approvalKept_of (Ak.endOverRuns (ak_init s t))
@@ -830,7 +855,7 @@ theorem settleStart_approvalKept (s : State) (t : Core.Time) (p : StartPlace) : 
 set to no where the event is a reset event (R13 v117, D7); the merger's mark is the state's, or a hold where the
 approval reads no. -/
 theorem pullRequestEvent_frame (s : State) (t : Core.Time) (p : PullRequestEvent)
-    (ho : ownPullRequest s p.pullRequest = true) :
+    (ho : State.ownsPullRequest s p.pullRequest = true) :
     KeptAs ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold⟩ (pullRequestEvent s t p) := by
   have h0 : Ak ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold⟩
       { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } := by
@@ -857,13 +882,13 @@ the task's own changes nothing. Restated from S1's "takes the task's own pull re
 let a gate event set yes and kept yes over a new commit. -/
 theorem pullRequestEvent_approval (s : State) (t : Core.Time) (p : PullRequestEvent) :
     (pullRequestEvent s t p).1.pullRequest.approval =
-      if ownPullRequest s p.pullRequest = true then (gatePull s.pullRequest p).approval
+      if State.ownsPullRequest s p.pullRequest = true then (gatePull s.pullRequest p).approval
       else s.pullRequest.approval := by
-  by_cases ho : ownPullRequest s p.pullRequest = true
+  by_cases ho : State.ownsPullRequest s p.pullRequest = true
   · rw [ite_eq_left ho]
     exact (pullRequestEvent_frame s t p ho).1
   · rw [ite_eq_right ho]
-    have hf : ownPullRequest s p.pullRequest = false := by simpa using ho
+    have hf : State.ownsPullRequest s p.pullRequest = false := by simpa using ho
     unfold pullRequestEvent
     simp only [hf, Bool.not_false, ↓reduceIte, id_pure, id_run]
 

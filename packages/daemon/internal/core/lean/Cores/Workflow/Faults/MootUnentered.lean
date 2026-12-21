@@ -217,11 +217,12 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
       · rw [hs] at ho; exact List.mem_singleton.mp ho
       · exact absurd (hid.trans hoe) (hown g hg hk)
     subst ho'
-    rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
+    rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩ | hrs⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) (fun h => ⟨h.1, h.2.1⟩))
     · exact not_entered st ha hb _ (hre _) (hen hd)
     · exact not_entered st ha hb _ (hre _) (hen hd)
     · exact not_entered st ha hb _ (hre _) (hen hd)
+    · exact absurd hrs.1 (by decide)
     · rw [hby] at h1; exact absurd h1 (by decide)
     · rw [hby] at h1; exact absurd h1 (by decide)
   · rw [hkind] at hk; exact absurd hk (by decide)

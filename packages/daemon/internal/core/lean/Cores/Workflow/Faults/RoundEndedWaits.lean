@@ -23,7 +23,8 @@ namespace Workflow.Faults.RoundEndedWaits
 open Workflow Workflow.Round Workflow.Witnesses.Round
 
 /-- The copy's `resetApproval`, owing no rerun of a stale step. -/
-def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) : Stepping := Id.run do
+def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (_newCommit : Bool) : Stepping :=
+  Id.run do
   if !st.s.pullRequest.approval.yes then return st
   let st := { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
   let t := st.s.tasks.getD ti default
@@ -53,14 +54,16 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      let told := tellRejection st t row r.other
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
       if reviewRerun t then
         return rerunPassed told ti (rolePlace t Reviewer) worked
       return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
       st := clearReruns st ti
     return returnWork st ti 0 carried r.body ended worked
@@ -96,13 +99,13 @@ theorem fires_owes :
     (stepAt (atMergeApproved.s.tasks.getD 0 default) 2).2 = true ∧
     (stepAt (atMergeApproved.s.tasks.getD 0 default) 2).1.phase ≠ Merging ∧
     (atMergeApproved.s.tasks.getD 0 default).id = "a" ∧
-    ¬ OwesReview (resetApproval atMergeApproved 0 "a review was dismissed" [2]).effects := by
+    ¬ OwesReview (resetApproval atMergeApproved 0 "a review was dismissed" [2] false).effects := by
   decide +kernel
 
 /-- CLOSED: `ResetOwesRerun` refuses a reset that owes no rerun. -/
 theorem refutes_owes : ¬ ResetOwesRerun resetApproval := fun h => by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := fires_owes
-  have e := h atMergeApproved 0 "a review was dismissed" [2] 2 h1 h2 h3 h4 h5 h6 h7
+  have e := h atMergeApproved 0 "a review was dismissed" [2] false 2 h1 h2 h3 h4 h5 h6 h7
   rw [h8] at e
   exact h9 e
 
@@ -110,7 +113,7 @@ theorem control_owes : ResetOwesRerun Workflow.resetApproval := resetApproval_ow
 
 /-- The control on the same state: the copy owes the start of the review step at place 2. -/
 theorem control_owes_here :
-    OwesReview (Workflow.resetApproval atMergeApproved 0 "a review was dismissed" [2]).effects := by
+    OwesReview (Workflow.resetApproval atMergeApproved 0 "a review was dismissed" [2] false).effects := by
   decide +kernel
 
 /-- The reviewer's approval at `h2`. -/

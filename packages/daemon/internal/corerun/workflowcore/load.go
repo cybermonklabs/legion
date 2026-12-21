@@ -31,7 +31,7 @@ import (
 // open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
 // than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
 // agent (AgentWaiters), and, for a settle, the pull request of its task at its merge's gate, else of
-// its task held before its retro (settleSubject); and,
+// its task held before its retro, else of its task at its merge with stale steps (settleSubject); and,
 // from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
 // empty: the runner
 // answers every spent key before the step, so the key of the event it loads for is never one the
@@ -253,12 +253,20 @@ func mergeContract(tasks []workflow.Task) error {
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
 // takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
-// a task held for its children.
+// a task held for its children; else a task that runs at its merge with stale steps (Task.Reruns),
+// so that the start of the first, which the settle owes where nothing starts it, tells why its
+// approval reset (the core's oweCarriedReruns reads the state's ResetWhy).
 func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return tasks[i].ID, true
 	}
 	if i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
+		return tasks[i].ID, true
+	}
+	if i := slices.IndexFunc(tasks, func(t workflow.Task) bool {
+		return t.State == workflow.TaskRunning && len(t.Reruns) > 0 && t.At >= 1 && t.At <= int64(len(t.Line)) &&
+			t.Line[t.At-1].Phase == workflow.Merging
+	}); i >= 0 {
 		return tasks[i].ID, true
 	}
 	return "", false
