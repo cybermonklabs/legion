@@ -4,6 +4,7 @@
  * editor the same way without loading `editor.ts` and the dependencies it imports, as
  * `block-id.ts` does for a block's id. */
 export const editorAttributes = {
+  "aria-describedby": "document-editor-keys",
   "aria-label": "Document editor",
   "aria-multiline": "true",
   role: "textbox",

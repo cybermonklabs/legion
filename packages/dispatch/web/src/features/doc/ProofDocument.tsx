@@ -1829,6 +1829,9 @@ export function ProofDocument({
           </aside>
         ) : null}
       </article>
+      <p className="sr-only" id="document-editor-keys">
+        In a list, Tab indents an item and Shift+Tab outdents it.
+      </p>
       {version === undefined ? null : versionQuery.isError ? (
         <section aria-label={`Document version ${version}`} className="space-y-3">
           <p>
