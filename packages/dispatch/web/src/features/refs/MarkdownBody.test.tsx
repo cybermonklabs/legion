@@ -6,6 +6,7 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
@@ -18,6 +19,7 @@ import type {
   IssueReferenceSummaryDocument,
 } from "../../api/types";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
 import { setParseDeadline, warmMarkdownRenderer } from "./markdown-engine";
@@ -1869,6 +1871,102 @@ test("preserves unchanged paragraphs and their paint timing when siblings reorde
   }
 });
 
+/** The settled markup of `container` without its block ids, which every parse mints afresh. */
+function settledMarkup(container: HTMLElement): string {
+  const copy = container.cloneNode(true) as HTMLElement;
+  for (const block of copy.querySelectorAll(`[${BLOCK_ID_ATTRIBUTE}]`)) {
+    block.removeAttribute(BLOCK_ID_ATTRIBUTE);
+  }
+  return copy.innerHTML;
+}
+
+const PENDING_WORDS = "Words the worker owes. ".repeat(100);
+const FORMATTED =
+  "Lead paragraph.\n\n| Left | Right |\n|---|---|\n| one | two |\n\n```js\nconst wide = 1;\n```";
+const TIMED_ROOT =
+  '<div class="dispatch-markdown prose prose-sm break-words max-w-none" elementtiming="first-screen"';
+const FORMATTED_MARKUP =
+  `${TIMED_ROOT}><p elementtiming="first-screen">Lead paragraph.</p><table><tbody>` +
+  '<tr data-is-header="true"><th><p>Left</p></th><th><p>Right</p></th></tr>' +
+  '<tr><td><p>one</p></td><td><p>two</p></td></tr></tbody></table><pre data-language="js"><code>' +
+  '<span class="proof-code-token" style="--code-light: #A0111F; --code-dark: #FF7B72;">const</span>' +
+  '<span class="proof-code-token" style="--code-light: #0E1116; --code-dark: #E6EDF3;"> </span>' +
+  '<span class="proof-code-token" style="--code-light: #023B95; --code-dark: #79C0FF;">wide</span>' +
+  '<span class="proof-code-token" style="--code-light: #0E1116; --code-dark: #E6EDF3;"> </span>' +
+  '<span class="proof-code-token" style="--code-light: #A0111F; --code-dark: #FF7B72;">=</span>' +
+  '<span class="proof-code-token" style="--code-light: #0E1116; --code-dark: #E6EDF3;"> </span>' +
+  '<span class="proof-code-token" style="--code-light: #023B95; --code-dark: #79C0FF;">1</span>' +
+  '<span class="proof-code-token" style="--code-light: #0E1116; --code-dark: #E6EDF3;">;</span>' +
+  "</code></pre></div>";
+
+// The page's first-screen marks (the agent live view's, an issue page row's) time the root's own
+// paint, and Chromium credits text to the block that holds it: the raw text stands in the root.
+test("a body outside an Inbox scope settles with its raw text in its timed root, pending or refused, and its formatted blocks marked at the first", async () => {
+  quietConsoleError();
+  installFakeParseWorker();
+  const inputs: {
+    markdown: string;
+    preserve: boolean;
+    tree?: DisplayTree;
+    settled: (body: HTMLElement) => boolean;
+    want: string;
+  }[] = [
+    {
+      markdown: PENDING_WORDS,
+      preserve: true,
+      settled: (body) => body.hasAttribute("data-markdown-pending"),
+      want: `${TIMED_ROOT} data-markdown-pending="true">${PENDING_WORDS}</div>`,
+    },
+    {
+      markdown: PENDING_WORDS,
+      preserve: false,
+      settled: (body) => body.hasAttribute("data-markdown-pending"),
+      want: `${TIMED_ROOT} data-markdown-pending="true">${PENDING_WORDS}</div>`,
+    },
+    {
+      markdown: "Literal **source**",
+      preserve: false,
+      tree: { type: "unknown_node" },
+      settled: (body) => body.hasAttribute("data-markdown-fallback"),
+      want: `${TIMED_ROOT} data-markdown-fallback="true">Literal **source**</div>`,
+    },
+    ...[
+      { preserve: false, tree: undefined },
+      { preserve: true, tree: undefined },
+      { preserve: false, tree: displayTree(FORMATTED) },
+    ].map(({ preserve, tree }) => ({
+      markdown: FORMATTED,
+      preserve,
+      tree,
+      settled: (body: HTMLElement) =>
+        !body.hasAttribute("data-markdown-pending") &&
+        body.querySelector(".proof-code-token") !== null,
+      want: FORMATTED_MARKUP,
+    })),
+  ];
+  try {
+    for (const { markdown, preserve, settled, tree, want } of inputs) {
+      const view = render(
+        <MarkdownBody
+          elementTiming="first-screen"
+          markdown={markdown}
+          preservePaintedNodes={preserve}
+          taskComments={WHOLE_TEXT}
+          tree={tree}
+        />
+      );
+      try {
+        await waitFor(() => expect(settled(markdownElement(view.container))).toBe(true));
+        expect(settledMarkup(view.container)).toBe(want);
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    restoreParseWorker();
+  }
+});
+
 /** The element a body is painted into (`markdownClassName`), which carries `data-markdown-pending`
  *  while the worker owes its formatting and `data-markdown-fallback` when the parser refused it. */
 function markdownElement(container: HTMLElement): HTMLElement {
@@ -1917,28 +2015,12 @@ function topParagraphs(container: HTMLElement): HTMLElement[] {
 }
 
 /** The text standing in the element beside its blocks: a body's own literal text, which a paint
- *  replaces rather than stands behind, in the element of its own the body writes it into
- *  (`data-markdown-source`). */
+ *  replaces rather than stands behind. */
 function looseText(container: HTMLElement): string {
   return Array.from(markdownElement(container).childNodes)
-    .flatMap((node) =>
-      node instanceof Element && node.hasAttribute("data-markdown-source")
-        ? Array.from(node.childNodes)
-        : [node]
-    )
     .filter((node) => node.nodeName === "#text")
     .map((node) => node.textContent ?? "")
     .join("");
-}
-
-/** The first node of a body's literal source, which stands in the element of its own the body
- *  writes it into (`data-markdown-source`) as the body's first child; null where the body starts
- *  with anything else. */
-function sourceHead(container: HTMLElement): ChildNode | null {
-  const first = markdownElement(container).firstChild;
-  return first instanceof Element && first.hasAttribute("data-markdown-source")
-    ? first.firstChild
-    : null;
 }
 
 /** Every count of the body's own paragraphs the element passes through from the call on, in
@@ -2027,7 +2109,7 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.waitForRequests(1));
       await waitFor(() => {
         expect(pendingMark(view.container)).toBe("true");
-        expect(sourceHead(view.container)?.textContent).toBe("\ufeff");
+        expect(element.firstChild?.textContent).toBe("\ufeff");
         expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
           2
         );
@@ -2043,7 +2125,7 @@ describe("A long body parsed in the worker", () => {
       );
       await waitFor(() => {
         expect(pendingMark(view.container)).toBe("true");
-        expect(sourceHead(view.container)?.textContent).toBe("\ufeffCORE-1 cites ");
+        expect(element.firstChild?.textContent).toBe("\ufeffCORE-1 cites ");
         expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
           1
         );
@@ -2752,7 +2834,7 @@ describe("A long body parsed in the worker", () => {
           expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
             1
           );
-          expect(sourceHead(view.container)?.textContent).toBe(
+          expect(element.firstChild?.textContent).toBe(
             wholeText ? "\ufeff" : "\ufeffCORE-1 cites "
           );
           expect(topParagraphs(view.container)).toHaveLength(0);
