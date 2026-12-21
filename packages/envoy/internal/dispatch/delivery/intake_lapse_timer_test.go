@@ -208,6 +208,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	if after := delivering.hold.Deadline(); !after.After(beforeRenewal) {
 		t.Fatalf("the holder's renewal affected its row, and its loss deadline stayed at %s, not past %s, where it stood before the renewal", after, beforeRenewal)
 	}
+	time.Sleep(16 * time.Second) // CONTROL ONLY: a loaded machine's 16 s stall between the first renewal and the row's read of it
 	renewed := readHold(t, ctx, pool)
 	if !renewed.expires.After(expiresBefore) || renewed.left <= 0 || renewed.left > intakeHoldTTL {
 		t.Fatalf("the holder's renewal left the hold's row expiring at %s with %s left, where it expired at %s before; want it later, live, and no more than intakeHoldTTL (%s) on",
