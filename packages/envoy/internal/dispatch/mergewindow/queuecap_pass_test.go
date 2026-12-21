@@ -450,10 +450,13 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	}
 }
 
-// A repository's new runs post failures first: a failure holds a merge, so a hold is posted
-// before a pass. Here the one pull request freed is the one whose head sorts first, so an order by
-// head alone would post its success before the two failures.
-func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
+// A repository's new runs post the success that frees a pull request before the holds that revoke
+// no pass: under a queue cap of 1, the pull request at the top of the board is freed and the two
+// others wait for the cap, at heads with no run yet. Here the one freed is the one whose head sorts
+// last, so an order by head alone would post the two failures first.
+// Negative control: posting failures first, as before, posts the two waits before the success, and
+// the test fails.
+func TestTheEvaluatorPostsAFreeingRunBeforeHoldsThatRevokeNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -465,16 +468,16 @@ func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 		key := fmt.Sprintf("ACME-%d", n)
 		heads[n] = h.Commit(base, key+" edits its own file", map[string]string{key + ".txt": key + "\n"})
 	}
-	first := 1
+	last := 1
 	for n := 2; n <= 3; n++ {
-		if heads[n] < heads[first] {
-			first = n
+		if heads[n] > heads[last] {
+			last = n
 		}
 	}
 	for n := 1; n <= 3; n++ {
 		key := fmt.Sprintf("ACME-%d", n)
 		priority, rank := 2, fmt.Sprintf("M%d", n)
-		if n == first {
+		if n == last {
 			priority, rank = 0, "A"
 		}
 		h.Issue(key, "ACME", priority, rank)
@@ -494,8 +497,8 @@ func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 	for _, p := range posted {
 		conclusions = append(conclusions, p.Conclusion)
 	}
-	if !slices.Equal(conclusions, []string{"failure", "failure", "success"}) || posted[2].Head != heads[first] {
-		t.Fatalf("the pass posted %v, the success at %s; want both failures before #%d's success", conclusions, posted[len(posted)-1].Head, first)
+	if !slices.Equal(conclusions, []string{"success", "failure", "failure"}) || posted[0].Head != heads[last] {
+		t.Fatalf("the pass posted %v, the success at %s; want #%d's success before both waits", conclusions, posted[0].Head, last)
 	}
 }
 
