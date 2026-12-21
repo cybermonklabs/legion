@@ -69,6 +69,8 @@ for version in 18 19; do
             | .value.choice_versions as $versions
             | if .value.choices then
                 .value.choices |= map(select((($versions // {})[.].since // 1) <= $version))
+                | .value.choices as $kept
+                | if $versions then .value.choice_versions |= with_entries(select(.key | IN($kept[]))) else . end
               else . end))
   ' "$manifest" > "$scratch/blocks-$version.json"
   jq -n --arg source "$manifest" --arg replacement "$scratch/blocks-$version.json" \

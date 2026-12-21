@@ -263,6 +263,58 @@ func manifestAsOf(t *testing.T, version int) []byte {
 	return encoded
 }
 
+// The manifest as of an earlier version drops a choice that version does not read together with
+// its versions, as asOfVersion does: compileManifest refuses versions given to a name that is not
+// one of the attribute's choices, so a manifest that kept them would be no build's.
+func TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions(t *testing.T) {
+	// Not parallel: it installs the process-wide schema that ManifestAsOfForTest reads.
+	built := BuiltSchemaVersion()
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		t.Fatal(err)
+	}
+	value.Version = built + 1
+	for index := range value.Types {
+		if value.Types[index].Name != "ask" {
+			continue
+		}
+		for attrIndex := range value.Types[index].Attributes {
+			attr := &value.Types[index].Attributes[attrIndex]
+			if attr.Name != "urgency" {
+				continue
+			}
+			attr.Choices = append(slices.Clone(attr.Choices), "critical")
+			attr.ChoiceVersions = maps.Clone(attr.ChoiceVersions)
+			if attr.ChoiceVersions == nil {
+				attr.ChoiceVersions = map[string]BlockElementVersions{}
+			}
+			attr.ChoiceVersions["critical"] = BlockElementVersions{Since: built + 1, CreatableSince: built + 2}
+		}
+	}
+	restore, err := SetBlockSchemaForTest(value)
+	if err != nil {
+		t.Fatalf("install a schema whose ask urgency reads critical from version %d: %v", built+1, err)
+	}
+	t.Cleanup(restore)
+	encoded := manifestAsOf(t, built)
+	restoreManifest, err := UseManifestForTest(encoded)
+	if err != nil {
+		t.Fatalf("the manifest as of version %d is no build's: %v", built, err)
+	}
+	restoreManifest()
+	var asOf BlockSchema
+	if err := json.Unmarshal(encoded, &asOf); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range asOf.Types {
+		if urgency, declared := typ.Attributes.Lookup("urgency"); typ.Name == "ask" && declared {
+			if _, held := urgency.ChoiceVersions["critical"]; slices.Contains(urgency.Choices, "critical") || held {
+				t.Errorf("ask urgency as of version %d = choices %v, versions %v; want neither to hold critical", built, urgency.Choices, urgency.ChoiceVersions)
+			}
+		}
+	}
+}
+
 // The typed blocks manifest version 3 added are staged by their numbers: a build at version 2,
 // whose manifest is this one as of that version, does not declare them. That is a build of a
 // release before the first one that shipped them: the three blocks ship from legion-envoy-v29.1.0
