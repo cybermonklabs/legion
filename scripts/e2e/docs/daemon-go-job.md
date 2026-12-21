@@ -71,11 +71,11 @@ The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unl
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
 The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
 The cluster gives the build pod its regional bucket in `BUILD_IO_BUCKET`.
-The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` and a `.sha256-<digest>` suffix; reads and uploads set Custom-Time there too.
+The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` and a `.sha256-<digest>` suffix. A regional upload sets Custom-Time, and a regional read tries to refresh it. A failed regional upload or refresh does not prevent the pod from using the verified bytes.
 The NATS server copy still uses its source object name followed by `.sha256-<digest>`.
 On a regional miss, the pod reads the submitted generation.
-If that download fails, the current snapshot or module generation is usable only if its bytes match the digest in the Job.
-If neither copy works before tests start, the client resolves the inputs again and submits one replacement Job within the same wait limit.
+The pod rejects a submitted version whose downloaded bytes have the wrong digest. If the download itself fails, the pod can use the current snapshot or module version only if its bytes match the digest in the Job.
+If no matching copy is readable before tests start, the pod writes a cache-miss marker. The client submits at most one replacement Job within the original wait limit, and only when the marker matches the Job's sole failed pod and Kubernetes reports that pod's cache-miss exit. If the client cannot pin the replacement inputs, it exits 3 without a verdict.
 The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
 
 `--race` enables the Go race detector; it is off by default.

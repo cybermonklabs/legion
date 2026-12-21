@@ -346,28 +346,47 @@ fi
 # JSON strings are valid YAML scalars and keep input values out of the pod's shell program.
 CALLER_ENV_JSON="$env_json"
 export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" CALLER_ENV_JSON
+# Keep the bootstrap template paired with the already-staged tools on replacement.
+cp "$here/daemon-go-job.yaml" "$work/daemon-go-job.yaml" || exit 3
 daemon_go_submit() {
   local managed
   export SNAPSHOT_GENERATION="$snapshot_gen" SNAPSHOT_SHA256="$snapshot_sha" MODULES_GENERATION="$modules_gen" MODULES_SHA256="$modules_sha"
-  python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
-  cp "$work/job.yaml" "$out/job.yaml"
+  python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$work/daemon-go-job.yaml" > "$work/job.yaml" || exit 3
+  cp "$work/job.yaml" "$out/job.yaml" || exit 3
   managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
   [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
   [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
-  : > "$work/job-name"
+  : > "$work/job-name" || exit 3
+  if [ "$replayed" = true ] && [ "$SECONDS" -ge "$wait_end" ]; then
+    echo 'wait limit reached during replacement Job admission' >&2
+    exit 3
+  fi
   create_started=true
   (trap '' INT TERM HUP; kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
   wait "$!" || exit 3
-  job=$(cat "$work/job-name")
+  job=$(cat "$work/job-name") || exit 3
   [ -n "$job" ] || exit 3
   echo "Job $job: $output"
 }
+# Match the terminal Job controller message (pod_failure_policy.go, Kubernetes v1.36.6/v1.37.4).
+# An unrecognized message, multiple matching conditions, or an earlier failed pod cannot authorize replay.
+daemon_go_cache_miss_pod() {
+  jq -er --arg namespace "$namespace" --arg job "$job" '
+    select((.status.failed // 0) == 1) |
+    [.status.conditions[]? |
+      select(.type == "Failed" and .status == "True" and .reason == "PodFailurePolicy") |
+      (.message // "") |
+      capture("^Container test for pod (?<namespace>[^ /]+)/(?<pod>[a-z0-9][a-z0-9.-]*) failed with exit code 75 matching FailJob rule at index [0-9]+$") |
+      select(.namespace == $namespace and (.pod | startswith($job + "-"))) | .pod] |
+    select(length == 1) | .[0]
+  ' <<<"$state"
+}
+replayed=false
 daemon_go_submit
 complete=false
 read_failures=0
 wait_end=$((SECONDS + deadline + wait_slack))
 admission=''
-replayed=false
 while [ "$SECONDS" -lt "$wait_end" ]; do
   if ! state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json); then
     read_failures=$((read_failures + 1))
@@ -386,8 +405,9 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
     jq -r '.status.conditions[]? | select(.type == "Failed" and .status == "True") | "Job failed: \(.reason // "unknown"): \(.message // "")"' <<<"$state" >&2
     if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     if [ "$replayed" = false ] &&
-      gcloud storage cp "$output/shared-cache-miss-$job" "$work/shared-cache-miss" 2>/dev/null &&
-      printf '%s\n' "$job" | cmp -s - "$work/shared-cache-miss"; then
+      failed_pod=$(daemon_go_cache_miss_pod) &&
+      gcloud storage cp "$output/shared-cache-miss-$failed_pod" "$work/shared-cache-miss" 2>/dev/null &&
+      printf '%s %s\n' "$job" "$failed_pod" | cmp -s - "$work/shared-cache-miss"; then
       echo "Shared cache changed before Job $job could read it; resolving the inputs again." >&2
       kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
       job='' create_started=false

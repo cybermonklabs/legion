@@ -113,6 +113,8 @@ spec:
             # Caller-provided environment
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
             - {name: role-private, mountPath: /var/run/legion/private}
@@ -132,8 +134,8 @@ spec:
                 local status=0
                 bash /scratch/tools/daemon-go-job-shared.sh "$@" refresh || status=$?
                 if [ "$status" = 75 ]; then
-                  printf '%s\n' "$JOB_NAME" > /scratch/shared-cache-miss
-                  gcloud storage cp --if-generation-match=0 /scratch/shared-cache-miss "$OUTPUT/shared-cache-miss-$JOB_NAME" || true
+                  printf '%s %s\n' "$JOB_NAME" "$POD_NAME" > /scratch/shared-cache-miss
+                  gcloud storage cp --if-generation-match=0 /scratch/shared-cache-miss "$OUTPUT/shared-cache-miss-$POD_NAME" || true
                 fi
                 return "$status"
               }
