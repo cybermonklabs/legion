@@ -3,7 +3,7 @@
 // intake recorded (dispatch://INFRA-4869): whether the issue's project names a daemon, the issue's
 // phase, the claims of its roles, its slot, its place in the daemon's waiting line, what holds it
 // and what it waits on from a person, the newest read of the project's daemon, and the revision of
-// the issue's runs. readLegionIssue computes that body from the key alone, so the `legion_issue`
+// the issue's runs. readLegionIssue computes that body for a key visible to its viewer, so the `legion_issue`
 // live view of the issue answers through the same function and sends the GET body byte for byte,
 // the hub's rule for every kind (live_frames.go), and the /api/v2 member is that body too, its
 // runs' revision the one the live view carries.
@@ -27,8 +27,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -134,14 +136,13 @@ type legionIssueRead struct {
 	Error *string   `json:"error"`
 }
 
-// getLegionIssue answers GET /api/v1/issues/{key}/legion, for any authenticated caller, as the
-// board is. Its one refusal beside authentication is a key Dispatch holds no issue of, which is
-// 404 ISSUE_NOT_FOUND as GET /api/v1/issues/{key} answers it (readLegionIssue).
+// getLegionIssue answers the state of an issue the signed-in caller may see.
 func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
-	answer, err := s.readLegionIssue(r.Context(), r.PathValue("key"))
+	answer, err := s.readLegionIssue(r.Context(), viewer, r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -150,12 +151,12 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 // readLegionIssue is GET /api/v1/issues/{key}/legion's body for key, and the legion member GET
-// /api/v2/issues/{key} answers with include=legion (getIssueV2), computed from the key alone, so
+// /api/v2/issues/{key} answers with include=legion (getIssueV2), scoped to the viewer, so
 // the routes and the live view of one issue answer one body through one function. Every read it
 // makes is one read-only, repeatable-read transaction, as the board's readSampled is, so
 // `configured`, the state and the read answer one moment:
 //
-//   - the issue's row, for its project. A key Dispatch holds no issue of answers
+//   - the issue's row, for its project. An issue that is hidden or does not exist answers
 //     404 ISSUE_NOT_FOUND, as the issue detail does. A live view uses the same code and words;
 //   - the project's Legion setting. A project with none is the `configured` false body, never an
 //     error: this function does not return legion.ErrNoSettings, which the hub would refuse with;
@@ -163,14 +164,15 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //     the board's header reads) and the issue's state (legion.ReadIssue, which reads the issue's
 //     rows and the project's admission row and no other issue's);
 //   - in every case, the runs' revision (workflowstore.IssueRunsRevision).
-func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueResponse, error) {
+func (s *server) readLegionIssue(ctx context.Context, viewer model.Viewer, key string) (legionIssueResponse, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return legionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
 	answer := legionIssueResponse{Issue: key}
-	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
+	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1 and `+
+		access.ProjectClause("project_key", "$2"), key, access.VisibilityArgument(viewer)).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return legionIssueResponse{}, errorf(apicode.IssueNotFound, "no issue %s", key)
 		}

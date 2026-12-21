@@ -730,7 +730,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
 			if source, served := s.priorityPageSource(r.Context()); served {
-				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
+				issues, total, _, ok := s.readPriorityPage(w, r, viewer, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
 				if !ok {
 					return
 				}
@@ -872,7 +872,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.readLegionIssue(r.Context(), key)
+		state, err := s.readLegionIssue(r.Context(), parts.viewer, key)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

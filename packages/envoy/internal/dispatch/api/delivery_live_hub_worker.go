@@ -179,7 +179,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	g.p0Heard = nil
 	sent := 0
 	switch {
-	case g.views[spec.key] != view:
+	case g.views[spec.sharedKey()] != view:
 		// Every sub left while it read, and the generation stopped if they were the last.
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
@@ -343,16 +343,20 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 }
 
 // readLegionIssueView is a legion_issue view's read: GET /api/v1/issues/{key}/legion's body, through
-// the route's own readLegionIssue, so the view and the route answer one body. A key Dispatch holds
-// no issue of is that function's *apiError, NOT_FOUND in the route's words, which the hub refuses
-// the view's subscribers with once (viewReads.refusal). A project that names no daemon is the body
+// the route's own readLegionIssue. It resolves the caller's current project access on every
+// recompute. A missing or hidden issue answers ISSUE_NOT_FOUND to the view's subscribers.
+// A project that names no daemon answers with a body
 // whose configured is false and never an error, so this view, unlike the board, is never refused
 // LEGION_NOT_CONFIGURED. It names no issue in read.issues: no Dispatch event moves the body, which
 // only its project's notifications and its issue's runs move (dirtyLegionProject, dirtyLegionIssue).
 // It times no compute: the route's read builds the body inside its one transaction, so the whole
 // of it is the recompute's read stage.
 func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	answer, err := h.server.readLegionIssue(ctx, spec.issue)
+	viewer, err := h.server.viewerOf(ctx, spec.caller)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := h.server.readLegionIssue(ctx, viewer, spec.issue)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +487,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	view.computing = false
 	sent := 0
 	switch {
-	case g.views[spec.key] != view:
+	case g.views[spec.sharedKey()] != view:
 	case err != nil:
 		slog.Error("dispatch: delivery live expiry could not encode its body", "view", spec.kind, "error", err)
 		view.expiry = time.Time{}

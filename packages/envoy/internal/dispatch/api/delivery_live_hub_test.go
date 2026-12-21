@@ -817,7 +817,7 @@ func livePipelineView(at *time.Time) DeliveryLiveView {
 
 // subscribeFrame is a subscribe frame for a delivery view as the socket hands it to the hub.
 func subscribeFrame(sub string, view DeliveryLiveView) deliverySubscription {
-	return deliverySubscription{Sub: sub, View: view}
+	return deliverySubscription{Sub: sub, View: view, caller: model.BrowserActor("alice")}
 }
 
 // seedHubSettings writes the delivery settings the hub tests run under.

@@ -130,7 +130,7 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 // legionDaemonSessionOf reads a key's project by): no route moves an issue to another project, so
 // the prefix is the issue row's project_key, and a read of that project's daemon, or a write of
 // its Legion setting, marks the view (dirtyLegionProject). The key is read as the route reads its
-// path, unchecked: one Dispatch holds no issue of is the read's to refuse, NOT_FOUND in the
+// path, unchecked: one Dispatch holds no issue of is the read's to refuse, ISSUE_NOT_FOUND in the
 // route's words (readLegionIssueView).
 func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	if view.Project != nil || view.Window != nil || view.At != nil || view.Query != nil {

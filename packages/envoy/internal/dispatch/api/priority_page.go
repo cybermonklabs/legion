@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -437,6 +438,22 @@ type priorityPageSources struct {
 
 var priorityPageTexts = priorityPageSources{stored: priorityPageShapesOf(listingStored), resolved: priorityPageShapesOf(listingResolved)}
 
+// Scope the indexed membership scans themselves, including their count and the empty-page row.
+// This keeps the cursor and ordering even when only some projects are visible.
+var scopedPriorityPageTexts = priorityPageSources{
+	stored: scopePriorityPageShapes(priorityPageTexts.stored), resolved: scopePriorityPageShapes(priorityPageTexts.resolved),
+}
+
+func scopePriorityPageShapes(shapes priorityPageShapes) priorityPageShapes {
+	scope := func(sql, param string) string {
+		return strings.ReplaceAll(sql, priorityPageMembers,
+			priorityPageMembers+" and "+access.IssueProjectClause("m.issue_key", param))
+	}
+	return priorityPageShapes{
+		unpaged: scope(shapes.unpaged, "$3"), atOffset: scope(shapes.atOffset, "$5"), after: scope(shapes.after, "$8"),
+	}
+}
+
 func (sources priorityPageSources) of(source issueListingSource) priorityPageShapes {
 	if source == listingResolved {
 		return sources.resolved
@@ -461,8 +478,20 @@ func priorityPageStatement(source issueListingSource, priority string, open bool
 // readPriorityPage reads the complete listing or page of one priority's issues, finished as
 // every listing is (finishIssueListing). Both API versions use the same statement and scan,
 // and write their own envelope. A refusal is written here and answers ok false.
-func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []model.IssueSummary, total int, more, ok bool) {
+func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, viewer model.Viewer, source issueListingSource, priority string, open bool, page *issuePage) (issues []model.IssueSummary, total int, more, ok bool) {
 	text, arguments := priorityPageStatement(source, priority, open, page)
+	if !viewer.All && (!viewer.Open || viewer.AnyPrivate) {
+		texts := scopedPriorityPageTexts.of(source)
+		switch {
+		case page == nil:
+			text = texts.unpaged
+		case page.after != nil:
+			text = texts.after
+		default:
+			text = texts.atOffset
+		}
+		arguments = append(arguments, access.VisibilityArgument(viewer))
+	}
 	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -474,8 +503,8 @@ func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source
 
 // listPriorityPage answers the complete listing or page of one priority's issues in /api/v1's
 // shape, with next_after on a page where more rows follow.
-func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) {
-	issues, total, more, ok := s.readPriorityPage(w, r, source, priority, open, page)
+func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, viewer model.Viewer, source issueListingSource, priority string, open bool, page *issuePage) {
+	issues, total, more, ok := s.readPriorityPage(w, r, viewer, source, priority, open, page)
 	if !ok {
 		return
 	}

@@ -44,6 +44,8 @@ var (
 		rankScopeAll:        rankListingTextsOf(false, rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
 		rankScopeOneProject: rankListingTextsOf(false, rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
 	}
+	scopedRankListingsV1   = rankListingTextsOf(false, rankArmProjects, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true)
+	scopedStatusListingsV1 = rankListingTextsOf(false, rankArmProjects, issueListOrder, false)
 	// rankListingsV2 are /api/v2's texts in the one board order, by whether they read it
 	// descending, then by scope.
 	rankListingsV2 = func() map[bool][rankScopeProjects + 1]rankListingTexts {

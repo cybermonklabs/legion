@@ -670,6 +670,30 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	}
 }
 
+func TestLegionIssueHTTPAndLiveHidePrivateIssue(t *testing.T) {
+	t.Parallel()
+	rig := newHubRig(t, nil)
+	issue := createInteractionIssue(t, rig.handler, "VAULT", "Private issue", "Private issue notes")
+	seedExec(t, rig.database, "make Legion issue private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	path := "/api/v1/issues/" + issue.Key + "/legion"
+	owner := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+	hidden := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
+	expectRefusal(t, "the hidden Legion issue", hidden, http.StatusNotFound, "ISSUE_NOT_FOUND", issue.Key)
+	if owner.Code != http.StatusOK {
+		t.Fatalf("owner could not read the Legion issue: %d %s", owner.Code, owner.Body.String())
+	}
+	alice, bob := newFakeLiveConn(), newFakeLiveConn()
+	rig.hub.Subscribe(alice, subscribeFrame(legionIssueSub, legionIssueSubscription(issue.Key)))
+	alice.snapshot(t, legionIssueSub)
+	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue.Key))
+	frame.caller = model.BrowserActor("bob")
+	rig.hub.Subscribe(bob, frame)
+	refusal := bob.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
+	if want := decodeBody[refusalAnswer](t, hidden).Error; refusal.Message != want {
+		t.Errorf("live refusal = %q, want the HTTP refusal %q", refusal.Message, want)
+	}
+}
+
 // TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState: a view of an
 // issue of a project with a daemon, which the daemon does not record yet, is answered a snapshot
 // that is configured with a null state, and a delta with the state once a phase row and its notify

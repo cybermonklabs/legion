@@ -17,6 +17,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
+func TestV1IssueListAppliesProjectSightBeforePaging(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	const privateTitle, publicTitle = "Private issue title", "Public issue title"
+	createInteractionIssue(t, handler, "VAULT", privateTitle, "Private notes")
+	createInteractionIssue(t, handler, "OPEN", publicTitle, "Public notes")
+	seedExec(t, database, "make issue project private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	for _, query := range []string{"", "?limit=1", "?order=rank&limit=1"} {
+		path := "/api/v1/issues" + query
+		alice := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		bob := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		if alice.Code != http.StatusOK || bob.Code != http.StatusOK ||
+			strings.Contains(bob.Body.String(), privateTitle) || !strings.Contains(bob.Body.String(), publicTitle) {
+			t.Errorf("%s: owner=%d %s, nonmember=%d %s", path, alice.Code, alice.Body.String(), bob.Code, bob.Body.String())
+		}
+		if query == "" {
+			if !strings.Contains(alice.Body.String(), privateTitle) {
+				t.Errorf("owner control lacks the private title: %s", alice.Body.String())
+			}
+		} else {
+			owner := decodeBody[model.IssueSummaryPage](t, alice)
+			other := decodeBody[model.IssueSummaryPage](t, bob)
+			if owner.Total != 2 || other.Total != 1 {
+				t.Errorf("%s counted owner=%d nonmember=%d, want 2 and 1", path, owner.Total, other.Total)
+			}
+		}
+	}
+}
+
 func TestProjectIssueListHidesPrivateProjectBeforeValidatingFilters(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

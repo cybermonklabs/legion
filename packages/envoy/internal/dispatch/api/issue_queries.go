@@ -1365,6 +1365,7 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 }
 
 func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
 	if refuseListingFilterAtCut(w, r) {
 		return
 	}
@@ -1382,7 +1383,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		login = actor.ID
-	} else if !s.requireAuthenticated(w, r) {
+	}
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	project := strings.TrimSpace(query.Get("project"))
@@ -1466,6 +1469,16 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
 		labelsFrom, labelsTo}
+	// The legacy filter names at most one project. Use the indexed single-project shape
+	// where it is visible; otherwise bind the allowed project array before counting or paging.
+	scoped := !viewer.All && (!viewer.Open || viewer.AnyPrivate) && (project == "" || !viewerReads(viewer, project))
+	if scoped {
+		if project == "" {
+			arguments[0] = viewer.Sees
+		} else {
+			arguments[0] = []string{}
+		}
+	}
 	if pinned {
 		arguments = append(arguments, login)
 	}
@@ -1480,7 +1493,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// was requested. A cursor (`after`) pages that statement alone.
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); !atCut && onePriority {
 		if source, served := s.priorityPageSource(r.Context()); served {
-			s.listPriorityPage(w, r, source, priority, open, page)
+			s.listPriorityPage(w, r, viewer, source, priority, open, page)
 			return
 		}
 		if page != nil && page.after != nil {
@@ -1498,29 +1511,34 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	var listQuery string
 	var listed *routeRoster
 	var argument []byte
+	source := listingAtCut
+	if !atCut {
+		source = s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	}
 	switch {
 	case order == issuelist.SortRank:
-		source := listingAtCut
-		if !atCut {
-			source = s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-		}
+		texts := scopedRankListingsV1
 		scope := rankScopeOneProject
 		if project == "" {
 			scope = rankScopeAll
 		}
+		if !scoped {
+			texts = rankListingsV1[scope]
+		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus); !ok {
+		if listQuery, listed, argument, ok = s.rankListing(w, r, texts, pinned, page != nil, source, routeStatus); !ok {
 			return
 		}
 		if listed != nil { // the page is cut in SQL with the filter (rankListing)
 			inSQL, routeStatus = true, ""
 		}
+	case scoped:
+		listQuery = scopedStatusListingsV1.query(pinned, inSQL, source)
 	case atCut && inSQL:
 		listQuery = listIssuesPageQueryAtCut
 	case atCut:
 		listQuery = listIssuesQueryAtCut
 	default:
-		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
 	}
 	if inSQL {
@@ -2342,6 +2360,7 @@ var everyIssueReadPart = issueReadParts{
 // parts names the heads; a part it did not name is left at its zero value, so a read that names no
 // artifacts holds none.
 type issueRead struct {
+	viewer            model.Viewer
 	issue             model.Issue
 	progress          model.IssueProgress
 	blocks            []string
@@ -2502,6 +2521,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if missing {
 		return issueRead{}, pgx.ErrNoRows
 	}
+	read.viewer = viewer
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 

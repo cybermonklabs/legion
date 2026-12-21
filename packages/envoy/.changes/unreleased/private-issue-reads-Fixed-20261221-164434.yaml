@@ -1,5 +1,5 @@
 kind: Fixed
-body: Issue detail, summary and event-log reads no longer show a private issue's title to callers outside its project. V2 issue lists, children, maps and issue references omit hidden issues.
+body: Issue detail, summary and event-log reads no longer show private issue titles to callers outside the project. Issue lists, child rows, maps and issue references omit hidden issues. A hidden issue's Legion state is not sent over HTTP or the live view.
 time: 2026-12-21T16:44:34Z
 custom:
     Issue: INFRA-7328
