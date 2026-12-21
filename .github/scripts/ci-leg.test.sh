@@ -3,9 +3,13 @@
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
 #     install and setup steps skip on, and empty=false otherwise, an empty part whose entry says
 #     docker among them (it sets up for the test Docker's canary, then its own steps pass it as a
-#     validated empty part); uv and docker-plugin true only where the entry's env_inherit holds
-#     that tool's variable whole, and no output for Claude Code or Codex, which no leg installs;
-#     the leg numbers the manifest gives accepted and one it does not hold refused by name;
+#     validated empty part); host-go and buildx true for a part with a label on every route but
+#     pull_request, and false there, for an empty part and for the canary's empty part, with
+#     broken copies that read no route or never set them; go-envoy-infra and go-envoy-darwin-vet true only where
+#     host-go is and the part holds their readers; uv and docker-plugin true only where the
+#     entry's env_inherit holds that tool's variable whole, and no output for Claude Code or
+#     Codex, which no leg installs; the leg numbers the manifest gives accepted and one it does
+#     not hold refused by name;
 #   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
 #     its two refs is the merged range, and every other run's the head;
 #   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
@@ -22,14 +26,15 @@
 #     passes as a validated empty part;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
-#     identities of `runtime-inputs browser <lane>` (the lane pull-request on a pull request, full
-#     on a group), built and run from the checkout's root with the container's image and options,
-#     and refused with no output, one assignment or a failed run; a non-browser leg identifies no
-#     service, and a browser leg with no Playwright target identifies its container's image and
-#     options, and fails without BROWSER_IMAGE;
+#     identities of `runtime-inputs browser`, built and run from the checkout's root with the
+#     container's image and options, and refused with no output, one assignment or a failed run;
+#     a non-browser leg identifies no service, and a browser leg with no Playwright target
+#     identifies its container's image and options, and fails without BROWSER_IMAGE;
 #   - the ordinary run's command line, the fuzz and property variables, the change base
 #     (LEGION_BASE_SHA) and the event reaching Bazel's client environment, a failed run recorded
-#     while the step succeeds, and a fresh dispatch;
+#     while the step succeeds, and a fresh dispatch; on the pull_request route the fast filters
+#     (short and moderate timeouts, no external test), on group and full neither, with a broken
+#     copy that keys them on another route;
 #   - the ordinary step run from ci.yaml's own `run:` text as the runner runs it: a plain run ends
 #     with Bazel, unsignalled, and leaves no process; the runner's SIGINT and SIGTERM at the step's
 #     limit reach the Bazel client as two SIGINTs; the leg's own deadline cuts the client with no
@@ -54,7 +59,11 @@
 #     49732616412) holding targets' base rather than main's tip, a base off HEAD's history
 #     refused, and a checkout the history step never ran in refused with nothing fetched;
 #   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
-#     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner;
+#     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner, and for a
+#     part that holds one the Go SDK's test2json, built by Bazel, copied and recorded in
+#     leg/test2json, with no go run, a second prepare replacing the read-only copy, and a failed
+#     build a warning that leaves no record and prepare passing; for a part with none no
+#     test2json built;
 #     the listener image, built in the leg (uncached) only for its inheritors and the held-port
 #     image's, before the held-port image built on it, each built once (the ordinary run builds
 #     neither again) and read back by its ID and its linux/amd64 platform; a part with no
@@ -139,6 +148,10 @@ JSON
 # The ordinary run's flag that keeps Bazel from restarting the whole command after a lost input,
 # which would truncate its BEP file (.bazelrc's build:ci --rewind_lost_inputs recovers the input).
 lost_flags="--experimental_remote_cache_eviction_retries=0"
+# The filters the ordinary run adds on the manifest's route pull_request (ci-leg.sh's
+# cmd_ordinary), which hold Bazel to the fast tests targets.py selects there; select_leg's
+# manifest takes that route unless a case's edit names another.
+fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
@@ -158,6 +171,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #         set(//bazel/tools:omp //bazel/tools:omp_row)   name the Oh My Pi repository under
 #         $STUB_OUTPUT_BASE: its bin/omp and its ci_tools_row.txt, in external/$STUB_OMP_REPO
 #         (+_repo_rules2+omp_linux_amd64 by default, the name Bazel 8.9.0 gives it);
+#   build //bazel/go:test2json   writes the stand-in test2json, which prints that it ran, under
+#         bazel-bin (info bazel-bin names $RUNNER_TEMP/fake-bazel-bin);
 #   cquery, as Bazel's, reads one expression and exits 2 for more than one argument that is not
 #         an option (Bazel: "unexpected token ... after query expression");
 #   build exits 1 when any of its targets is $STUB_FAILING_BUILD;
@@ -183,6 +198,8 @@ cat > "$work/bin/bazel" <<'STUB'
 ints=0 cancelled='' bep=''
 interrupted() {
   ints=$((ints + 1))
+  # The first SIGINT's time, on the clock the harness took the launch's: when it was handled.
+  [ "$ints" -ne 1 ] || printf '%s\n' "$EPOCHREALTIME" > "$STUB_ORDINARY_STALL/sigint_at"
   echo "SIGINT $ints" >> "$STUB_ORDINARY_STALL/signals"
   [ -z "$bep" ] || printf '{"id":{"progress":{"opaqueCount":%s}},"progress":{"stderr":"Bazel caught interrupt signal' "$ints" >> "$bep"
   if [ -z "$cancelled" ]; then
@@ -213,6 +230,11 @@ case "$command" in
       printf '#!/bin/sh\n' > "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
       chmod +x "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
     done
+    mkdir -p "$RUNNER_TEMP/fake-bazel-bin/bazel/go"
+    rm -f "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
+    printf '#!/bin/sh\necho "stand-in test2json $*"\n' > "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
+    # Read-only, as Bazel leaves its outputs.
+    chmod 0555 "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
     ;;
   info)
     case "${!#}" in
@@ -274,12 +296,17 @@ case "$command" in
       # each of the first two only cancels the run, and the client exits 8, Bazel's interrupted (a
       # third would kill its server hard, and is only logged). The run ends $STUB_CANCEL_SECONDS
       # (2 by default) after the first SIGINT, or, where $STUB_END_AT_SECOND is set, at the second
-      # SIGINT, so a case that sends two signals need not time the client's exit between them. It
-      # never outlives 300 s, so a broken step that never signals it leaves it no longer.
+      # SIGINT, so a case that sends two signals need not time the client's exit between them; and
+      # where $STUB_HOLD names a file, not before that file exists, so the harness can keep it
+      # running past a signal it is still to forward. It never outlives 300 s, so a broken step
+      # that never signals it leaves it no longer. It writes the time it started, ready_at, on the
+      # clock the harness took the launch's.
       trap 'echo SIGTERM >> "$STUB_ORDINARY_STALL/signals"' TERM
       printf '%s\n' '{"id":{"started":{}},"started":{"uuid":"stalled-run","command":"test"}}' > "$bep"
+      printf '%s\n' "$EPOCHREALTIME" > "$STUB_ORDINARY_STALL/ready_at"
       echo "$$" > "$STUB_ORDINARY_STALL/pid"
-      until { [ -n "$cancelled" ] && [ "$SECONDS" -ge "$cancelled" ]; } || [ "$SECONDS" -ge 300 ]; do
+      until { [ -n "$cancelled" ] && [ "$SECONDS" -ge "$cancelled" ] && { [ -z "${STUB_HOLD:-}" ] || [ -e "$STUB_HOLD" ]; }; } ||
+        [ "$SECONDS" -ge 300 ]; do
         sleep 0.2
       done
       [ -n "$cancelled" ] || echo "no SIGINT in 300 s" >> "$STUB_ORDINARY_STALL/signals"
@@ -457,7 +484,7 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -604,7 +631,7 @@ export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "ordinary exits 0" "$(is "$status" 0)"
 check "runs bazel test over attempt 1's part" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
 leg verdict test-arm64 1
@@ -1006,30 +1033,26 @@ check "the job's services are no input: runtime-inputs reads no --services-json"
   "$(is "$(count "$calls" "--services-json")" 0)"
 
 # A test-browser leg whose entry says playwright takes its two service identities from
-# `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
-# options, so the browser bytes enter the shards' keys; other legs take `runtime-inputs services`.
+# `runtime-inputs browser`, run from the checkout's root with the container's image and options,
+# so the browser bytes enter the shards' keys; other legs take `runtime-inputs services`.
 browser_image=ghcr.io/cybermonklabs/legion/ci@sha256:$(printf '%064d' 9)
 browser_options='--user 1001 --ipc=host'
 browser_rc="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 3)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 4)"
-for route in pull_request group; do
-  lane=full
-  [ "$route" != pull_request ] || lane=pull-request
-  new_case "a Playwright browser leg on the $route route freezes the $lane lane's browser identities"
-  select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' \
-    ".route = \"$route\" | .legs[\"test-browser\"][\"1\"].playwright = true"
-  export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
-  leg service test-browser 1
-  check "exits 0" "$(is "$status" 0)"
-  check "runs the built runtime-inputs over the lane from the checkout's root, with the container's image and options" \
-    "$(has "$calls" "runtime-inputs browser $lane in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
-  check "builds it rather than running it under bazel run, whose directory is its runfiles" \
-    "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
-  check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
-  check "runs no runtime-inputs services" "$(is "$(count "$calls" "runtime-inputs -- services")" 0)"
-  check "is read-only and recorded" \
-    "$(is "$(stat -c %a "$temp/runtime.bazelrc") $(test -s "$temp/leg/runtime.bazelrc.sha256" && echo recorded)" "444 recorded")"
-done
+new_case "a Playwright browser leg freezes its browser identities"
+select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' \
+  '.route = "group" | .legs["test-browser"]["1"].playwright = true'
+export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
+leg service test-browser 1
+check "exits 0" "$(is "$status" 0)"
+check "runs the built runtime-inputs from the checkout's root, with the container's image and options" \
+  "$(has "$calls" "runtime-inputs browser in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
+check "builds it rather than running it under bazel run, whose directory is its runfiles" \
+  "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
+check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
+check "runs no runtime-inputs services" "$(is "$(count "$calls" "runtime-inputs -- services")" 0)"
+check "is read-only and recorded" \
+  "$(is "$(stat -c %a "$temp/runtime.bazelrc") $(test -s "$temp/leg/runtime.bazelrc.sha256" && echo recorded)" "444 recorded")"
 
 new_case "a non-browser leg's runtime.bazelrc holds the services' identities, never the browser's"
 select_leg test-x86_64 1 '["//packages/dispatch:e2e_host_test"]' '[]' '.legs["test-x86_64"]["1"].playwright = true'
@@ -1074,7 +1097,7 @@ for refusal in missing partial failed; do
   case $refusal in
     missing)
       export STUB_BROWSER_OUTPUT=''
-      browser_refused "no output" "runtime-inputs browser pull-request printed \"\", not the two assignments"
+      browser_refused "no output" "runtime-inputs browser printed \"\", not the two assignments"
       ;;
     partial)
       STUB_BROWSER_OUTPUT="LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 3)"
@@ -1083,7 +1106,7 @@ for refusal in missing partial failed; do
       ;;
     failed)
       export STUB_BROWSER_EXIT=1
-      browser_refused "a failed run" "runtime-inputs browser pull-request failed (its error is above)"
+      browser_refused "a failed run" "runtime-inputs browser failed (its error is above)"
       check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime input is missing or empty: packages/contracts/dist")"
       ;;
   esac
@@ -1136,7 +1159,7 @@ leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
 check "runs bazel test over the part with the frozen file and its BEP in the leg" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 check "logs the machine as Bazel starts: memory, swap, disk, load and each of the largest processes with its work" \
@@ -1226,52 +1249,113 @@ marked() {
 #             signal as it arrives and the stand-in needs only to be running); the runner's 2.5 s
 #             before its kill stays, so the step has that long to end after the last signal;
 #   deadline  the stalling stand-in, and no signal from outside: the step's own deadline alone;
-#   cap       the stalling stand-in; once it logs the deadline's SIGINT, SIGINT, then SIGTERM one
-#             gap later: three events, of which the step may forward two.
+#   cap       the stalling stand-in; once it logs the deadline's SIGINT, SIGINT, then, only once it
+#             logs that as its second, SIGTERM: three events, of which the step may forward two.
+#             Without that acknowledgement by `ends_by` no SIGTERM goes, and the case fails. With
+#             $STUB_HOLD the stand-in stays until the harness releases it, just after the SIGTERM
+#             goes, so the step cannot end, and miss the SIGTERM, before then.
 # A case's `ends_by` is how many seconds after the step's launch it may take to end (25 by
 # default), and its `deadline_at`, where it holds the step to ci-leg.sh's deadline, is where that
-# deadline falls. The end-wait runs from the launch, not from the stand-in's first sign of life,
-# so a fast runner, whose ci-leg.sh setup takes about a second, waits the same wall time as a
+# deadline falls. In such a case the poll for the stand-in's start runs to 90 s and the poll for
+# its first SIGINT to 120 s after the launch, the step's length; the end-wait is `ends_by`, or
+# 30 s after a probe. The end-wait runs from the launch, not from the stand-in's first sign of
+# life, so a fast runner, whose ci-leg.sh setup takes about a second, waits the same wall time as a
 # loaded one, whose setup takes 10 to 15 s. Each event is at least 2 s from the bound its checks
 # hold it to.
+# In a case with `deadline_at`, a deadline whose SIGINT has not reached the stand-in 10 s after the
+# deadline, or after the stand-in started where that is later, is probed with one SIGINT from
+# outside ($probed): the stand-in cancels on it (released from any hold first), the run ends, and
+# ci-leg.sh's status names the events in the order its trap took them, which deadline_step reads
+# with the stand-in's start time. A probed run gets none of <how>'s signals.
+# Every `kill -INT` the step's shells run is recorded with its target, by a `kill` function that
+# BASH_ENV defines in each of them and that then runs the builtin: $forwards counts those whose
+# target is the stand-in, so a forward is counted whether or not the client still runs to log it.
 # Then it reads which processes the step started are left before it kills them one by one. It
-# sets $status (the step's exit, or `running`), $outlasted (set where the stand-in started after
-# `deadline_at`, so ci-leg.sh's setup outlasted the deadline and its SIGINT reached a shell that
-# had not yet exec'd the client), $signals (what the stand-in logged), $seen (1 when the marker is
-# found on the running stand-in; a plain step can end before any read, so the stall cases show the
-# scan sees the step's processes) and $left.
+# sets $status (the step's exit, or `running`), $ready (yes where the stalling stand-in wrote its
+# pid), $started_after and $sigint_after (the seconds from the launch to the stand-in's start and
+# to its first SIGINT before any probe, from the times the stand-in itself wrote, `ready_at` and
+# `sigint_at`, or, where one is missing, from when the harness saw that event), $probed (yes where
+# it sent the probe; ended where the step ended before its Bazel wrote its pid), $forwards, $outlasted
+# (in a case with `deadline_at`, why the run shows nothing of the deadline: here, a stand-in that
+# never started while the step still ran; deadline_step sets it too), $signals (what the stand-in
+# logged), $seen (1 when the marker is found on the running stand-in; a plain step can end before
+# any read, so the stall cases show the scan sees the step's processes) and $left.
 run_step() {
-  local at=$1 how=$3 shell pid waited=0 stall='' gap=${CI_LEG_TEST_GAP_SECONDS:-0.4} launched
-  mark=$RANDOM$RANDOM$RANDOM seen=0 outlasted=''
+  local at=$1 how=$3 shell pid stall='' gap=${CI_LEG_TEST_GAP_SECONDS:-0.4} launched end_by ready_by
+  local want_by
+  mark=$RANDOM$RANDOM$RANDOM seen=0 outlasted='' started_after='' sigint_after='' probed='' ready=''
+  forwards=''
   printf '%s\n' "$2" > "$temp/step.sh"
+  # The recorder: bash reads BASH_ENV as each non-interactive shell starts, and a function shadows
+  # the builtin of its name, so ci-leg.sh's forward_cut runs this kill, unchanged.
+  printf '%s\n' 'kill() { [ "${1:-}" != -INT ] || printf "%s\n" "${2:-}" >> "${CI_LEG_TEST_KILLS:-/dev/null}"; builtin kill "$@"; }' \
+    > "$temp/kill-recorder.sh"
   rm -rf "$temp/stall"
   mkdir -p "$temp/stall"
   [ "$how" = plain ] || stall=$temp/stall
   # A background command of this harness would start with SIGINT and SIGQUIT ignored; the runner
-  # starts a step with both at their defaults, so env restores them.
+  # starts a step with both at their defaults, so env restores them. The launch's time, on the
+  # clock the stand-in writes its start and first SIGINT with, so a late read of either does not
+  # move it.
+  launch_t=$EPOCHREALTIME
   (cd "$at" && exec env --default-signal=INT,QUIT -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE \
     -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" \
     GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" GITHUB_ACTIONS="$actions" GITHUB_JOB=test-arm64 PATH="$work/bin:$PATH" \
     STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" \
     STUB_SCRIPT_LOG="$temp/scripts.log" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
     STUB_ORDINARY_STALL="$stall" CI_LEG_MACHINE_SECONDS=1 CI_LEG_TEST_MARK="$mark" \
+    BASH_ENV="$temp/kill-recorder.sh" CI_LEG_TEST_KILLS="$temp/stall/kills" \
     bash -e "$temp/step.sh") > "$work/out" 2> "$work/err" &
   shell=$!
   launched=$SECONDS
+  end_by=$((launched + ${ends_by:-25}))
+  ready_by=$((launched + 90))
+  if [ -n "${deadline_at:-}" ]; then
+    [ "$end_by" -le $((launched + 120)) ] || end_by=$((launched + 120))
+  fi
   if [ "$how" != plain ]; then
-    until [ -s "$temp/stall/pid" ] || [ "$waited" -ge 900 ] || ! kill -0 "$shell" 2> /dev/null; do
+    until [ -s "$temp/stall/pid" ] || [ "$SECONDS" -ge "$ready_by" ] || ! kill -0 "$shell" 2> /dev/null; do
       sleep 0.1
-      waited=$((waited + 1))
     done
+    started_after=$((SECONDS - launched))
+    [ ! -s "$temp/stall/pid" ] || ready=yes
+    [ ! -s "$temp/stall/ready_at" ] || started_after=$(since_launch "$(< "$temp/stall/ready_at")")
+    # CI_LEG_TEST_OBSERVER_DELAY: a fault for the harness's own controls, a reader slow by that
+    # many seconds after it sees the stand-in start.
+    sleep "${CI_LEG_TEST_OBSERVER_DELAY:-0}"
     # One file, not a scan of /proc: the marker on the stand-in shows the scan can see the step.
     seen=$({ grep -lsxzF -- "CI_LEG_TEST_MARK=$mark" "/proc/$(cat "$temp/stall/pid" 2> /dev/null || true)/environ" || true; } | wc -l | tr -d ' ')
-    # A deadline that fires before the client's subshell reaches its exec sends SIGINT to a bash
-    # that ignores it, so the forward is counted and lost. A case that holds the step to its
-    # deadline says that happened, in place of a signal or wall-time check that cannot hold.
-    [ -z "${deadline_at:-}" ] || [ "$((SECONDS - launched))" -lt "$deadline_at" ] ||
-      outlasted="ci-leg.sh's setup outlasted the deadline (an overloaded box): its Bazel started $((SECONDS - launched)) s after the step, and the deadline is $deadline_at s"
+    if [ -n "${deadline_at:-}" ] && [ -z "$ready" ] && kill -0 "$shell" 2> /dev/null; then
+      outlasted="the stand-in Bazel never started: no pid file $started_after s after the step, which still runs"
+    elif [ -n "${deadline_at:-}" ] && [ -z "$ready" ]; then
+      # The step ended before its Bazel wrote its pid: a deadline whose SIGINT reached the client
+      # after its exec but before its trap kills it so. ci-leg.sh's status says whether that was the
+      # deadline (deadline_step reads it), as for a probed run; $started_after bounds the setup.
+      probed=ended
+    elif [ -n "${deadline_at:-}" ]; then
+      # A deadline that fires before the client's subshell reaches its exec sends SIGINT to a bash
+      # that ignores it, so the forward is counted and lost; one that never fires sends nothing.
+      # Either way no SIGINT reaches the stand-in, and the probe says which it was.
+      want_by=$((launched + 10 + (started_after > deadline_at ? started_after : deadline_at)))
+      [ "$want_by" -le $((launched + 120)) ] || want_by=$((launched + 120))
+      until grep -qx 'SIGINT 1' "$temp/stall/signals" 2> /dev/null || [ "$SECONDS" -ge "$want_by" ]; do
+        sleep 0.1
+      done
+      if grep -qx 'SIGINT 1' "$temp/stall/signals" 2> /dev/null; then
+        sigint_after=$((SECONDS - launched))
+        [ ! -s "$temp/stall/sigint_at" ] || sigint_after=$(since_launch "$(< "$temp/stall/sigint_at")")
+      else
+        # Released first: a held stand-in cancels on the probe but cannot end, and ci-leg.sh writes
+        # its status only after its client ends.
+        [ -z "${STUB_HOLD:-}" ] || touch "$STUB_HOLD"
+        kill -INT "$shell" 2> /dev/null || true
+        probed=yes
+        # The probed run is given 30 s to end and write ci-leg.sh's status.
+        end_by=$((SECONDS + 30))
+      fi
+    fi
   fi
-  case "$how" in
+  [ -n "$probed$outlasted" ] || case "$how" in
     runner)
       kill -INT "$shell" 2> /dev/null || true
       sleep "$(awk -v gap="$gap" 'BEGIN { print 7.5 * gap }')"
@@ -1280,17 +1364,23 @@ run_step() {
       kill -KILL "$shell" 2> /dev/null || true
       ;;
     cap)
-      waited=0
-      until grep -q 'SIGINT 1' "$temp/stall/signals" 2> /dev/null || [ "$waited" -ge 900 ]; do
-        sleep 0.1
-        waited=$((waited + 1))
-      done
+      # The deadline's SIGINT has reached the stand-in (above). The runner's SIGINT, and its SIGTERM
+      # only once the stand-in has logged that SIGINT as its second, so the two cannot arrive
+      # together. A held stand-in is released just after the SIGTERM goes: the step cannot have
+      # ended before it, so its trap takes it, and the recorder counts a third forward whenever the
+      # trap makes it, before or after the client ends. With no second SIGINT by `ends_by`, no
+      # SIGTERM goes and the stand-in is released, so the failed run ends and writes its status.
       kill -INT "$shell" 2> /dev/null || true
-      sleep "$gap"
-      kill -TERM "$shell" 2> /dev/null || true
+      until grep -qx 'SIGINT 2' "$temp/stall/signals" 2> /dev/null || [ "$SECONDS" -ge "$end_by" ]; do
+        sleep 0.1
+      done
+      if grep -qx 'SIGINT 2' "$temp/stall/signals" 2> /dev/null; then
+        kill -TERM "$shell" 2> /dev/null || true
+      fi
+      [ -z "${STUB_HOLD:-}" ] || touch "$STUB_HOLD"
       ;;
   esac
-  while kill -0 "$shell" 2> /dev/null && [ "$SECONDS" -lt $((launched + ${ends_by:-25})) ]; do
+  while kill -0 "$shell" 2> /dev/null && [ "$SECONDS" -lt "$end_by" ]; do
     sleep 0.1
   done
   if kill -0 "$shell" 2> /dev/null; then
@@ -1299,11 +1389,12 @@ run_step() {
     status=0
     wait "$shell" || status=$?
   fi
-  # A process of the step that is still ending is given 5 s to go, which a clean run never spends,
-  # since the poll ends as soon as the scan is empty; a case that expects leftovers sets
-  # `leftovers_by` to 1, since the controls' are there for a minute or more. The bound is time,
-  # not scans: one scan of /proc takes seconds on a machine of many processes.
-  local gone_by=$((SECONDS + ${leftovers_by:-5}))
+  # A process of the step that is still ending is given 30 s to go, which a clean run never spends,
+  # since the poll ends as soon as the scan is empty: on an overloaded box an ending process took
+  # longer than 5 s. A case that expects leftovers sets `leftovers_by` to 1, since the controls'
+  # are there for a minute or more. The bound is time, not scans: one scan of /proc takes seconds on
+  # a machine of many processes.
+  local gone_by=$((SECONDS + ${leftovers_by:-30}))
   until [ -z "$(marked)" ] || [ "$SECONDS" -ge "$gone_by" ]; do
     sleep 0.1
   done
@@ -1311,15 +1402,108 @@ run_step() {
   for pid in $left; do kill -KILL "$pid" 2> /dev/null || true; done
   [ "$status" != running ] || wait "$shell" 2> /dev/null || true
   signals=$(cat "$temp/stall/signals" 2> /dev/null || true)
+  pid=$(cat "$temp/stall/pid" 2> /dev/null || true)
+  forwards=$( { [ -z "$pid" ] || grep -cx -- "$pid" "$temp/stall/kills" 2> /dev/null; } || true)
+  forwards=${forwards:-0}
   out=$(< "$work/out")
   err=$(< "$work/err")
+}
+
+# since_launch <EPOCHREALTIME>: the whole seconds from run_step's launch ($launch_t) to that time,
+# rounded down. EPOCHREALTIME writes the locale's decimal point; a comma is read as a point.
+since_launch() {
+  awk -v a="${1/,/.}" -v b="${launch_t/,/.}" 'BEGIN { printf "%d\n", a - b }'
+}
+
+# deadline_step <checkout> <step text> <how>: run_step for a case that holds the step to ci-leg.sh's
+# deadline, `deadline_at` s after the launch on its 2-minute step (the case's
+# CI_LEG_DEADLINE_MARGIN_SECONDS before the step's limit). The case's checks are about what that
+# deadline does to a running Bazel, so a run where it could not reach one tests none of them. Such
+# a run is one whose Bazel started at or after the deadline: a probed run (run_step) whose status
+# names the deadline as its first event, or a run whose deadline's SIGINT still reached Bazel as
+# its setup ended; and, with `deadline_room`, a run whose deadline reached Bazel fewer than that
+# many seconds after the stand-in started, too close for the case's wall-time bounds. It is run
+# again, with the deadline at the case's own `deadline_at` plus the setup the harness measured on
+# it ($started_after), `ends_by` later by as much and the margin less by as much, so the next run's
+# Bazel has about as long before its deadline as the case means where its setup takes no longer.
+# Before it does, the processes of the run before must be gone, and the run's leg/ordinary and
+# Bazel log are cleared, so nothing of it can count for the next. A run whose deadline was wrong is
+# never run again, so the checks judge it: a SIGINT that reached Bazel more than 1 s before the
+# deadline (a timer that fires early), a probed run whose status names no deadline first (one that
+# never fired), and a probed run whose Bazel had started before the deadline (one whose SIGINT was
+# not forwarded). It stops after 3 runs, or where the deadline would pass 100 s of the 120 s step.
+# Where the checks cannot hold, it prints $outlasted, the reason, once. $deadline_used is the
+# deadline of the run the checks read.
+deadline_step() {
+  local runs=1 orig_at=$deadline_at orig_by=${ends_by:-25} room=${deadline_room:-0} at by why
+  at=$orig_at by=$orig_by
+  while :; do
+    deadline_at=$at ends_by=$by run_step "$@"
+    deadline_used=$at
+    [ -z "$outlasted" ] || { echo "  $outlasted"; break; }
+    why=''
+    if [ -n "$sigint_after" ] && [ $((sigint_after + 1)) -lt "$at" ]; then
+      outlasted="the deadline's SIGINT reached Bazel $sigint_after s after the launch, before its $at s deadline"
+      echo "  $outlasted"
+      break
+    elif [ "$probed" = yes ] && [ $((started_after + 1)) -lt "$at" ]; then
+      outlasted="no deadline SIGINT reached Bazel, which started $started_after s after the launch, before its $at s deadline; status \"$(cat "$temp/leg/ordinary/status" 2> /dev/null || echo none)\""
+      echo "  $outlasted"
+      break
+    elif [ -n "$probed" ]; then
+      if ! grep -q "^[0-9]* cut: the leg's deadline, " "$temp/leg/ordinary/status" 2> /dev/null; then
+        outlasted="the deadline's SIGINT never reached a running Bazel ($([ "$probed" = ended ] && echo "the step ended $started_after s after the launch, before its Bazel wrote its pid" || echo "the stand-in had none 10 s after the $at s deadline")), and the step's status, \"$(cat "$temp/leg/ordinary/status" 2> /dev/null || echo none)\", names no deadline first"
+        echo "  $outlasted"
+        break
+      fi
+      why="ci-leg.sh's setup outlasted the deadline (an overloaded box): its Bazel started $started_after s after the step, and the deadline is $at s"
+    elif [ "$started_after" -ge "$at" ]; then
+      # The deadline fired as the setup ended and its SIGINT still reached Bazel: no time to judge.
+      why="ci-leg.sh's setup ran $((started_after - at)) s past the $at s deadline (an overloaded box): its Bazel started $started_after s after the step"
+    elif [ $((at - started_after)) -lt "$room" ]; then
+      # Too little room makes the wall-time floor unusable, but not a late cut: a SIGINT past the
+      # deadline's 10 s, or a wall time past its ceiling, is judged here.
+      wall=$(cat "$temp/leg/ordinary/wall-seconds" 2> /dev/null || echo 0)
+      if [ "${sigint_after:-0}" -gt $((at + 10)) ] || [ "$wall" -gt $((at - started_after + 6)) ] 2> /dev/null; then
+        outlasted="the deadline landed late: its SIGINT reached Bazel ${sigint_after:-?} s after the launch, and the wall time is $wall s, against the $at s deadline and a $started_after s setup"
+        echo "  $outlasted"
+        break
+      fi
+      why="ci-leg.sh's setup ended $((at - started_after)) s before the $at s deadline, under the $room s the case's wall-time bounds need"
+    fi
+    [ -n "$why" ] || break
+    if [ "$runs" -ge 3 ] || [ $((orig_at + started_after)) -gt 100 ]; then
+      outlasted=$why
+      echo "  $outlasted"
+      break
+    fi
+    local gone_by=$((SECONDS + 30))
+    until [ -z "$(marked)" ] || [ "$SECONDS" -ge "$gone_by" ]; do
+      sleep 0.1
+    done
+    if [ -n "$(marked)" ]; then
+      outlasted="processes of run $runs outlived it, so no run after it could be judged alone: $(marked | paste -sd ' ' -)"
+      echo "  $outlasted"
+      break
+    fi
+    rm -rf "$temp/leg/ordinary"
+    mv -f "$temp/bazel.log" "$temp/bazel.log.run$runs" 2> /dev/null || true
+    echo "  run $runs: $why; again, with the deadline at $((orig_at + started_after)) s"
+    at=$((orig_at + started_after)) by=$((orig_by + started_after))
+    export CI_LEG_DEADLINE_MARGIN_SECONDS=$((120 - at))
+    runs=$((runs + 1))
+  done
 }
 
 new_case "a plain ordinary step ends with Bazel, unsignalled, and leaves no process, its timer included"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-run_step "$root" "$step_text" plain
+# Nothing cuts a plain step within the 300 s: it ends when Bazel does, after ci-leg.sh's setup,
+# which takes 10 to 15 s on a loaded runner and longer on an overloaded box; its deadline's timer is
+# armed but falls 1740 s in, past the wait. The end-wait returns as soon as the step ends, so its
+# 300 s bound costs a clean run nothing and only bounds a step that never ends.
+ends_by=300 run_step "$root" "$step_text" plain
 check "ci.yaml's ordinary step runs ci-leg.sh with exec" \
   "$(is "$step_text" 'exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "1"')"
 check "the step ends 0" "$(is "$status" 0)"
@@ -1352,25 +1536,35 @@ select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_m
 leg service test-arm64 1
 # The deadline is 2 minutes less the 100 s margin: 20 s after ci-leg.sh starts, which is the step's
 # start. Its setup (the manifest reads, the machine line, the Go ledger) takes 10 to 15 s on a
-# loaded runner, and ci-leg.sh's wall time starts after it, so the wall is about 5 to 20 s. The
-# case sends no signal, so its end-wait holds the whole deadline: 40 s, which it uses only when
-# the step does not end.
+# loaded runner, and ci-leg.sh's wall time starts after it. The wall-time bounds below need Bazel to
+# run 11 s before its deadline, so deadline_step runs the step again where it ran less, or where the
+# deadline fired during the setup. The case sends no signal unless the deadline's SIGINT never
+# reaches Bazel, where run_step probes; its end-wait holds the whole deadline: 40 s after the
+# launch (later as the deadline is), which it uses only when the step does not end.
 export CI_LEG_DEADLINE_MARGIN_SECONDS=100 STUB_CANCEL_SECONDS=1
-deadline_at=20 ends_by=40 run_step "$root" "$step_text" deadline
+deadline_at=20 ends_by=40 deadline_room=11 deadline_step "$root" "$step_text" deadline
 check "ci-leg.sh's setup finished before the deadline, so its SIGINT reached a running Bazel" \
   "$(is "$outlasted" '')"
 check "the stand-in Bazel got one SIGINT, the deadline's" "$(is "${outlasted:-$signals}" 'SIGINT 1')"
 check "the step ends 1 by itself" "$(is "${outlasted:-$status}" 1)"
 check "ordinary/status says the leg's deadline cut the run" \
-  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, 100 s before the step's limit, and Bazel was interrupted")"
+  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, $CI_LEG_DEADLINE_MARGIN_SECONDS s before the step's limit, and Bazel was interrupted")"
 check "the step's error names the deadline" \
-  "$(contains "$err" "^::error::ci-leg: test-arm64 leg 1: the ordinary run was cut at the leg's deadline, 100 s before the step's limit; its evidence, upload and verdict steps still run, after the daily pair's step on a run that owes it, which has a limit of its own")"
+  "$(contains "$err" "^::error::ci-leg: test-arm64 leg 1: the ordinary run was cut at the leg's deadline, $CI_LEG_DEADLINE_MARGIN_SECONDS s before the step's limit; its evidence, upload and verdict steps still run, after the daily pair's step on a run that owes it, which has a limit of its own")"
+# When the deadline's SIGINT reached Bazel, by the harness's poll: not before the deadline, and by
+# 10 s after it, the probe's bound, which a later one would have met instead.
+check "the deadline's SIGINT reached Bazel ${sigint_after:-never} s after the launch, at its $deadline_used s deadline, not sooner" \
+  "$(is "${outlasted:-$( [ "${sigint_after:-x}" -ge $((deadline_used - 1)) ] 2> /dev/null && [ "$sigint_after" -le $((deadline_used + 10)) ] && echo yes)}" yes)"
 # When the deadline landed: ci-leg.sh's own wall time, from before Bazel starts to after it ends.
-# The floor is the deadline's 20 s less 14 for that setup; the ceiling is the deadline plus 5. A
-# timer that fires at a tenth of its time writes 1 or 2 and fails the floor.
+# The floor is the deadline less the setup this run measured and 5 s, and never under 6; the
+# ceiling is the deadline less that setup, plus 6 (the stand-in's 1 s to cancel and 5 s for load).
+# A timer that fires at a tenth of its time writes 1 or 2 and fails the floor; one that fires late
+# overshoots the ceiling.
 wall=$(cat "$temp/leg/ordinary/wall-seconds" 2> /dev/null || echo none)
-check "ordinary/wall-seconds, $wall, says the deadline landed near its 20 s, not sooner" \
-  "$(is "${outlasted:-$( [ "${wall:-x}" -ge 6 ] 2> /dev/null && [ "$wall" -le 25 ] && echo yes)}" yes)"
+floor=$((deadline_used - ${started_after:-0} - 5))
+[ "$floor" -ge 6 ] || floor=6
+check "ordinary/wall-seconds, $wall, says the deadline landed near its $deadline_used s, less the ${started_after:-?} s setup" \
+  "$(is "${outlasted:-$( [ "${wall:-x}" -ge "$floor" ] 2> /dev/null && [ "$wall" -le $((deadline_used - ${started_after:-0} + 6)) ] && echo yes)}" yes)"
 check "the marker scan recognizes the running stand-in" "$(is "$seen" 1)"
 check "no process the step started is left" "$(is "$left" '')"
 
@@ -1378,18 +1572,25 @@ new_case "the deadline, then the runner's SIGINT and SIGTERM: two forwards and n
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
 leg service test-arm64 1
 # Times: the deadline's SIGINT by 10 s (this case reads no wall time, so its deadline is the short
-# one), the harness's SIGINT as soon as the stand-in logs it, its SIGTERM 0.4 s later. The client
-# stays 6 s after its first SIGINT, so it is running for both, and the step ends well inside the
-# 40 s after the launch that `ends_by` allows, which holds the deadline too.
-export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=6
-deadline_at=10 ends_by=40 run_step "$root" "$step_text" cap
+# one), the harness's SIGINT as soon as the stand-in logs it, its SIGTERM once the stand-in logs
+# that as its second. The client stays until the harness writes $STUB_HOLD, just after the
+# SIGTERM, so the step is still running when that SIGTERM reaches it. Its trap's forwards are
+# counted where it sends them ($forwards), so a third is caught whether or not the client still
+# runs to log it; the status naming the SIGTERM shows the trap took it before the step ended. The
+# step ends well inside the 40 s after the launch that `ends_by` allows, which holds the deadline
+# too. Where the deadline fired during the setup, deadline_step runs the step again with both
+# later.
+export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=6 STUB_HOLD="$temp/stall/release"
+deadline_at=10 ends_by=40 deadline_step "$root" "$step_text" cap
 check "ci-leg.sh's setup finished before the deadline, so its SIGINT reached a running Bazel" \
   "$(is "$outlasted" '')"
 check "the stand-in Bazel got two SIGINTs, never the third that kills its server" \
   "$(is "${outlasted:-$signals}" $'SIGINT 1\nSIGINT 2')"
 check "the step ends 1" "$(is "${outlasted:-$status}" 1)"
+check "the step sent the client two SIGINTs, never a third, counted where it sends them" \
+  "$(is "${outlasted:-$forwards}" 2)"
 check "ordinary/status names all three events" \
-  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, 110 s before the step's limit, then SIGINT, then SIGTERM, and Bazel was interrupted")"
+  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, $CI_LEG_DEADLINE_MARGIN_SECONDS s before the step's limit, then SIGINT, then SIGTERM, and Bazel was interrupted")"
 check "no process the step started is left" "$(is "$left" '')"
 
 new_case "the test step's limit missing from the manifest fails the step by name"
@@ -1418,18 +1619,31 @@ new_case "control: with no deadline timer, nothing from outside cuts Bazel, and 
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
 leg service test-arm64 1
 # A working timer would have cut it by 10 s after the launch, and the client ends a second later;
-# this copy is still running when the 13 s window ends.
-export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=1
+# this copy is still running when the 13 s window ends. That holds only for a Bazel that was
+# running before that deadline, so where ci-leg.sh's setup ran past it, the control runs again
+# with the deadline and the window later by the setup it measured, up to 3 runs.
 broken_root no-timer $'    kill -USR1 "$$" 2> /dev/null || true\n' $'    :\n'
-ends_by=13 leftovers_by=1 run_step "$broken" "$step_text" deadline
+ctl_at=10 ctl_by=13 ctl_runs=1
+while :; do
+  export CI_LEG_DEADLINE_MARGIN_SECONDS=$((120 - ctl_at)) STUB_CANCEL_SECONDS=1
+  ends_by=$ctl_by leftovers_by=1 run_step "$broken" "$step_text" deadline
+  { [ "$ready" = yes ] && [ $((started_after + 1)) -lt "$ctl_at" ]; } && break
+  { [ "$ctl_runs" -lt 3 ] && [ $((10 + started_after)) -le 100 ]; } || break
+  echo "  control run $ctl_runs: its Bazel started $started_after s after the step, not before the $ctl_at s deadline; again, with the deadline at $((10 + started_after)) s"
+  ctl_at=$((10 + started_after)) ctl_by=$((13 + started_after)) ctl_runs=$((ctl_runs + 1))
+done
+check "the stand-in Bazel ran before the $ctl_at s deadline a working timer would have had" \
+  "$(is "$( [ "$ready" = yes ] && [ $((started_after + 1)) -lt "$ctl_at" ] && echo yes)" yes)"
+check "the stand-in Bazel ran, so a working timer had a client to cut" "$(is "$seen" 1)"
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "the step did not end" "$(is "$status" running)"
 check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
 
-# Its SIGINT lands about a second in, so it can arrive after the client's subshell has exec'd the
+# Its SIGINT lands about 2 s in, so it can arrive after the client's subshell has exec'd the
 # stand-in but before the stand-in sets its SIGINT trap, where the default action kills it: the
 # status is 130 then and 8 once the trap is set. (A SIGINT before the exec is lost, since bash
-# starts an async subshell with SIGINT ignored, and the client then exits 8 at its cancel.)
+# starts an async subshell with SIGINT ignored; the stand-in then never starts its cancel, and
+# this control's checks fail.)
 new_case "control: a timer that fires at a tenth of its time cuts too early, and the wall time says so"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
 leg service test-arm64 1
@@ -1440,7 +1654,7 @@ ends_by=40 run_step "$broken" "$step_text" deadline
 check "the copy still cuts the run at a deadline" \
   "$(contains "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "^\(8\|130\) cut: the leg's deadline, 100 s before the step's limit, and Bazel was interrupted$")"
 wall=$(cat "$temp/leg/ordinary/wall-seconds" 2> /dev/null || echo none)
-check "its ordinary/wall-seconds, $wall, is below the 6 s floor the deadline case holds" \
+check "its ordinary/wall-seconds, $wall, is below 6 s, the least floor the deadline case holds" \
   "$(is "$( [ "${wall:-x}" -lt 6 ] 2> /dev/null && echo yes)" yes)"
 
 new_case "control: the step without exec leaves Bazel running and never signalled"
@@ -1456,8 +1670,8 @@ new_case "control: Bazel run in the foreground, with no trap or forward, is neve
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
 export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
-broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
-  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
+broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
+  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
 ends_by=20 leftovers_by=1 run_step "$broken" "$step_text" runner
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
@@ -1475,7 +1689,8 @@ check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status
 check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
 
 new_case "a fresh named-job dispatch adds --nocache_test_results, and a value it does not know is refused"
-select_leg test-arm64 1 '["//:pass_test"]'
+event=workflow_dispatch ref=refs/heads/feature
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.route = "named"'
 leg service test-arm64 1
 export CI_LEG_FRESH=true
 leg ordinary test-arm64 1
@@ -1485,6 +1700,36 @@ export CI_LEG_FRESH=yes
 leg ordinary test-arm64 1
 check "CI_LEG_FRESH=yes exits 1" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "CI_LEG_FRESH is yes; want true, false or empty")"
+
+new_case "a pull request's ordinary run keeps to the fast tests, and a group's and a full run's carry neither filter"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+check "pull_request: exits 0" "$(is "$status" 0)"
+check "pull_request: the run takes both filters, once" \
+  "$(is "$(count "$calls" "test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+for routed in "group merge_group refs/heads/gh-readonly-queue/main/pr-7-$head_sha" "full schedule refs/heads/main"; do
+  read -r route event ref <<<"$routed"
+  rm -f "$temp/bazel.log"
+  select_leg test-arm64 1 '["//:pass_test"]' '[]' ".route = \"$route\""
+  leg ordinary test-arm64 1
+  check "$route: exits 0" "$(is "$status" 0)"
+  check "$route: the run takes neither filter" \
+    "$(is "$(count "$calls" "--test_timeout_filters")$(count "$calls" "--test_tag_filters")" 00)"
+  check "$route: the run is the plain ordinary run" \
+    "$(is "$(count "$calls" "test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+done
+# The control: a copy whose fast_only keys on the group route instead adds no filter on a pull
+# request.
+event=pull_request ref=refs/pull/7/merge
+select_leg test-arm64 1 '["//:pass_test"]'
+rm -f "$temp/bazel.log"
+broken_root fast-route '[ "$(field route)" = pull_request ]' '[ "$(field route)" = group ]'
+saved_root=$root root=$broken
+leg ordinary test-arm64 1
+root=$saved_root
+check "control fast-route: the pull request's run takes neither filter" \
+  "$(is "$(count "$calls" "--test_timeout_filters")$(count "$calls" "--test_tag_filters")" 00)"
 
 new_case "the ordinary run refuses a runtime.bazelrc the service step did not freeze"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -1645,7 +1890,7 @@ held_port_test=//packages/envoy/infra/host:host_pulumilive_test
 smoke_tag=legion-envoy-smoke:$head_sha
 held_port_tag=legion-envoy-smoke-heldport:$head_sha
 merge_order_test=//packages/daemon/internal/api:api_merge_order_test
-group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
+api_pg_tools_test=//packages/envoy/internal/dispatch/api:api_test
 smoke_role_test=//packages/pi-envoy:smoke_role_takeover
 nats_stall_test=//packages/envoy-client:bun_test_nats_stall
 stack_bin=envoy-stack-bin
@@ -1680,6 +1925,8 @@ query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_te
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
 query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
+check "builds no test2json, and records none" \
+  "$(is "$(count "$calls" //bazel/go:test2json) $(test -e "$temp/leg/test2json" && echo record)" "0 ")"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
 check "runs no go, and builds no Envoy stack" "$(is "$go_calls" "")"
@@ -1731,6 +1978,22 @@ check "lists public Go targets, never the harness or the inners" \
 //pkg:wrapped_test
 //pkg:service_test
 //pkg:timed_test")"
+check "builds the Go SDK's test2json for the evidence step's conversion" \
+  "$(is "$(grep -c -x -F 'build --config=ci //bazel/go:test2json' <<<"$calls" || true)" 1)"
+check "copies it out of Bazel's output tree and records its path in leg/test2json" \
+  "$(is "$(cat "$temp/leg/test2json") $("$temp/test2json" -t)" "$temp/test2json stand-in test2json -t")"
+check "runs no go" "$(is "$go_calls" "")"
+leg prepare test-arm64 1
+check "a second prepare in the same RUNNER_TEMP exits 0, replacing the read-only copy" "$(is "$status" 0)"
+check "  and records it again" "$(is "$(cat "$temp/leg/test2json")" "$temp/test2json")"
+export STUB_FAILING_BUILD=//bazel/go:test2json
+leg prepare test-arm64 1
+check "a failed build of it leaves prepare passing, so the tests still run" "$(is "$status" 0)"
+check "  warns, naming it and the evidence step's failure" \
+  "$(contains "$err" "::warning::ci-leg: test-arm64 leg 1: building //bazel/go:test2json failed, so the evidence step fails when it has a Go result to convert")"
+check "  and leaves no leg/test2json, which the evidence step then names" \
+  "$(is "$(test -e "$temp/leg/test2json" && echo record || echo none)" none)"
+unset STUB_FAILING_BUILD
 
 # The run's Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's
 # go-test-events/: ordinary writes invocations.jsonl, targets.txt and an empty executed.jsonl
@@ -1978,7 +2241,7 @@ check "the ordinary run's environment holds the binary, for the tests that inher
   "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
 check "the leg built the tool once in all, in prepare" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
 
-new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, which has a linux-x64 build alone, even where its env_inherit holds the variable"
+new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, whose only Linux build is linux-x64, even where its env_inherit holds the variable"
 for job in test-arm64 test-browser; do
   select_leg "$job" 1 "[\"$omp_test\"]" '[]' "$(with_omp "$job")"
   export STUB_INHERITS=$inherits_all
@@ -2040,7 +2303,7 @@ rm -f "$temp/bazel.log"
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
 new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
 select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -2061,8 +2324,8 @@ check "exits 0" "$(is "$status" 0)"
 check "asks git nothing" "$(is "$git_calls" "")"
 check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
 
-new_case "prepare needs no host PostgreSQL client for api_group2_test"
-select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "prepare needs no host PostgreSQL client for api_test, which declares the postgresql tool"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$api_pg_tools_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
@@ -2082,14 +2345,14 @@ check "names it" "$(contains "$err" "gh-read.test.sh --runner-worker failed: gh-
 check "runs no Bazel command after it, as it runs first" "$(is "$calls" "")"
 
 new_case "restores names go-envoy-infra for a part that holds one of the entry's two host-go readers"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test"]'
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=true for host_pulumilive_test, whose SDK consumer build reads it" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
-select_leg test-arm64 2 '["//packages/envoy/infra:go_vet_darwin"]'
+select_leg test-arm64 2 '["//packages/envoy/infra:go_vet_darwin"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
 check "  and for the infra module's darwin vet" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
 
@@ -2097,27 +2360,28 @@ check "  and for the infra module's darwin vet" "$(has "$(cat "$temp/output-arm"
 # declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or a host-go build of
 # the envoy module's commands, which go-envoy-test serves (core_natslive_test).
 new_case "restores writes go-envoy-infra=false for a part with no host-go reader of the entry"
-select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra:go_vet_darwin_extra", "//packages/envoy/infra/host:host_pulumilive_test_inner"]'
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra:go_vet_darwin_extra", "//packages/envoy/infra/host:host_pulumilive_test_inner"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=false, for other infra tests and near names alike" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 check "writes no go-envoy-infra=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-infra=true")" false)"
 
-new_case "restores writes empty=true and go-envoy-infra=false for a validated empty part"
-select_leg test-arm64 1 '[]'
+new_case "restores writes empty=true, host-go=false and go-envoy-infra=false for a validated empty part"
+select_leg test-arm64 1 '[]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes empty=true, which every restore, install and setup step of ci.yaml's legs skips on" \
   "$(has "$(cat "$temp/output")" "empty=true")"
 check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
+check "writes host-go=false" "$(has "$(cat "$temp/output")" "host-go=false")"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
 check "runs no Bazel command" "$(is "$calls" "")"
 
 new_case "restores names go-envoy-darwin-vet for a part that holds the envoy module's darwin vet"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]'
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-darwin-vet=true" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")"
@@ -2127,12 +2391,58 @@ check "says so" "$(contains "$out" "go-envoy-darwin-vet=true")"
 check "runs no Bazel command" "$(is "$calls" "")"
 
 new_case "restores writes go-envoy-darwin-vet=false for the other darwin vets and a near name"
-select_leg test-arm64 1 '["//packages/envoy/infra:go_vet_darwin", "//packages/daemon:go_vet_darwin", "//packages/envoy:go_vet_darwin_extra"]'
+select_leg test-arm64 1 '["//packages/envoy/infra:go_vet_darwin", "//packages/daemon:go_vet_darwin", "//packages/envoy:go_vet_darwin_extra"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "writes no go-envoy-darwin-vet=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")" false)"
 check "writes go-envoy-infra=true for the infra module's vet" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
+
+# The host Go caches serve external tests alone, and the buildx builder image builds alone, which a
+# pull request's ordinary run filters out or targets.py leaves out (fast_only), so its legs set up
+# neither, the host-go readers' own entries included.
+new_case "restores writes host-go=true and buildx=true on every route but pull_request, for a part that holds a label"
+for route in group full named release; do
+  select_leg test-arm64 1 '["//:pass_test"]' '[]' ".route = \"$route\""
+  GITHUB_OUTPUT="$temp/output-$route" leg restores test-arm64 1
+  check "$route: exits 0" "$(is "$status" 0)"
+  check "$route: writes host-go=true" "$(has "$(cat "$temp/output-$route")" "host-go=true")"
+  check "$route: writes buildx=true" "$(has "$(cat "$temp/output-$route")" "buildx=true")"
+  check "$route: says so" "$(contains "$out" "empty=false host-go=true buildx=true")"
+done
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy:go_vet_darwin"]'
+GITHUB_OUTPUT="$temp/output-pr" leg restores test-x86_64 1
+check "pull_request: exits 0" "$(is "$status" 0)"
+check "pull_request: writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output-pr")" "empty=false")"
+check "pull_request: writes host-go=false" "$(has "$(cat "$temp/output-pr")" "host-go=false")"
+check "pull_request: writes no host-go=true" "$(is "$(has "$(cat "$temp/output-pr")" "host-go=true")" false)"
+check "pull_request: writes buildx=false" "$(has "$(cat "$temp/output-pr")" "buildx=false")"
+check "pull_request: writes go-envoy-infra=false for host_pulumilive_test, which the run filters out" \
+  "$(has "$(cat "$temp/output-pr")" "go-envoy-infra=false")"
+check "pull_request: writes go-envoy-darwin-vet=false for the darwin vet, which the run filters out" \
+  "$(has "$(cat "$temp/output-pr")" "go-envoy-darwin-vet=false")"
+check "pull_request: says so" "$(contains "$out" "empty=false host-go=false buildx=false go-envoy-infra=false go-envoy-darwin-vet=false")"
+select_leg test-arm64 1 '[]' '[]' '.route = "group" | .legs["test-arm64"]["1"].docker = true'
+GITHUB_OUTPUT="$temp/output-canary" leg restores test-arm64 1
+check "the canary's empty part on group: writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output-canary")" "empty=false")"
+check "  and host-go=false and buildx=false, as it runs no test of a part" \
+  "$(is "$(has "$(cat "$temp/output-canary")" "host-go=false")$(has "$(cat "$temp/output-canary")" "buildx=false")" truetrue)"
+# The controls: a copy whose restores reads no route writes host-go=true on a pull request, and a
+# copy that never sets them drops the restores on the group route, where external tests run.
+select_leg test-arm64 1 '["//:pass_test"]'
+broken_root host-go-route 'if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then' 'if [ "${#labels[@]}" -gt 0 ]; then'
+saved_root=$root root=$broken
+GITHUB_OUTPUT="$temp/output-control-route" leg restores test-arm64 1
+root=$saved_root
+check "control host-go-route: the pull request's leg writes host-go=true" "$(has "$(cat "$temp/output-control-route")" "host-go=true")"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.route = "group"'
+broken_root host-go-never $'    whole=true\n' $'    whole=false\n'
+saved_root=$root root=$broken
+GITHUB_OUTPUT="$temp/output-control-never" leg restores test-arm64 1
+root=$saved_root
+check "control host-go-never: the group leg writes host-go=false" "$(has "$(cat "$temp/output-control-never")" "host-go=false")"
+check "  and no host-go=true, so the group run's restores would not run" \
+  "$(is "$(has "$(cat "$temp/output-control-never")" "host-go=true")" false)"
 
 # targets.py writes each job's legs 1 to the count its selection needs, and the job's matrix is
 # those numbers: restores, the leg's first step after the download, accepts each and refuses

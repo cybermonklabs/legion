@@ -117,6 +117,18 @@ describe("the live conversation", () => {
     ]);
   });
 
+  test("a live frame that repeats a replayed row at a higher seq leaves one row in its place", () => {
+    const replayed = mergeReplay(EMPTY_CONVERSATION, [
+      message(9, "e:dated", 50, "Today is March 24.", false),
+      message(10, "a60", 60, "An answer.", false),
+    ]);
+    const after = applyFrame(replayed, message(11, "e:dated", 50, "Today is March 24.", false));
+    expect(after.messages.map((row) => [row.id, row.at])).toEqual([
+      ["e:dated", 50],
+      ["a60", 60],
+    ]);
+  });
+
   test("a duplicate replay reuses the conversation but a rejected snapshot advances its sequence", () => {
     const final = message(10, "a50", 50, "Final", false);
     const live = applyFrame(EMPTY_CONVERSATION, final);

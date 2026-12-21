@@ -2,32 +2,27 @@
 
 // The live proof's driver for the commit a later review round is told: the task the daemon prompts
 // the reviewer with in its second review round holds ` Last reviewed commit: <sha>.`, the head the
-// reviewer's own deciding review of the first round read, a review whose footer names the entry of
-// that round (record.PhaseRow.ReviewedHead, which workflow's review writes and workflow's
-// namingTheReviewRound names), and the task of the first round names `none` in that sentence.
-// scripts/e2e/review-range.sh builds this driver with `-tags e2e` and owns the nats-server and the
-// PostgreSQL it runs against.
+// reviewer's own deciding review of the first round read (record.PhaseRow.ReviewedHead, which
+// workflow's review writes and workflow's namingTheReviewRound names), and the task of the first
+// round names `none` in that sentence. scripts/e2e/review-range.sh builds this driver with `-tags
+// e2e` and owns the nats-server and the PostgreSQL it runs against.
 //
 // The rig is the handoff records proof's (startOnDispatch, in handoff_records_live_test.go): the
 // real Dispatch server of the checkout on a database of its own, the whole daemon booted with
-// dispatch_url at it, the real `dispatch` CLI writing each role's handoff under the session its
-// claim registered, and each claim driven over the daemon's worker stream as its pane's shim drives
-// it (handoffClaimant), the task it is prompted with read as the shim reads it. The reviewer's
-// review is the review App's own, published on the ENVOY_NOTIFICATIONS stream as Envoy relays
-// GitHub's webhook (publishReviewAs), before the reviewer completes, as the reviewer posts it.
-// Its Legion footer names the pull request's head, a commit id of 40 lowercase hexadecimal
-// characters, which is what lets it decide the round (workflow's refusesRound), and the session
-// the reviewer's claim registered, which is what makes it the reviewer's own review in the first
-// round as in every later one (workflow's byReviewer, with the session the claims record holds
-// for the claim the daemon starts the reviewer under): only the reviewer's own review decides the
-// round, and a review of another session at the same head is set aside and records none. The
-// footer also names the entry of its round, which the stand-in reviewer reads from the task the
-// daemon delivered its shim, as an agent reads its task (entryNamedIn): only a review that names
-// the entry the reviewer's phases row stands at records its head as the commit the reviewer read,
-// and no time is compared. The implementer's push and GitHub's synchronize move that head before
-// the second round (publishPushOf, publishSynchronizeOf), so the commit the second round is told is
-// not the head it reviews, and the daemon starts the reviewer again at that head before its round-2
-// task (roundTwo, relaunchClaimant). GitHub's REST API is reviewRangeGitHub; no agent runs. The
+// dispatch_url at it, each role's completion carrying its report, which the daemon writes as the
+// handoff under the session its claim registered, and each claim driven over the daemon's worker
+// stream as its pane's shim drives it (handoffClaimant), the task it is prompted with read as the
+// shim reads it. The reviewer submits its review through the daemon's review submission route with
+// a grant of its claim, as its submit_review does (daemon.submitReview), before it completes: the
+// daemon posts it as the review App to GitHub's stand-in at the head the record holds and records
+// it under the reviewer's claim, the claim's session, that head and the entry the claim served,
+// which is what makes it the reviewer's own review (workflow's byReviewer). A review the review App
+// posted that the daemon holds no record of, as another Legion role posting under the same login
+// would, is set aside and records none (publishReviewAs). The implementer's push and GitHub's
+// synchronize move that head before the second round (publishPushOf, publishSynchronizeOf), so the
+// commit the second round is told is not the head it reviews, and the daemon starts the reviewer
+// again at that head before its round-2 task (roundTwo, relaunchClaimant). GitHub's REST API is
+// reviewRangeGitHub; no agent runs. The
 // three issues and their pull requests are seeded in testing through the store (seedIssues), each
 // with its tester's launch for the boot to relaunch.
 //
@@ -52,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
@@ -153,16 +149,16 @@ func (r *reviewRangeLive) newIssue(name, title string, number int) *reviewRangeI
 func (r *reviewRangeLive) roundOneNamesNoCommit() {
 	task := r.roundOne(r.walked)
 	r.namesNoCommit("the reviewer's task of round 1", task)
-	r.note("the task names ` %s: none.` just before its entry", reviewround.CommitLabel)
+	r.note("the task ends ` %s: none.`", reviewround.CommitLabel)
 }
 
 // namesNoCommit fails the proof unless task, the reviewer's task named what, ends with the
-// daemon's sentence naming no commit, ` Last reviewed commit: none.`, and then the entry's, and
-// names the commit's label nowhere else: no review of this generation's reviewer has read a commit
-// yet, or its record was cleared.
+// daemon's sentence naming no commit, ` Last reviewed commit: none.`, and names the commit's label
+// nowhere else: no review of this generation's reviewer has read a commit yet, or its record was
+// cleared.
 func (r *reviewRangeLive) namesNoCommit(what, task string) {
 	r.t.Helper()
-	want := " " + reviewround.CommitLabel + ": none. " + reviewround.EntryLabel + ": " + strconv.FormatInt(r.entryNamedIn(task), 10) + "."
+	want := reviewround.RoundSentence("")
 	if !strings.HasSuffix(task, want) || strings.Count(task, reviewround.CommitLabel) != 1 {
 		r.t.Fatalf("%s = %q, want it to end with %q and to name %q once: its record holds no reviewed commit", what, task, want, reviewround.CommitLabel)
 	}
@@ -207,44 +203,36 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 	r.note("cleared phases.reviewed_head of %s's reviewer; it now reads \"\"", issue.key)
 	task = r.roundTwo(issue, issue.second)
 	r.namesNoCommit("the control's reviewer task of round 2", task)
-	r.note("the task names ` %s: none.` just before its entry", reviewround.CommitLabel)
+	r.note("the task ends ` %s: none.`", reviewround.CommitLabel)
 }
 
-// Check other-session-records-no-commit. The third issue walks the same first round; then the
-// review App's REQUEST_CHANGES at its first head comes from a session the reviewer's claim did not
-// register - another Legion role posting under the same login. The daemon sets it aside: the issue
-// is still in reviewing, since the review decides nothing, and phases.reviewed_head of its
-// reviewer stays empty. The reviewer's row names no claim before its first completion, so this is
-// the round in which the reviewer's session is read by the claim the daemon starts the reviewer
-// under and not by its row (workflow's reviewersClaim). The walked issue's second check is the
-// same first round with the reviewer's own session, which moves the issue back to implementing
-// and records the head, so this check can fail.
+// Check other-session-records-no-commit. The third issue walks the same first round; then a review
+// App REQUEST_CHANGES at its first head arrives that the daemon holds no record of: another Legion
+// role posting under the same login, not through the daemon. The daemon sets it aside: the issue is
+// still in reviewing, since the review decides nothing, and phases.reviewed_head of its reviewer
+// stays empty. The walked issue's second check is the same first round with the reviewer's own
+// review, submitted through the daemon, which moves the issue back to implementing and records the
+// head, so this check can fail.
 func (r *reviewRangeLive) otherSessionRecordsNoCommit() {
 	issue := r.other
 	task := r.roundOne(issue)
 	r.namesNoCommit("the other issue's reviewer task of round 1", task)
-	// The review differs from the reviewer's own in its session alone: it names the entry the
-	// reviewer's task named, so the session is what sets it aside.
-	other := "ses_" + issue.name + "_controller"
-	entry := r.entryNamedIn(issue.task)
 	r.seq++
 	r.reviewID++
-	r.publishReviewAs(issue.number, "changes_requested", issue.first, legionEntryFooter(other, issue.first, entry), r.seq, r.reviewID)
-	r.note("published the review App's REQUEST_CHANGES of #%d, its footer naming session %s, head %s and entry %d", issue.number, other, issue.first, entry)
+	r.publishReviewAs(issue.number, "changes_requested", issue.first, r.seq, r.reviewID)
+	r.note("published a review App REQUEST_CHANGES of #%d at head %s that the daemon holds no record of", issue.number, issue.first)
 	if got := r.issue(issue.key).Phase; got != phase.Reviewing {
-		r.t.Fatalf("%s after another session's review is in %s, want reviewing: the review names session %s and the reviewer's claim registered %s, so it decides nothing",
-			issue.key, got, other, issue.reviewer.session)
+		r.t.Fatalf("%s after a review the daemon holds no record of is in %s, want reviewing: it is nobody's review, so it decides nothing", issue.key, got)
 	}
-	r.note("read back: %s is still in reviewing after the review of another session", issue.key)
+	r.note("read back: %s is still in reviewing after the review the daemon holds no record of", issue.key)
 	if got := r.reviewedHead(issue.key); got != "" {
-		r.t.Fatalf("phases.reviewed_head of %s's reviewer after another session's review = %q, want \"\": the reviewer's claim registered %s",
-			issue.key, got, issue.reviewer.session)
+		r.t.Fatalf("phases.reviewed_head of %s's reviewer after a review the daemon holds no record of = %q, want \"\"", issue.key, got)
 	}
-	r.note("phases.reviewed_head of %s's reviewer reads \"\" after the review of another session", issue.key)
+	r.note("phases.reviewed_head of %s's reviewer reads \"\" after the review the daemon holds no record of", issue.key)
 }
 
 // roundOne walks issue's first review round: the seeded tester, which the boot relaunched, is
-// prompted to resume its phase, writes its handoff and passes; the daemon moves the issue to
+// prompted to resume its phase and passes with its report; the daemon moves the issue to
 // reviewing, and the reviewer it starts registers and is prompted. It returns that task, held to be
 // the reviewing task naming the tester's handoff of round 1, and keeps it as issue's task.
 func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
@@ -252,43 +240,33 @@ func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
 	issue.tester.awaitPrompt("Phase: testing.", "Resume the existing phase work.")
 	test := r.pass(issue, 1)
 	issue.reviewer = r.claimant(claim.RoleReviewer, issue.key, "ses_"+issue.name+"_reviewer")
-	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.version)).Message
+	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.Version)).Message
 	r.note("round 1: the reviewer's shim was prompted: %q", issue.task)
 	return issue.task
 }
 
-// requestChanges publishes the reviewer's request for changes at issue's first head, its footer
-// naming the session the reviewer's claim registered and the entry the reviewer's task names, and
-// waits for the issue to move back to implementing; the reviewer's turn then ends, as a worker's
-// does after its review.
+// requestChanges is the reviewer's request for changes at issue's first head, submitted through
+// the daemon with a grant of its claim (daemon.submitReview), and waits for the issue to move back
+// to implementing; the reviewer's turn then ends, as a worker's does after its review. The issue's
+// state then shows the submission (submittedReviews), newest first: the review GitHub took, under
+// the reviewer's claim and the session it registered, at the first head.
 func (r *reviewRangeLive) requestChanges(issue *reviewRangeIssue) {
-	session := issue.reviewer.session
-	entry := r.entryNamedIn(issue.task)
-	r.seq++
-	r.reviewID++
-	r.publishReviewAs(issue.number, "changes_requested", issue.first, legionEntryFooter(session, issue.first, entry), r.seq, r.reviewID)
-	r.note("published the review App's REQUEST_CHANGES of #%d, its footer naming session %s, head %s and entry %d, the entry its task named", issue.number, session, issue.first, entry)
-	r.waitPhase(issue.key, phase.Implementing)
-	r.note("read back: %s is back in implementing; phases.reviewed_head of its reviewer is %q", issue.key, r.reviewedHead(issue.key))
-	issue.reviewer.endTurn()
-}
-
-// entryNamedIn is the entry of the round task names, read as an agent reads it: the number of its
-// last sentence, ` Review entry: <n>.` (reviewround.EntryLabel). It fails the proof when task
-// does not end naming a positive entry, since a review written without one moves no commit.
-func (r *reviewRangeLive) entryNamedIn(task string) int64 {
-	r.t.Helper()
-	label := " " + reviewround.EntryLabel + ": "
-	at := strings.LastIndex(task, label)
-	if at >= 0 {
-		if number, last := strings.CutSuffix(task[at+len(label):], "."); last {
-			if entry, err := strconv.ParseInt(number, 10, 64); err == nil && entry > 0 {
-				return entry
-			}
-		}
+	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: issue.reviewer.grant(), Event: record.ReviewRequestChanges,
+		Body: "Changes needed at " + issue.first + "."})
+	if submitted.Head != issue.first {
+		r.t.Fatalf("the daemon posted %s's request for changes at %s, want %s", issue.key, submitted.Head, issue.first)
 	}
-	r.t.Fatalf("the reviewer's task %q does not end naming its %q", task, reviewround.EntryLabel)
-	return 0
+	r.note("the reviewer submitted its REQUEST_CHANGES of #%d through the daemon: review %d at head %s", issue.number, submitted.ReviewID, submitted.Head)
+	r.waitPhase(issue.key, phase.Implementing)
+	recorded := r.issue(issue.key).SubmittedReviews
+	if len(recorded) == 0 || recorded[0].ReviewID != submitted.ReviewID || recorded[0].Event != record.ReviewRequestChanges ||
+		recorded[0].Claim != string(issue.reviewer.token) || recorded[0].Session != issue.reviewer.session || recorded[0].Head != issue.first {
+		r.t.Fatalf("%s's submittedReviews = %+v, want review %d first: request_changes by %s as session %s at %s",
+			issue.key, recorded, submitted.ReviewID, issue.reviewer.token, issue.reviewer.session, issue.first)
+	}
+	r.note("read back: %s is back in implementing; its submittedReviews names review %d of claim %s, session %s, at %s, entry %d; phases.reviewed_head of its reviewer is %q",
+		issue.key, recorded[0].ReviewID, recorded[0].Claim, recorded[0].Session, recorded[0].Head, recorded[0].Entry, r.reviewedHead(issue.key))
+	issue.reviewer.endTurn()
 }
 
 // roundTwo walks the issue's second round from implementing at head: the implementer is prompted,
@@ -313,42 +291,46 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string 
 		}
 		r.note("published the implementer's push of %s onto %s and GitHub's synchronize; the record holds the pull request at %s", head, issue.first, head)
 	}
-	implement := r.write(implementer.session, issue.key, "implement", r.smallBody(issue.key, "implement", "round 2"))
-	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: head, HandoffID: implement.id, HandoffVersion: implement.version})
+	report := string(r.smallBody(issue.key, "implement", "round 2"))
+	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: head, Report: report})
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's completion of round 2 at %s = %d %+v, want 200", head, status, failure)
 	}
+	implement := r.recorded(issue.key, "implement", 1, implementer.session, report)
 	implementer.endTurn()
 	r.waitPhase(issue.key, phase.Testing)
 	if got := r.pullRequestHead(issue.key); got != head {
 		t.Fatalf("the head the record holds for %s in round 2 = %q, want %s", issue.key, got, head)
 	}
-	r.note("the implementer completed at %s naming %s; read back: %s is in testing, its pull request at %s", head, implement.line, issue.key, head)
-	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.version))
+	r.note("the implementer completed at %s with its report, which the daemon wrote as implement version %d; read back: %s is in testing, its pull request at %s",
+		head, implement.Version, issue.key, head)
+	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.Version))
 	test := r.pass(issue, 2)
 	if moved {
 		issue.reviewer = r.relaunchClaimant(issue.reviewer)
 		r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
 	}
-	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.version)).Message
+	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.Version)).Message
 	r.note("round 2: the reviewer's shim of generation %d was prompted: %q", issue.reviewer.generation, issue.task)
 	return issue.task
 }
 
-// pass has issue's tester write its handoff of round and complete with a pass, and waits for the
-// issue to reach reviewing. Its turn ends with its completion, as a worker's does: the reviewer's
-// task is held while another role of the issue is in a turn (supervise's sendPending).
-func (r *reviewRangeLive) pass(issue *reviewRangeIssue, round int) handoffWritten {
+// pass has issue's tester complete round with a pass carrying its report, which the daemon writes
+// as version round of the issue's test record under the tester's session, and waits for the issue
+// to reach reviewing. Its turn ends with its completion, as a worker's does: the reviewer's task is
+// held while another role of the issue is in a turn (supervise's sendPending).
+func (r *reviewRangeLive) pass(issue *reviewRangeIssue, round int) handoffRecord {
 	t := r.t
 	t.Helper()
-	test := r.write(issue.tester.session, issue.key, "test", r.smallBody(issue.key, "test", fmt.Sprintf("round %d passes", round)))
-	status, failure := issue.tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", HandoffID: test.id, HandoffVersion: test.version})
+	report := string(r.smallBody(issue.key, "test", fmt.Sprintf("round %d passes", round)))
+	status, failure := issue.tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", Report: report})
 	if status != http.StatusOK {
 		t.Fatalf("the tester's passing completion of round %d = %d %+v, want 200", round, status, failure)
 	}
+	test := r.recorded(issue.key, "test", round, issue.tester.session, report)
 	issue.tester.endTurn()
 	r.waitPhase(issue.key, phase.Reviewing)
-	r.note("round %d: the tester passed naming %s; read back: %s is in reviewing", round, test.line, issue.key)
+	r.note("round %d: the tester passed with its report, which the daemon wrote as test version %d; read back: %s is in reviewing", round, test.Version, issue.key)
 	return test
 }
 
@@ -378,14 +360,16 @@ func (r *reviewRangeLive) pullRequestHead(key string) string {
 // it moves its issue on. The pull request itself (GET /pulls/{number}) answers at that head too,
 // on a base tip of its own, mergeable and clean: a reviewer's launch reads its base from it, at
 // the head the record holds (readReviewBase), and the daemon's own read of the pull request
-// (readIssuePullRequest) finds the head the envelopes left. Each launch of one of Legion's roles
-// reads its repository's role file before it starts (repositoryRoles.fetch), which
+// (readIssuePullRequest) finds the head the envelopes left. The reviews of a pull request are
+// githubReviews', which the daemon's review submission lists and creates. Each launch of one of
+// Legion's roles reads its repository's role file before it starts (repositoryRoles.fetch), which
 // answerRoleFileRead answers after the stand-in's own answers. Every other route is a 404, as in
-// handoffRecordsDaemonGitHub, so that read's read of the reviews fails and is logged.
+// handoffRecordsDaemonGitHub.
 type reviewRangeGitHub struct {
-	url   string
-	mu    sync.Mutex
-	pulls map[string]*reviewRangePull
+	url     string
+	reviews githubReviews
+	mu      sync.Mutex
+	pulls   map[string]*reviewRangePull
 }
 
 // reviewRangePull is one issue's open pull request, by the issue's branch, and the base tip it is
@@ -420,6 +404,9 @@ func (g *reviewRangeGitHub) base(key string) string {
 }
 
 func (g *reviewRangeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if g.reviews.serve(w, r) {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")

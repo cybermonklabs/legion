@@ -239,11 +239,23 @@ export function noRunLine(task: string): string {
  *  does not hold, and `Needs not recorded` where its plan node recorded none - each step the plan
  *  gives it with where it stands, then its runs, one row each, in the order the server read them.
  *  A task none of whose steps has run says so in place of the table. */
-function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskRows }): ReactNode {
+function TaskSection({
+  first,
+  task: { needs, planned, rows, task },
+}: {
+  /** The tab's first task, whose heading's paint is the tab's first screen. */
+  first: boolean;
+  task: StepTaskRows;
+}): ReactNode {
   const needsLine = taskNeedsLine({ needs, planned });
   return (
     <section aria-label={`Task ${task}`} className="min-w-0 space-y-2">
-      <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
+      <h2
+        className={`text-sm font-semibold ${textSecondaryOnCanvas}`}
+        {...{ elementtiming: first ? "issue-panel-content" : undefined }}
+      >
+        Task {task}
+      </h2>
       {needsLine === null ? null : (
         <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
       )}
@@ -438,9 +450,13 @@ export function StepsTab({ active, issueKey }: { active: boolean; issueKey: stri
       {failure}
       {variant === null ? null : <p className={`text-sm ${textSecondaryOnCanvas}`}>{variant}</p>}
       {tasks.length === 0 ? (
-        <EmptyState label="Steps empty state" message="No step of this issue has run in Legion." />
+        <EmptyState
+          elementTiming="issue-panel-empty"
+          label="Steps empty state"
+          message="No step of this issue has run in Legion."
+        />
       ) : (
-        tasks.map((task) => <TaskSection key={task.task} task={task} />)
+        tasks.map((task, index) => <TaskSection first={index === 0} key={task.task} task={task} />)
       )}
     </div>
   );

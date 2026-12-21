@@ -226,6 +226,8 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
 		Now:       clock.now,
+		// The socket's tests read what the broker answers, not its five-second bound.
+		WaitArm: testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("build the broker-token verifier: %v", err)
@@ -899,7 +901,11 @@ func awaitControlWriteWaiting(t *testing.T, what string) {
 // flood publishes n relay frames of 512 KiB on session's relay subject, far more than a
 // connection's buffers hold when n is in the tens, and returns once the server holds them. Each
 // names an event of relaySocketProject as its stored subject, which the edge's rule passes
-// (edgeFrameVerdict), so each is written to the socket.
+// (edgeFrameVerdict), so each is written to the socket. The flush that waits for the server waits
+// as long as the test may (testnats.Context, which gives a deadline nats.go's flush accepts under
+// -timeout 0 too), not nats.go's 10 s (Conn.Flush): on a loaded runner the server took longer than
+// that to take one flood of 10 MiB beside the others, and the row failed with "nats: timeout" for
+// that alone.
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	publisher := testnats.Connect(t, url)
@@ -910,7 +916,7 @@ func flood(t *testing.T, url, session string, n int) {
 			t.Fatalf("publish frame %d: %v", i, err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frames: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import {
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
@@ -145,8 +146,12 @@ const hookInput = {
 test("summarises the session's open asks into context and records the session id for its Claude process", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-"))
   const requests: string[] = []
+  // This stand-in Dispatch listens at an address of its own, out of reach on Linux of a client of
+  // another test that still dials its port at 127.0.0.1 (`loopbackHost`), so what it records is
+  // what this case's hook sent. It reads no body.
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(
         `${request.headers.get("authorization")} ${new URL(request.url).pathname}?${new URL(request.url).searchParams}`,
@@ -181,7 +186,7 @@ test("summarises the session's open asks into context and records the session id
     const result = await runHook(hookInput, {
       HOME: scratch,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -236,6 +241,7 @@ test.each([
   const sent: { readonly path: string; readonly userAgent: string | null }[] = []
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       sent.push({
         path: new URL(request.url).pathname,
@@ -256,7 +262,7 @@ test.each([
     const result = await run({
       HOME: scratch,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -278,6 +284,7 @@ test("under a token that carries a cut, an ask whose person the answer left out 
   const requests: string[] = []
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(`${new URL(request.url).pathname}?${new URL(request.url).searchParams}`)
       const answer = Response.json({
@@ -313,7 +320,7 @@ test("under a token that carries a cut, an ask whose person the answer left out 
     const result = await runHook(hookInput, {
       HOME: scratch,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -359,6 +366,7 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
   }))
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: () =>
       Response.json({
         session_id: "s-1",
@@ -377,7 +385,7 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
         ...NO_TRANSPILER_CACHE,
         HOME: scratch,
         CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-        DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+        DISPATCH_URL: server.url.origin,
         DISPATCH_TOKEN,
       },
       stdin: new TextEncoder().encode(JSON.stringify({ cwd: scratch, ...hookInput })),
@@ -619,8 +627,11 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
   /** The token in the checkout's old file, which the hook names and never reads. */
   const checkoutToken = fixtureSecret("dsp")
   const requests: string[] = []
+  // An address of its own, out of reach on Linux of a client of another test that still dials its
+  // port at 127.0.0.1 (`loopbackHost`), so `requests` holds what this case's hook sent.
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(`${request.headers.get("authorization")} ${new URL(request.url).pathname}`)
       return Response.json({
@@ -640,7 +651,7 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
     JSON.stringify({
       dispatch: {
         enabled: true,
-        serverUrl: `http://127.0.0.1:${server.port}`,
+        serverUrl: server.url.origin,
         token: DISPATCH_TOKEN,
       },
     }),
@@ -743,8 +754,11 @@ test("hands on the CLAUDE_CONFIG_DIR envoy.json, single-quoted so the shell read
 test("reads and hands on Claude Code's own envoy.json, never the ENVOY_CONFIG_FILE or omp profile it inherited", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-harness-"))
   const requests: string[] = []
+  // An address of its own, out of reach on Linux of a client of another test that still dials its
+  // port at 127.0.0.1 (`loopbackHost`), so `requests` holds what this case's hook sent.
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       const url = new URL(request.url)
       requests.push(`${request.headers.get("authorization")} ${url.pathname}?${url.searchParams}`)
@@ -766,7 +780,7 @@ test("reads and hands on Claude Code's own envoy.json, never the ENVOY_CONFIG_FI
     JSON.stringify({
       dispatch: {
         enabled: true,
-        serverUrl: `http://127.0.0.1:${server.port}`,
+        serverUrl: server.url.origin,
         token: DISPATCH_TOKEN,
       },
     }),
@@ -894,10 +908,13 @@ async function hangingJjDirectory(scratch: string): Promise<string> {
 }
 
 /** A Dispatch answering one empty open-asks snapshot, so a test can see the summary the hook
- * still prints beside whatever it wrote to the env file. */
+ * still prints beside whatever it wrote to the env file. It listens at an address of its own, out
+ * of reach on Linux of a client of another test that still dials its port at 127.0.0.1
+ * (`loopbackHost`). */
 function openAsksServer() {
   return Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: () =>
       Response.json({
         session_id: "s-1",
@@ -1136,7 +1153,7 @@ test("writes no overlay and no JJ_CONFIG for a session that is no Legion pane", 
       PATH: `${bin}:${process.env["PATH"] ?? ""}`,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
       CLAUDE_ENV_FILE: envFile,
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -1259,7 +1276,7 @@ test("gives up on a jj that never answers, keeping the other exports and the sum
       CLAUDE_ENV_FILE: envFile,
       LEGION_STATE_DIR: stateDir,
       LEGION_ISSUE_TRAILER: "ACME-7",
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -1596,6 +1613,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
   const requests: string[] = []
   const dispatch = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(new URL(request.url).pathname)
       return Response.json({ error: "no read belongs here" }, { status: 500 })
@@ -1607,7 +1625,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
     JSON.stringify({
       dispatch: {
         enabled: true,
-        serverUrl: `http://127.0.0.1:${dispatch.port}`,
+        serverUrl: dispatch.url.origin,
         token: `!sleep ${(2 * SHORT_COMMAND_MS) / 1000}; printf ${DISPATCH_TOKEN}`,
       },
     }),
@@ -1669,6 +1687,7 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
   const reads: string[] = []
   const dispatch = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       reads.push(request.headers.get("authorization") ?? "")
       return new Promise<Response>(() => {})
@@ -1686,7 +1705,7 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
         CLAUDE_ENV_FILE: envFile,
         LEGION_STATE_DIR: stateDir,
         LEGION_ISSUE_TRAILER: "ACME-7",
-        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        DISPATCH_URL: dispatch.url.origin,
         DISPATCH_TOKEN,
         [JJ_BASE_CHAIN_TIMEOUT_VARIABLE]: String(SHORT_JJ_MS),
         [OPEN_ASKS_TIMEOUT_VARIABLE]: String(SHORT_READ_MS),
@@ -1723,6 +1742,7 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
   const reads: string[] = []
   const dispatch = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       reads.push(request.headers.get("authorization") ?? "")
       return Response.json({
@@ -1763,7 +1783,7 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
         CLAUDE_ENV_FILE: envFile,
         LEGION_STATE_DIR: stateDir,
         LEGION_ISSUE_TRAILER: "ACME-7",
-        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        DISPATCH_URL: dispatch.url.origin,
         DISPATCH_TOKEN,
       },
       [JJ_START, JJ_WAIT, DISPATCH_READ, CREDENTIAL_WAIT],
@@ -2259,7 +2279,7 @@ for (const route of BROKER_ROUTES) {
           CLAUDE_ENV_FILE: join(scratch, "session-env.sh"),
           LEGION_STATE_DIR: stateDir,
           LEGION_ISSUE_TRAILER: "ACME-7",
-          DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+          DISPATCH_URL: dispatch.url.origin,
           AGENT_SECRETS_SIGNIN_DIR: join(scratch, "signins"),
           ...(await route.env(scratch, `127.0.0.1:${silent.port}`)),
         },
@@ -2514,6 +2534,14 @@ const REVIEWED_WAIT_SITES: readonly {
     count: 1,
     bound:
       "the pool identity's default fetch (:171), called only at :197 under AbortSignal.timeout(POOL_TIMEOUT_MS)",
+  },
+  {
+    file: "packages/cipher-client/src/signin-pass-over.ts",
+    text: "fetch",
+    kind: "fetch handed on as a value",
+    count: 1,
+    bound:
+      "the sign-in pass-over check's default fetch (:63), called only at :82 under AbortSignal.any of AbortSignal.timeout(ENROLLMENT_CHECK_MS) and the caller's signal (:76-79), which also bounds the read of its body",
   },
   {
     file: "packages/cipher-client/src/github-actions-identity.ts",

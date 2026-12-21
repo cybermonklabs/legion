@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "construct_test.go",
         "export_test.go",
+        "health_verdict_test.go",
         "listener_test.go",
         "live_test.go",
     ],
@@ -40,6 +41,9 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
@@ -55,7 +59,10 @@ go_test(
 # (Pulumi over the held-port image the run builds, ENVOY_SMOKE_HELD_PORT_IMAGE), on an x86-64
 # machine. Not race: the race build is host_test's. Its live tests run the provider plugin Bazel
 # built, Docker and Pulumi; TestLiveGoConsumersCanUseTheSDK runs the host go over the SDK the
-# plugin generates, with the runner's module and build caches.
+# plugin generates, with the runner's module and build caches. resources and cpu: what its host
+# go holds, which Bazel would otherwise count as one test's 100 MB and one CPU: 3,526 MB resident
+# at once in run 50592398535's test-x86_64 (15) (its leg's `ci-leg: machine` line, 06:52:12Z),
+# with margin; cpu:2 counts it as two of the leg's four CPUs.
 # keep
 go_test_part(
     name = "host_pulumilive_test",
@@ -77,8 +84,10 @@ go_test_part(
     ],
     gotags = ["pulumilive"],
     tags = [
+        "cpu:2",
         "no-sandbox",
         "requires-network",
+        "resources:memory:3900",
         "x86_64",
     ],
 )

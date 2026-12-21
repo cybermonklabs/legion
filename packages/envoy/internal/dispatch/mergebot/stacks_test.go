@@ -105,7 +105,7 @@ func TestMergeBotStackSettingReachesTheLandGroup(t *testing.T) {
 			s := &modeStepStore{}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, GroupSizes: mergebot.GroupSizes{botRepo: 8}, Stacks: tc.stacks,
 				Store: s, Stagings: s, Now: func() time.Time { return botPassAt },
-				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+				Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 			mergebot.StagingEvaluationForTest(bot, botRepo, in.Snapshot, in.Evaluation)
