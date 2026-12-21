@@ -4,7 +4,7 @@
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
 and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
-select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
+select --route <route> [--job <job>] [--labels <labels>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, without the tests tagged ci-step, which a leg runs
      as a step of its own and never in its part (the test Docker's canary, ci.yaml's "Check the
@@ -17,7 +17,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      targets on release and other named dispatches. This placement changes no test population.
      The repository-cache fill still fetches the audits. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
-     where it wrote that pattern), and //... on every other route: group (a merge group, the
+     where it wrote that pattern), the labels --labels names on the named route where it names
+     any (step 3), and //... on every other route: group (a merge group, the
      train or the merge bot's push) requests every required test, and Bazel's test cache
      answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
      On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
@@ -55,7 +56,13 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
      keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
-     kept or left out by the same rules, by its own tags.
+     kept or left out by the same rules, by its own tags. --labels, space-separated test labels,
+     makes the named route's population exactly those tests: each must be a label of this
+     repository written //<package>:<name> in letters, digits and LABEL_PUNCTUATION, no target
+     pattern, of a test or a ci-step test the route keeps (a test_suite is no test, and the tests
+     it holds are not named by it). One that is not refuses the selection, which names each such
+     word and why. --labels on any other route refuses too; an empty or blank one is no labels,
+     so ci.yaml passes it on every route, as one argument, --labels=<value>.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. The table's uncached_seconds estimates each test; a test without a row uses
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
@@ -146,6 +153,11 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# The checkout's bazel/bazel_patterns.py, imported without writing a __pycache__ into the checkout.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bazel"))
+from bazel_patterns import PATTERN_NAMES  # noqa: E402
+
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
 # selection needs, never more than this: 12, 15 and 7, the fixed counts every run took before the
@@ -185,6 +197,11 @@ CI_EXCLUDED_TAG = "ci-excluded"
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
 RIG_RULE = "rig_binaries"
+RIG_EXECUTABLES = f'labels(binaries, kind("^{RIG_RULE} rule$", //...))'
+# The punctuation, beside letters and digits, of a word Bazel's query reads unquoted. A label of
+# --labels holds nothing else: a stated choice, narrower than the query needs, since quoted_set
+# writes each label between double quotes, where only a double quote would end its word.
+LABEL_PUNCTUATION = "*/@.-_:$~[]"
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
@@ -382,7 +399,7 @@ def population(universe):
     held = "".join(f'except attr(tags, "\\b{tag}\\b", $t) ' for tag in HELD_TAGS)
     return query_xml(f'let t = tests({pattern}) in $t {held}'
                      'except attr(tags, "\\bci-step\\b", $t) '
-                     f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
+                     f'except {RIG_EXECUTABLES}')
 
 
 def left_out(tags, route, job="", event=None):
@@ -442,6 +459,113 @@ def read_impacted(path):
                       f"({', '.join(others[:5])}{' and more' if len(others) > 5 else ''}), so which tests the change "
                       f"reaches is unknown, not none")
     return sorted(labels)
+
+
+def cannot_run(job, reasons):
+    return Refusal(f"--labels names what a dispatch of {job} cannot run: {'; '.join(reasons)}")
+
+
+def read_labels(words):
+    """The labels of --labels' words, as this repository's labels, sorted and each once, and why
+    each other word is none: one that holds a character but letters, digits and LABEL_PUNCTUATION
+    (the alphabet of an unquoted query word, narrower than quoted_set's double quotes need), before
+    any query; a target pattern, which stands for many targets; and a package's shorthand
+    (//<package>), for a target the query names otherwise."""
+    labels, refused = set(), []
+    for word in words:
+        odd = sorted({c for c in word if not (c.isascii() and c.isalnum()) and c not in LABEL_PUNCTUATION})
+        label = main_repository_label(word)
+        if odd:
+            refused.append(f"{word} is no label: it holds {', '.join(map(repr, odd))}, where a label --labels reads "
+                           f"holds letters, digits and {LABEL_PUNCTUATION} alone")
+        elif label is None:
+            refused.append(f"{word} is no label of this repository")
+        elif "..." in label or label.partition(":")[2] in PATTERN_NAMES:
+            refused.append(f"{word} is a target pattern, not one test's label")
+        elif ":" not in label:
+            refused.append(f"{word} is not written //<package>:<name>")
+        else:
+            labels.add(label)
+    return sorted(labels), refused
+
+
+def known_labels(labels):
+    """labels without those the graph holds no target for, and why each of those is none. With
+    --keep_going Bazel's query names every missing label and package (query_failure); a failed query
+    that names none of labels raises its QueryFailed."""
+    if not labels:
+        return labels, []
+    expression = quoted_set(labels)
+    result = run_query(expression, output=("--output=label",))
+    if result.returncode == 0:
+        return labels, []
+    failure = query_failure(result, expression)
+    packages = {package.removeprefix("@@").removeprefix("//") for package in failure.packages}
+    known, refused = [], []
+    for label in labels:
+        package = label[2:].partition(":")[0]
+        if label in failure.targets:
+            refused.append(f"{label} is no target: Bazel's query found no such target")
+        elif package in packages:
+            refused.append(f"{label} is no target: Bazel's query found no such package '{package}'")
+        else:
+            known.append(label)
+    if not refused:
+        raise failure
+    return known, refused
+
+
+def rig_executables(labels):
+    """Those of labels a rig_binaries collector holds (RIG_EXECUTABLES), which population leaves out."""
+    if not labels:
+        return set()
+    expression = f"{quoted_set(labels)} intersect {RIG_EXECUTABLES}"
+    result = run_query(expression, output=("--output=label",))
+    if result.returncode != 0:
+        raise query_failure(result, expression)
+    return set(result.stdout.split())
+
+
+def labelled(words, job):
+    """The named route's tests and steps where --labels names words: the rules of population and
+    step_tests over the labels that the labels name (a test_suite's tests are not named by it).
+    Each word the route of job cannot run refuses the selection, in one refusal that names each with
+    why, whichever stage finds it: no label or a pattern (read_labels), no target (known_labels),
+    left out of the route (another class's, a graph audit, a shared image), no test, a held inner,
+    or a rig collector's executable. A query that fails joins that refusal, beside every reason
+    found before it."""
+    labels, refused = read_labels(words)
+    try:
+        labels, missing = known_labels(labels)
+        refused += missing
+        tests = {label: rule for label, rule in population(labels).items() if label in labels}
+        steps = {label: rule for label, rule in step_tests(labels).items() if label in labels}
+        absent = [label for label in labels if label not in tests and label not in steps]
+        rules = query_xml(quoted_set(absent)) if absent else {}
+        rig = rig_executables([label for label in absent if label in rules])
+    except QueryFailed as failure:
+        raise cannot_run(job, refused + [str(failure)]) from failure
+    why = {}
+    for label, rule in {**tests, **steps}.items():
+        reason = left_out(rule["tags"], "named", job)
+        if reason:
+            why[label] = f"{label} is left out of the route ({reason})"
+    for label in absent:
+        rule = rules.get(label)
+        held = [tag for tag in HELD_TAGS if rule and tag in rule["tags"]]
+        if rule is None:
+            why[label] = f"{label} is no test, nor any rule"
+        elif held:
+            why[label] = f"{label} is tagged {held[0]}, so only the test that holds it runs it"
+        elif label in rig:
+            why[label] = (f"{label} is an executable a {RIG_RULE} collector holds, which the skill-scenario rig runs "
+                          f"with its own selection")
+        else:
+            why[label] = f"{label} is no test but a {rule['kind']} rule"
+    reasons = refused + [why[label] for label in labels if label in why]
+    if reasons:
+        raise cannot_run(job, reasons)
+    return tests, steps
 
 
 def execution_inputs(path):
@@ -761,6 +885,10 @@ def select(args):
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
+    words = args.labels.split()
+    if words and args.route != "named":
+        raise Refusal(f"--labels names {' '.join(words)}, but only a dispatch that names a job (the named route) "
+                      f"reads it, and this run's route is {args.route}")
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
     fresh = os.environ.get("CI_LEG_FRESH", "")
     for name, value in (("CI_DAILY_PAIR", daily_pair), ("CI_LEG_FRESH", fresh)):
@@ -794,8 +922,10 @@ def select(args):
         # group (a merge group, the train or the merge bot's push) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
-    tests = population(universe)
-    steps = step_tests(universe)
+    if words:
+        tests, steps = labelled(words, args.job)
+    else:
+        tests, steps = population(universe), step_tests(universe)
     if args.route == "pull_request":
         # A changed Bazel option, runtime key writer or //... can change every test's cache key.
         # A widened selection over an empty answer for a nonempty change also has unknown reach.
@@ -1012,6 +1142,7 @@ def main(argv):
     chooser = commands.add_parser("select")
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
+    chooser.add_argument("--labels", default="", help="space-separated test labels, the named route's whole population")
     chooser.add_argument("--impacted")
     chooser.add_argument("--base", help="the change's base, on the pull_request route")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
