@@ -441,7 +441,7 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	case !held:
 		return
 	case fromKind == "artifact":
-		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
+		restore := func() {}
 		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
 		restore()
 	default:
