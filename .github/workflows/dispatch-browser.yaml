@@ -22,7 +22,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:9c3186017121053876a8aed93705c0ed40687ff964b096d18cb71272f6c6ce22
+      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:8152db412c3184cdf1df1455462c44c3f81626ba25f29c668ece088fcc9e0a55
       options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -99,7 +99,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9c3186017121053876a8aed93705c0ed40687ff964b096d18cb71272f6c6ce22
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:8152db412c3184cdf1df1455462c44c3f81626ba25f29c668ece088fcc9e0a55
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 22
@@ -170,7 +170,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#layout-job
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9c3186017121053876a8aed93705c0ed40687ff964b096d18cb71272f6c6ce22
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:8152db412c3184cdf1df1455462c44c3f81626ba25f29c668ece088fcc9e0a55
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
     timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
@@ -321,12 +321,12 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the multiprocess stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         timeout-minutes: 10
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
         run: >-
@@ -429,7 +429,7 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the embedder stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
@@ -437,7 +437,7 @@ jobs:
       - name: Browser-test the bar's two tiers against a counting embedder
         timeout-minutes: 3
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
@@ -476,7 +476,7 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#visual-postgres
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data

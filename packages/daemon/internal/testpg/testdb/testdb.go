@@ -57,7 +57,7 @@ const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
 	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
 	"Elsewhere, start one and set the variable:\n" +
-	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400 -c pg_textsearch.compress_segments=off\n" +
+	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824 -c pg_textsearch.compress_segments=off\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
 

@@ -54,7 +54,7 @@ trap '[ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
 # (.github/ci-images.yaml's pgvector-textsearch row). The shard and alone jobs use PostgreSQL
 # from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
 # command is in a container.
-export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the
 # Playwright run inside the container reads DISPATCH_E2E_REUSE_SERVERS=1 among that
 # stack's variables and starts none of its own. Each project of the two runs one

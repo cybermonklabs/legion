@@ -9,7 +9,7 @@ services:
   # to a role: route alike. The acceptance service builds its own image, so the recipe needs none
   # of the production service's variables.
   postgres-acceptance:
-    image: ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+    image: ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
     network_mode: host
     # The old image left postgresql.conf without a preload line on dispatch-acceptance-pg18.
     # The command-line settings apply to both new and existing volumes. pg_textsearch's segment

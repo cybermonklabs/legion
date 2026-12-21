@@ -44,7 +44,7 @@ read -r playwright dispatch_host docs_chromium <<<"$facts"
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly root
-readonly pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+readonly pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
 
 if [[ $playwright != true && $dispatch_host != true && $docs_chromium != true ]]; then
   echo "dispatch-e2e-prepare: $job leg $leg holds no Playwright target, so the leg needs none of this"
@@ -68,7 +68,7 @@ fi
 if [[ $dispatch_host == true ]]; then
   (cd packages/dispatch && bunx playwright install chromium)
   # By its literal reference, which .github/scripts/check-ci-images.sh reads.
-  docker pull ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
+  docker pull ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
   export DISPATCH_E2E_PG_IMAGE=$pg_image
   echo "dispatch-e2e-prepare: DISPATCH_E2E_PG_IMAGE=$DISPATCH_E2E_PG_IMAGE"
   if [[ -n "${GITHUB_ENV:-}" ]]; then

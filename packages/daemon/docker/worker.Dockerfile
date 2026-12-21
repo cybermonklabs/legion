@@ -1317,7 +1317,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
 # built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:b67b8ec9c9fd9bac4ad88ca8ce8b9f048602668f2688dd0a0684b832ba358ed9 AS tar
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar
 RUN adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
