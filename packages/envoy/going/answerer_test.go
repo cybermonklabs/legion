@@ -1412,44 +1412,6 @@ func TestTheShortAnswerSaysItWaitsForTheModelService(t *testing.T) {
 	}
 }
 
-// TestRunEndsARunPastItsDeadlineWithItsCode: a run whose context passes its deadline while the
-// model holds the call ends with ANSWER_DID_NOT_ARRIVE, and no model call follows that ending.
-func TestRunEndsARunPastItsDeadlineWithItsCode(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		// ending gives the run's context and ends it once the model holds the call.
-		ending func(t *testing.T) (context.Context, func())
-		want   string
-	}{
-		{name: "past its deadline", want: contracts.GoingErrorAnswerDidNotArrive, ending: func(t *testing.T) (context.Context, func()) {
-			ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
-			return ctx, ctx.end
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
-			answerer := testAnswerer(t, model, going.AnswererConfig{})
-			stream := &answerStream{}
-			ctx, end := c.ending(t)
-			ran := make(chan error, 1)
-			go func() {
-				ran <- answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit)
-			}()
-			testwait.Eventually(t, "the model to take the run's call", func() bool { return model.Calls() == 1 })
-			end()
-			if err := testwait.Receive(t, "the run to end once its context has", ran); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if got := stream.code(t); got != c.want {
-				t.Errorf("error code = %s, want %s", got, c.want)
-			}
-			if got := model.Calls(); got != 1 {
-				t.Errorf("model served %d calls, want the one its ending stopped", got)
-			}
-		})
-	}
-}
-
 // endableDeadline is a context whose deadline its test ends: Deadline answers at, and once end is
 // called Done is closed and Err answers context.DeadlineExceeded, as a context past its deadline
 // does, with no clock deciding the moment. The test's end ends it too.

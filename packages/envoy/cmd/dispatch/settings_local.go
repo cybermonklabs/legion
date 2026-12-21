@@ -76,6 +76,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How long a mark a browser says it wrote is waited for before the server answers that the document does not hold it, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_UNRECORDED_MARK_TTL", Default: "`1m0s`", Required: "no",
 			Description: "How long a mark no comment, ask or suggestion records is kept before the settlement sweep expires it, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_ROOM_QUERY_DEADLINE", Default: "the room queries' `500ms` budget from each query's start", Required: "no",
+			Description: "When each document room query a test process asks ends, and each flush of another process's it answers, instead of 500 ms after its start. Accepts an RFC 3339 moment or `none` for no end. A test that checks what an answer holds sets its own give-up moment, so a loaded machine does not run out the latency budget a deployment keeps. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 		{Name: "DISPATCH_TEST_ROUTE_ROSTER_TTL", Default: "`5s`", Required: "no",
 			Description: "How long a test process's stored listener answer serves issue reads' `route_status` and `GET /api/v1/agents`; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", Default: "`12s`", Required: "no",

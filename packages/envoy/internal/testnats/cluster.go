@@ -66,6 +66,20 @@ func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	return cluster
 }
 
+// StartClusterConfigWithSeed is StartClusterConfig for a config that admits no client without a
+// credential: AwaitReady connects as the nkey user of seed instead, which config must admit
+// without a callout and let publish to $JS.API.INFO.
+func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Cluster {
+	t.Helper()
+	if seed == "" {
+		t.Fatal("a readiness user seed is required")
+	}
+	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster.readySeed = seed
+	cluster.awaitInitial(t)
+	return cluster
+}
+
 // awaitInitial measures only construction, including any recovery inside AwaitReady.
 // With observations disabled it adds no clock read or member allocation.
 func (c *Cluster) awaitInitial(t testing.TB) {

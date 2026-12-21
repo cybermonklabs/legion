@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Recover an unread phase task when the sweep finds the worker idle after missing the end of
+  the worker's turn. The delivery ID stays the same.
+time: 2026-12-21T03:57:42Z
+custom:
+    Issue: INFRA-3570

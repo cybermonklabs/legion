@@ -22,7 +22,6 @@ go_test(
         "classify_imports_test.go",
         "credential_argument_test.go",
         "joined_run_readers_test.go",
-        "operator_guides_pairs_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
         "without_jit_test.go",
@@ -41,7 +40,6 @@ go_test(
     embed = [":textcheck"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/config",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",

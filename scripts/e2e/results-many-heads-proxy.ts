@@ -13,17 +13,30 @@
 // line arrived, t_end when the body ended or was cut, each in milliseconds since the epoch. A
 // record with no t_end is an exchange still open.
 //
-//   RESULTS_MANY_HEADS_PROXY_PORT=<port> RESULTS_MANY_HEADS_PROXY_UPSTREAM=<envoy-dispatch url> \
+//   [RESULTS_MANY_HEADS_PROXY_PORT=<port>] RESULTS_MANY_HEADS_PROXY_UPSTREAM=<envoy-dispatch url> \
 //     RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts
+//
+// With RESULTS_MANY_HEADS_PROXY_PORT unset or empty the proxy binds port 0, so the kernel chooses,
+// and its last line names the port it got (`results-many-heads proxy on 127.0.0.1:<port>`), which
+// results-many-heads.sh reads back: a fixed port in the machine's ephemeral range can be held by a
+// client socket of the run itself.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const port = Number(process.env.RESULTS_MANY_HEADS_PROXY_PORT ?? "");
+const portSetting = process.env.RESULTS_MANY_HEADS_PROXY_PORT ?? "";
+const port = portSetting === "" ? 0 : Number(portSetting);
 const upstream = process.env.RESULTS_MANY_HEADS_PROXY_UPSTREAM ?? "";
 const dir = process.env.RESULTS_MANY_HEADS_PROXY_DIR ?? "";
-if (!Number.isInteger(port) || port <= 0 || upstream === "" || dir === "") {
+if (
+  !Number.isInteger(port) ||
+  port < 0 ||
+  port > 65535 ||
+  (portSetting !== "" && port === 0) ||
+  upstream === "" ||
+  dir === ""
+) {
   process.stderr.write(
-    "usage: RESULTS_MANY_HEADS_PROXY_PORT=<port> RESULTS_MANY_HEADS_PROXY_UPSTREAM=<url> RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts\n"
+    "usage: [RESULTS_MANY_HEADS_PROXY_PORT=<port>] RESULTS_MANY_HEADS_PROXY_UPSTREAM=<url> RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts\n"
   );
   process.exit(2);
 }

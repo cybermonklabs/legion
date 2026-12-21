@@ -76,7 +76,7 @@ func (r MainRecord) validate(repo string) error {
 		return errors.New("main record is missing target lists")
 	}
 	for _, row := range r.ConfirmedFlaky {
-		if row.Target == "" || !lowerHex(row.InputKey, 64) || !lowerHex(row.MainCommit, 40) || row.Confirmation.At.IsZero() || !row.Confirmation.known() || !row.Failed.known() || !row.Passed.known() || len(row.ExcludedRuns) == 0 {
+		if row.Target == "" || !lowerHex(row.InputKey, 64) || !lowerHex(row.MainCommit, 40) && !lowerHex(row.MainCommit, 64) || row.Confirmation.At.IsZero() || !row.Confirmation.known() || !row.Failed.known() || !row.Passed.known() || len(row.ExcludedRuns) == 0 {
 			return errors.New("main record has an incomplete flaky target")
 		}
 		if !slices.Contains(row.ExcludedRuns, row.Failed.Run) || !slices.Contains(row.ExcludedRuns, row.Passed.Run) {

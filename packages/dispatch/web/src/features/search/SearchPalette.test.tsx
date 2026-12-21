@@ -2092,6 +2092,38 @@ test("the operator forms are offered, and the answer says which the query uses",
   }
 });
 
+// An answer the search broadened (no item met the phrase, the -word or the OR as written, so it
+// dropped those conditions) marks no form in use, since none held the hits back, and says what it
+// did under the hits instead.
+test("a broadened answer marks no form in use and says no item met them", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: true, operators: [SEARCH_OPERATOR_PHRASE, SEARCH_OPERATOR_EXCLUDE] },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, '"brass quillfeather" -steel');
+    const line = await screen.findByTestId("search-broadened");
+    const forms = screen.getByRole("list", { name: "What the words can do" });
+    const inUse = (name: string) =>
+      forms.querySelector(`[data-operator="${name}"]`)?.getAttribute("data-in-use");
+
+    expect(line.textContent).toBe(
+      "No item met the phrase, -word or OR as written, so those conditions were dropped."
+    );
+    expect(inUse("phrase")).toBe("false");
+    expect(inUse("exclude")).toBe("false");
+    expect(forms.textContent).not.toContain("in use");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test.each([
   [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
   [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],

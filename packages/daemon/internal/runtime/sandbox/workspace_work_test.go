@@ -454,6 +454,29 @@ func TestTheReviewerFallsBackToAnotherRolesShimNotItsClone(t *testing.T) {
 	}
 }
 
+func TestRoundReadBudgetReachesTheFallbackShim(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	tester := g.spawn(workerSpec(t))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	recordClaims(t, g, tester, reviewer)
+	first, fallback := fake.NewConn(), fake.NewConn()
+	first.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("a", 40)})
+	fallback.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("b", 40), Changed: true})
+	g.conns.Register(otherToken, first)
+	g.conns.Register(workerToken, fallback)
+	ctx := runtime.WithWorkspaceReadBudget(g.ctx, 2*testSlowCommandTimeout)
+	work, err := g.r.WorkspaceWork(ctx, testTree, otherToken, nil)
+	if err != nil || !work.HoldsWork() {
+		t.Fatalf("the fallback read = %+v, %v; want the issue workspace's edit", work, err)
+	}
+	for _, conn := range []*fake.Conn{first, fallback} {
+		if reads := conn.WorkspaceWorkReads(); len(reads) != 1 || reads[0].Timeout != 2*testSlowCommandTimeout {
+			t.Fatalf("the shim was asked %+v, want one read with the round's budget", reads)
+		}
+	}
+}
+
 // A clean answer from a reviewer whose plugin contract is not recorded is checked by another reader
 // of the pod, so where no other shim of the pod refused the read by its frame, only the shims the
 // runtime could ask say whether the pod's shims read.

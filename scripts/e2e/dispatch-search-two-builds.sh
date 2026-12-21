@@ -17,10 +17,13 @@
 # extension, which meaning search needs. --base-commit is required and names the commit the base
 # build is built from, which for this proof is the release before pull request #2809 added the
 # five members (legion-envoy-v29.47.1); its tree is taken with `git archive` into the run's own
-# work directory, so the checkout is never touched. The ports are SEARCH_TWO_BUILDS_BASE_PORT
-# (19081), SEARCH_TWO_BUILDS_HEAD_PORT (19082) and SEARCH_TWO_BUILDS_ENVOY_PORT (19083), each
-# refused when something already answers on it, so this proof and dispatch-two-builds.sh beside it
-# hold no port in common. Running them at once still takes a database each: both reset their own
+# work directory, so the checkout is never touched. Its ports are held for the run (lib/two-builds.sh:
+# each build serves on a socket a keeper opened on a port the kernel chose, and the fake Envoy reports
+# its own), so this proof and dispatch-two-builds.sh beside it hold no port in common;
+# SEARCH_TWO_BUILDS_BASE_PORT, SEARCH_TWO_BUILDS_HEAD_PORT and SEARCH_TWO_BUILDS_ENVOY_PORT, when set,
+# give ports to use as given, each refused when something already answers on it or when it lies in
+# the machine's ephemeral port range. Running them at once still takes a database each: both reset
+# their own
 # DATABASE_URL's `public` schema, so one database given to both leaves each build migrating a
 # schema the other emptied. The work directory, under TMPDIR, holds the base tree, both binaries
 # and every process's log: removed when the run passes, kept and printed when it fails.
@@ -114,9 +117,9 @@ timeout_hook=''
 # DATABASE_URL before it drops every DISPATCH_*, ENVOY_*, NATS_*, PGHOSTADDR, PGSERVICE and
 # PGSERVICEFILE the shell inherited, and arms the teardown, whose last line carries the label
 # given here.
-base_port=${SEARCH_TWO_BUILDS_BASE_PORT:-19081}
-head_port=${SEARCH_TWO_BUILDS_HEAD_PORT:-19082}
-envoy_port=${SEARCH_TWO_BUILDS_ENVOY_PORT:-19083}
+base_port=${SEARCH_TWO_BUILDS_BASE_PORT:-}
+head_port=${SEARCH_TWO_BUILDS_HEAD_PORT:-}
+envoy_port=${SEARCH_TWO_BUILDS_ENVOY_PORT:-}
 call_seconds=30
 two_builds_setup 'dispatch search two builds e2e' "$@"
 
@@ -262,7 +265,9 @@ begin fake-envoy
 two_builds_fake_envoy
 pass
 
+begin identity
 two_builds_identity
+pass
 
 begin base-build
 # DISPATCH_DEV_EMBEDDER is what the sibling proof does not need: it embeds in this process,

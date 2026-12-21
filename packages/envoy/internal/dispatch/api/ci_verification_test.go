@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,8 @@ func TestCIVerificationRefusesAnIncompleteOrInvalidHeadQuery(t *testing.T) {
 		{"number", "9223372036854775808"},
 		{"sha", "abc123"},
 		{"sha", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"},
+		{"sha", strings.Repeat("a", 63)},
+		{"sha", strings.Repeat("A", 64)},
 		{"subject", "arbitrary-kv-subject"},
 		{"key", "verify.arbitrary"},
 	} {

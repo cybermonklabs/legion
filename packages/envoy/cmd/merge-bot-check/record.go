@@ -127,44 +127,6 @@ type stagingRecord struct {
 	Caches        map[string]stagingCache `json:"caches"`
 }
 
-type queueEvent struct {
-	Number       int       `json:"number"`
-	Head         string    `json:"head"`
-	Action       string    `json:"action"`
-	Reason       string    `json:"reason"`
-	At           time.Time `json:"at"`
-	BeforeCommit string    `json:"before_commit,omitempty"`
-}
-
-type journalEntry struct {
-	Number      int       `json:"number"`
-	Head        string    `json:"head"`
-	Action      string    `json:"action"`
-	Reason      string    `json:"reason"`
-	At          time.Time `json:"at"`
-	ConfirmedAt time.Time `json:"confirmed_at"`
-}
-
-type writerRecord struct {
-	Repo       string         `json:"repo"`
-	Day        string         `json:"day"`
-	Events     []queueEvent   `json:"events"`
-	Journal    []journalEntry `json:"journal"`
-	QueueReads []queueRead    `json:"queue_reads"`
-	Ruleset    ruleset        `json:"ruleset"`
-}
-
-type queueRead struct {
-	ReadAt time.Time `json:"read_at"`
-	Groups []struct {
-		GroupSHA string `json:"group_sha"`
-		Entries  []struct {
-			Number int    `json:"number"`
-			Head   string `json:"head"`
-		} `json:"entries"`
-	} `json:"groups"`
-}
-
 type pullRequest struct {
 	Number         int        `json:"number"`
 	NodeID         string     `json:"node_id"`

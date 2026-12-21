@@ -130,8 +130,7 @@ const (
 	// liveIssueActDefault is an issue pod's default act share, which v2's verdict holds the guard's
 	// started line and its first kill to where liveSettingsEnv sets no settings.
 	// It is the head's shimwire.MemoryGuardIssueActDefault, which this file cannot name: v2's
-	// negative control builds the file in main's package, which has no such constant, and
-	// TestLiveVerdictReadsTheGuardsOwnWords holds the two equal.
+	// negative control builds the file in main's package, which has no such constant.
 	liveIssueActDefault = 75
 	liveSmalls          = 100
 	liveSmallBytes      = 2 << 20
@@ -148,10 +147,10 @@ const (
 	// liveKillLineBound bounds v2's wait for the processes line of the first kill, whose scan
 	// starts at the kill's reading and whose line comes at the guard's reading after the scan ends.
 	liveKillLineBound = 30 * time.Second
-	// The guard's words a verdict reads that main's package lacks, so this file writes them itself
-	// and TestLiveVerdictReadsTheGuardsOwnWords holds each to the head's own: the processes line's
-	// prefix (processesLine), two of its triggers (triggerBand, triggerKill), the since-stop rule
-	// (ruleSinceStop), and the least time between two band scans of a stay (bandScanEvery).
+	// The guard's words a verdict reads that main's package lacks, so this file writes them itself:
+	// the processes line's prefix (processesLine), two of its triggers (triggerBand, triggerKill),
+	// the since-stop rule (ruleSinceStop), and the least time between two band scans of a stay
+	// (bandScanEvery).
 	liveProcessesPrefix = linePrefix + "processes "
 	liveTriggerBand     = "band"
 	liveTriggerKill     = "kill"

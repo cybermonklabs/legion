@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 _PACKAGE = glob(
     ["**"],
@@ -79,8 +80,10 @@ _DELIVERY_OMP = [
 
 # Job test-x86_64: the test script's first command (`bun run test:main`): every test file but the
 # Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
-# under the runner's Docker. That daemon is outside the sandbox's mounts, so the target runs outside
-# it, as every target that uses Docker does.
+# on the NATS image (packages/envoy-client/test/nats-server.ts) from //bazel/images, which the
+# target loads and starts by the tag in LEGION_TEST_NATS_IMAGE (requires-docker), so the result is
+# cached. src/skills-guard.test.ts's agent row reads the declared omp tool's binary, whose path
+# with-tools.sh sets in LEGION_TEST_OMP.
 # resources:memory: its processes held 2,034 MB at once (run 50601219288's test-x86_64 (8), its
 # leg's `ci-leg: machine` line at 08:29:33Z), with a tenth more (INFRA-6469).
 bun_test(
@@ -92,16 +95,19 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS,
-    env = {"LEGION_E2E": "1"},
-    env_inherit = ["LEGION_TEST_OMP"],
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = ["//bazel/images:ci_nats_2_10"],
     overlay = API_GENERATED,
     script = "test:main",
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "resources:memory:2300",
         "x86_64",
     ],
+    tools = ["omp"],
 )
 
 # Job test-x86_64: `bun run test:answers-omp`, the real-binary rows of what a session reads before
@@ -268,6 +274,15 @@ filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "wss_test_support",
+    srcs = _PACKAGE + [
+        "//packages/pi-shared:srcs",
+        "//packages/pi-shared:test_support",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in

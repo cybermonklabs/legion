@@ -9,6 +9,7 @@ go_library(
         "goal.go",
         "goal_runs.go",
         "main.go",
+        "main_history.go",
         "native_cache.go",
         "private_names.go",
         "record.go",
@@ -21,6 +22,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",

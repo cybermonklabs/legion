@@ -11,7 +11,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # --timeout is the command's one guard
 # (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md): a hang guard
 # sized to the runs a test waits for, not to a machine. Each run `measured` makes is killed at
-# killAfterMs, 60 s unless the row passes less; no test without a guard of its own waits for more
+# 60 s; no test without a guard of its own waits for more
 # than three of those in a row, and 20 s more is the allowance for its database's create, writes
 # and deletes, so a hung run of `measured`'s fails its test by its own kill. The two spawns with no
 # kill, the usage row's and the view row's, end at this guard and at the view row's own 60 s. With

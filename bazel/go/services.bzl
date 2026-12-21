@@ -109,9 +109,9 @@ SERVICES = {
     ),
 }
 
-# The tags that take a test out of the sandbox or let it reach the network. A target with services
-# runs in the sandbox under block-network: linux-sandbox gives it a network namespace of its own,
-# and its servers answer on its own loopback. Where no linux-sandbox runs (processwrapper-sandbox),
+# The tags that take a test out of the sandbox or let it reach the network. A service owner without
+# no-sandbox runs under block-network: linux-sandbox gives it a network namespace of its own, and its
+# servers answer on its own loopback. Where no linux-sandbox runs (processwrapper-sandbox),
 # svcinit on Linux still holds each port it assigned until the server binds it (bazel/patches'
 # rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or connect() gets it.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
@@ -126,9 +126,8 @@ def without(tags, dropped):
 
 # The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
 # (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
-# together. No configuration passes them to every test: the Go, shell and Bun macros add them to a
-# test's env_inherit, every one for an external test and those of its job_services for a service
-# owner (job_service_urls), so a test whose result may be reused reads no job's server.
+# together. The Go, shell and Bun macros add them to an external test that starts no services;
+# a Go test tagged no-test-services takes none. No configuration passes them to every test.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -142,10 +141,6 @@ JOB_URLS = [
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
-
-def job_service_urls(job_services):
-    """The variables the services job_services names give a test, which an owner inherits from the job."""
-    return [key for service in job_services for key in SERVICES[service].env]
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of
@@ -182,21 +177,14 @@ def service_data(services, data):
                 data = data + [label]
     return data
 
-# The prefix of the tag that names each retained job service an owner's service_test reads
-# (job_services), from which go_test_part gives a part the same job_services.
-JOB_SERVICE_TAG = "job-service="
-
-def service_test_tags(tags, job_services):
+def service_test_tags(tags):
     """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
     which the owner runs without.
 
     A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
     host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
-    not stop such a read: the external test_tags gave the target for it stays. An owner that reads
-    no job's server runs under block-network, so its tests reach nothing but the servers it
-    starts. One that also reads a job's server (job_services) needs requires-network to reach it,
-    and that server's state is an input of no key, so it stays external: cacheable does not lift
-    it. Such an owner also carries a JOB_SERVICE_TAG tag for each.
+    not stop such a read: the external test_tags gave the target for it stays. An owner runs under
+    block-network, so its tests reach nothing but the servers it starts.
 
     One exception: an owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
@@ -205,23 +193,7 @@ def service_test_tags(tags, job_services):
     are its own while it still builds or runs host programs from the checkout (a chain that builds
     a binary with the host's go, or runs the host's Claude Code under the runner's HOME): once
     those reads are declared inputs, the test drops no-sandbox and runs in the sandbox."""
-    kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
+    kept = without(tags, SANDBOX_EXITS + ["block-network"])
     if "no-sandbox" in tags:
-        kept = kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
-        return kept + ((["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]) if job_services else [])
-    if job_services:
-        return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]
+        return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
     return kept + ["block-network"]
-
-def job_services_error(target, services, job_services):
-    """The refusal of an invalid mixed-ownership declaration of target (the macro and its label,
-    as service_env names it), or an empty string: job_services needs services of the target's own,
-    and no service is both."""
-    if not job_services:
-        return ""
-    if not services:
-        return "%s: job_services requires non-empty services" % target
-    for service in job_services:
-        if service in services:
-            return "%s: %s is in both services and job_services" % (target, service)
-    return ""

@@ -3,8 +3,8 @@
 // the real secrets broker (packages/envoy's ciphertest rig, which holds POST
 // /v1/oauth/exchange/pod-sessions/release) through a proxy, with the daemon's store on the test
 // database and the operator's route wired as the daemon wires it. Each test skips without
-// BROKER_TEST_DATABASE_URL (the rig's own skip), except on GitHub Actions, where the daemon's test
-// job sets it and a skip would hide that it stopped (newBrokerRig).
+// BROKER_TEST_DATABASE_URL (the rig's own skip), except on GitHub Actions, where the target's own
+// Postgres service sets it and a skip would hide that it stopped (newBrokerRig).
 package daemon
 
 import (
@@ -64,13 +64,13 @@ const (
 )
 
 // newBrokerRig is ciphertest.NewRig with options, failing rather than skipping on GitHub Actions
-// when BROKER_TEST_DATABASE_URL is unset: the test jobs of .github/workflows/ci.yaml, whose legs
-// run internal/daemon's targets, set it to their Postgres service, and a silent skip would let
-// these tests stop running unnoticed.
+// when BROKER_TEST_DATABASE_URL is unset: each Bazel target that runs internal/daemon's tests starts
+// a Postgres of its own (services = ["postgres"]), which sets it, and a silent skip would let these
+// tests stop running unnoticed.
 func newBrokerRig(t *testing.T, options ...ciphertest.Option) *ciphertest.Rig {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the test jobs of .github/workflows/ci.yaml set it to their Postgres service")
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the target's postgres service (services = [\"postgres\"] in its BUILD.bazel) sets it")
 	}
 	return ciphertest.NewRig(t, options...)
 }

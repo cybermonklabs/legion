@@ -122,6 +122,26 @@ func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) 
 	requireClusteredOutputs(t, resp, true)
 }
 
+func TestConstructTakesClusteredHubWebsocketInputs(t *testing.T) {
+	t.Parallel()
+	inputs := clusteredPlainInputs()
+	delete(inputs, "tailnet")
+	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+	inputs["authCallout"] = property.New(property.NewMap(map[string]property.Value{
+		"issuer": property.New(calloutIssuer), "xkey": property.New(calloutXKey), "serviceUser": property.New("example-host-a"),
+	}))
+	inputs["websocket"] = property.New(property.NewMap(map[string]property.Value{
+		"hostname": property.New("nats.internal.example"), "tlsSecretName": property.New("nats-websocket-tls"),
+	}))
+	m, resp, err := constructClustered(t, inputs, false)
+	require.NoError(t, err)
+	requireClusteredOutputs(t, resp, false)
+	config := chartValues(t, m)["config"].(map[string]any)
+	ws := config["websocket"].(map[string]any)
+	require.Equal(t, "nats-websocket-tls", ws["tls"].(map[string]any)["secretName"])
+	require.Equal(t, "nats.internal.example:443", ws["merge"].(map[string]any)["advertise"])
+}
+
 // A consumer can send the federated identity through Construct with no tailnetAuthKey. The
 // tailnet Deployment registers and the tailscale container receives the supplied identifiers.
 func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {

@@ -62,6 +62,23 @@ func NewOrigin(t testing.TB) *Origin {
 	return o
 }
 
+// NewOriginFormat is NewOrigin of the same commit graph in format, sha1 or sha256: a SHA-256
+// origin, whose commits are 64 hex digits, is built afresh by testdata/origin.sh for the test, and
+// a SHA-1 one is NewOrigin's.
+func NewOriginFormat(t testing.TB, format string) *Origin {
+	t.Helper()
+	if format == "sha1" {
+		return NewOrigin(t)
+	}
+	o := &Origin{root: t.TempDir(), home: t.TempDir()}
+	shas, err := buildOriginFormat(o.root, format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.shas = shas
+	return o
+}
+
 // originScript is testdata/origin.sh's path, found from this file's own, as a test's runfiles
 // hold it under Bazel (testcheckout.Runfile). It answers an error rather than failing a test, which
 // requireTemplate does with the error.
@@ -76,11 +93,16 @@ func originScript() (string, error) {
 // buildOrigin runs testdata/origin.sh into dir, an empty directory it also runs in, and answers
 // the 33 commits the script names, by name. Its error carries the script's output.
 func buildOrigin(dir string) (map[string]string, error) {
+	return buildOriginFormat(dir, "sha1")
+}
+
+// buildOriginFormat is buildOrigin of an origin whose objects are named in format.
+func buildOriginFormat(dir, format string) (map[string]string, error) {
 	script, err := originScript()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("bash", script, dir)
+	cmd := exec.Command("bash", script, dir, format)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -89,7 +111,7 @@ func buildOrigin(dir string) (map[string]string, error) {
 	shas := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && len(fields[1]) == 40 {
+		if len(fields) == 2 && (len(fields[1]) == 40 || len(fields[1]) == 64) {
 			shas[fields[0]] = fields[1]
 		}
 	}

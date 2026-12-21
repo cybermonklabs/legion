@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -19,8 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"proven sessions (PATCH /api/v2/projects/<project>), a session's role is taken only from a credential " +
 			"that proves that session, and a credential that proves no session, such as the shared token, records " +
 			"with no role whatever session it names. A role the request names is at most 32 characters of a-z, 0-9 and -, " +
-			"verdict pass or fail, commit 40 lowercase " +
-			"hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or " +
+			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
+			"to 0; a pass counting any failed, skipped or " +
 			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +
 			"resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch " +
 			"stores at the commit decides with no read), or by one in which the issue's external links name an open or " +

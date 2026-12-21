@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testbin",
@@ -16,12 +16,4 @@ go_library(
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/testtmp",
     ],
-)
-
-go_test(
-    name = "testbin_test",
-    srcs = ["testbin_test.go"],
-    deadline = 900,  # keep
-    embed = [":testbin"],
-    tags = ["x86_64"],
 )

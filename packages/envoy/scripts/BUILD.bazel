@@ -705,11 +705,10 @@ harness_test(
 # durable_names_reader_close_test.go), in a run of their own, so internal/testnats keeps the daemon
 # run's 10-minute package deadline to itself. Each row opens a database cloned from the package's
 # migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
-# forced-order.sh fails a package whose forced-order tests all skipped. Like every no-sandbox
-# target this one is external, so harness_test adds the job's service URLs to its env_inherit
-# (bazel/go/services.bzl#JOB_URLS): it reads the Postgres service of its test-x86_64 leg through
-# LEGION_TEST_PG_DSN, as intake_test does (job_services) and forced_order_linked_test's Legion rows
-# read theirs through DISPATCH_TEST_DATABASE_URL.
+# forced-order.sh fails a package whose forced-order tests all skipped. The target's postgres
+# service, a server of its own (bazel/postgres/pg_server.sh), gives it LEGION_TEST_PG_DSN, as it
+# gives forced_order_linked_test's Legion rows DISPATCH_TEST_DATABASE_URL: neither reads a server
+# the job runs. Each stays external for its no-sandbox run in the checkout.
 # keep
 harness_test(
     name = "forced_order_intake_test",
@@ -731,6 +730,7 @@ harness_test(
         "//packages/envoy/testnatsinprocess:all_files",
     ],
     deadline = 900,
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -773,6 +773,7 @@ harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",

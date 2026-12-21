@@ -396,7 +396,7 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
+	` + issueSummaryJoins(readAdvances, values, listingProgressJoin(source, paged), issueMovedJoin) + `
 	order by ` + order + `
 `
 }
@@ -413,6 +413,23 @@ type listingReads struct {
 	filterTerms, advancesTerms, walk, valueTerms string
 	values                                       listingValues
 	filtered                                     func(filters, columns, pinnedJoin string) string
+}
+
+// listingProgressJoin is the join that counts each listing row's direct children
+// (issueSummaryJoins), for a text of source, paged or not. Every text but a page at a cut counts
+// them in one grouped read over issues (issueProgressGroupedJoin). A page at a cut counts each
+// page row's children from their candidates (issueProgressLateralAtCut): at a cut issues is the
+// shadow, which cannot take the grouped read's parent_key filter to an index, so that read builds
+// the state of every issue in the database to test its parent against the page, while the
+// lateral's reads grow with the page, whose rows are at most its limit. An unpaged text at a cut
+// keeps the grouped read: its rows are every issue its filters match, up to every issue in the
+// database, and a probe of events_issue_parent and a build of each candidate's state for each of
+// them read more than the one grouped pass (TestNoListingTextAtACutReadsMoreThanMains).
+func listingProgressJoin(source issueListingSource, paged bool) string {
+	if source == listingAtCut && paged {
+		return issueProgressLateralAtCut
+	}
+	return issueProgressGroupedJoin
 }
 
 // listingReadsOf are source's reads, whose walk up the rows' chains starts from seed. The walk is
@@ -591,20 +608,21 @@ const issueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.chi
 const issueProgressColumnsUnread = `null::integer, null::integer, 0::bigint, 0::bigint`
 
 // issueProgressLateral counts one issue's direct children in one pass over the partial
-// issues_parent_key index, for the single-issue read that answers its progress; a listing counts
-// the children of its whole page in one grouped read instead (issueSummaryJoins).
+// issues_parent_key index, for the single-issue read that answers its progress; every listing text
+// but a page at a cut counts the children of all its rows in one grouped read instead
+// (listingProgressJoin).
 const issueProgressLateral = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
 		from issues c where c.parent_key = i.key
 	) progress on true`
 
-// issueProgressLateralAtCut is issueProgressLateral for the single-issue read at a cut
-// (issueRowStatementAtCut). At a cut parent_key is a value the issues shadow takes from a
-// payload, and the shadow cannot take a filter on it to an index, so counted as
-// issueProgressLateral counts them the read builds the state of every issue in the database. So
-// it counts this issue's children from their candidates (issueCandidateChildren), and builds the
-// state of those issues alone.
+// issueProgressLateralAtCut is issueProgressLateral for a read at a cut: the single-issue read
+// (issueRowWithProgressStatementAtCut), and each row of a listing's page (listingProgressJoin).
+// At a cut parent_key is a value the issues shadow takes from a payload, and the shadow cannot
+// take a filter on it to an index, so counted as issueProgressLateral counts them the read builds
+// the state of every issue in the database. So it counts the issue's children from their
+// candidates (issueCandidateChildren), and builds the state of those issues alone.
 var issueProgressLateralAtCut = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
@@ -1001,22 +1019,37 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 		where a.is_primary
 	) spec on spec.issue_key = i.key`
 
+// issueProgressGroupedJoin counts the children of every listing row in one grouped read over
+// issues, keyed by each row's parent: the join of every listing text but a page at a cut
+// (listingProgressJoin), which counts each page row's children from their candidates instead
+// (issueProgressLateralAtCut).
+const issueProgressGroupedJoin = `left join (
+		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c
+		where c.parent_key in (select key from subjects)
+		group by c.parent_key
+	) progress on progress.parent_key = i.key`
+
 // issueSummaryJoins resolve the eight values a listing row carries beside the issue's own
-// columns, each for every issue of `subjects` at once rather than for one row at a time, and the
-// move a request asked for (moved: issueMovedJoin for a listing text), one issue at a time. The
-// open-ask read keeps the state filter in its own where clause, so it matches the partial
-// asks_open(issue_key) where state = 'open' index instead of scanning asks, and the closed-issue
-// rule stays in the select list: a closed issue reports 0 open asks however many it has. The
-// `advances` join is the one a text may leave out (issueSummaryQuery's readAdvances), since
-// nothing else reads its terms. values names the joins of the components, repository and
-// priority (listingValues).
+// columns, each for every issue of `subjects` at once rather than for one row at a time, but for
+// the children count of a page at a cut, which progress counts one page row at a time
+// (listingProgressJoin); and the move a request asked for (moved: issueMovedJoin for a listing
+// text), one issue at a time. The open-ask read keeps the state filter in its own where clause,
+// so it matches the partial asks_open(issue_key) where state = 'open' index instead of scanning
+// asks, and the closed-issue rule stays in the select list: a closed issue reports 0 open asks
+// however many it has. The `advances` join is the one a text may leave out (issueSummaryQuery's
+// readAdvances), since nothing else reads its terms. values names the joins of the components,
+// repository and priority (listingValues).
+// progress is the join that counts each row's children (listingProgressJoin), passed in because
+// a page at a cut counts them from each page row's candidates and every other text in one
+// grouped read.
 //
 // The open-ask count reads the ask's row's state, not its node's: the one writer of an answer
 // state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
 // window, between a process of the release before writing an answer state to the row alone and
 // the decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
 // answer to the node, and a count shows none.
-func issueSummaryJoins(readAdvances bool, values listingValues, moved string) string {
+func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
@@ -1030,12 +1063,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, moved string) st
 		where a.state = 'open' and a.issue_key in (select key from subjects)
 		group by a.issue_key
 	) open_asks on open_asks.issue_key = i.key
-	left join (
-		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c
-		where c.parent_key in (select key from subjects)
-		group by c.parent_key
-	) progress on progress.parent_key = i.key
+	` + progress + `
 	`
 	if readAdvances {
 		joins += issueListAdvancesJoin + `
@@ -2007,30 +2035,62 @@ func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSumma
 	return issue, nil
 }
 
+// queryListing runs a listing statement and hands its rows to scan, which reads them all; the
+// rows close, and the pooled connection goes back, before it returns. A listing of the present
+// is one statement on its own. A listing at a cut runs in a batch after
+// plan_cache_mode = force_custom_plan (queueLocalSetting), which holds for the batch's read-only
+// transaction alone (store's cutBatchResults): the statement is planned for its own values, so
+// the project the request names and the page's limit reach the plan, as they do in the readings
+// that bound it (TestTheListingAtACutReadsBlocksInProportionToItsPage). A generic plan, which a
+// role's or a session's default could otherwise choose for it, sees neither, so it reads the whole
+// issues table once in the filtered term and once in each of one or two of the page's joins, most
+// often a sequential scan of the heap, and each read grows with the database
+// (TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable). The setting costs the read one
+// round trip, one statement more in its batch.
+func (s *server) queryListing(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		batch := &pgx.Batch{}
+		queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
+		batch.Queue(listQuery, arguments...).Query(scan)
+		return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if err := scan(rows); err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
+}
+
 // scanIssueSummaries runs an unpaged list query and returns its rows with the pooled connection
 // already released, so the listener read that follows holds nothing.
 func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+	issues := []model.IssueSummary{}
+	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		targets := row.targets()
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	issues := []model.IssueSummary{}
-	actors := make(actorDecodeCache)
-	var row issueSummaryRow
-	targets := row.targets()
-	for rows.Next() {
-		row = issueSummaryRow{}
-		if err := rows.Scan(targets...); err != nil {
-			return nil, err
-		}
-		issue, err := row.resolveWith(actors)
-		if err != nil {
-			return nil, err
-		}
-		issues = append(issues, issue)
-	}
-	return issues, rows.Err()
+	return issues, nil
 }
 
 // scanIssuePage runs a paged list query and returns the page's rows and the count of every issue
@@ -2039,32 +2099,33 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 // parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
 // whose count is 0.
 func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+	issues := []model.IssueSummary{}
+	total := 0
+	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		var inPage bool
+		targets := row.targets(&total, &inPage)
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			if !inPage {
+				continue
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
-	issues := []model.IssueSummary{}
-	actors := make(actorDecodeCache)
-	total := 0
-	var row issueSummaryRow
-	var inPage bool
-	targets := row.targets(&total, &inPage)
-	for rows.Next() {
-		row = issueSummaryRow{}
-		if err := rows.Scan(targets...); err != nil {
-			return nil, 0, err
-		}
-		if !inPage {
-			continue
-		}
-		issue, err := row.resolveWith(actors)
-		if err != nil {
-			return nil, 0, err
-		}
-		issues = append(issues, issue)
-	}
-	return issues, total, rows.Err()
+	return issues, total, nil
 }
 
 // getIssue answers the issue page's read. Its database work is two batches, each one round trip
@@ -2868,7 +2929,7 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // by the child's own key, which the table's primary key (issue_key, kind, target_key) leads
 // with, so the statement makes one keyed read per child and no read of the table by anything
 // else: this is the single-issue read, where issueProgressLateral counts one issue's children
-// the same way and the listing counts its whole page's in one grouped read instead
+// the same way and a listing of the present counts its whole page's in one grouped read instead
 // (issueSummaryJoins). Written as that grouped read, over the direct children the rollup
 // already names, the planner dropped the child keys from the condition and read issue_links by
 // kind alone. The claim is two columns of the child's own row, which this statement already

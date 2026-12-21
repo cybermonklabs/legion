@@ -175,6 +175,40 @@ func TestAnAttestationWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	putAttestation(t, pool, testerOfA(uuid.NewString()), minute(0))
 }
 
+// An attestation's heads are commits as every commit Dispatch takes is (commitid.Valid): a task in
+// a SHA-256 repository has heads of 64 lowercase hex digits, so an attestation at two such heads
+// lands and reads back as written. Only the two lengths of a whole commit id are a head: one of 63
+// or 65 digits is refused naming the field, and writes nothing.
+func TestAnAttestationAtTheHeadsOfASHA256RepositoryLands(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	write := testerOfA(uuid.NewString())
+	write.SourceHead, write.ReadHead = strings.Repeat("a", 64), strings.Repeat("c", 64)
+	if got, want := putAttestation(t, pool, write, minute(0)), attestationOf(write, minute(0)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the write answered %+v, want %+v", got, want)
+	}
+	if got, want := issueAttestations(t, pool, "LEG-1"), []Attestation{attestationOf(write, minute(0))}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the read answered %+v, want %+v", got, want)
+	}
+	for _, tc := range []struct{ field, head string }{
+		{"source_head", strings.Repeat("a", 63)}, {"read_head", strings.Repeat("c", 65)},
+	} {
+		bad := testerOfA(uuid.NewString())
+		bad.Attester = "d"
+		if tc.field == "source_head" {
+			bad.SourceHead = tc.head
+		} else {
+			bad.ReadHead = tc.head
+		}
+		before := wholeLog(t, pool)
+		if _, err := tryPutAttestation(pool, bad, minute(1)); !errors.Is(err, ErrAttestationInput) || !strings.Contains(err.Error(), tc.field) {
+			t.Fatalf("a %s of %d digits answered %v, want ErrAttestationInput naming %s", tc.field, len(tc.head), err, tc.field)
+		}
+		if after := wholeLog(t, pool); len(after) != len(before) {
+			t.Fatalf("the refused write appended %d tuples, want none", len(after)-len(before))
+		}
+	}
+}
+
 // acceptanceOf is the identity of an acceptance run of task default of LEG-1, at place 4, with the
 // pull request acme/widgets#12 it accepts.
 func acceptanceOf(id string) StepWrite {

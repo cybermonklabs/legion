@@ -225,6 +225,12 @@ type Guard struct {
 	// tests that run beside it.
 	heldReadBound, ghReadBound, curlReserve, lsRemoteBound time.Duration
 	processTempDir                                         string
+	// ghReadDeadline, where it is not nil, makes the guard's own bound on gh's REST read in place
+	// of context.WithTimeout (Guard.withGhReadBound), from the caller's context and the bound
+	// ghReadContext chose. This package's own tests set it to a testwait.StandInDeadline, so that
+	// the bound passes at a fact of the run, such as the moment the stand-in gh wrote its line,
+	// and not at a time a loaded machine can reach before that run has started.
+	ghReadDeadline func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines),
 	// the commit's own or the one it is compared with: 32 MiB, which New sets and a test lowers.
 	// A text file above it refuses the push: a file passed over, or read in part, would publish

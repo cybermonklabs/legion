@@ -1,0 +1,186 @@
+name: CI Tools Image
+
+# Publishes the CI tools image (.github/ci-tools/ci-tools.Dockerfile), the remote executors'
+# default image, to ghcr.io/<owner>/<name>/ci as an index of linux/amd64 and linux/arm64, each leg
+# built natively. agent-infra pins its digest, and agent-infra's legion-pins check admits a pin of
+# a Legion image only when the image's linux/amd64 config carries an
+# org.opencontainers.image.revision label naming a commit of main, and GitHub holds a build
+# provenance attestation of the pinned digest, signed by this file's run on refs/heads/main from
+# that commit. So this file publishes from main alone, as worker-image.yaml and
+# release-envoy-listener.yaml publish theirs: a push to main that changes the recipe builds both
+# legs with the revision label set to the pushed commit, the index job joins and tags them, and
+# the attest job attests the index. A pull request publishes nothing; the run of its merge prints
+# the digest to pin in its summary.
+#
+# The attestation is signed here and not in a called workflow: a signing certificate names the
+# workflow file whose job signed, so an attest job in a called file would name that file.
+on:
+  push:
+    branches: [main]
+    # Every file the build reads, and this file. The context directory holds the Dockerfile and
+    # nothing else; .github/scripts/check-image-trigger-paths.sh fails the tree when this list
+    # misses a file the build reads.
+    paths:
+      - .github/ci-tools/**
+      - .github/workflows/ci-tools-image.yaml
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}/ci
+
+jobs:
+  build:
+    strategy:
+      # One leg's failure leaves the other running, so a re-run of the failed leg completes the run.
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    # Each leg runs natively; no emulation.
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    # Run 50690735077 built this recipe in ci-image-build.yaml's build job under the same bounds:
+    # 127 s (job 156417376741, amd64) and 117 s (job 156417376746, arm64), the build step 81 s and
+    # 77 s of that. The build step keeps the 5 minutes that job gives it; the other steps took 46 s,
+    # and 5 minutes plus 46 s x 1.15 rounds up to 7.
+    timeout-minutes: 7
+    # packages: write pushes the leg's image by digest; nothing here writes to the repository.
+    permissions:
+      contents: read
+      packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          cleanup: false
+          # provenance-add-gha=false keeps GitHub's event payload out of any BuildKit provenance
+          # predicate. image= is the driver's own default BuildKit image: the copy of
+          # moby/buildkit:buildx-stable-1 in .github/ci-images.yaml.
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        timeout-minutes: 5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          # The action logs its metadata even with provenance: false. Keep the event payload out
+          # of that log and the separate build summary.
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        # No layer cache: each build reads only the recipe and the snapshot it pins
+        # (GHSA-f2v9-hprr-32q3).
+        with:
+          context: .github/ci-tools
+          file: .github/ci-tools/ci-tools.Dockerfile
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          # The commit agent-infra's check holds to main and to the attestation's source digest.
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      # A matrix job output would keep only one leg's digest, so each leg keeps an artifact.
+      - name: Save the platform digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          if [[ ! $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The $PLATFORM build returned no valid digest." >&2
+            exit 1
+          fi
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digest-${PLATFORM#*/}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-tools-image-digest-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/digest-*
+          if-no-files-found: error
+          # A re-run of one failed leg replaces that leg's artifact.
+          overwrite: true
+
+  index:
+    needs: build
+    runs-on: ubuntu-24.04
+    # ci-image-build.yaml's publish job, which ran these steps for this recipe: 15 s in run
+    # 50690735077 (job 156418076461). 15 s x 1.15 rounds to 18 s, so the 2-minute floor.
+    timeout-minutes: 2
+    # packages: write pushes the index and its tag.
+    permissions:
+      packages: write
+    cache-mode: none
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ci-tools-image-digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The tag names the commit, so no later run moves it and the package keeps the index. The
+      # digest is read from this push's metadata, not from the tag.
+      - name: Create and tag the index
+        id: index
+        run: |
+          sources=()
+          for arch in amd64 arm64; do
+            file="$RUNNER_TEMP/digests/digest-$arch"
+            if [ ! -f "$file" ]; then
+              echo "::error::No digest artifact for linux/$arch." >&2
+              exit 1
+            fi
+            child=$(<"$file")
+            if [[ ! $child =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid digest in the linux/$arch artifact." >&2
+              exit 1
+            fi
+            sources+=("$IMAGE@$child")
+          done
+          tag="ci-tools-$GITHUB_SHA"
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
+            --tag "$IMAGE:$tag" "${sources[@]}"
+          digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::imagetools create reported no valid digest for $IMAGE:$tag." >&2
+            exit 1
+          fi
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf '%s@%s\ntag: %s:%s\n' "$IMAGE" "$digest" "$IMAGE" "$tag"
+          {
+            printf '### CI tools image\n\n`%s@%s`\n\nTag: `%s:%s`\n\n' "$IMAGE" "$digest" "$IMAGE" "$tag"
+            printf 'Built from %s on main. Pin the digest; the attest job attests it.\n' "$GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  attest:
+    needs: index
+    runs-on: ubuntu-24.04
+    # The attest job of every image workflow here has 10 minutes; ci-image-build.yaml's took 5 s
+    # in run 50690735077 (job 156418169935).
+    timeout-minutes: 10
+    # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
+    # write stores the attestation with GitHub, not the registry, so no packages scope.
+    permissions:
+      id-token: write
+      attestations: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.index.outputs.digest }}

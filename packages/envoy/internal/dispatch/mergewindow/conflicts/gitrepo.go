@@ -145,6 +145,33 @@ type repository struct {
 	gitStats         map[string]GitCommandStats
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
+	// format is the object format the repository's clone is made in, sha1 or sha256: the format
+	// of the commits a fetch names (objectFormatOf), else what the clone on disk reads as, recorded
+	// by create; nil before the first clone. Every comparison repository is made in it, since git
+	// fetches into no repository of another format. Written under r.fetch.
+	format atomic.Pointer[string]
+}
+
+// objectFormat is the object format the repository's clone and comparisons are made in: the one
+// create recorded, else sha1.
+func (r *repository) objectFormat() string {
+	if format := r.format.Load(); format != nil {
+		return *format
+	}
+	return "sha1"
+}
+
+// objectFormatOf is the object format a whole commit id is spelled in: sha256 for 64 hex digits,
+// sha1 for 40, and "" for anything else (shaRule).
+func objectFormatOf(sha string) string {
+	switch {
+	case !shaRule.MatchString(sha):
+		return ""
+	case len(sha) == 64:
+		return "sha256"
+	default:
+		return "sha1"
+	}
 }
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
@@ -409,7 +436,13 @@ func (r *repository) recordHaveCommit(sha string) {
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
-	if err := r.create(ctx); err != nil {
+	named := ""
+	for _, sha := range shas {
+		if named = objectFormatOf(sha); named != "" {
+			break
+		}
+	}
+	if err := r.create(ctx, named); err != nil {
 		return false, err
 	}
 	var unknown []string
@@ -487,22 +520,56 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	return true, err
 }
 
-// create makes the clone when it has none. It initialises a repository beside the clone and
-// renames it into place, so a setup that stops part of the way leaves no clone; a directory with
-// no HEAD is no clone and is replaced, and what the repository kept of it, its known commits, its
-// kept results and its base, goes with it. The clone's remote lives in no file: every git call
-// names it (execute).
-func (r *repository) create(ctx context.Context) error {
+// create makes the clone when it has none, in the object format named, the format of the commits
+// the request names, or with none named the format already recorded, else sha1. It initialises a
+// repository beside the clone and renames it into place, so a setup that stops part of the way
+// leaves no clone; a directory with no HEAD is no clone and is replaced, and what the repository
+// kept of it, its known commits, its kept results and its base, goes with it. An empty clone of the
+// other format than named, which a request that named no commit (a staging-ref delete) made before
+// the format was known, is replaced too, since git fetches into no repository of another format:
+// under the objects lock, which callers take after r.fetch as moveBase does, so no question reads
+// it, and with the pooled comparison repositories, made in its format. A clone that holds objects
+// is kept, and the request fails at its fetch, as for a commit the origin lacks: the worker's API
+// takes a whole commit of either length from its caller, and one of the wrong length must not wipe
+// the clone's commits and kept results. The clone's remote lives in no file: every git call names
+// it (execute). Callers must hold r.fetch.
+func (r *repository) create(ctx context.Context, named string) error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("prepare the worker's git directories: %w", err)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err == nil {
-		return nil
+		if r.format.Load() == nil {
+			out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "rev-parse", "--show-object-format")
+			if err != nil {
+				return fmt.Errorf("read the clone's object format: %w", err)
+			}
+			kept := strings.TrimSpace(string(out))
+			r.format.Store(&kept)
+		}
+		if named == "" || named == r.objectFormat() {
+			return nil
+		}
+		if held, err := r.holdsObjects(ctx); err != nil || held {
+			return err
+		}
+		r.objects.Lock()
+		defer r.objects.Unlock()
+		r.compMu.Lock()
+		for _, dir := range r.compPool {
+			_ = os.RemoveAll(dir)
+		}
+		r.compPool = nil
+		r.compMu.Unlock()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	format := named
+	if format == "" {
+		format = r.objectFormat()
+	}
+	r.format.Store(&format)
 	clear(r.haveCommits)
 	r.landings.clear()
 	r.befores.clear()
@@ -529,6 +596,20 @@ func (r *repository) create(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// holdsObjects answers whether the clone holds an object, loose or packed (git count-objects).
+func (r *repository) holdsObjects(ctx context.Context) (bool, error) {
+	out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "count-objects", "-v")
+	if err != nil {
+		return false, fmt.Errorf("count the clone's objects: %w", err)
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if name, value, ok := strings.Cut(line, ": "); ok && (name == "count" || name == "in-pack") && value != "0" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // worked counts one fetch, comparison or forward-merge answer, and starts a maintenance pass after
@@ -1456,9 +1537,10 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 	return false, err
 }
 
-// initBare makes the runner's directory an empty bare repository.
+// initBare makes the runner's directory an empty bare repository in its repository's object
+// format (repository.objectFormat).
 func (g *gitRunner) initBare(ctx context.Context) error {
-	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--", g.dir)
+	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+g.repo.objectFormat(), "--", g.dir)
 	return err
 }
 

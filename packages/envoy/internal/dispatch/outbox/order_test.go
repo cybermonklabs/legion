@@ -864,13 +864,17 @@ func frozenDatabaseClock(t *testing.T, database *store.Store) (*store.Store, tim
 	`, frozen.UTC().Format(time.RFC3339Nano)), nil), frozen
 }
 
-// databaseMoment makes unqualified now() on the returned store follow the hold clock.
-// Move the database first so a renewal fired by the clock observes the new moment.
+// databaseMoment makes unqualified now() and clock_timestamp() on the returned store follow the
+// hold clock: a renewal stamps its expiry with now() and reads whether the row is still live with
+// clock_timestamp() (duty's renewHold). Move the database first so a renewal fired by the clock
+// observes the new moment.
 func databaseMoment(t *testing.T, database *store.Store, fake *clocktest.Fake) (*store.Store, func(time.Time)) {
 	t.Helper()
 	timed := storeWithClock(t, database, `
 		create table testclock.moment (stamp timestamptz not null);
 		create function testclock.now() returns timestamptz language sql stable
+			as $$ select stamp from testclock.moment $$;
+		create function testclock.clock_timestamp() returns timestamptz language sql stable
 			as $$ select stamp from testclock.moment $$;
 	`, func() {
 		if _, err := database.Pool.Exec(t.Context(), `insert into testclock.moment values ($1)`, fake.Now()); err != nil {

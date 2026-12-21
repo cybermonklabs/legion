@@ -84,7 +84,8 @@ oci.pull(
 
 # The clickhouse-server row: the Image of the event store's image helper
 # (packages/envoy/internal/eventstoreimage), the ClickHouse the event store's container tests start
-# (telemetry_containers_test and the event_store_containers_test of cmd/dispatch and cmd/listener).
+# (the telemetry_containers_*_test parts of internal/dispatch/telemetry and the
+# event_store_containers_test of cmd/dispatch and cmd/listener).
 oci.pull(
     name = "ci_clickhouse_server",
     digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",

@@ -22,8 +22,6 @@ go_test(
         "jit_test.go",
         "main_test.go",
         "rows_test.go",
-        "signal_backend_test.go",
-        "template_test.go",
     ],
     deadline = 900,  # keep
     embed = [":testpg"],

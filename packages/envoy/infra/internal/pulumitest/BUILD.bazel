@@ -34,7 +34,6 @@ go_test(
     race = "on",  # keep
     deps = [
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
-        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
     ],
 )
