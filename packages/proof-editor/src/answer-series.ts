@@ -152,14 +152,22 @@ interface Unmarked {
 }
 
 /**
- * A socket's join window: the socket; and the frames it holds, as the connection's apply of each,
- * in the order they came, until it ends at the bound: it then holds none, and the page applies each
+ * A socket's join window: the socket; the frames it holds, as the connection's apply of each, in
+ * the order they came, until it ends at the bound: it then holds none, and the page applies each
  * frame of that socket as it comes, read alone, until its marker, its SyncStep2, its close, the
- * next socket's open or the page's close.
+ * next socket's open or the page's close; and whether the page reported a fallback for it, which
+ * it does once (`readAlone`).
  */
 interface JoinWindow {
   readonly socket: unknown;
   held: (() => void)[] | undefined;
+  reported: boolean;
+}
+
+/** Frames a join window applies read alone, and the fallback in force as they apply. */
+interface Alone {
+  readonly window: JoinWindow;
+  readonly fallback: AnswerFallback;
 }
 
 /** Records into `added` the clocks `transaction` added. */
@@ -193,11 +201,13 @@ function addedIn(
 }
 
 /**
- * A join window's end that reads its frames with no carry for an element they delete, as at
- * `main`, which the page reports by case: `answer-bound` where the bound ends it (`overdue`), and
- * `no-marker-reconnect` where the SyncStep2 of an answer that came with no marker ends it while it
- * holds (`takes`). A host builds the editor once its connection's first answer has applied, so the
- * editor's carry hears only a reconnect's window end (`onFallback`).
+ * A join window whose frames the page read with no carry gave `main`'s result where one of them,
+ * read alone, deleted an element the carry would have planned for (`readAlone`). The page reports
+ * it once for each window, after that frame applies, by the case in force then: `answer-bound`
+ * where the bound ended the window's hold (`overdue`), and `no-marker-reconnect` where the
+ * SyncStep2 of an answer that came with no marker ended it first (`takes`). A window none of whose
+ * frames deletes such an element reports nothing. A host builds the editor once its connection's
+ * first answer has applied, so the editor's carry hears only a reconnect's windows.
  */
 export type AnswerFallback = "answer-bound" | "no-marker-reconnect";
 
@@ -245,8 +255,15 @@ export interface AnswerSeriesReader {
    */
   onEnd(listener: (kept: boolean) => void): () => void;
   /**
-   * Calls `listener` each time a join window ends in a fallback (`AnswerFallback`), before the
-   * frames it held apply. Answers what removes it.
+   * Where `transaction` applies a frame the series reads alone (`suppresses`) and its join window
+   * has reported no fallback, asks `gaveMainsResult` whether the frame deleted an element the
+   * carry would have planned for, and where it did, reports the window's fallback in force
+   * (`AnswerFallback`) to the `onFallback` listeners: once for each window.
+   */
+  readAlone(transaction: Y.Transaction, gaveMainsResult: () => boolean): void;
+  /**
+   * Calls `listener` each time the series reports a join window's fallback (`readAlone`).
+   * Answers what removes it.
    */
   onFallback(listener: (fallback: AnswerFallback) => void): () => void;
 }
@@ -309,8 +326,8 @@ export class AnswerSeries implements AnswerSeriesReader {
   private readonly fallbackListeners = new Set<(fallback: AnswerFallback) => void>();
   /** The join window of the page's latest socket, while it holds or reads past the bound. */
   private window: JoinWindow | undefined;
-  /** Whether the series is applying a frame read alone (`suppresses`). */
-  private suppressing = false;
+  /** The frames being applied read alone (`suppresses`), with their window's fallback in force. */
+  private alone: Alone | undefined;
   private destroyed = false;
   /** The timer of `ANSWER_BOUND_MS` that runs from the SyncStep1 of a window's socket. */
   private bound: ReturnType<typeof setTimeout> | undefined;
@@ -394,7 +411,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     if (unmarked !== undefined && unmarked.socket !== socket) this.socketClosed(unmarked.socket);
     const window = this.window;
     if (window !== undefined && window.socket !== socket) this.socketClosed(window.socket);
-    this.window ??= { held: [], socket };
+    this.window ??= { held: [], reported: false, socket };
   }
 
   /**
@@ -402,8 +419,9 @@ export class AnswerSeries implements AnswerSeriesReader {
    * connection applies it, and `apply`, which applies it as the connection does. Answers whether
    * the series takes it: it then calls `apply` at most once. The join window of `socket` holds
    * it until the window ends; an unmarked SyncStep2 applies the frames it held, then itself, each
-   * read alone (`suppresses`). After the bound the series applies it now, read alone, until the
-   * marker or the SyncStep2 of `socket`.
+   * read alone (`suppresses`) with `no-marker-reconnect` in force. After the bound the series
+   * applies it now, read alone with `answer-bound` in force, until the marker or the SyncStep2 of
+   * `socket`.
    */
   takes(socket: unknown, last: boolean, apply: () => void): boolean {
     const window = this.window;
@@ -411,15 +429,14 @@ export class AnswerSeries implements AnswerSeriesReader {
     const { held } = window;
     if (held === undefined) {
       if (last) this.window = undefined;
-      this.apply([apply], true);
+      this.apply([apply], { fallback: "answer-bound", window });
       return true;
     }
     held.push(apply);
     if (last) {
       this.window = undefined;
       this.stopBound();
-      for (const listener of this.fallbackListeners) listener("no-marker-reconnect");
-      this.apply(held, true);
+      this.apply(held, { fallback: "no-marker-reconnect", window });
     }
     return true;
   }
@@ -454,9 +471,9 @@ export class AnswerSeries implements AnswerSeriesReader {
   /**
    * Neither a marker nor a SyncStep2 came on `socket` within `ANSWER_BOUND_MS` of the page's
    * SyncStep1: its join window ends as at an unmarked SyncStep2, its frames applied in the order
-   * they came, each read alone (`suppresses`). The page holds no more of that socket's frames, but
-   * reads each alone as it comes until the marker or SyncStep2 of that socket: until then it can
-   * lack what such a frame was built on.
+   * they came, each read alone (`suppresses`), but with `answer-bound` in force. The page holds no
+   * more of that socket's frames, but reads each alone as it comes until the marker or SyncStep2
+   * of that socket: until then it can lack what such a frame was built on.
    */
   overdue(socket: unknown): void {
     this.bound = undefined;
@@ -464,8 +481,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     if (window === undefined || window.socket !== socket || window.held === undefined) return;
     const { held } = window;
     window.held = undefined;
-    for (const listener of this.fallbackListeners) listener("answer-bound");
-    this.apply(held, true);
+    this.apply(held, { fallback: "answer-bound", window });
   }
 
   /**
@@ -630,7 +646,15 @@ export class AnswerSeries implements AnswerSeriesReader {
   }
 
   suppresses(transaction: Y.Transaction): boolean {
-    return this.suppressing && transaction.origin === this.origin;
+    return this.alone !== undefined && transaction.origin === this.origin;
+  }
+
+  readAlone(transaction: Y.Transaction, gaveMainsResult: () => boolean): void {
+    const alone = this.alone;
+    if (alone === undefined || transaction.origin !== this.origin || alone.window.reported) return;
+    if (!gaveMainsResult()) return;
+    alone.window.reported = true;
+    for (const listener of this.fallbackListeners) listener(alone.fallback);
   }
 
   /** Takes the last transaction to begin while a message's format cleanup may begin (`cleanup`). */
@@ -693,7 +717,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     this.closed();
     // In a task after this part's, as a live frame after the answer comes, once the carry this
     // part planned, which the editor writes in a microtask, has been written.
-    if (waiting.length > 0) queueMicrotask(() => this.apply(waiting, false));
+    if (waiting.length > 0) queueMicrotask(() => this.apply(waiting, undefined));
   };
 
   /**
@@ -734,14 +758,15 @@ export class AnswerSeries implements AnswerSeriesReader {
   }
 
   /**
-   * Applies `frames` in the order they came, each read alone where `suppressed`, unless the page
-   * closed. A frame whose apply throws throws again from a microtask, and the frames after it still
-   * apply, as each frame from the socket applies on its own.
+   * Applies `frames` in the order they came, each read alone where `alone` names their window and
+   * its fallback in force, unless the page closed. A frame whose apply throws throws again from a
+   * microtask, and the frames after it still apply, as each frame from the socket applies on its
+   * own.
    */
-  private apply(frames: readonly (() => void)[], suppressed: boolean): void {
+  private apply(frames: readonly (() => void)[], alone: Alone | undefined): void {
     if (this.destroyed) return;
-    const outer = this.suppressing;
-    this.suppressing = suppressed;
+    const outer = this.alone;
+    this.alone = alone;
     try {
       for (const frame of frames) {
         try {
@@ -753,7 +778,7 @@ export class AnswerSeries implements AnswerSeriesReader {
         }
       }
     } finally {
-      this.suppressing = outer;
+      this.alone = outer;
     }
   }
 }

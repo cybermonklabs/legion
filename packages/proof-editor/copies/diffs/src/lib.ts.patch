@@ -403,7 +403,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +368,114 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +368,109 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -466,13 +466,8 @@
 +   *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
 +   *  it saves as markdown. */
 +  proofMarks?: boolean;
-+  /** Where the page reports each delete its log of deliberate deletes makes of another writer's
-+   *  character or pasted item, each replaced element whose alignment the size bound sends to the
-+   *  fallback, and each reading it makes with no carry: a reconnect's join window that the answer
-+   *  bound or an answer with no marker ends, and a transaction whose placements the relay-race
-+   *  guard withholds (./structural-carry-plugin.ts). It is asked first whether it is enabled, and
-+   *  told the case and, for an alignment fallback, the two lengths alone. Without one, nothing is
-+   *  reported. */
++  /** Where the page reports each case `DeliberateDeleteReporter` (./structural-carry-plugin.ts)
++   *  names. Without one, nothing is reported. */
 +  deliberateDeleteReporter?: DeliberateDeleteReporter;
 +  /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
 +   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
@@ -522,7 +517,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +484,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +479,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -634,7 +629,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +595,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +590,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -648,7 +643,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +626,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +621,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -665,7 +660,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +640,285 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +635,285 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -970,7 +965,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +928,128 @@ export async function createProofEditor(
+@@ -304,49 +923,128 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1110,7 +1105,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1057,211 @@ export async function createProofEditor(
+@@ -354,91 +1052,211 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1367,7 +1362,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1271,149 @@ export async function createProofEditor(
+@@ -448,16 +1266,149 @@ export async function createProofEditor(
        }
        return null;
      },

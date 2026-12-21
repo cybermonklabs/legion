@@ -427,13 +427,8 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
-  /** Where the page reports each delete its log of deliberate deletes makes of another writer's
-   *  character or pasted item, each replaced element whose alignment the size bound sends to the
-   *  fallback, and each reading it makes with no carry: a reconnect's join window that the answer
-   *  bound or an answer with no marker ends, and a transaction whose placements the relay-race
-   *  guard withholds (./structural-carry-plugin.ts). It is asked first whether it is enabled, and
-   *  told the case and, for an alignment fallback, the two lengths alone. Without one, nothing is
-   *  reported. */
+  /** Where the page reports each case `DeliberateDeleteReporter` (./structural-carry-plugin.ts)
+   *  names. Without one, nothing is reported. */
   deliberateDeleteReporter?: DeliberateDeleteReporter;
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
    *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */

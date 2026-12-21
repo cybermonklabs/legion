@@ -21,7 +21,8 @@
  * An error in the reading of a transaction never reaches the Yjs apply that runs the listener:
  * the page carries nothing for that transaction and says so in one `console.warn` line. An error
  * in a write never reaches the build's adoption or the microtask, nor stops the writes after it:
- * that write is dropped with one `console.warn` line.
+ * that write is dropped with one `console.warn` line. An error in the host's reporter drops only
+ * what it would have reported, with one `console.warn` line.
  */
 
 import type { Attrs, Mark, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
@@ -48,6 +49,7 @@ import type {
   CarryPlan,
   Marks,
 } from "./structural-carry-types";
+import { deletesAPlannedElement } from "./structural-carry-units";
 
 /**
  * The Yjs transaction meta of a carry's writes: the `ItemRange`s each deleted, which the log of
@@ -68,7 +70,7 @@ export const PROMOTION_TR_META = "proof-editor:promotion";
  * The case a report names: a fresh character of another writer or a paste that the page's log of
  * deliberate deletes deleted; a replaced element that took the fallback: no band within the
  * alignment's size bound aligned it, or the page could not allocate its table; or a reading with
- * no carry for what a frame deletes, as at `main`: a join window's end in a fallback
+ * no carry for what a frame deletes, as at `main`: a join window that reads frames so
  * (`AnswerFallback`), or a transaction whose placements the relay-race guard withheld
  * (`CarryPlan.withheld`).
  */
@@ -81,10 +83,10 @@ export type DeliberateDeleteCase =
 /**
  * The host's report of each compensating delete the page makes through its log of deliberate
  * deletes, of each replaced element that takes the fallback above the alignment's size bound, and
- * of each join window's end in a fallback and each transaction whose placements the relay-race
- * guard withheld. `enabled` is asked first, and when it answers false nothing more is built or
- * called. `report` is told the case and, for an alignment fallback, the characters of the whole
- * element and of its target's: no document text, no block id and no item id.
+ * of each join window that reads frames with no carry and each transaction whose placements the
+ * relay-race guard withheld. `enabled` is asked first, and when it answers false nothing more is
+ * built or called. `report` is told the case and, for an alignment fallback, the characters of the
+ * whole element and of its target's: no document text, no block id and no item id.
  */
 export interface DeliberateDeleteReporter {
   enabled(): boolean;
@@ -233,7 +235,9 @@ export class StructuralCarry {
     this.series = answerSeriesOf(doc);
     this.endsListening = this.series?.onEnd(this.seriesEnded);
     this.fallbacksListening =
-      reporter === undefined ? undefined : this.series?.onFallback(this.seriesFellBack);
+      reporter === undefined
+        ? undefined
+        : this.series?.onFallback((fallback) => this.report(fallback));
   }
 
   /**
@@ -400,14 +404,25 @@ export class StructuralCarry {
   };
 
   /**
-   * Reports a join window's end in a fallback. The series calls it from the connection's own apply
-   * of a frame or from its timer, which a host's error in it would stop.
+   * Hands `report` to the host where its monitoring is on. An error in the host's reporter reaches
+   * neither the carry of the transaction being read nor the series' apply of a frame or its timer,
+   * which report a join window's reading: the report is dropped.
    */
-  private readonly seriesFellBack = (fallback: AnswerFallback): void => {
-    dropOnFailure("the report of a fallback", () => {
-      if (this.reporter?.enabled() === true) this.reporter.report(fallback);
-    });
-  };
+  private report(...report: Parameters<DeliberateDeleteReporter["report"]>): void {
+    const what = `the report of ${report[0]}`;
+    const reporter = this.enabledReporter(what);
+    if (reporter !== undefined) dropOnFailure(what, () => reporter.report(...report));
+  }
+
+  /**
+   * The host's reporter where its monitoring is on. An error in its `enabled` reads as off: `what`
+   * would have been reported is dropped, with one `console.warn` line.
+   */
+  private enabledReporter(what: string): DeliberateDeleteReporter | undefined {
+    const { reporter } = this;
+    if (reporter === undefined) return undefined;
+    return dropOnFailure(what, () => reporter.enabled()) === true ? reporter : undefined;
+  }
 
   /**
    * Plans the carry of `transaction` as `reading` reads it. It plans nothing for an element whose
@@ -416,34 +431,46 @@ export class StructuralCarry {
    * series names the replacer of each element whose copy it holds, and of no other. Nor does it
    * for an element that a frame deletes which a join window with no marker held, the SyncStep2
    * that ended it, or a frame its socket brought after the bound until its marker or SyncStep2
-   * (`AnswerSeriesReader.suppresses`).
+   * (`AnswerSeriesReader.suppresses`): where such a frame deletes an element the plan would have
+   * read, it hands the series the window's fallback to report (`AnswerSeriesReader.readAlone`).
    */
   private carry(transaction: Y.Transaction, reading: AnswerReading): void {
     const caret = this.carets.get(transaction);
     this.carets.delete(transaction);
     const parked = this.parked.get(transaction);
     this.parked.delete(transaction);
+    const read = reading.whole ? reading.view : transaction;
+    const earlierCopy = this.series?.earlierCopies(transaction);
+    const suppressed = this.series?.suppresses(transaction) === true;
     const plan = planCarry(
-      reading.whole ? reading.view : transaction,
+      read,
       this.ownClients,
       this.log,
       this.pendingMoves,
       this.unwrittenDeletes(),
       parked === undefined ? undefined : () => parksMore(parked, this.doc),
-      this.series?.earlierCopies(transaction),
-      this.series?.suppresses(transaction)
+      earlierCopy,
+      suppressed
     );
-    if (plan === undefined) return;
-    if (plan.withheld && this.reporter?.enabled() === true) {
-      this.reporter.report("relay-race-withheld");
+    if (suppressed && this.reporter !== undefined) {
+      this.series?.readAlone(transaction, () =>
+        deletesAPlannedElement(
+          read,
+          this.ownClients,
+          this.log,
+          this.pendingMoves,
+          this.unwrittenDeletes(),
+          earlierCopy
+        )
+      );
     }
+    if (plan === undefined) return;
+    if (plan.withheld) this.report("relay-race-withheld");
     for (const [element, target] of plan.fallbacks) {
       console.warn(
         `structural carry: matched no character of an element of ${element} characters with its target's ${target}: its band needed more than ${ALIGNMENT_BOUND} cells, or the page could not allocate its table or band, so the page's own characters of the element that the writer is not shown to have seen go at the start of its target`
       );
-      if (this.reporter?.enabled() === true) {
-        this.reporter.report("alignment-fallback", [element, target]);
-      }
+      this.report("alignment-fallback", [element, target]);
     }
     const work = workOf(plan, caret, this.view.state.schema);
     this.pendingMoves.settle(plan);
@@ -477,11 +504,12 @@ export class StructuralCarry {
    * Deletes the items `deletes` names, by id, in one Yjs transaction the binding draws: origin
    * `ySyncPluginKey`, meta `addToHistory` false, so neither Undo brings back a character the person
    * deleted, and `STRUCTURAL_CARRY_META` naming what it deleted. Deletes only live text and
-   * elements, through `deleteItemRanges`. Reports each delete it made to the host.
+   * elements, through `deleteItemRanges`. Reports each delete it made to the host, asking once
+   * whether its monitoring is on: an error in the host's reporter drops reports alone.
    */
   private applyDeletes(deletes: readonly CarryDelete[]): void {
     if (deletes.length === 0) return;
-    const reporter = this.reporter?.enabled() === true ? this.reporter : undefined;
+    const reporter = this.enabledReporter("the reports of compensating deletes");
     const made = reporter === undefined ? undefined : new Set<CarryDelete>();
     const fresh = this.doc._transaction === null;
     this.marker.mark("carry", () => {
@@ -496,7 +524,10 @@ export class StructuralCarry {
       }, ySyncPluginKey);
     });
     if (made === undefined || reporter === undefined) return;
-    for (const each of deletes) if (made.has(each)) reporter.report(each.kind);
+    for (const each of deletes) {
+      if (!made.has(each)) continue;
+      dropOnFailure(`the report of ${each.kind}`, () => reporter.report(each.kind));
+    }
   }
 
   /**
@@ -755,15 +786,17 @@ function excludedItems(transaction: Y.Transaction): ItemRange[] {
 }
 
 /**
- * Runs `write`; an error in it reaches neither its caller nor the writes after it: `what` it
- * wrote is dropped, with one `console.warn` line.
+ * Runs `write` and answers what it answers; an error in it reaches neither its caller nor the
+ * writes after it: `what` it wrote is dropped, with one `console.warn` line, and it answers
+ * undefined.
  */
-function dropOnFailure(what: string, write: () => void): void {
+function dropOnFailure<T>(what: string, write: () => T): T | undefined {
   try {
-    write();
+    return write();
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.warn(`structural carry: dropped ${what}, whose write failed: ${reason}`);
+    return undefined;
   }
 }
 

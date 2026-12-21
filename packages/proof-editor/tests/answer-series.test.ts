@@ -1,6 +1,11 @@
 import { describe, expect, jest, spyOn, test } from "bun:test";
 import * as Y from "yjs";
-import { ANSWER_BOUND_MS, AnswerSeries, answerSeriesOf } from "../src/answer-series";
+import {
+  ANSWER_BOUND_MS,
+  type AnswerFallback,
+  AnswerSeries,
+  answerSeriesOf,
+} from "../src/answer-series";
 import type { ItemId } from "../src/item-ranges";
 import { applyYield } from "../src/promotion-yield";
 
@@ -871,6 +876,146 @@ describe("a socket's join window", () => {
       taken: [true, true],
     });
     expect(play(true).seen).toEqual([["", false]]);
+  });
+
+  /**
+   * Watches `page` as the carry does: for each frame the series reads alone, it tells the series
+   * whether the frame gave `main`'s result, here whether it deleted anything (`readAlone`). Answers
+   * each fallback the series reports, with the page's text as it reports it.
+   */
+  const carryReading = (page: Y.Doc, series: AnswerSeries): [AnswerFallback, string][] => {
+    page.on("afterTransaction", (transaction: Y.Transaction) => {
+      series.readAlone(transaction, () => transaction.deleteSet.clients.size > 0);
+    });
+    const reports: [AnswerFallback, string][] = [];
+    series.onFallback((fallback) => reports.push([fallback, page.getText("t").toString()]));
+    return reports;
+  };
+
+  test("reports answer-bound once for a window the bound ends while it holds a frame that deletes, after that frame applies; a frame its socket brings after the bound that deletes reports nothing more", () => {
+    jest.useFakeTimers();
+    try {
+      const { arrive, deleted, live, page, series, typed } = connection();
+      live(typed("abc"));
+      const reports = carryReading(page, series);
+      series.socketOpened(SOCKET);
+      series.syncStep1Written(SOCKET);
+      arrive(SOCKET, deleted(1));
+      jest.advanceTimersByTime(ANSWER_BOUND_MS);
+      const atTheBound = [...reports];
+      arrive(SOCKET, deleted(1));
+      series.destroy();
+      expect({ atTheBound, reports }).toEqual({
+        atTheBound: [["answer-bound", "bc"]],
+        reports: [["answer-bound", "bc"]],
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("reports nothing at the bound for a window that holds only a frame that deletes nothing, nor for a frame after the bound that only types; then answer-bound once, after the first frame its socket brings after the bound that deletes", () => {
+    jest.useFakeTimers();
+    try {
+      const { arrive, deleted, live, page, series, typed } = connection();
+      live(typed("abc"));
+      const reports = carryReading(page, series);
+      series.socketOpened(SOCKET);
+      series.syncStep1Written(SOCKET);
+      arrive(SOCKET, typed("d"));
+      jest.advanceTimersByTime(ANSWER_BOUND_MS);
+      const atTheBound = [...reports];
+      arrive(SOCKET, typed("e"));
+      const typing = [...reports];
+      arrive(SOCKET, deleted(1));
+      arrive(SOCKET, deleted(1));
+      series.destroy();
+      expect({ atTheBound, reports, typing }).toEqual({
+        atTheBound: [],
+        reports: [["answer-bound", "bcde"]],
+        typing: [],
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("reports nothing for a window the bound ends none of whose frames deletes, which then ends: at its marker, its SyncStep2 or its socket's close", () => {
+    const ENDS: readonly (readonly [string, (arrive: () => void, series: AnswerSeries) => void])[] =
+      [
+        [
+          "the marker",
+          (arrive, series) => {
+            series.marked(SOCKET);
+            arrive();
+          },
+        ],
+        ["the SyncStep2", (arrive) => arrive()],
+        ["the socket's close", (_arrive, series) => series.socketClosed(SOCKET)],
+      ];
+    const read = ENDS.map(([name, end]) => {
+      jest.useFakeTimers();
+      try {
+        const { arrive, page, series, typed } = connection();
+        const reports = carryReading(page, series);
+        series.socketOpened(SOCKET);
+        series.syncStep1Written(SOCKET);
+        jest.advanceTimersByTime(ANSWER_BOUND_MS);
+        arrive(SOCKET, typed("a"));
+        end(() => arrive(SOCKET, NOTHING, true), series);
+        series.destroy();
+        return [name, reports];
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+    expect(read).toEqual(ENDS.map(([name]) => [name, []]));
+  });
+
+  test("reports nothing for an answer with no marker whose SyncStep2 ends the window before the bound where none of the frames it read alone deletes", () => {
+    const { arrive, live, page, series, typed } = connection();
+    live(typed("abc"));
+    const reports = carryReading(page, series);
+    series.socketOpened(SOCKET);
+    series.syncStep1Written(SOCKET);
+    arrive(SOCKET, typed("d"));
+    arrive(SOCKET, typed("e"), true);
+    series.destroy();
+    expect({ reports, text: page.getText("t").toString() }).toEqual({
+      reports: [],
+      text: "abcde",
+    });
+  });
+
+  test("reports no-marker-reconnect once for an answer with no marker whose SyncStep2 ends the window before the bound, after the first frame it read alone that deletes", () => {
+    const { arrive, deleted, live, page, series, typed } = connection();
+    live(typed("abc"));
+    const reports = carryReading(page, series);
+    series.socketOpened(SOCKET);
+    series.syncStep1Written(SOCKET);
+    arrive(SOCKET, typed("d"));
+    arrive(SOCKET, deleted(1));
+    arrive(SOCKET, deleted(1), true);
+    series.destroy();
+    expect(reports).toEqual([["no-marker-reconnect", "bcd"]]);
+  });
+
+  test("reports answer-bound alone for an answer with no marker that passes the bound: after its first frame after the bound that deletes, and nothing at its SyncStep2, which deletes too", () => {
+    jest.useFakeTimers();
+    try {
+      const { arrive, deleted, live, page, series, typed } = connection();
+      live(typed("abc"));
+      const reports = carryReading(page, series);
+      series.socketOpened(SOCKET);
+      series.syncStep1Written(SOCKET);
+      jest.advanceTimersByTime(ANSWER_BOUND_MS);
+      arrive(SOCKET, deleted(1));
+      arrive(SOCKET, deleted(1), true);
+      series.destroy();
+      expect(reports).toEqual([["answer-bound", "bc"]]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("applies each Update its socket brings after the bound at once, read alone, a second one before any end as the first, until the marker, the SyncStep2, which it reads alone too, the socket's close, the next socket's open or the page's close; then it takes none of that socket's frames", () => {

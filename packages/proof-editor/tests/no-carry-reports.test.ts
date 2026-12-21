@@ -1,72 +1,62 @@
 /**
  * The reports of each reading the page makes with no carry, as at `main`: a reconnect's join
  * window that the answer bound ends (`answer-bound`) or that the SyncStep2 of an answer with no
- * marker ends (`no-marker-reconnect`), and a transaction whose placements the relay-race guard
- * withholds (`relay-race-withheld`). Each reports its case alone through the host's reporter, once
- * each time it runs, and asks `enabled()` first.
+ * marker ends (`no-marker-reconnect`), where a frame it reads alone deletes an element the carry
+ * would have planned for, and a transaction whose placements the relay-race guard withholds
+ * (`relay-race-withheld`). Each reports its case alone through the host's reporter, once each time
+ * it runs, and asks `enabled()` first. A host's reporter that throws drops its own reports alone:
+ * never the page's carry, its compensating deletes or its other reports.
  */
 
-import { beforeAll, describe, expect, jest, type Mock, mock, spyOn, test } from "bun:test";
-import type { Node, Schema } from "@milkdown/kit/prose/model";
-import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { getCurrentActor, setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import { ANSWER_BOUND_MS, AnswerSeries } from "../src/answer-series";
-import {
-  constructProofEditor,
-  type DeliberateDeleteReporter,
-  type ProofEditorConstruction,
-} from "../src/lib";
-import { createHeadlessProof } from "../src/lib-headless";
+import { ANSWER_BOUND_MS } from "../src/answer-series";
+import type { DeliberateDeleteReporter } from "../src/lib";
 import { parkedOf } from "../src/parked-updates";
 import { endOfTask } from "../src/progressive-build";
+import { structuralCarryOf } from "../src/structural-carry-plugin";
 import { carryWork, resetCarryWork } from "../src/structural-carry-types";
-import { elementById, positionIn, textblockId, textOf } from "./carry-documents";
-import { withDomWindow } from "./dom-window";
+import {
+  elementById,
+  findElement,
+  itemOf,
+  nodeById,
+  positionIn,
+  textblockId,
+  textOf,
+} from "./carry-documents";
+import {
+  CAROL_ALICE_BOB,
+  caretAt,
+  type Page,
+  RELAY,
+  type Room,
+  type SpyReporter,
+  spyReporter,
+  typesAs,
+  withRoom,
+} from "./carry-test-room";
 import { pressKey, typeText } from "./marks-editor";
 
-let schema: Schema;
-let parse: (markdown: string) => Node;
-
-beforeAll(async () => {
-  const proof = await createHeadlessProof();
-  schema = proof.schema;
-  parse = (markdown) => proof.parseMarkdown(markdown);
-});
-
-const RELAY = "relay";
 /** The actor whose authorship mark the seed's text carries. */
 const SEED_AUTHOR = "human:seed";
-/** Client ids under which concurrent inserts at one place stand Carol's, Alice's, then Bob's. */
-const CLIENTS = { alice: 3, bob: 4, carol: 2 } as const;
-/** The SyncStep2 of an answer that brought everything in its earlier parts. */
-const NOTHING = Y.encodeStateAsUpdate(new Y.Doc());
-/** A list whose second item the relay-race row edits; the reconnect rows type into the first. */
+/** A list whose second item the relay-race rows edit; the reconnect rows type into the first. */
 const LIST = "- first\n- xbayz\n- last\n";
+/** A list whose second item reads c, a hard break and y. */
+const BREAK_LIST = "- first\n- c\\\n  y\n- last\n";
+/** A plain paragraph, outside any list item or table row, before a list. */
+const PARAGRAPH = "plain\n\n- first\n";
+/** What a reporter whose report throws says. */
+const DOWN = "the monitoring is down";
 
-/** A reporter, and the mocks of its two calls, which record each call. */
-interface SpyReporter {
-  readonly enabled: Mock<() => boolean>;
-  readonly report: Mock<DeliberateDeleteReporter["report"]>;
-  readonly reporter: DeliberateDeleteReporter;
-}
-
-/** A reporter whose monitoring is on or off, recording each call. */
-function spyReporter(tracking: boolean): SpyReporter {
-  const enabled = mock(() => tracking);
-  const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
-  return { enabled, report, reporter: { enabled, report } };
-}
-
-interface Page {
-  readonly doc: Y.Doc;
-  readonly view: EditorView;
-  readonly series: AnswerSeries;
-  /** The socket the page's connection runs on, as its series names it. */
-  socket: object;
-  online: boolean;
+/** A reporter whose monitoring is on and whose report throws. */
+function throwingReporter(): SpyReporter {
+  const spy = spyReporter(true);
+  spy.report.mockImplementation(() => {
+    throw new Error(DOWN);
+  });
+  return spy;
 }
 
 /** How a reconnect's answer comes: after the server's marker or with none, and after the bound. */
@@ -75,178 +65,125 @@ interface Answer {
   readonly afterTheBound: boolean;
 }
 
-interface Room {
-  readonly alice: Page;
-  readonly bob: Page;
-  readonly carol: Page;
-  /** Relays each frame `page` wrote to the server and each other page online. */
-  send(page: Page): void;
-  /**
-   * Hands what `from` wrote that Alice lacks to Alice and the server alone, by hand at the Yjs
-   * level, and leaves its frame held for Bob, whom the room's next relay hands it: the order a send
-   * path that does not keep commit order can give.
-   */
-  relayPastBob(from: Page): void;
-  /** `page` goes offline: its socket closes, and the room keeps what it misses. */
-  disconnect(page: Page): void;
-  /**
-   * `page` reconnects as its transport does: its socket opens, it writes its SyncStep1, the room's
-   * broadcasts of what it missed reach the new socket before the answer, `held` runs, and the
-   * server's answer then comes in a part and an empty SyncStep2, as `answer` says.
-   */
-  reconnect(page: Page, answer: Answer, held: () => void): void;
-  /** Relays every frame still held until none is, a task at a time. */
-  settle(): Promise<void>;
+/** The room with Carol's page in it. */
+type Trio = Room & { readonly carol: Page };
+
+/**
+ * Opens Alice's, Carol's and Bob's editors on `markdown`, whose text the seed writer typed, in a
+ * room that relays each frame as its sender wrote it and broadcasts to a reconnecting page what
+ * it missed before the answer, with no marker unless a row writes one. Bob's page hands its
+ * reports to `reporter`, where one is given.
+ */
+async function inRoom(
+  markdown: string,
+  reporter: DeliberateDeleteReporter | undefined,
+  run: (room: Trio) => Promise<void> | void
+): Promise<void> {
+  const options = {
+    author: SEED_AUTHOR,
+    beforeTheAnswer: "the last batch's updates",
+    bob: { reporter },
+    carol: true,
+    clients: CAROL_ALICE_BOB,
+    marker: false,
+    relay: "sender",
+  } as const;
+  await withRoom(markdown, options, async (room) => {
+    const { carol } = room;
+    if (carol === undefined) throw new Error("the room has no Carol");
+    await run({ ...room, carol });
+  });
 }
 
 /**
- * Opens Alice's, Carol's and Bob's editors on `markdown`, whose text the seed writer typed, each
- * with its document's answer series made before its editor, as the transport makes it. Bob's page
- * hands its reports to `reporter`.
+ * Hands what `from` wrote that Alice lacks to Alice and the server alone, by hand at the Yjs level,
+ * and leaves its frame held for Bob, whom the room's next relay hands it: the order a send path
+ * that does not keep commit order can give.
  */
-async function withRoom(
-  markdown: string,
-  reporter: DeliberateDeleteReporter,
-  run: (room: Room) => Promise<void> | void
-): Promise<void> {
-  const server = new Y.Doc();
-  server.clientID = 1;
-  const parsed = parse(markdown);
-  const authored = schema.marks.proofAuthored.create({ by: SEED_AUTHOR });
-  const seeded = EditorState.create({ doc: parsed }).tr.addMark(0, parsed.content.size, authored);
-  prosemirrorToYXmlFragment(seeded.doc, server.getXmlFragment("prosemirror"));
-  const seed = Y.encodeStateAsUpdate(server);
-  const docs: Y.Doc[] = [server];
-  const pending: { readonly from: Y.Doc; readonly update: Uint8Array }[] = [];
-  const pages: Page[] = [];
-  const constructions: ProofEditorConstruction[] = [];
-  const missed = new Map<Page, Uint8Array[]>();
-  const hand = (page: Page, frame: Uint8Array, last = false): void => {
-    const apply = (): void => {
-      page.series.arriving(last);
-      Y.applyUpdate(page.doc, frame, RELAY);
-    };
-    if (!page.series.takes(page.socket, last, apply)) apply();
-  };
-  const relay = (from: Y.Doc, update: Uint8Array): void => {
-    Y.applyUpdate(server, update, RELAY);
-    for (const page of pages) {
-      if (page.doc === from) continue;
-      if (page.online) hand(page, update);
-      else missed.get(page)?.push(update);
-    }
-  };
-  const take = (doc: Y.Doc): Uint8Array[] => {
-    const frames: Uint8Array[] = [];
-    for (let index = 0; index < pending.length; ) {
-      if (pending[index].from === doc) frames.push(pending.splice(index, 1)[0].update);
-      else index += 1;
-    }
-    return frames;
-  };
+function relayPastBob(room: Room, from: Page): void {
+  const update = Y.encodeStateAsUpdate(from.doc, Y.encodeStateVector(room.alice.doc));
+  Y.applyUpdate(room.server, update, RELAY);
+  Y.applyUpdate(room.alice.doc, update, RELAY);
+}
+
+/**
+ * Bob reconnects as his transport does: his socket opens, he writes his SyncStep1, the room's
+ * broadcast of what he missed reaches the new socket before the answer, `held` runs, the server's
+ * marker comes where `answer` says, the bound passes where it says, and the server's answer then
+ * comes as ygo cuts it.
+ */
+function reconnectBob(room: Room, { afterTheBound, marker }: Answer, held: () => void): void {
+  const { bob } = room;
   try {
-    await withDomWindow(async (window) => {
-      const open = async (name: string, client: number, own?: DeliberateDeleteReporter) => {
-        let series: AnswerSeries | undefined;
-        const doc = new Y.Doc({ gcFilter: () => series?.mayCollect() ?? true });
-        doc.clientID = client;
-        docs.push(doc);
-        Y.applyUpdate(doc, seed, RELAY);
-        doc.on("update", (update: Uint8Array, origin: unknown) => {
-          if (origin !== RELAY) pending.push({ from: doc, update });
-        });
-        series = new AnswerSeries(doc, RELAY);
-        const root = window.document.body.appendChild(window.document.createElement("div"));
-        const construction = await constructProofEditor(root as unknown as HTMLElement, {
-          access: "edit",
-          deliberateDeleteReporter: own,
-          heatMapMode: "hidden",
-          onMarkClick: () => {},
-          onMarkHover: () => {},
-          user: { color: "#0369a1", name },
-          ydoc: doc,
-        });
-        constructions.push(construction);
-        await construction.bind();
-        const page: Page = { doc, online: true, series, socket: {}, view: construction.view };
-        pages.push(page);
-        return page;
-      };
-      try {
-        const alice = await open("alice", CLIENTS.alice);
-        const carol = await open("carol", CLIENTS.carol);
-        const bob = await open("bob", CLIENTS.bob, reporter);
-        const room: Room = {
-          alice,
-          bob,
-          carol,
-          disconnect(page) {
-            page.online = false;
-            page.series.socketClosed(page.socket);
-            missed.set(page, []);
-          },
-          reconnect(page, { afterTheBound, marker }, held) {
-            if (afterTheBound) jest.useFakeTimers();
-            try {
-              page.socket = {};
-              page.series.socketOpened(page.socket);
-              page.series.syncStep1Written(page.socket);
-              for (const frame of missed.get(page) ?? []) hand(page, frame);
-              missed.delete(page);
-              held();
-              if (marker) page.series.marked(page.socket);
-              if (afterTheBound) jest.advanceTimersByTime(ANSWER_BOUND_MS);
-            } finally {
-              jest.useRealTimers();
-            }
-            page.online = true;
-            hand(page, Y.encodeStateAsUpdate(server, Y.encodeStateVector(page.doc)));
-            hand(page, NOTHING, true);
-          },
-          relayPastBob(from) {
-            const update = Y.encodeStateAsUpdate(from.doc, Y.encodeStateVector(alice.doc));
-            Y.applyUpdate(server, update, RELAY);
-            Y.applyUpdate(alice.doc, update, RELAY);
-          },
-          send(page) {
-            for (const frame of take(page.doc)) relay(page.doc, frame);
-          },
-          async settle() {
-            for (let round = 0; round < 40; round += 1) {
-              await endOfTask();
-              const online = pages.filter((page) => page.online);
-              if (!pending.some(({ from }) => online.some((page) => page.doc === from))) return;
-              for (const page of online) room.send(page);
-            }
-            throw new Error("the room did not settle");
-          },
-        };
-        await run(room);
-      } finally {
-        for (const construction of constructions) await construction.destroy();
-        for (const page of pages) page.series.destroy();
+    room.reconnect(
+      bob,
+      "as ygo cuts it",
+      undefined,
+      () => {
+        held();
+        if (marker) bob.series.marked(bob.socket);
+        if (afterTheBound) jest.advanceTimersByTime(ANSWER_BOUND_MS);
+      },
+      () => {
+        if (afterTheBound) jest.useFakeTimers();
       }
-    });
+    );
   } finally {
-    for (const doc of docs) doc.destroy();
+    jest.useRealTimers();
   }
 }
 
-function caretAt(view: EditorView, pos: number): void {
-  view.dom.focus();
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+/** Deletes `length` tokens at content `offset` of the textblock with `unitId` in `view`. */
+function deletesAt(view: EditorView, unitId: string, offset: number, length = 1): void {
+  const at = positionIn(view.state.doc, unitId, offset);
+  view.dispatch(view.state.tr.delete(at, at + length));
 }
 
-/** Types `text` at content `offset` of the textblock with `unitId` in `view`, as `actor`. */
-function typesAs(view: EditorView, unitId: string, offset: number, text: string, actor: string) {
-  const before = getCurrentActor();
-  setCurrentActor(actor);
-  try {
-    caretAt(view, positionIn(view.state.doc, unitId, offset));
-    typeText(view, text);
-  } finally {
-    setCurrentActor(before);
+/**
+ * In c, a break and y: Bob puts a break at the start and Alice deletes the seed's c and break,
+ * which every page gets; Carol then types c before his break, which Alice gets and Bob does not.
+ */
+async function carolTypesBeforeBobsBreak(room: Trio, unitId: string): Promise<void> {
+  const { alice, bob, carol } = room;
+  const at = positionIn(bob.view.state.doc, unitId, 0);
+  bob.view.dispatch(bob.view.state.tr.insert(at, bob.view.state.schema.nodes.hardbreak.create()));
+  room.send(bob);
+  await room.settle();
+  deletesAt(alice.view, unitId, 1, 2);
+  room.send(alice);
+  await room.settle();
+  typesAs(carol.view, unitId, 0, "c", "human:carol");
+  relayPastBob(room, carol);
+}
+
+/** Presses `key` in `view` with the caret at the end of the textblock with `unitId`. */
+function tabsAtTheEnd(view: EditorView, unitId: string, key: "Tab" | "Shift-Tab" = "Tab"): void {
+  caretAt(view, positionIn(view.state.doc, unitId));
+  expect(pressKey(view, key).defaultPrevented).toBe(true);
+}
+
+/** How many list items hold the textblock with `blockId` in `doc`: 1 at the top of a list. */
+function levelOf(doc: Y.Doc, blockId: string): number {
+  let level = 0;
+  for (let parent = elementById(doc, blockId).parent; parent instanceof Y.XmlElement; ) {
+    if (parent.nodeName === "list_item") level += 1;
+    parent = parent.parent;
   }
+  return level;
+}
+
+/**
+ * The outliner's move of the item that holds `unitId` in `view` one place up, as it writes a drag:
+ * a cut, and then a paste before the item above it, each a transaction of its own.
+ */
+function movesUpInTwo(view: EditorView, unitId: string): readonly [() => void, () => void] {
+  const { node, pos } = itemOf(view.state.doc, unitId);
+  const above = view.state.doc.resolve(pos).nodeBefore;
+  if (above === null) throw new Error("no item stands above the unit's");
+  return [
+    () => view.dispatch(view.state.tr.delete(pos, pos + node.nodeSize)),
+    () => view.dispatch(view.state.tr.insert(pos - above.nodeSize, node)),
+  ];
 }
 
 /** Whether each frame Bob's page applies from the room reads alone (`AnswerSeries.suppresses`). */
@@ -267,27 +204,58 @@ function readingOf(alone: readonly boolean[]): string {
 }
 
 /**
- * Plays two reconnects of Bob's on a page that reports to `spy`. Before each, Bob goes offline and
- * Alice types a letter at the end of "first", Q and then R, which Bob misses; he reconnects, the
- * room's broadcast of her letter reaches his new socket before the answer, and the answer comes as
- * `answer` says. Answers, for each, what Bob read of "first" while his window held and a task after
- * the reconnect, how the frames he applied meanwhile read, and every report his page made so far;
- * and how often his page asked whether its monitoring is on.
+ * What Alice writes while Bob is offline: a letter at the end of "first", which deletes no
+ * element, or a move of the item that holds Bob's letter, Tab and then Shift-Tab, each of which
+ * replaces that item's element.
  */
-async function twoReconnects(answer: Answer, spy: SpyReporter) {
+type Missed = "a letter" | "a move";
+
+/**
+ * Plays two reconnects of Bob's on a page that reports to `spy`. Before each, Bob types a letter
+ * at the end of "last", B and then C, which every page gets; he goes offline, and Alice writes
+ * what `missed` says, which he misses: Q and then R at the end of "first", or Tab and then
+ * Shift-Tab on the item that holds his letter. He reconnects, the room's broadcast of her frame
+ * reaches his new socket before the answer, and the answer comes as `answer` says. Answers, for
+ * each, what Bob read while his window held and a task after the reconnect (the text of "first",
+ * or the level of his item), how the frames he applied meanwhile read, and every report his page
+ * made so far, each with what he read as it was made; and how often his page asked whether its
+ * monitoring is on.
+ */
+async function twoReconnects(answer: Answer, spy: SpyReporter, missed: Missed) {
   const reconnects: unknown[] = [];
-  await withRoom(LIST, spy.reporter, async (room) => {
+  const reports: unknown[] = [];
+  let read: () => unknown = () => undefined;
+  const reporter: DeliberateDeleteReporter = {
+    enabled: () => spy.reporter.enabled(),
+    report: (...report) => {
+      reports.push([report[0], read()]);
+      spy.reporter.report(...report);
+    },
+  };
+  await inRoom(LIST, reporter, async (room) => {
     const { alice, bob } = room;
-    const alone = watchBob(room);
     const first = textblockId(bob.view.state.doc, "first");
-    const read = () => textOf(elementById(bob.doc, first));
-    for (const letter of ["Q", "R"]) {
+    const last = textblockId(bob.view.state.doc, "last");
+    read =
+      missed === "a letter"
+        ? () => textOf(elementById(bob.doc, first))
+        : () => levelOf(bob.doc, last);
+    const alone = watchBob(room);
+    for (const step of [0, 1]) {
+      typesAs(bob.view, last, textOf(elementById(bob.doc, last)).length, "BC"[step], "human:bob");
+      room.send(bob);
+      await room.settle();
+      alone.splice(0);
       room.disconnect(bob);
-      caretAt(alice.view, positionIn(alice.view.state.doc, first));
-      typeText(alice.view, letter);
+      if (missed === "a letter") {
+        caretAt(alice.view, positionIn(alice.view.state.doc, first));
+        typeText(alice.view, "QR"[step]);
+      } else {
+        tabsAtTheEnd(alice.view, last, step === 0 ? "Tab" : "Shift-Tab");
+      }
       room.send(alice);
-      let held = "";
-      room.reconnect(bob, answer, () => {
+      let held: unknown;
+      reconnectBob(room, answer, () => {
         held = read();
       });
       await endOfTask();
@@ -295,7 +263,7 @@ async function twoReconnects(answer: Answer, spy: SpyReporter) {
         after: read(),
         held,
         reading: readingOf(alone.splice(0)),
-        reports: [...spy.report.mock.calls],
+        reports: [...reports],
       });
     }
   });
@@ -303,50 +271,86 @@ async function twoReconnects(answer: Answer, spy: SpyReporter) {
 }
 
 describe("a reconnect's join window that the answer bound ends", () => {
-  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1, his window holds Alice's letter until the bound and then applies it and the answer alone, and his page reports answer-bound once each time: twice for two such reconnects; with tracking off, the reporter is asked each time and nothing is reported; with the marker before the bound (a contrast), the answer reads as its series and nothing is reported`, async () => {
+  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1, his window holds Alice's move of the item that holds his letter until the bound and then applies it and the answer alone, and his page reports answer-bound once each time, after her move applied: twice for two such reconnects; with tracking off, the reporter is asked each time and nothing is reported; with the marker before the bound (a contrast), the answer reads as its series and nothing is reported`, async () => {
     const fallback = { afterTheBound: true, marker: false };
-    const once = [["answer-bound"]];
-    const twice = [["answer-bound"], ["answer-bound"]];
-    expect(await twoReconnects(fallback, spyReporter(true))).toEqual({
+    expect(await twoReconnects(fallback, spyReporter(true), "a move")).toEqual({
       asked: 2,
       reconnects: [
-        { after: "firstQ", held: "first", reading: "each alone", reports: once },
-        { after: "firstQR", held: "firstQ", reading: "each alone", reports: twice },
+        { after: 2, held: 1, reading: "each alone", reports: [["answer-bound", 2]] },
+        {
+          after: 1,
+          held: 2,
+          reading: "each alone",
+          reports: [
+            ["answer-bound", 2],
+            ["answer-bound", 1],
+          ],
+        },
       ],
     });
-    expect(await twoReconnects(fallback, spyReporter(false))).toEqual({
+    expect(await twoReconnects(fallback, spyReporter(false), "a move")).toEqual({
       asked: 2,
+      reconnects: [
+        { after: 2, held: 1, reading: "each alone", reports: [] },
+        { after: 1, held: 2, reading: "each alone", reports: [] },
+      ],
+    });
+    const marked = { afterTheBound: true, marker: true };
+    expect(await twoReconnects(marked, spyReporter(true), "a move")).toEqual({
+      asked: 0,
+      reconnects: [
+        { after: 2, held: 1, reading: "none alone", reports: [] },
+        { after: 1, held: 2, reading: "none alone", reports: [] },
+      ],
+    });
+  });
+
+  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1 and Alice's frame only types a letter into an item, deleting no element, his window applies it and the answer alone at the bound and his page reports nothing`, async () => {
+    const fallback = { afterTheBound: true, marker: false };
+    expect(await twoReconnects(fallback, spyReporter(true), "a letter")).toEqual({
+      asked: 0,
       reconnects: [
         { after: "firstQ", held: "first", reading: "each alone", reports: [] },
         { after: "firstQR", held: "firstQ", reading: "each alone", reports: [] },
       ],
     });
-    expect(await twoReconnects({ afterTheBound: true, marker: true }, spyReporter(true))).toEqual({
+  });
+
+  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1 and Alice's frame deletes a plain paragraph that holds his letter, outside any list item or table row, which the carry would plan nothing for, his window applies it and the answer alone at the bound and his page reports nothing`, async () => {
+    const spy = spyReporter(true);
+    const read: unknown[] = [];
+    await inRoom(PARAGRAPH, spy.reporter, async (room) => {
+      const { alice, bob } = room;
+      const unitId = textblockId(bob.view.state.doc, "plain");
+      typesAs(bob.view, unitId, 5, "B", "human:bob");
+      room.send(bob);
+      await room.settle();
+      const alone = watchBob(room);
+      room.disconnect(bob);
+      const { node, pos } = nodeById(alice.view.state.doc, unitId);
+      alice.view.dispatch(alice.view.state.tr.delete(pos, pos + node.nodeSize));
+      room.send(alice);
+      reconnectBob(room, { afterTheBound: true, marker: false }, () => {});
+      await endOfTask();
+      read.push(readingOf(alone), findElement(bob.doc, unitId) === undefined);
+    });
+    expect({ asked: spy.enabled.mock.calls.length, read, reports: spy.report.mock.calls }).toEqual({
       asked: 0,
-      reconnects: [
-        { after: "firstQ", held: "first", reading: "none alone", reports: [] },
-        { after: "firstQR", held: "firstQ", reading: "none alone", reports: [] },
-      ],
+      read: ["each alone", true],
+      reports: [],
     });
   });
 
-  test("a reporter whose report throws stops nothing: at each bound Bob's window still applies Alice's held letter and the answer alone, and his page warns one line for each report it dropped", async () => {
-    const spy = spyReporter(true);
-    spy.report.mockImplementation(() => {
-      throw new Error("the monitoring is down");
-    });
+  test("a reporter whose report throws stops nothing: at each bound Bob's window still applies Alice's held move and the answer alone, and his page warns one line for each report it dropped", async () => {
+    const spy = throwingReporter();
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const played = await twoReconnects({ afterTheBound: true, marker: false }, spy);
+      const played = await twoReconnects({ afterTheBound: true, marker: false }, spy, "a move");
       expect(played.reconnects).toMatchObject([
-        { after: "firstQ", held: "first", reading: "each alone" },
-        { after: "firstQR", held: "firstQ", reading: "each alone" },
+        { after: 2, held: 1, reading: "each alone" },
+        { after: 1, held: 2, reading: "each alone" },
       ]);
-      expect(warn.mock.calls.map(([line]) => line)).toEqual(
-        Array(2).fill(
-          "structural carry: dropped the report of a fallback, whose write failed: the monitoring is down"
-        )
-      );
+      expect(warn.mock.calls.map(([line]) => String(line).includes(DOWN))).toEqual([true, true]);
     } finally {
       warn.mockRestore();
     }
@@ -354,29 +358,47 @@ describe("a reconnect's join window that the answer bound ends", () => {
 });
 
 describe("a reconnect's join window that the SyncStep2 of an answer with no marker ends", () => {
-  test("where the server writes no marker, Bob's window holds Alice's letter and the answer's part until the SyncStep2 and then applies them and the SyncStep2 alone, and his page reports no-marker-reconnect once each time: twice for two such reconnects; with tracking off, the reporter is asked each time and nothing is reported; with the marker (a contrast), the answer reads as its series and nothing is reported", async () => {
+  test("where the server writes no marker, Bob's window holds Alice's move of the item that holds his letter and the answer's part until the SyncStep2 and then applies them and the SyncStep2 alone, and his page reports no-marker-reconnect once each time, after her move applied: twice for two such reconnects; with tracking off, the reporter is asked each time and nothing is reported; with the marker (a contrast), the answer reads as its series and nothing is reported", async () => {
     const fallback = { afterTheBound: false, marker: false };
-    const once = [["no-marker-reconnect"]];
-    const twice = [["no-marker-reconnect"], ["no-marker-reconnect"]];
-    expect(await twoReconnects(fallback, spyReporter(true))).toEqual({
+    expect(await twoReconnects(fallback, spyReporter(true), "a move")).toEqual({
       asked: 2,
       reconnects: [
-        { after: "firstQ", held: "first", reading: "each alone", reports: once },
-        { after: "firstQR", held: "firstQ", reading: "each alone", reports: twice },
+        { after: 2, held: 1, reading: "each alone", reports: [["no-marker-reconnect", 2]] },
+        {
+          after: 1,
+          held: 2,
+          reading: "each alone",
+          reports: [
+            ["no-marker-reconnect", 2],
+            ["no-marker-reconnect", 1],
+          ],
+        },
       ],
     });
-    expect(await twoReconnects(fallback, spyReporter(false))).toEqual({
+    expect(await twoReconnects(fallback, spyReporter(false), "a move")).toEqual({
       asked: 2,
+      reconnects: [
+        { after: 2, held: 1, reading: "each alone", reports: [] },
+        { after: 1, held: 2, reading: "each alone", reports: [] },
+      ],
+    });
+    const marked = { afterTheBound: false, marker: true };
+    expect(await twoReconnects(marked, spyReporter(true), "a move")).toEqual({
+      asked: 0,
+      reconnects: [
+        { after: 2, held: 1, reading: "none alone", reports: [] },
+        { after: 1, held: 2, reading: "none alone", reports: [] },
+      ],
+    });
+  });
+
+  test("where the server writes no marker and Alice's frame only types a letter into an item, deleting no element, Bob's window applies it, the answer's part and the SyncStep2 alone at the SyncStep2 and his page reports nothing", async () => {
+    const fallback = { afterTheBound: false, marker: false };
+    expect(await twoReconnects(fallback, spyReporter(true), "a letter")).toEqual({
+      asked: 0,
       reconnects: [
         { after: "firstQ", held: "first", reading: "each alone", reports: [] },
         { after: "firstQR", held: "firstQ", reading: "each alone", reports: [] },
-      ],
-    });
-    expect(await twoReconnects({ afterTheBound: false, marker: true }, spyReporter(true))).toEqual({
-      asked: 0,
-      reconnects: [
-        { after: "firstQ", held: "first", reading: "none alone", reports: [] },
-        { after: "firstQR", held: "firstQ", reading: "none alone", reports: [] },
       ],
     });
   });
@@ -387,21 +409,15 @@ describe("a transaction whose placements the relay-race guard withholds", () => 
     const play = async (tracking: boolean, race: boolean) => {
       const spy = spyReporter(tracking);
       const read: unknown[] = [];
-      await withRoom(LIST, spy.reporter, async (room) => {
+      await inRoom(LIST, spy.reporter, async (room) => {
         const { alice, bob, carol } = room;
         const unitId = textblockId(bob.view.state.doc, "xbayz");
         typesAs(carol.view, unitId, 2, "b", "human:carol");
-        if (race) room.relayPastBob(carol);
+        if (race) relayPastBob(room, carol);
         else room.send(carol);
-        bob.view.dispatch(
-          bob.view.state.tr.delete(
-            positionIn(bob.view.state.doc, unitId, 1),
-            positionIn(bob.view.state.doc, unitId, 2)
-          )
-        );
+        deletesAt(bob.view, unitId, 1);
         room.send(bob);
-        caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
-        expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+        tabsAtTheEnd(alice.view, unitId);
         resetCarryWork();
         room.send(alice);
         read.push(carryWork.withheld?.map(({ kind }) => kind));
@@ -432,14 +448,13 @@ describe("a transaction whose placements the relay-race guard withholds", () => 
   test("in xbayz Carol types b after b, which Alice gets and Bob does not; Bob types Q at the end, which Alice does not get; Alice Tabs, which reaches Bob before Carol's b: his page parks her frame's delete of Carol's b, but he logged no letter and no inline node, so the guard has nothing to withhold; the carry brings his Q into her copy, and his page reports nothing", async () => {
     const spy = spyReporter(true);
     const read: unknown[] = [];
-    await withRoom(LIST, spy.reporter, async (room) => {
+    await inRoom(LIST, spy.reporter, async (room) => {
       const { alice, bob, carol } = room;
       const unitId = textblockId(bob.view.state.doc, "xbayz");
       typesAs(carol.view, unitId, 2, "b", "human:carol");
-      room.relayPastBob(carol);
+      relayPastBob(room, carol);
       typesAs(bob.view, unitId, 5, "Q", "human:bob");
-      caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
-      expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+      tabsAtTheEnd(alice.view, unitId);
       resetCarryWork();
       room.send(alice);
       read.push({
@@ -458,6 +473,164 @@ describe("a transaction whose placements the relay-race guard withholds", () => 
       enabled: 0,
       read: [{ carried: [1], parks: true, withheld: [] }, ["xbbayzQ", "xbbayzQ", "xbbayzQ"]],
       reports: [],
+    });
+  });
+
+  test("in c, a break and y, Bob puts a break at the start and Alice deletes the seed's c and break, which every page has; Carol types c before his break, which Alice gets and Bob does not; Alice Tabs, which reaches Bob before Carol's c: the guard reads his break, which her copy cannot hold, not absent from it, and his page reports relay-race-withheld once", async () => {
+    const spy = spyReporter(true);
+    const read: unknown[] = [];
+    await inRoom(BREAK_LIST, spy.reporter, async (room) => {
+      const { alice, bob, carol } = room;
+      const unitId = textblockId(bob.view.state.doc, "c\ny");
+      await carolTypesBeforeBobsBreak(room, unitId);
+      tabsAtTheEnd(alice.view, unitId);
+      resetCarryWork();
+      room.send(alice);
+      read.push(carryWork.withheld?.map(({ client, kind }) => [client, kind]));
+      read.push([...spy.report.mock.calls]);
+      await room.settle();
+      read.push([alice, bob, carol].map(({ doc }) => textOf(elementById(doc, unitId))));
+    });
+    expect({
+      enabled: spy.enabled.mock.calls.length,
+      read,
+      reports: spy.report.mock.calls,
+    }).toEqual({
+      enabled: 1,
+      read: [
+        [[CAROL_ALICE_BOB.bob, "node"]],
+        [["relay-race-withheld"]],
+        ["c<hardbreak>y", "c<hardbreak>y", "c<hardbreak>y"],
+      ],
+      reports: [["relay-race-withheld"]],
+    });
+  });
+
+  test("in xbayz Carol types b after b and y after y, which Alice gets and Bob does not; Bob deletes b and then y, which Alice gets; Alice Tabs, which reaches Bob before Carol's letters: the guard withholds the placements of both his logged letters in that one transaction, and his page reports relay-race-withheld once", async () => {
+    const spy = spyReporter(true);
+    const read: unknown[] = [];
+    await inRoom(LIST, spy.reporter, async (room) => {
+      const { alice, bob, carol } = room;
+      const unitId = textblockId(bob.view.state.doc, "xbayz");
+      typesAs(carol.view, unitId, 2, "b", "human:carol");
+      typesAs(carol.view, unitId, 5, "y", "human:carol");
+      relayPastBob(room, carol);
+      deletesAt(bob.view, unitId, 1);
+      deletesAt(bob.view, unitId, 2);
+      room.send(bob);
+      tabsAtTheEnd(alice.view, unitId);
+      resetCarryWork();
+      room.send(alice);
+      read.push(carryWork.withheld?.map(({ kind }) => kind));
+      read.push([...spy.report.mock.calls]);
+      await room.settle();
+      read.push([alice, bob, carol].map(({ doc }) => textOf(elementById(doc, unitId))));
+    });
+    expect({
+      enabled: spy.enabled.mock.calls.length,
+      read,
+      reports: spy.report.mock.calls,
+    }).toEqual({
+      enabled: 1,
+      read: [["letter", "letter"], [["relay-race-withheld"]], ["xbayz", "xbayz", "xbayz"]],
+      reports: [["relay-race-withheld"]],
+    });
+  });
+
+  test("a reporter whose report throws stops nothing of the transaction: in c, a break and y, Bob puts a break at the start and Alice deletes the seed's c and break, which every page has; Carol types c before his break, which Alice gets and Bob does not; Bob types Q at the end, which Alice does not get; Alice moves the item up as a cut and a paste, which reach Bob before Carol's c: the cut keeps a pending record of his item; the paste reads his break, which her paste cannot hold, not absent from it, its carry still brings his Q into her paste and takes the record, and his page warns one line, with the reporter's error, for the report it dropped", async () => {
+    const spy = throwingReporter();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const read: unknown[] = [];
+    try {
+      await inRoom(BREAK_LIST, spy.reporter, async (room) => {
+        const { alice, bob, carol } = room;
+        const carry = structuralCarryOf(bob.view);
+        if (carry === undefined) throw new Error("the editor installed no structural carry");
+        const unitId = textblockId(bob.view.state.doc, "c\ny");
+        await carolTypesBeforeBobsBreak(room, unitId);
+        typesAs(bob.view, unitId, 2, "Q", "human:bob");
+        const [cut, paste] = movesUpInTwo(alice.view, unitId);
+        const withheld = () => carryWork.withheld?.map(({ client, kind }) => [client, kind]);
+        resetCarryWork();
+        cut();
+        room.send(alice);
+        read.push({ pending: carry.pendingMoves.size, withheld: withheld() });
+        paste();
+        room.send(alice);
+        read.push({ pending: carry.pendingMoves.size, withheld: withheld() });
+        await room.settle();
+        read.push(
+          [alice, bob, carol].map(({ doc, view }) => [
+            textOf(elementById(doc, unitId)),
+            view.state.doc.child(0).children.map((item) => item.textContent),
+          ])
+        );
+      });
+      read.push(warn.mock.calls.map(([line]) => String(line).includes(DOWN)));
+    } finally {
+      warn.mockRestore();
+    }
+    const moved = ["c<hardbreak>yQ", ["c\nyQ", "first", "last"]];
+    expect({ read, reports: spy.report.mock.calls }).toEqual({
+      read: [
+        { pending: 1, withheld: [] },
+        { pending: 0, withheld: [[CAROL_ALICE_BOB.bob, "node"]] },
+        [moved, moved, moved],
+        [true],
+      ],
+      reports: [["relay-race-withheld"]],
+    });
+  });
+});
+
+describe("a host's reporter that throws while the page makes compensating deletes", () => {
+  /**
+   * In xbayz Bob deletes the last `letters` letters, the last first, each in a transaction of its
+   * own, which Alice does not get; she Tabs, and her copy holds them. Answers what each page then
+   * reads of the unit, and whether each line the page warned carries the reporter's error.
+   */
+  const deletesBesideATab = async (letters: number, reporter?: DeliberateDeleteReporter) => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const read: unknown[] = [];
+    try {
+      await inRoom(LIST, reporter, async (room) => {
+        const { alice, bob, carol } = room;
+        const unitId = textblockId(bob.view.state.doc, "xbayz");
+        for (let at = 4; at > 4 - letters; at -= 1) deletesAt(bob.view, unitId, at);
+        tabsAtTheEnd(alice.view, unitId);
+        room.send(alice);
+        await room.settle();
+        read.push([alice, bob, carol].map(({ doc }) => textOf(elementById(doc, unitId))));
+      });
+      return { read, warned: warn.mock.calls.map(([line]) => String(line).includes(DOWN)) };
+    } finally {
+      warn.mockRestore();
+    }
+  };
+
+  test("a reporter whose enabled() throws stops none of them: in xbayz Bob deletes z, which Alice does not get; Alice Tabs: his page deletes her copy of z as it does with no reporter (a contrast), xbay on every page, and warns one line, with the reporter's error", async () => {
+    const spy = spyReporter(true);
+    spy.enabled.mockImplementation(() => {
+      throw new Error(DOWN);
+    });
+    const read = [["xbay", "xbay", "xbay"]];
+    expect(await deletesBesideATab(1)).toEqual({ read, warned: [] });
+    expect(await deletesBesideATab(1, spy.reporter)).toEqual({ read, warned: [true] });
+    expect(spy.report).not.toHaveBeenCalled();
+  });
+
+  test("a reporter whose report throws at the first of a batch's compensating deletes still hears the rest, asked once for the batch: in xbayz Bob deletes z, then y, which Alice does not get; Alice Tabs: his page deletes her copies of both, xba on every page, reports fresh-character for each and warns one line, with the reporter's error, for the report it dropped", async () => {
+    const spy = spyReporter(true);
+    spy.report.mockImplementationOnce(() => {
+      throw new Error(DOWN);
+    });
+    expect(await deletesBesideATab(2, spy.reporter)).toEqual({
+      read: [["xba", "xba", "xba"]],
+      warned: [true],
+    });
+    expect({ enabled: spy.enabled.mock.calls.length, reports: spy.report.mock.calls }).toEqual({
+      enabled: 1,
+      reports: [["fresh-character"], ["fresh-character"]],
     });
   });
 });
