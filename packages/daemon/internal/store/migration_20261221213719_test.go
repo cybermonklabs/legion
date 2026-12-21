@@ -150,8 +150,10 @@ func TestTheCloseRollbackKeepsAnUnmergedTaskCommitAsAnOpenDefect(t *testing.T) {
 	}
 }
 
-// The ways back of this release's two close migrations each go up, back and up again with nothing
-// lost (roundTrip). The control is the unmerged-head way back with its drop of unmerged_task cut
+// The ways back of this release's two close migrations go up, back and up again over a stored wait
+// and a reported defect. The entry stamp's way back keeps the entry time for the older daemon;
+// going up again stamps a fresh time. Only that value is allowed to differ. The control is the
+// unmerged-head way back with its drop of unmerged_task cut
 // out, which the comparison must report. Its index drop cannot serve: dropping
 // unmerged_head_proved_at drops the index with it.
 func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
@@ -164,7 +166,31 @@ func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 			t.Parallel()
 			store := emptyStore(t)
 			migrateThrough(t, store, m.version-1)
+			var wait any
+			if m.version == closeEntryVersion {
+				wait = `{"entered": "2026-12-01T00:00:00Z", "checks": [{"id": "c1"}]}`
+			}
+			ctx := t.Context()
+			if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, close_wait)
+				values ('LEGION-1', 'LEGION-1', 'LEGION', 'Waiting on checks', 'verifying', 2, 'testing', 'A', 1, $1::jsonb)`, wait); err != nil {
+				t.Fatal(err)
+			}
+			if m.version == unmergedHeadVersion {
+				// The old kind constraint does not admit unmerged_head. An ordinary defect must
+				// survive the added columns; the downgrade of a new reason has its own test.
+				if _, err := store.Pool().Exec(ctx, `insert into defects (issue, generation, kind, text, head, reported_at)
+					values ('LEGION-1', 2, 'defect', 'Fix the stored check', '1111111111111111111111111111111111111111', now())`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			backExtra, backMissing, againExtra, againMissing := roundTrip(t, store, m.version, wayBackOf(t, m.version, m.release))
+			if m.version == closeEntryVersion {
+				if len(backExtra) != 1 || len(backMissing) != 1 {
+					t.Errorf("after the entry stamp's way back, want one changed issue row, got extra %q and missing %q", backExtra, backMissing)
+				}
+				backExtra, backMissing = closeEntryTimeDiff(backExtra, backMissing)
+				againExtra, againMissing = closeEntryTimeDiff(againExtra, againMissing)
+			}
 			if len(backExtra)+len(backMissing) != 0 {
 				t.Errorf("after the way back of %d the database holds %q it did not before, and lacks %q", m.version, backExtra, backMissing)
 			}
@@ -180,4 +206,23 @@ func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 			t.Fatalf("the broken way back left %q beside the database before it, want the unmerged_task column reported", extra)
 		}
 	})
+}
+
+// closeEntryTimeDiff compares the changed rows with just the seeded issue's entry time erased.
+// The composite row text doubles the quotes of its JSON field.
+func closeEntryTimeDiff(extra, missing []string) ([]string, []string) {
+	for _, rows := range [][]string{extra, missing} {
+		for i, row := range rows {
+			if !strings.HasPrefix(row, "row issues (LEGION-1,") {
+				continue
+			}
+			const entry = `""entered"": ""`
+			before, rest, hasEntry := strings.Cut(row, entry)
+			stamp, after, hasEnd := strings.Cut(rest, `""`)
+			if _, err := time.Parse(time.RFC3339Nano, stamp); hasEntry && hasEnd && err == nil {
+				rows[i] = before + entry + `""` + after
+			}
+		}
+	}
+	return shapeDiff(extra, missing)
 }

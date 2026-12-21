@@ -97,6 +97,7 @@ go_test(
         "take_keeps_move_test.go",
         "wait_end_test.go",
         "workflowcore_test.go",
+        "write_move_test.go",
     ],
     deadline = 900,  # keep
     embed = [":workflowcore"],
