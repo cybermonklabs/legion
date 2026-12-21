@@ -237,6 +237,27 @@ For a retry with `--idempotency-key`, reuse the original key and goal ID.
 On an issue that Legion runs, its architect holds the goal.
 Reopen a stopped Legion goal with `dispatch goal start --issue KEY`, without naming a session.
 
+### Wait for a goal wake
+
+Dispatch wakes a waiting item's holder when its ask gets an answer or is resolved.
+It also wakes the holder when the issue it waits on reaches `done` or the pull request merges or closes.
+For a target in another project, Dispatch checks the recipient's access to that project before sending a wake about the end of the wait.
+The recipient needs current Dispatch access even if the target's project is public.
+
+Dispatch also sends a wake at the item's time to check again.
+While the goal is active, the reminder repeats each hour until the item changes.
+On an issue that Legion runs, the wake goes to the architect.
+On other issues, the goal holder receives the wake if the item holder is gone.
+
+### Read goal measures
+
+Run `dispatch goal-measures --from TIME --to TIME` to read goal and owner-item history.
+The report lists removals, late waits, unconfirmed drops, hand-offs, early local goal ends and items still open when a goal ended.
+Use RFC 3339 timestamps in UTC.
+The report includes events at `--from` and excludes events at `--to`.
+To narrow the report, add `--issue KEY`, `--project KEY`, or both.
+The report lists only issues you can read.
+
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.
