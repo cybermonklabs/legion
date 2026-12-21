@@ -63,6 +63,7 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
@@ -374,16 +375,23 @@ theorem Kept.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} 
   repeat' kept_step
 
 theorem Kept.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
-    (h : Kept a st) : Kept a (awaitChildren st ti t mb c r n) := by
+    {kids : List OpenChild} (h : Kept a st) : Kept a (awaitChildren st ti t mb c r n kids) := by
   kept_unfold [Workflow.awaitChildren]
   repeat' kept_step
 
 theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
    
     (h : Kept a st) : Kept a (holdsStart st t mb c r n).2 := by
-  show KeptP a _
-  kept_unfold [Workflow.holdsStart]
-  repeat' kept_step
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t n.phase
+    · simp only [Workflow.holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split <;> exact h
+    · simp only [Workflow.holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact Kept.awaitChildren h
+  · simp only [Workflow.holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact Kept.holdRetro h
+    · exact Kept.awaitChildren (Kept.tellEnded h)
 
 theorem Kept.finishPass {st : Stepping} (h : Kept a st) : Kept a (finishPass st) := by
   kept_unfold [Workflow.finishPass]

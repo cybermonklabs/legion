@@ -119,7 +119,6 @@ func askedInReviewing() record.PullRequest {
 	return pr
 }
 
-// toldWho is each merge-forward message as the role it goes to and its step, in the order written.
 func toldWho(messages []record.MergeForwardMessage) []string {
 	told := make([]string, len(messages))
 	for i, message := range messages {
@@ -344,7 +343,6 @@ func completesImplementingAt(t *testing.T, pool *pgxpool.Pool) {
 		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
 }
 
-// implementerAsked is the implementer's ask of the merge forward of conflictHead in at, for why.
 func implementerAsked(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
 		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}

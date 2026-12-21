@@ -361,7 +361,7 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodu
   · exact waitVerifying_calm x ti
   · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) rfl rfl hd ?_
-    rintro - ⟨-, -, ⟨hw, -⟩ | ⟨o, ho, hot, -⟩⟩ -
+    rintro - ⟨-, ⟨hw, -⟩ | ⟨o, ho, hot, -⟩⟩ -
     · exact absurd hw waitJoin_ne
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf

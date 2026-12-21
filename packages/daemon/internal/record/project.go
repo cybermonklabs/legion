@@ -956,15 +956,20 @@ type LineFacts struct {
 	// StartedParentWaits is the open Dispatch children of each issue whose phases have started,
 	// by parent key (readChildWaits over StartedParents): an issue in planning through
 	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
-	// entry for one no open child holds. It is what the admission pass moves a started parent into
-	// awaiting_children by and returns one by, to the step workflow's Walk.returnPlace gives its held start (admit's
-	// childrenWaits), and the children the held word awaiting_children names (HeldReasonOf). It is
-	// apart from ChildWaits, the wait of an issue whose first phase has not started: a started
-	// parent's children hold no first phase, so no children-first notice, no children_first word
-	// and no wait of a started issue on another issue (Waits) reads them. ReadLineFacts fills it,
-	// since the judgement reads the mirror against the daemon's records in the transaction the line
-	// is never given; it is never stored, and each read of the facts judges it again.
+	// entry for one no open child holds. It is the children the held word awaiting_children names
+	// (HeldReasonOf), and the admission pass keeps a saved start waiting by them (admit's
+	// childrenWaits). It is apart from ChildWaits, the wait of an issue whose first phase has not
+	// started: a started parent's children hold no first phase, so no children-first notice, no
+	// children_first word and no wait of a started issue on another issue (Waits) reads them.
+	// ReadLineFacts fills it, since the judgement reads the mirror against the daemon's records in
+	// the transaction the line is never given; it is never stored, and each read of the facts
+	// judges it again.
 	StartedParentWaits map[string]ChildWait
+	// OwnerPlans is each parent that waits on its children (WaitsOnChildren) whose plan in force at
+	// its generation an owner gave (StoredPlan.Explicit), by key, read in the one plan read of
+	// readChildWaits: the admission pass asks childwait whether its children are still inputs of
+	// its saved start by it (admit's childrenWaits).
+	OwnerPlans map[string]bool
 	// childrenFirst is the children-first judgement ReadLineFacts made from the read of the
 	// children it judged StartedParentWaits from (readChildWaits), which ChildWaitsOf hands the
 	// caller to fill ChildWaits with; nil in facts ReadLineFacts did not read.
@@ -1177,8 +1182,11 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // tree roots it leaves out (ReadTreeRoots), one gate read (gatesOf), one read of the starts the
 // project owes, the project's declared waits (readDeclaredWaits: one read of the declarations, a
 // judgement of each one that has no recorded end, and one read of the runs of the issues a wait
-// released, where any is), and one batched read of children for first starts and existing work.
-// project is the Dispatch project key and steps are the design-gate steps the deployment gates.
+// released, where any is), and one batched read of children, with the plans their judgements
+// need, for first starts and existing work (readChildWaits: no read where no issue can wait on its
+// children, and a fixed number where any can), whatever the number of trees, gates and issues
+// involved. project is the Dispatch project key and steps are the design-gate steps the deployment
+// gates.
 //
 // The roots are read before the gates because the gates cover both sets of roots: the roots
 // among the pass's own issues (treeRoots) and the roots those issues leave out, which this read
@@ -1225,7 +1233,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	// The gates and starts select the issues whose children the pass needs to read.
 	pass := &passChain{issues: issues, above: facts.Parents}
 	facts.pass = pass
-	if facts.childrenFirst, facts.StartedParentWaits, err = readChildWaits(ctx, tx, store, project, facts, pass); err != nil {
+	if err := readChildWaits(ctx, tx, store, project, &facts, pass); err != nil {
 		return LineFacts{}, err
 	}
 	return facts, nil

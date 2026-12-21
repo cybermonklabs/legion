@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -189,39 +188,6 @@ func composedDefaultChildWait(t *testing.T) {
 	}
 	composedCapture(t, "child-wait-default-readiness.json", map[string]any{
 		"parent": r.key, "phase": after.Phase, "task": wait.Owner.String(), "held_phase": wait.Start, "child": child, "ended": ended,
-	})
-
-	// Replacing default is a task change. Use the owner's supported stop and plan routes rather
-	// than deleting its wait, forcing a new generation or closing the child to get past the stop.
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Task: step.task,
-	}, false)
-	composedCapture(t, "child-wait-default-stop.json", map[string]any{
-		"parent": r.key, "child": child, "task": step.task, "status": status, "answer": string(body),
-	})
-	if status != http.StatusOK {
-		t.Fatalf("cannot replace the held default task with a later owner plan while %s is open: stop_task returned %d %s", child, status, body)
-	}
-	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 1 {
-		t.Fatalf("discarding the saved start launched another worker: %v", launches)
-	}
-	artifact := r.document("plan.md", r.planText(tasksPlan{
-		order: []string{"independent", "integrate"}, needs: map[string][]string{"integrate": {"independent"}},
-		steps: map[string]string{"independent": "implementer:extra", "integrate": "implementer:join"},
-	}))
-	status, answer := r.registerPlan(artifact, 1) // The default plan is version zero.
-	if status != http.StatusOK {
-		t.Fatalf("registering the explicit replacement for default returned %d %s", status, answer)
-	}
-	// The keyed agent for the new task may take the old claim after the deliberate replacement.
-	r.ended[worker.token] = true
-	started, next := r.independentStart(child)
-	delete(r.ended, worker.token)
-	if got := r.issueRecord().Generation; got != after.Generation {
-		t.Fatalf("the replacement started another issue run: before %d, after %d", after.Generation, got)
-	}
-	composedCapture(t, "child-wait-default-later-plan.json", map[string]any{
-		"parent": r.key, "child": child, "plan_version": 1, "task": next.task, "claim": started.token,
 	})
 }
 

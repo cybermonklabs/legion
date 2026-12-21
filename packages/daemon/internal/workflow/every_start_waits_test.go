@@ -24,7 +24,9 @@ import (
 // The table reaches the start of a ready task, a promoted member, a transition to the next step,
 // a move back, the return from a review that requested changes, the core's hand-on to a waiting
 // step, and reconciliation of a saved child wait. A claim retry of an entered step only resends
-// its own entry; it does not settle a review or start the next step.
+// its own entry; it does not settle a review or start the next step. In the return row, y has a
+// saved child wait in an owner plan, not a wait created by filing the child. Ending the child wait
+// still cannot start y on k.
 //
 // The fault it catches is any start of a step that the workflow core does not decide (its
 // controls: Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start that makes
@@ -193,9 +195,12 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer:ib", "tester:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				seedTaskPRs(t, pool, root.Key, "x", "y")
-				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-				cwOwnedWait(t, pool, root.Key, "y", phase.Testing, phase.Testing, "testing")
+				// An owner plan only has this wait if it was already saved. Seed it
+				// before taskMoves boots, so boot does not record y as running.
+				cwOwnedWait(t, pool, root.Key, "y", phase.Testing, phase.Implementing, "in_progress")
+				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
+				assertNothingStarted(t, pool, root.Key, "y", stepPlace(2))
 				mirrorChild(t, pool, cwChild, root.Key, "done", 2)
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 					issue, err := engine.store.Issue(ctx, tx, root.Key)

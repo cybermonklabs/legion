@@ -130,6 +130,8 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 			t.Fatalf("premise: want the retro wait and stopped task; got wait %+v, hold %+v", wait, stopped)
 		}
 		closeFinishingTree(t, pool, admission, engine)
+		assertTerminalWait(t, pool, inRetro, wait.Owner, wait.Since, heldBeneath)
+		assertStepWrites(t, pool, inRetro)
 		reopenFinishingTree(t, pool, admission, engine)
 
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
@@ -149,7 +151,7 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 		assertTerminalWait(t, pool, inRetro, wait.Owner, wait.Since, heldBeneath)
 	})
 
-	t.Run("the same tree on the default plan its seed writes, as today", func(t *testing.T) {
+	t.Run("the default tasks resume in the absence of those holds", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)

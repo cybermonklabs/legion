@@ -65,10 +65,10 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason s
 
 // acceptanceHoldOf is the first of the holds on the issue's acceptance, in R8's order, with the
 // issues it names: an issue beneath it still in the workflow (Beneath), then an open Dispatch child
-// (OpenChildren). None holds where the issue's default task needs no child input (childwait.Needed).
-// The settle's sign-off pass and the sign-off event read the holds through it.
+// (OpenChildren). None holds where the issue's open children hold no boundary of its work
+// (childwait.Hold). The settle's sign-off pass and the sign-off event read the holds through it.
 func acceptanceHoldOf(s State, ownMerged bool) (code, names string, holds bool) {
-	if !childwait.Needed(s.ExplicitPlan, ownMerged) {
+	if !childwait.Hold(s.ExplicitPlan, ownMerged) {
 		return "", "", false
 	}
 	if len(s.Beneath) > 0 {
@@ -83,13 +83,7 @@ func acceptanceHoldOf(s State, ownMerged bool) (code, names string, holds bool) 
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
 	return len(s.OpenChildren) > 0 && childwait.StartPhase(string(from)) &&
-		ChildCanHoldStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", t.Line[t.At-1].Phase)
-}
-
-// ChildCanHoldStart is the rule for a start not yet owed. The shell calls it
-// before reading open children at the remaining start doors.
-func ChildCanHoldStart(explicitPlan, ownPullMerged, waiting bool, to Phase) bool {
-	return childwait.Needed(explicitPlan, ownPullMerged) && !waiting && childwait.StartPhase(string(to))
+		childwait.HoldsStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", string(t.Line[t.At-1].Phase))
 }
 
 // awaitChildren saves a start instead of entering its phase, on the issue's wait on open, its open

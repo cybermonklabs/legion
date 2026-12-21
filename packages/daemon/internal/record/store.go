@@ -84,11 +84,13 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
 // and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
-// Issue.ObservedStepRole), and the delivery rank state
-// the line is ordered by (RankState).
+// Issue.ObservedStepRole), the plan groups the children waits read (experiment_assignments for a
+// first start's plan, ownerFirstPlans), and the delivery rank state the line is ordered by
+// (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "core_live_obligations", "claims", "step_starts", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "core_live_obligations", "claims", "step_starts", "admission_rank",
+	"experiment_assignments"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -1525,7 +1527,10 @@ var (
 		select * from held order by next_at, id`
 )
 
-var treeIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+var (
+	treeIssuesSQL  builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+	treesIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = any($1) order by tree, key"
+)
 
 // ErrOutboxLeaseLost is FinishLeasedOutbox finding the row no longer held by the caller's lease:
 // another worker reclaimed it after this lease expired, or it is already gone.

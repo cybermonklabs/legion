@@ -7,8 +7,8 @@ Each is the copy's `settleSignOffs` with one change; the rule (`SignOffRules.Sig
 where it differs from the copy (`refutes_of_differs`); `Faults.SignOffIgnored.copy_meets` is the control.
 
 - `pastHold`: a hold on the acceptance does not refuse the sign-off. At `beneathAt`, with an issue beneath `L-7` still
-  in the workflow, it moves task `a` into its retro, where the hold holds it; the copy leaves it (the engine's
-  `signOffRefusal` refuses the sign-off, engine.go:3951-3958).
+  in the workflow, it saves task `a`'s retro as a terminal child wait; the copy refuses the sign-off and leaves
+  the task at acceptance.
 - `acceptanceReport`: the move carries the acceptance's own row, an empty report of the architect's, as the attestation
   settle carries it (attest.go:864-871); the copy carries the reviewer's report, the accepted step's (engine.go:3820-3827).
 - `tellsEnd`: the move tells the owner phase-finished; the engine's `noticeFor` tells none of a sign-off
@@ -68,7 +68,7 @@ def attestingLeft : Stepping → Stepping :=
 def beneathAt : Stepping := { s := beneathState, effects := [], «at» := 300 }
 
 theorem pastHold_differs :
-    ((pastHold beneathAt).s.tasks.getD 0 default).state = TaskHeldForChildren ∧
+    ((pastHold beneathAt).s.tasks.getD 0 default).state = TaskAwaitingChildren ∧
     (settleSignOffs beneathAt).s = beneathState ∧ (settleSignOffs beneathAt).effects = [] ∧
     (pastHold beneathAt).s ≠ (settleSignOffs beneathAt).s := by
   decide +kernel

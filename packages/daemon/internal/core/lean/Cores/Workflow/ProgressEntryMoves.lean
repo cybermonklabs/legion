@@ -61,15 +61,18 @@ theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) :
 
 theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice) :
     Grows st (holdsStart st t mb c r n).2 := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first
-    | exact Grows.refl _
-    | exact grows_putTask _ _ _
-    | exact grows_holdRetro _ _ _ _ _
-    | exact grows_awaitChildren _ _ _ _ _ _ _
-    | exact (grows_tellEnded _ _).trans (grows_awaitChildren _ _ _ _ _ _ _)
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t n.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
+      split
+      · exact grows_putTask _ _ _
+      · exact Grows.refl _
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
+      exact grows_awaitChildren _ _ _ _ _ _ _
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact grows_holdRetro _ _ _ _ _
+    · exact (grows_tellEnded _ _).trans (grows_awaitChildren _ _ _ _ _ _ _)
 
 /-- A withdrawal of waits (`mootAgentWaits`) only adds effects. -/
 theorem grows_mootAgentWaits (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
@@ -757,8 +760,8 @@ theorem setAgentWaitFailure_keeps {P : List (String × Int64)} {st : Stepping} (
     · subst hkj
       refine ⟨{ w with start.failed := f }, List.mem_iff_getElem?.mpr ⟨k, List.getElem?_set_self hk⟩, ?_⟩
       rw [hjw] at hY
-      obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hY
-      exact ⟨h1, h2, h3, h4, by rw [invalidAgentWait_failed]; exact h5, h6⟩
+      obtain ⟨h1, h2, h3, h4, h5⟩ := hY
+      exact ⟨h1, h2, h3, h4, by rw [invalidAgentWait_failed]; exact h5⟩
     · refine ⟨_, List.mem_iff_getElem?.mpr ⟨k, ?_⟩, hY⟩
       rw [List.getElem?_set_ne (Ne.symm hkj)]
       exact List.getElem?_eq_getElem hk

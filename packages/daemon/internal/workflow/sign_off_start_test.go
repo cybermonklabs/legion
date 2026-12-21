@@ -21,11 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The sign-off mark follows the owner's latest sign-off across later steps and a held parent,
-// on both supported lines. Unsigned re-entry and later merger starts must not receive it. The
-// sign-off is owed to the first move into merging of its own run: no clock decides it, a legacy
-// acceptance with no start time owes it as any other, a merge GitHub already made takes it, a
-// move that rolls back leaves it, and an earlier run's marks nothing in the next.
+// The sign-off mark follows the owner's latest sign-off across later steps and a terminal
+// child wait before retro or merging, on both supported lines. Unsigned re-entry and later
+// merger starts must not receive it. Equal or backward-moving clocks expose a time-based
+// match, and a rollback exposes a sign-off consumed before the move commits.
 func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testing.T) {
 	t.Parallel()
 	retroDone := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
@@ -465,7 +464,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 								t.Fatalf("the wait left sign-offs %v owed, want generation 1 still owed", got)
 							}
 							if starts := roleStartsOf(t, pool, "LEGION-208", claim.RoleMerger); len(starts) != 0 {
-								t.Fatalf("while the parent is held: merger starts = %+v, want none", starts)
+								t.Fatalf("while the parent waits for its child: merger starts = %+v, want none", starts)
 							}
 							clock.now = clock.now.Add(time.Second)
 							childLeavesDone(t, pool, engine)

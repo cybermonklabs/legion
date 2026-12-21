@@ -1183,6 +1183,8 @@ type Store interface {
 	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
 	// the store their caller hands (GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
+	// PlansInForceOf is PlansInForce for each of issues, by issue key, in one statement.
+	PlansInForceOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PlanVersion, error)
 	// AddPlanGiver adds giver, at at, to the givers of version of the plan of issue at generation
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.
@@ -1821,6 +1823,8 @@ type Store interface {
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
+	// TreeIssuesOf is TreeIssues for each of trees, by tree key, in one statement.
+	TreeIssuesOf(ctx context.Context, tx pgx.Tx, trees []string) (map[string][]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest
 	// first: the rows the fence reads, from which the daemon keeps those that go to the same
 	// architect as the later one (its earlierNoticeFor), since a child's own architect and the
