@@ -1019,6 +1019,23 @@ html[data-issue-page-drawn] {
   }
 }
 
+/* Where the search gives way to chips, measure each string separately and leave a pixel of slack. */
+@layer components {
+  [data-row-search] > [data-row-search-floor] {
+    @apply mr-px self-start;
+  }
+
+  .inbox-phone-item {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+  }
+
+  /* The browser reads touch-action on the scroller that takes the pan, not on its wrapper. */
+  .inbox-phone-item [data-testid="inbox-pane-scroller"] {
+    overscroll-behavior-x: none;
+    touch-action: pan-y pinch-zoom;
+  }
+}
+
 /* A row of the field list (`components/field-list.tsx`): a choice, Clear, Retry, a field row, a
    held row. Its height is a floor, the design language's one control height by the primary
    pointer - 28 px, and 36 px with a coarse one - with 4 px above and below its words, so a choice

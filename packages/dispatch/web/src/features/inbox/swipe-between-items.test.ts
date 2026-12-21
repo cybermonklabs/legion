@@ -176,7 +176,7 @@ test("a finger on an item that holds more across than its box shows steps all th
 test("a finger in a scroller the browser pans no sideways steps, and in one it pans does not", () => {
   const { box } = item();
   // The pane's own scroller, which wears `touch-action: pan-y pinch-zoom` so that no sideways
-  // pan of it reaches the browser (`PHONE_ITEM_CLASS`): it holds more across than its box
+  // pan of it reaches the browser (`.inbox-phone-item`): it holds more across than its box
   // shows and pans nowhere under a finger, so a swipe across it is the page's to read.
   const scroller = document.createElement("div");
   box.append(scroller);

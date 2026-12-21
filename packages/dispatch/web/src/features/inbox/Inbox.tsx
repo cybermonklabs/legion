@@ -241,7 +241,6 @@ import {
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
 import { isSnoozed } from "./snooze";
-import { PHONE_ITEM_CLASS } from "./swipe-between-items";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
@@ -4503,7 +4502,7 @@ function InboxBody({
                   <>
                     <div hidden={readingView}>{listColumn}</div>
                     {readingView ? (
-                      <div className={PHONE_ITEM_CLASS} ref={phoneItem.ref}>
+                      <div className="inbox-phone-item" ref={phoneItem.ref}>
                         <PhoneReadingView
                           itemControlsHost={phoneItemControlsHost}
                           more={phoneMore}

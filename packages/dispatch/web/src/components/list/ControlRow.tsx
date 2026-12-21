@@ -671,8 +671,8 @@ export function ControlRow<TData = unknown>({
   const floorOf = (words: string, key: string) => (
     <span
       aria-hidden="true"
-      className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${searchGivesWay ? "mr-px self-start" : ""} ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
-      data-row-search-floor={searchGivesWay ? "" : undefined}
+      className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+      data-row-search-floor=""
       key={key}
     >
       {words}
