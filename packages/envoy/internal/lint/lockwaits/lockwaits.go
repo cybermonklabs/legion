@@ -215,6 +215,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/item_blocks.go":                 {"queueStateLock"},
 	"internal/dispatch/store/github_link_flow.go":           {"lockPendingLink"},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx"},
+	"internal/dispatch/store/text_tree_partitions.go":       {"guardedDropTextTreePartition"},
 	"internal/dispatch/textversions/restore.go":             {"lockCursorRow"},
 }
 

@@ -529,4 +529,16 @@ select m.target_id from (values (:'ask')) m (target_id) where pg_try_advisory_xa
 \echo '# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:253)'
 select 'backlink-counts-ask', 'tried', 'transaction', 'ask=' || :'ask', * from fixture_advisory_locks;
 rollback;
+
+-- 8889907c2c internal/dispatch/store/text_tree_partitions.go:318, an ensure's take of the display
+-- tree partition key for its transaction; and 51dbff2fa1 text_tree_partitions.go:405,415, a
+-- repair's try of it for its session. One capture line names both, the commit that added the key.
+\echo '# captured at 8889907c2c (internal/dispatch/store/text_tree_partitions.go:318)'
+begin;
+select pg_advisory_xact_lock(0x5454524550415254) \g /dev/null
+select 'text-tree-partition', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+select pg_try_advisory_lock(0x5454524550415254) \g /dev/null
+select 'text-tree-partition', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
 \endif

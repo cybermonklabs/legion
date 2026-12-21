@@ -147,6 +147,7 @@ const (
 	IndexRetirementKey             int64 = 0x5245544952454958
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
+	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	SessionOwnerName                     = "dispatch-session-owner"
@@ -230,6 +231,9 @@ const (
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
 	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
 	indexRetirementUnlock    = `select pg_advisory_unlock($1)`
+	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
+	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
+	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
 	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
 	// relation pr(number) that the statement around it binds.
 	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
@@ -580,6 +584,17 @@ var (
 		KeyCapturedAt: "297b4489",
 		Statements:    []Statement{{Tried, Transaction, meaningVectorPartitionSQL}},
 	}
+	// An ensure of a display tree version's partition takes TextTreePartition's key for its
+	// transaction, waiting under the ensure's own lock_timeout; a repair of a detach-pending partition
+	// tries it for its session, one repair at a time, and the ensure that repair runs on its
+	// connection takes it again at once.
+	TextTreePartition = Row{
+		Name: "text-tree-partition", Key: single(literal(TextTreePartitionLockKey)), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: Deployment,
+		Guards:        "The partitions of text_trees: an ensure's read of them and its create and attach of a version's partition, and a repair's FINALIZE of a detach-pending partition and its attach again.",
+		Why:           "Every process ensures and repairs the same partitions of the one text_trees: two sessions making one version's partition at once both create the table and one fails on pg_type's unique key, and the processes repairing one pending partition must run its FINALIZE once.",
+		KeyCapturedAt: "8889907c2c",
+		Statements:    []Statement{{Exclusive, Transaction, textTreePartitionSQL}, {Tried, Session, textTreePartitionTry}}, unlockSQL: textTreePartitionUnlock,
+	}
 	// No Go statement takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings and in the fill's batch, which Go calls through FillMeaningVectorsBatch.
 	MeaningVectorsOwner = Row{
@@ -648,7 +663,7 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
-	&MeaningVectorIndexBuild, &MeaningVectorPartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 }
 

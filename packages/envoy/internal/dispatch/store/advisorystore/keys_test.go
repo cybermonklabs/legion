@@ -256,6 +256,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockMeaningVectorIndexBuild()
 	case &MeaningVectorPartition:
 		return TryMeaningVectorPartition()
+	case &TextTreePartition:
+		if mode == Tried {
+			return TryTextTreePartition()
+		}
+		return LockTextTreePartition()
 	case &GitHubSnippetCache:
 		return LockGitHubSnippetCache()
 	case &MergeBotStagingStart:

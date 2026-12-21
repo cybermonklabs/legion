@@ -391,6 +391,18 @@ func TryMeaningVectorPartition() Take {
 	return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
 }
 
+// LockTextTreePartition takes the display tree partition key for its transaction, waiting, as an
+// ensure of a version's partition does before it reads the partitions.
+func LockTextTreePartition() Take {
+	return take(&TextTreePartition, Exclusive, Transaction, "", TextTreePartitionLockKey)
+}
+
+// TryTextTreePartition tries the display tree partition key for its session, as a repair of a
+// detach-pending partition does, on a connection it keeps until the key's unlock (Unlock).
+func TryTextTreePartition() Take {
+	return take(&TextTreePartition, Tried, Session, "", TextTreePartitionLockKey)
+}
+
 // FillMeaningVectorsBatch calls meaning_vectors_fill_batch(limit), which tries the owner key of
 // each owner of its batch in SQL, untimed, and answers how many copies it wrote and whether the
 // fill is done or paused.
