@@ -41,7 +41,7 @@ not an assignment of the task's state or of its passed head. -/
 def mergeA (s : State) : List Task := s.tasks.set 0 { s.tasks.getD 0 default with
   pullState := PullRequestMerged, pullHead := "h1", pullRepo := "o/r", pullNumber := 13 }
 
-def aOnMain : State := withTask s5 0 ((mergeA s5).getD 0 default)
+def aOnMain : State := { s5 with tasks := mergeA s5 }
 
 theorem person_merge_write : EngineWrite s5 aOnMain (mergeTakes s5 (mergeA s5)) [] := by
   have h : GitHubWrite s5 s5.pullRequest s5.rows (mergeA s5) := by unfold GitHubWrite; decide +kernel
@@ -71,7 +71,9 @@ def mJoined : State := withTask mWaiting 3 { mWaiting.tasks.getD 3 default with
 theorem start_asks_join : EngineWrite cSettled mWaiting [] [] := by
   apply EngineWrite.readyJoin <;> decide +kernel
 
-theorem join_answer_is_current : EngineWrite mWaiting mJoined [("m", 1)] [] := by
+theorem join_answer_is_current :
+    let m := mWaiting.tasks.getD 3 default
+    EngineWrite mWaiting mJoined [(m.id, m.«at»)] [] := by
   exact EngineWrite.joinAnswer mWaiting 3 "hm" mInputs (by decide +kernel)
 
 def mStart : Owe := { (default : Owe) with task := "m", place := 1, role := Planner, phase := Planning, claim := "pm" }
@@ -109,5 +111,32 @@ theorem m_reaches_its_own_gate :
     passedHeadCurrent x.s m = true ∧ gateInputCovered x.s m b 1 a.id = false ∧
     (mergeAttested x 3).1 = false ∧ staleAttesterMoves x.s = [] := by
   decide +kernel
+
+/-- A subsequent settle does not move M or give the stale attester another run. -/
+theorem settle_repeats_the_wait :
+    let out := step mReadAnswered (NewSettle 650)
+    (out.1.tasks.getD 3 default).wait = WaitAttestation ∧
+      (out.1.tasks.getD 3 default).«at» = 1 ∧
+      !out.2.any (fun f => (f.kind == EffectJoin && f.join.task == "b") ||
+        (f.kind == EffectOweTask && (f.owe.task == "m" || f.owe.task == "b"))) = true := by
+  decide +kernel
+
+/-- A person merging M's own pull is a different external fact. It can open the
+already-on-main branch of this gate without repairing the older evidence. -/
+def mergeM : List Task := mReadAnswered.tasks.set 3 { mReadAnswered.tasks.getD 3 default with
+  pullState := PullRequestMerged, pullHead := "hm", pullRepo := "o/r", pullNumber := 14 }
+
+def mOnMain : State := { mReadAnswered with tasks := mergeM }
+
+theorem person_merges_m :
+    EngineWrite mReadAnswered mOnMain (mergeTakes mReadAnswered mergeM) [] := by
+  exact .gitHub mReadAnswered _ _ _ _ (by unfold GitHubWrite; decide +kernel)
+
+theorem external_merge_opens_the_gate :
+    let x : Stepping := { s := mOnMain, effects := [], «at» := 660 }
+    (mergeAttested x 3).1 = true := by
+  decide +kernel
+
+#print axioms m_reaches_its_own_gate
 
 end Workflow.Witnesses.GatePassedOnMain
