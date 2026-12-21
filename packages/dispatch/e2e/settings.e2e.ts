@@ -389,7 +389,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     await page.getByLabel("Source repository").fill("legion/arch");
     await page.getByRole("button", { name: "Add source" }).click();
     await expect(
-      page.getByRole("alert").filter({ hasText: "the GitHub App is not installed on legion/arch" })
+      page.getByRole("alert").filter({ hasText: "of legion/arch: the GitHub App is not installed" })
     ).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "legion/arch" })).toBeVisible();
     await page.screenshot({
