@@ -104,8 +104,19 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 				got[1].id != "b" || got[1].state != workflow.TaskDone {
 				t.Fatalf("tasks after the settle = %+v, want a %s at step %d and b done", got, tc.wantA, tc.wantPlace)
 			}
-			if got := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'next-change'`, issueKey); got != tc.wantNotices {
-				t.Errorf("next-change notices after the settle = %d, want %d", got, tc.wantNotices)
+			notices, finished := 0, 0
+			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
+				if notice.Kind != "next-change" {
+					continue
+				}
+				notices++
+				if notice.Role == claim.RoleArchitect && strings.Contains(notice.Reason, "finished without opening a pull request") {
+					finished++
+				}
+			}
+			if notices != tc.wantNotices || finished != tc.wantNotices {
+				t.Errorf("next-change notices after the settle = %d, finished-work notices to the architect = %d, want %d of each",
+					notices, finished, tc.wantNotices)
 			}
 		})
 	}

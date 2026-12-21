@@ -1089,6 +1089,7 @@ func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
 // is the report of the step the move left (lastReport). A release no start carrier made, as of a retro
 // its owner does, is the rest of that release owing no effect (Engine.ReleaseHeldStep).
 // runStarts leaves moves into verifying to the merge's take carrier.
+// Any other non-running move is refused before the engine can enter a step for it.
 func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 	if !m.release && m.state != workflow.TaskRunning {
 		return fmt.Errorf("write deferred move of task %s of %s: state %q cannot enter a running step", m.line.task.Task, m.subject, m.state)

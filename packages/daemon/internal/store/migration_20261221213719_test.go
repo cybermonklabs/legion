@@ -45,6 +45,7 @@ func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *te
 	put("LEGION-5", "implementing", 2, nil, nil)
 	put("LEGION-6", "verifying", 2, nil, `{"entered": "0001-01-01T00:00:00Z", "enteredGeneration": 2}`)
 	put("LEGION-7", "implementing", 4, 4, nil)
+	put("LEGION-8", "verifying", 2, nil, `{"entered": `+earlier+`}`)
 	var before time.Time
 	if err := st.Pool().QueryRow(ctx, "select now()").Scan(&before); err != nil {
 		t.Fatal(err)
@@ -71,19 +72,19 @@ func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *te
 		}
 		return wait, raw
 	}
-	wantStamped := func(key string, generation uint64) {
+	wantStamped := func(key string, generation uint64, started time.Time) {
 		t.Helper()
 		wait, raw := stored(key)
-		if wait.Entered.Before(before) || wait.EnteredGeneration != generation {
+		if wait.Entered.IsZero() || wait.Entered.Before(started) || wait.EnteredGeneration != generation {
 			t.Errorf("%s: close entry after migration = %s, want the upgrade time in generation %d", key, raw, generation)
 		}
 	}
 	stamps := []struct {
 		key        string
 		generation uint64
-	}{{"LEGION-1", 2}, {"LEGION-2", 3}, {"LEGION-4", 2}, {"LEGION-6", 2}, {"LEGION-7", 4}}
+	}{{"LEGION-1", 2}, {"LEGION-2", 3}, {"LEGION-4", 2}, {"LEGION-6", 2}, {"LEGION-7", 4}, {"LEGION-8", 2}}
 	for _, stamp := range stamps {
-		wantStamped(stamp.key, stamp.generation)
+		wantStamped(stamp.key, stamp.generation, before)
 	}
 	if wait, raw := stored("LEGION-2"); len(wait.Checks) != 1 || wait.Checks[0].ID != "c1" {
 		t.Errorf("LEGION-2: stored wait = %s, want check c1 preserved", raw)
@@ -94,6 +95,9 @@ func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *te
 	if _, raw := stored("LEGION-5"); raw != nil {
 		t.Errorf("LEGION-5: stored wait = %s, want none for an issue that is not waiting", raw)
 	}
+	upgraded, _ := stored("LEGION-2")
+	seeded, _ := stored("LEGION-3")
+	entryOnly, _ := stored("LEGION-8")
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, closeEntryVersion, closeEntryRelease)); err != nil {
 		t.Fatal(err)
 	}
@@ -102,13 +106,30 @@ func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *te
 	if got := append(rowsAsText(t, st, generations), rowsAsText(t, st, version, closeEntryVersion)...); !slices.Equal(got, []string{"0", "0"}) {
 		t.Fatalf("generation stamps and migration rows after rollback = %v, want [0 0]", got)
 	}
+	for _, key := range []string{"LEGION-1", "LEGION-7"} {
+		if _, raw := stored(key); raw != nil {
+			t.Errorf("%s: rollback stored wait = %s, want SQL NULL", key, raw)
+		}
+	}
+	for _, want := range []struct {
+		key     string
+		entered time.Time
+	}{{"LEGION-2", upgraded.Entered}, {"LEGION-3", seeded.Entered}, {"LEGION-8", entryOnly.Entered}} {
+		if wait, raw := stored(want.key); !wait.Entered.Equal(want.entered) {
+			t.Errorf("%s: rollback stored wait = %s, want entry time %s unchanged", want.key, raw, want.entered)
+		}
+	}
+	var againStarted time.Time
+	if err := st.Pool().QueryRow(ctx, "select now()").Scan(&againStarted); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for _, stamp := range stamps {
-		wantStamped(stamp.key, stamp.generation)
+		wantStamped(stamp.key, stamp.generation, againStarted)
 	}
-	wantStamped("LEGION-3", 2)
+	wantStamped("LEGION-3", 2, againStarted)
 }
 
 func TestTheCloseRollbackKeepsAnUnmergedTaskCommitAsAnOpenDefect(t *testing.T) {
@@ -152,10 +173,10 @@ func TestTheCloseRollbackKeepsAnUnmergedTaskCommitAsAnOpenDefect(t *testing.T) {
 
 // The ways back of this release's two close migrations go up, back and up again over a stored wait
 // and a reported defect. The entry stamp's way back keeps the entry time for the older daemon;
-// going up again stamps a fresh time. Only that value is allowed to differ. The control is the
-// unmerged-head way back with its drop of unmerged_task cut
-// out, which the comparison must report. Its index drop cannot serve: dropping
-// unmerged_head_proved_at drops the index with it.
+// going up again stamps a fresh time. Only that value is allowed to differ; a wait made from
+// SQL NULL goes back to NULL. The controls keep the seeded row's entry generation and keep the
+// unmerged_task column respectively, which the comparison must report. Its index drop cannot
+// serve as a control: dropping unmerged_head_proved_at drops the index with it.
 func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 	t.Parallel()
 	for _, m := range []struct {
@@ -170,15 +191,14 @@ func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 			if m.version == closeEntryVersion {
 				wait = `{"entered": "2026-12-01T00:00:00Z", "checks": [{"id": "c1"}]}`
 			}
-			ctx := t.Context()
-			if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, close_wait)
-				values ('LEGION-1', 'LEGION-1', 'LEGION', 'Waiting on checks', 'verifying', 2, 'testing', 'A', 1, $1::jsonb)`, wait); err != nil {
-				t.Fatal(err)
+			seedCloseRoundTripIssue(t, store, "LEGION-1", wait)
+			if m.version == closeEntryVersion {
+				seedCloseRoundTripIssue(t, store, "LEGION-2", nil)
 			}
 			if m.version == unmergedHeadVersion {
 				// The old kind constraint does not admit unmerged_head. An ordinary defect must
 				// survive the added columns; the downgrade of a new reason has its own test.
-				if _, err := store.Pool().Exec(ctx, `insert into defects (issue, generation, kind, text, head, reported_at)
+				if _, err := store.Pool().Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at)
 					values ('LEGION-1', 2, 'defect', 'Fix the stored check', '1111111111111111111111111111111111111111', now())`); err != nil {
 					t.Fatal(err)
 				}
@@ -199,6 +219,29 @@ func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 			}
 		})
 	}
+	t.Run("control: a way back that leaves the entry generation", func(t *testing.T) {
+		t.Parallel()
+		store := emptyStore(t)
+		migrateThrough(t, store, closeEntryVersion-1)
+		seedCloseRoundTripIssue(t, store, "LEGION-1", `{"entered": "2026-12-01T00:00:00Z", "checks": [{"id": "c1"}]}`)
+		before := databaseState(t, store)
+		migrateThrough(t, store, closeEntryVersion)
+		full := wayBackOf(t, closeEntryVersion, closeEntryRelease)
+		broken := strings.Replace(full, `close_wait - 'enteredGeneration'`, "close_wait", 1)
+		if broken == full {
+			t.Fatal("the way back does not remove enteredGeneration")
+		}
+		if err := runWayBack(t, store, broken); err != nil {
+			t.Fatal(err)
+		}
+		extra, missing := shapeDiff(databaseState(t, store), before)
+		extra, _ = closeEntryTimeDiff(extra, missing)
+		if !slices.ContainsFunc(extra, func(row string) bool {
+			return strings.HasPrefix(row, "row issues (LEGION-1,") && strings.Contains(row, `""enteredGeneration"": 2`)
+		}) {
+			t.Fatalf("the broken way back left %q, want the seeded LEGION-1 row with its entry generation", extra)
+		}
+	})
 	t.Run("control: a way back that leaves unmerged_task standing", func(t *testing.T) {
 		t.Parallel()
 		extra, _ := brokenWayBack(t, unmergedHeadVersion, unmergedHeadRelease, "drop column unmerged_task, ")
@@ -208,12 +251,20 @@ func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 	})
 }
 
-// closeEntryTimeDiff compares the changed rows with just the seeded issue's entry time erased.
+func seedCloseRoundTripIssue(t *testing.T, store *Store, key string, wait any) {
+	t.Helper()
+	if _, err := store.Pool().Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, close_wait)
+		values ($1, $1, 'LEGION', 'Waiting on checks', 'verifying', 2, 'testing', 'A', 1, $2::jsonb)`, key, wait); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// closeEntryTimeDiff compares the changed rows with just the two seeded issue entry times erased.
 // The composite row text doubles the quotes of its JSON field.
 func closeEntryTimeDiff(extra, missing []string) ([]string, []string) {
 	for _, rows := range [][]string{extra, missing} {
 		for i, row := range rows {
-			if !strings.HasPrefix(row, "row issues (LEGION-1,") {
+			if !strings.HasPrefix(row, "row issues (LEGION-1,") && !strings.HasPrefix(row, "row issues (LEGION-2,") {
 				continue
 			}
 			const entry = `""entered"": ""`
