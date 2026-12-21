@@ -432,6 +432,75 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named 
 		"%s's parent changed at each of %d attempts while this request waited to lock it, so nothing was applied: read the issue and retry", key, parentLockAttempts)
 }
 
+// lockPatchOwnersAndChain is lockPatchOwnersAndParent for a status write other than a close while
+// R24 holds in some project. When the issue is closed, the write is a reopen, which moves the
+// closed issues of a listed project above it to in_progress in its own transaction and appends an
+// event on each (reopenAbove), so it locks every issue above it, in the same one lock call as the
+// PATCH's other owners, and answers them, parent first. An issue that is open answers no chain:
+// the write is no reopen.
+//
+// Every writer of parent_key and of a status holds the issue's own owner lock, so under these
+// locks the chain stands until the write commits, and so does the status of each issue of it: a
+// close of one of them waits for this write, and then reads the reopened issue below it. The
+// issue's closed_at and its chain can only be read before the locks, and a write can change
+// either in between, so the attempt reads them again under the locks: one that changed releases
+// every lock the attempt took (a savepoint) and the attempt starts over with what stands, as
+// lockPatchOwnersAndParent does with the parent. Each attempt changing is 409 PARENT_CONTENDED,
+// with nothing applied.
+func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, named ...string) ([]string, error) {
+	rows := make([]string, 0, len(named)+1)
+	for range parentLockAttempts {
+		parent, closed, chain, err := readLockChain(ctx, tx, key)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows[:0], named...)
+		switch {
+		case closed:
+			rows = append(rows, chain...)
+		case parent != nil:
+			rows = append(rows, *parent)
+		}
+		attempt, err := tx.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := lockIssueOwners(ctx, attempt, key, rows...); err != nil {
+			_ = attempt.Rollback(ctx)
+			return nil, err
+		}
+		lockedParent, lockedClosed, lockedChain, err := readLockChain(ctx, attempt, key)
+		if err != nil {
+			_ = attempt.Rollback(ctx)
+			return nil, err
+		}
+		if stringPointersEqual(parent, lockedParent) && (!lockedClosed || (closed && slices.Equal(chain, lockedChain))) {
+			return lockedChain, attempt.Commit(ctx)
+		}
+		if err := attempt.Rollback(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return nil, errorf(apicode.ParentContended,
+		"%s's parent or the issues above it changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
+		key, parentLockAttempts)
+}
+
+// readLockChain reads the issue key's parent, whether it is closed, and, when it is, every issue
+// above it, parent first (refs.IssueAncestors). An issue no row has is pgx.ErrNoRows.
+func readLockChain(ctx context.Context, q queryer, key string) (*string, bool, []string, error) {
+	var parent *string
+	var closed bool
+	if err := q.QueryRow(ctx, `select parent_key, closed_at is not null from issues where key = $1`, key).Scan(&parent, &closed); err != nil {
+		return nil, false, nil, err
+	}
+	if !closed {
+		return parent, false, nil, nil
+	}
+	chain, err := refs.IssueAncestors(ctx, q, key)
+	return parent, true, chain, err
+}
+
 // validateIssueParent reads the ancestor chain while the dependency locks are held, and refuses a
 // parent that would make key its own ancestor or put key's subtree past parentDepthCap. The
 // parent may be an issue of any project, and the chain it reads runs through every project it

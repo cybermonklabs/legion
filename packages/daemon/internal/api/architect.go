@@ -2091,16 +2091,16 @@ type acceptAct struct {
 //     commits an attempt whose key a repeat took over. Dispatch refuses the write while a child of
 //     another project is open under the issue, under the lock every parent write takes, so no
 //     child is filed between its check and its write (FOREIGN_CHILD_OPEN); where its parent status
-//     rule is on, it refuses a done over any child not done first (PARENT_STATUS_CONFLICT). Either
-//     refusal is answered 409 SIGNOFF_CHILD_OPEN, naming each child that holds the act
-//     (foreignChildOpenRefusal), and nothing is written or recorded. Where someone moved the
-//     issue since that read, nothing is written over the move, and the act is answered 409
-//     ISSUE_CHANGED naming the status Dispatch shows now; an event that kept the status has the act
-//     send a new request, under a new key, at a fresh read's sequence, and a fresh read that fails
-//     is answered 502 DISPATCH_FAILED as that read's failure, not as a refusal of the write. A write
-//     Dispatch did not settle within the act is answered 502, its set-back left to the outbox; any
-//     other refusal of Dispatch's is answered 502 under its code, or DISPATCH_FAILED where it
-//     names none, naming the next step.
+//     rule is on, it refuses a done over any issue below it that is not done, at any depth, first
+//     (PARENT_STATUS_CONFLICT). Either refusal is answered 409 SIGNOFF_CHILD_OPEN, naming each
+//     issue that holds the act (foreignChildOpenRefusal), and nothing is written or recorded.
+//     Where someone moved the issue since that read, nothing is written over the move, and the
+//     act is answered 409 ISSUE_CHANGED naming the status Dispatch shows now; an event that kept
+//     the status has the act send a new request, under a new key, at a fresh read's sequence, and
+//     a fresh read that fails is answered 502 DISPATCH_FAILED as that read's failure, not as a
+//     refusal of the write. A write Dispatch did not settle within the act is answered 502, its
+//     set-back left to the outbox; any other refusal of Dispatch's is answered 502 under its code,
+//     or DISPATCH_FAILED where it names none, naming the next step.
 //  5. It tells the test seam, if any, and applies the act's fact. From the write on, the act runs
 //     on a context its caller's going away does not cancel: a write that may have landed in
 //     Dispatch is the daemon's to record, or to write back, whoever is still listening.
@@ -2666,15 +2666,16 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 }
 
 // foreignChildOpenRefusal is the SIGNOFF_CHILD_OPEN refusal of a's act that Dispatch's refusal of
-// its status write makes, naming each child that holds it with its project and status, as Dispatch
+// its status write makes, naming each issue that holds it with its project and status, as Dispatch
 // named them (dispatch.ForeignChildrenOpen). Dispatch refuses it two ways, and both are one
-// refusal here, since each says the same to the daemon: a child holds the act, the write was not
-// made, and nothing is recorded or written back. ForeignChildOpen names each open child of another
-// project, which holds until it is done or in icebox. ParentStatusConflict, the parent status
-// rule (R24) that Dispatch judges first where it is on, names each child that is not done, in any
-// project, an iceboxed child of another project included, which holds until it is done. A
-// ForeignChildOpen that names no child, each one in a private project Dispatch's credential cannot
-// name, still names the act's next step.
+// refusal here, since each says the same to the daemon: an issue below holds the act, the write
+// was not made, and nothing is recorded or written back. ForeignChildOpen names each open child of
+// another project, which holds until it is done or in icebox. ParentStatusConflict, the parent
+// status rule (R24) that Dispatch judges first where it is on, names each issue below that is not
+// done, in any project: each such child, an iceboxed child of another project included, and the
+// nearest such issue below each done child; each holds until it is done. A ForeignChildOpen that
+// names no child, each one in a private project Dispatch's credential cannot name, still names the
+// act's next step.
 func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, cause error) string {
 	verb, again := "accepted", "Sign off again"
 	if a.act == "close_root" {
@@ -2690,8 +2691,8 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 	}
 	var refusal *dispatch.Error
 	if errors.As(cause, &refusal) && refusal.Code == dispatch.ParentStatusConflict {
-		return fmt.Sprintf("%s is not %s while these Dispatch children of it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
-			"A parent is %s after its children; a child of another project is run by that project's daemon, and its own architect or a person moves it. "+
+		return fmt.Sprintf("%s is not %s while these Dispatch issues below it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
+			"A parent is %s after every issue below it; an issue of another project is run by that project's daemon, and its own architect or a person moves it. "+
 			"%s once each one is done",
 			a.issue, verb, strings.Join(named, ", "), a.status, verb, again)
 	}

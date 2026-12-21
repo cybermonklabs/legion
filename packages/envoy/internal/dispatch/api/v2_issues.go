@@ -328,12 +328,11 @@ type patchIssueV2Input struct {
 	// so a false one is taken as absent.
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
-	IncludeParent   *bool `json:"include_parent,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
-	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
+	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.DryRun} {
 		if option != nil && *option {
 			return true
 		}
@@ -366,7 +365,6 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	}
 	input.IncludeChildren = body.IncludeChildren != nil && *body.IncludeChildren
 	input.UnlinkChildren = body.UnlinkChildren != nil && *body.UnlinkChildren
-	input.IncludeParent = body.IncludeParent != nil && *body.IncludeParent
 	input.DryRun = body.DryRun != nil && *body.DryRun
 	return input, nil
 }
@@ -880,6 +878,9 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
+	// include_parent, an option a release removed, is a member the body type does not declare, so
+	// the decoder ignored it: a body that sends it is taken as the same body without it
+	// (TestIncludeParentIsAcceptedAndIgnored).
 	body := v2Body[patchIssueV2Input](r)
 	if body.isStatusChange() {
 		input, err := body.statusChangeInput()

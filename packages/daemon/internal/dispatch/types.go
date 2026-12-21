@@ -1212,12 +1212,12 @@ type Caller struct {
 }
 
 // Error is a non-success response from Dispatch. Code is empty only when the response did not
-// carry Dispatch's normal error body. Issues is the children a refusal of an acceptance write
-// names as holding it (ForeignChildrenOpen): each open child of another project of a
-// ForeignChildOpen refusal, and each child entry of a ParentStatusConflict refusal; empty for
-// every other refusal. Echoed and Replayed are set on the answer to a keyed write alone
-// (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and whether Dispatch
-// replayed it from the key's first request (KeyedVerdict).
+// carry Dispatch's normal error body. Issues is the issues below the issue that a refusal of an
+// acceptance write names as holding it (ForeignChildrenOpen): each open child of another project
+// of a ForeignChildOpen refusal, and each child and descendant entry of a ParentStatusConflict
+// refusal; empty for every other refusal. Echoed and Replayed are set on the answer to a keyed
+// write alone (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and
+// whether Dispatch replayed it from the key's first request (KeyedVerdict).
 type Error struct {
 	Status   int
 	Code     string
@@ -1227,9 +1227,10 @@ type Error struct {
 	Replayed bool
 }
 
-// ForeignChild is one child that Dispatch names as holding an acceptance write: its key, its
-// project and the status it shows. A ForeignChildOpen refusal names its project; a
-// ParentStatusConflict refusal names none, and its key's project is taken.
+// ForeignChild is one issue below the issue written that Dispatch names as holding an acceptance
+// write: its key, its project and the status it shows. A ForeignChildOpen refusal names an open
+// child of another project, with its project; a ParentStatusConflict refusal names an open child
+// or the nearest open issue below a closed child, with no project, and its key's project is taken.
 type ForeignChild struct {
 	Key     string `json:"key"`
 	Project string `json:"project"`
@@ -1243,17 +1244,18 @@ type ForeignChild struct {
 // shares a value between this module and Dispatch's, so the spellings change together.
 const ForeignChildOpen = "FOREIGN_CHILD_OPEN"
 
-// ParentStatusConflict is Dispatch's refusal of a status write that its parent status rule
-// (R24, DISPATCH_PARENT_STATUS_RULE) refuses, which it judges before the open-child check: a done
-// is refused while any child is not done, in any project, an iceboxed child of another project
-// included, which ForeignChildOpen lets through. Its issues name each issue that holds the rule,
-// with its relation to the issue written, "parent" or "child".
+// ParentStatusConflict is Dispatch's refusal of a write that its parent status rule (R24,
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS) refuses, which it judges before the open-child check: a
+// done of an issue of a listed project is refused while any issue below it is not done, in any
+// project, an iceboxed child of another project included, which ForeignChildOpen lets through.
+// Its issues name each issue that holds the rule, with its relation to the issue written: "child"
+// and "descendant" below a close, "parent" above a create or a move.
 const ParentStatusConflict = "PARENT_STATUS_CONFLICT"
 
-// ForeignChildrenOpen is the children that err, Dispatch's refusal of an acceptance write, names
-// as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
-// ParentStatusConflict that names at least one child (a parent entry holds no child, so one that
-// names only the parent is no such refusal).
+// ForeignChildrenOpen is the issues below the issue that err, Dispatch's refusal of an acceptance
+// write, names as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
+// ParentStatusConflict that names at least one issue below (a parent entry is above the write and
+// holds no close, so one that names only the parent is no such refusal).
 func ForeignChildrenOpen(err error) ([]ForeignChild, bool) {
 	var refusal *Error
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
