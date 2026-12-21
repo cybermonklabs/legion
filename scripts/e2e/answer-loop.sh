@@ -4216,20 +4216,45 @@ a10_model_read() {
   [ "$on_model/$keyed/$kept/$resumed" = 1/yes/1/yes ]
 }
 
+# Judge only the first Messages call, not a later call warmed by the answer itself.
+# The replay block's signature is an opaque value that must survive on the wire.
+a10_claude_wire_read() {
+  local session=$1 first=$2 cached replay cache_ok=no replay_ok=no
+  cached=$(jq -r '
+    .response_body | if type == "object" then .usage.cache_read_input_tokens // 0
+    elif type == "string" then
+      [split("\n")[] | select(startswith("data: ")) | ltrimstr("data: ") | fromjson?
+       | select(.type == "message_start") | .message.usage.cache_read_input_tokens // 0]
+      | if length == 1 then .[0] else 0 end
+    else 0 end | if type == "number" and . > 0 then floor else 0 end
+  ' <<<"$first") || cached=0
+  [ "$cached" -gt 0 ] && cache_ok=yes
+  replay=$(omp_signed_replay "$session" "$(jq -c '.request_body // null' <<<"$first")")
+  [[ $replay != 0/* && ${replay%/*} = "${replay#*/}" ]] && replay_ok=yes
+  read_said+="; Claude first-request working cache $cache_ok ($cached tokens); signed-thinking replay $replay_ok ($replay present/required)"
+  [ "$cache_ok/$replay_ok" = yes/yes ]
+}
+
 a10_signed_read() {
-  local event=$1 marker=$2 m=$3 before=$4 inbox=${5:-} status=0 calls signatures session='' recording_detail
+  local event=$1 marker=$2 m=$3 before=$4 inbox=${5:-} status=0 calls session='' recording_detail
   a10_model_read pre_change pre-change-scan "$marker" "$event" "$m" agents /v1/messages "${web_search_model#anthropic/}" "$inbox" || status=1
   recording_detail=$(proxy_recording_note "daemon-$store")
   calls=$(answer_calls "daemon-$store" "$(question_suffix pre-change-scan "$run_tag" "$marker")")
   [ ! -r "$before" ] || session=$(<"$before")
-  signatures=$(omp_signed_replay "$session" "$(jq -c '.[0].request_body // null' <<<"$calls")")
-  read_said+="; signed thinking replayed $signatures (present/required)"
+  a10_claude_wire_read "$session" "$(jq -c '.[0] // null' <<<"$calls")" || status=1
   read_said+="$recording_detail"
-  [[ $signatures != 0/* && ${signatures%/*} = "${signatures#*/}" ]] && [ "$status" = 0 ]
+  [ "$status" = 0 ]
 }
 
 a10_signed_leg() {
   local marker=A10-signed before=$evidence/sessions/$store/signed-before-A10.jsonl sent event m status=0
+  local warm
+  warm=$(envoy_ask_text session "${agent["$store:pre_change.session"]}" "$(question_text pre-change-scan) $(question_suffix pre-change-scan "$run_tag" A10-Claude-warmup)")
+  if ! soft_wait 240 "a valid Claude answer to warm the working prefix" inbox_reply "${warm#* }" ||
+    ! loop_answer_holds pre-change-scan "$(inbox_reply "${warm#* }")" >/dev/null; then
+    read_said="Claude did not post a valid warm-up answer"
+    return 1
+  fi
   conversation_text pre_change >"$before"
   sent=$(envoy_ask_text session "${agent["$store:pre_change.session"]}" "$(question_text pre-change-scan) $(question_suffix pre-change-scan "$run_tag" "$marker")")
   event=${sent#* }

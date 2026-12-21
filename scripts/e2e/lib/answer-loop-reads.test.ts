@@ -5781,26 +5781,29 @@ a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))}
     });
   }
 
-  test("A10 signed leg requires the session signature and the persisted reply in the resumed request", () => {
+  describe("A10 Claude working cache and signed-thinking replay", () => {
     const evidenceDir = join(dir, "a10-signed-evidence");
     const event = "e1";
     const q = "b2b2b2b2c3c3c3c3";
     const marker = "(question pre-change-scan of run 4242, A10-signed)";
     const text = "The SBOM is missing, SBOM-ZINC-512.";
     const model = "claude-sonnet-5-5";
-    mkdirSync(evidenceDir, { recursive: true });
-    writeFileSync(
-      join(evidenceDir, "inbox.jsonl"),
-      `${JSON.stringify({
-        session: "asker-session",
-        text: `In Reply To: ${event}\nMessage:\n${text}\n\n<!-- legion-answer:${q} -->\n\nTopic: notifications.agent.asker-session`,
-      })}\n`
-    );
+    beforeAll(() => {
+      mkdirSync(evidenceDir, { recursive: true });
+      writeFileSync(
+        join(evidenceDir, "inbox.jsonl"),
+        `${JSON.stringify({
+          session: "asker-session",
+          text: `In Reply To: ${event}\nMessage:\n${text}\n\n<!-- legion-answer:${q} -->\n\nTopic: notifications.agent.asker-session`,
+        })}\n`
+      );
+    });
     const readLeg = (
       signature: string,
       reply: string,
       answerModel = model,
-      resumedModel = model
+      resumedModel = model,
+      coldWorkingPrefix = false
     ) => {
       const user = { role: "user", content: marker };
       const call = (label: string, model: string, content: object) => ({
@@ -5811,7 +5814,33 @@ a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))}
         request_body: { model, messages: [user, { role: "assistant", content: [content] }] },
       });
       const proxy = [
-        call("daemon-files", answerModel, { type: "thinking", signature }),
+        {
+          ...call("daemon-files", answerModel, {}),
+          request_body: {
+            model: answerModel,
+            messages: [
+              {
+                role: "user",
+                content: coldWorkingPrefix ? "A new working prefix." : "The original working prefix.",
+              },
+              {
+                role: "assistant",
+                content: [
+                  ...(signature === "" ? [] : [{ type: "thinking", signature }]),
+                  { type: "text", text: "I recorded the release decision." },
+                ],
+              },
+              user,
+            ],
+          },
+          response_body: [
+            `data: ${JSON.stringify({
+              type: "message_start",
+              message: { usage: { cache_read_input_tokens: coldWorkingPrefix ? 0 : 1200 } },
+            })}`,
+            "data: {\"type\":\"message_stop\"}",
+          ].join("\n\n"),
+        },
         call("agents", resumedModel, { type: "tool_use", name: "reply", input: { text: reply } }),
       ];
       writeFileSync(
@@ -5820,23 +5849,42 @@ a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))}
       );
       return run(`${rig("a10_model_read")}
 ${rig("proxy_recording_note")}
+${rig("a10_claude_wire_read")}
 ${rig("a10_signed_read")}
 questions_file=${shq(liveQuestions)}
 asker_session=asker-session
 evidence=${shq(evidenceDir)}
-a10_signed_read e1 A10-signed 0 ${shq(conversations.reviewer)}`).code;
+status=0
+a10_signed_read e1 A10-signed 0 ${shq(conversations.reviewer)} || status=$?
+printf '%s\\n' "$read_said"
+exit "$status"`);
     };
     const sig = "c2lnbmF0dXJlLW9uZS1mb3ItdGhlLXJlcGxheQ==";
-    expect(readLeg(sig, text)).toBe(0);
-    expect(readLeg(`${sig}x`, text)).toBe(1);
-    expect(readLeg(sig, "different answer")).toBe(1);
-    const gatewayModel = `anthropic/${model}`;
-    const wrongModel = "anthropic/claude-opus-4-8";
-    expect(readLeg(sig, text, wrongModel, gatewayModel)).toBe(1);
-    expect(readLeg(sig, text, gatewayModel, wrongModel)).toBe(1);
-    expect(readLeg(sig, text, gatewayModel, model)).toBe(0);
-    expect(readLeg(sig, text, model, gatewayModel)).toBe(0);
-    expect(readLeg(sig, text, gatewayModel, gatewayModel)).toBe(0);
+    test("A10 Claude warm prefix and replay accept a valid answer and same-model resume", () => {
+      expect(readLeg(sig, text).code).toBe(0);
+      expect(readLeg(sig, "different answer").code).toBe(1);
+      const gatewayModel = `anthropic/${model}`;
+      const wrongModel = "anthropic/claude-opus-4-8";
+      expect(readLeg(sig, text, wrongModel, gatewayModel).code).toBe(1);
+      expect(readLeg(sig, text, gatewayModel, wrongModel).code).toBe(1);
+      expect(readLeg(sig, text, gatewayModel, model).code).toBe(0);
+      expect(readLeg(sig, text, model, gatewayModel).code).toBe(0);
+      expect(readLeg(sig, text, gatewayModel, gatewayModel).code).toBe(0);
+    });
+
+    test("A10 Claude valid answer on a cold working prefix fails only the cache assertion", () => {
+      const result = readLeg(sig, text, model, model, true);
+      expect(result.code).toBe(1);
+      expect(result.out).toContain("all on model 1, keyed reply yes, saved exchange count 1, resumed with exchange yes");
+      expect(result.out).toContain("working cache no (0 tokens); signed-thinking replay yes");
+    });
+
+    test("A10 Claude removing only the signed-thinking item fails only replay preservation", () => {
+      const result = readLeg("", text);
+      expect(result.code).toBe(1);
+      expect(result.out).toContain("all on model 1, keyed reply yes, saved exchange count 1, resumed with exchange yes");
+      expect(result.out).toContain("working cache yes (1200 tokens); signed-thinking replay no");
+    });
   });
 
   test("A19 seeds the review round without the retired phase round counter", () => {
