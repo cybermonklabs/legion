@@ -31,27 +31,34 @@ async function signIn(context: BrowserContext, origin: string) {
   expect(response.status(), await response.text()).toBe(302);
 }
 
+async function waitForRegistration(page: Page): Promise<void> {
+  // Playwright's waitForFunction treats the predicate's Promise as truthy, not its result.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async () => {
+          const worker = (await navigator.serviceWorker.getRegistration("/"))?.active;
+          return worker?.state === "activated" && worker.scriptURL.endsWith("/sw.js");
+        }),
+      { timeout: 10_000 }
+    )
+    .toBe(true);
+}
+
 // Push delivery addresses an active registration even when no document is controlled.
 async function registered(page: Page): Promise<Worker> {
-  const active = await page.waitForFunction(
-    async () => {
-      const worker = (await navigator.serviceWorker.getRegistration("/"))?.active;
-      return worker?.state === "activated" && worker.scriptURL.endsWith("/sw.js");
-    },
-    null,
-    { timeout: 10_000 }
+  await waitForRegistration(page);
+  const context = page.context();
+  const script = new URL("/sw.js", page.url()).href;
+  const isDispatchWorker = (worker: Worker) => worker.url() === script;
+  return (
+    context.serviceWorkers().find(isDispatchWorker) ??
+    context.waitForEvent("serviceworker", { predicate: isDispatchWorker, timeout: 10_000 })
   );
-  await active.dispose();
-  const worker = page
-    .context()
-    .serviceWorkers()
-    .find((sw) => sw.url() === new URL("/sw.js", page.url()).href);
-  if (worker === undefined) throw new Error("Chromium reported no Dispatch service worker");
-  return worker;
 }
 
 async function controlledPage(page: Page): Promise<void> {
-  await registered(page);
+  await waitForRegistration(page);
   if (!(await page.evaluate(() => navigator.serviceWorker.controller !== null))) {
     // An active worker without clients.claim() needs a fresh document to control it.
     const url = page.url();
@@ -490,21 +497,22 @@ pushTest.describe("behind a cookie gate", () => {
       if (!gate) throw new Error("The protected row has no cookie gate");
       const anonymous = await fetch(`${rig.origin}/sw.js`, { redirect: "manual" });
       expect(anonymous.status).toBe(302);
+      expect(gate.workerLoads).toEqual([false]);
       const context = await signInAt(browser, rig.origin);
       try {
         await context.grantPermissions(["notifications"], { origin: rig.origin });
         await stubSubscribe(context, await newSubscription(rig.push));
         const page = await context.newPage();
         await page.goto(`${rig.origin}${settings}`);
-        const worker = await registered(page);
-        expect(gate.workerLoads).toContain(true);
+        await waitForRegistration(page);
+        expect(gate.workerLoads.slice(1)).toContain(true);
         const registrations = gate.workerLoads.length;
         await page.evaluate(async () => {
           const registration = await navigator.serviceWorker.ready;
           await registration.update();
         });
         expect(gate.workerLoads.length).toBeGreaterThan(registrations);
-        expect(gate.workerLoads.every(Boolean)).toBe(true);
+        expect(gate.workerLoads.slice(1).every(Boolean)).toBe(true);
         const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
         await toggle.click();
         await expect(toggle).toBeChecked();
@@ -512,6 +520,7 @@ pushTest.describe("behind a cookie gate", () => {
         expect(name).not.toBe("");
 
         const replacement = await newSubscription(rig.push);
+        const worker = await registered(page);
         await worker.evaluate(async (subscription) => {
           const event = new Event("pushsubscriptionchange");
           const waits: Promise<unknown>[] = [];

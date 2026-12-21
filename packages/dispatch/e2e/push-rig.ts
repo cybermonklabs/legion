@@ -32,11 +32,7 @@ async function startCookieGate(): Promise<CookieGate> {
       incoming.headers.cookie
         ?.split(";")
         .some((cookie) => cookie.trimStart().startsWith(`${sessionCookieName}=`)) === true;
-    if (
-      path === "/sw.js" &&
-      (incoming.headers["service-worker"] === "script" ||
-        incoming.headers["sec-fetch-dest"] === "serviceworker")
-    ) {
+    if (path.split("?", 1)[0] === "/sw.js") {
       workerLoads.push(signedIn);
     }
     // The dev sign-in route is this fixture's issuer. Dispatch receives no anonymous app request.
