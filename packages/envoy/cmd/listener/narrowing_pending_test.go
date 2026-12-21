@@ -186,7 +186,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
 		}
 		before := rig.harness.logs.Len()
-		if _, err := rig.deps.consumers.consumers.RestartAtFloor(ctx, session, sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})); err != nil {
+		if _, err := rig.deps.consumers.consumers.RestartAtFloor(ctx, session, sessionConsumerFilter(session, []string{pairFoo, pairBar, kept}), bus.SessionFence{}); err != nil {
 			t.Fatalf("restart the consumer of %s: %v", session, err)
 		}
 		if filters := rig.filters(t, session); slices.Contains(filters, pairFoo) {
@@ -216,7 +216,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		t.Cleanup(func() { consumers.SetCreateFault(nil) })
 		filter := sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})
 		before := rig.harness.logs.Len()
-		if _, err := consumers.RestartAtFloor(ctx, session, filter); err == nil {
+		if _, err := consumers.RestartAtFloor(ctx, session, filter, bus.SessionFence{}); err == nil {
 			t.Fatalf("the repair of %s whose create faulted reported no error", session)
 		}
 		if _, err := rig.consumers.Info(ctx, session); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
@@ -228,7 +228,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 
 		consumers.SetCreateFault(nil)
 		before = rig.harness.logs.Len()
-		if _, err := consumers.RestartAtFloor(ctx, session, filter); err != nil {
+		if _, err := consumers.RestartAtFloor(ctx, session, filter, bus.SessionFence{}); err != nil {
 			t.Fatalf("the retry of the repair of %s: %v", session, err)
 		}
 		if filters := rig.filters(t, session); slices.Contains(filters, pairFoo) {
@@ -303,7 +303,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 				t.Fatalf("flush the subscription of the info requests: %v", err)
 			}
 			before := rig.harness.logs.Len()
-			if _, err := consumers.RestartAtFloor(restartCtx, tc.session, sessionConsumerFilter(tc.session, []string{pairFoo, pairBar, kept})); err == nil {
+			if _, err := consumers.RestartAtFloor(restartCtx, tc.session, sessionConsumerFilter(tc.session, []string{pairFoo, pairBar, kept}), bus.SessionFence{}); err == nil {
 				t.Fatalf("the repair of %s whose delete answer was lost reported no error", tc.session)
 			}
 			// The server took each request the restart sent before it answered it, so it sends
@@ -357,7 +357,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		t.Cleanup(func() { consumers.SetDeleteSendFault(nil) })
 		filter := sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})
 		before := rig.harness.logs.Len()
-		if _, err := consumers.RestartAtFloor(ctx, session, filter); err == nil {
+		if _, err := consumers.RestartAtFloor(ctx, session, filter, bus.SessionFence{}); err == nil {
 			t.Fatalf("the repair of %s whose delete brought no answer reported no error", session)
 		}
 		consumers.SetDeleteSendFault(nil)
@@ -371,7 +371,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		// still land, so the repair waits it out (bus.ErrRepairWaitNotRun), deletes nothing and
 		// names no loss.
 		before = rig.harness.logs.Len()
-		if _, err := consumers.RestartAtFloor(ctx, session, filter); !errors.Is(err, bus.ErrRepairWaitNotRun) {
+		if _, err := consumers.RestartAtFloor(ctx, session, filter, bus.SessionFence{}); !errors.Is(err, bus.ErrRepairWaitNotRun) {
 			t.Fatalf("the next restart of %s answered %v, want %v while the unanswered delete may still land", session, err, bus.ErrRepairWaitNotRun)
 		}
 		if lines := linesIn(rig.harness.logs.String()[before:], leftLine, map[string]any{"session_id": session, "from": "narrowing"}); len(lines) != 0 {

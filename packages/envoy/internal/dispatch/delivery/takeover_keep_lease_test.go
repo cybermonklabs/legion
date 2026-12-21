@@ -258,20 +258,21 @@ func (r *leaseLossRig) requireLeaseFreeUntilRestored(t *testing.T, ctx context.C
 }
 
 // A take-over that keeps the durable (keepDurable) gives its consumer lease up when the connection
-// drops between its update's read of the connection (bus.RequestOnConnection's admission) and that
-// request's watch's read of it. The update then goes out with no watch, and its own wait for the
-// connection (bus.Client.UpdateExistingConsumer) reads the lock mark keepDurable makes it under and
-// answers the loss at once, so another process's try of the lease takes it while the connection is
-// down. The row cuts the connection in that moment from the client's hook before a request's send
-// (bus.WithBeforeRequestSend), armed once the take-over has subscribed, since the update is the
-// request the take-over makes next; the loss the take-over logs for its update carries the update's
-// own name, which only an answer from inside UpdateExistingConsumer does. Once restored, the durable
-// is bound once with this build's config (requireBoundOnce).
+// drops after its update's connection watch is taken and before the update goes out. The update's
+// read of the connection just before the send finds it down, so it sends nothing
+// (bus.RequestOnConnectionWithoutWait), and bus.RequestOnConnection's admission, under the lock mark
+// keepDurable makes, answers the loss at once rather than wait for the connection (connForRequest),
+// so another process's try of the lease takes it while the connection is down. The row cuts the
+// connection in that moment from the client's hook before a request's send
+// (bus.WithBeforeRequestSend), which runs after the watch is taken and before that read, armed once
+// the take-over has adopted its subscription, since the update is the request the take-over makes
+// next. The loss the take-over logs for its update is the bus's, not the update's own answer (bus:
+// update consumer ...), which only an update that went out gives. Once restored, the durable is
+// bound once with this build's config (requireBoundOnce).
 //
-// The control is the update's own wait for the connection not reading the mark
-// (ensureConnWithContext): it waits under the lease for the connection, within a try's bound that
-// the fake hold clock never ends, and the row gives up waiting for the other process to take the
-// lease.
+// The control is the admission not reading the mark: it waits under the lease for the connection,
+// within a try's bound that the fake hold clock never ends, and the row gives up waiting for the
+// other process to take the lease.
 func TestAKeptDurablesUpdateWhoseConnectionDropsBeforeItsWatchLeavesItsLeaseFree(t *testing.T) {
 	t.Parallel()
 	var hook atomic.Pointer[func()]
@@ -316,7 +317,7 @@ func TestAKeptDurablesUpdateWhoseConnectionDropsBeforeItsWatchLeavesItsLeaseFree
 			lost = append(lost, fmt.Sprint(record["error"]))
 		}
 	}
-	if len(lost) != 1 || !strings.Contains(lost[0], "update consumer") {
-		t.Fatalf("the take-over logged the update's losses %q, want one, answered from inside the update (bus: update consumer ...)", lost)
+	if len(lost) != 1 || !strings.Contains(lost[0], bus.ErrRequestLostWithConnection.Error()) || strings.Contains(lost[0], "update consumer") {
+		t.Fatalf("the take-over logged the update's losses %q, want one, the bus's answer to an update that sent nothing (%v), not the update's own", lost, bus.ErrRequestLostWithConnection)
 	}
 }

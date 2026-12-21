@@ -84,21 +84,10 @@ func (v sessionNamesServer) Info(ctx context.Context, name string) (*jetstream.C
 	return info, err
 }
 
-// Delete deletes consumer name. A delete of a retired consumer (consumernames.RetiredDelete), by
-// Cleanup or by a launch at the consumer cap, first reads the consumer, and is not sent where that
-// read reports a pull request waiting on it (CleanRetired).
+// Delete deletes consumer name.
 func (v sessionNamesServer) Delete(ctx context.Context, name string) error {
-	if consumernames.RetiredDelete(ctx) {
-		if info, err := v.s.info(ctx, name); err == nil && info.NumWaiting > 0 {
-			return fmt.Errorf("%w: %s", errRetiredRequestWaiting, name)
-		}
-	}
 	return v.s.delete(ctx, name)
 }
-
-// errRetiredRequestWaiting is a delete of a retired consumer whose read just before reported a
-// waiting pull request, which is not sent (CleanRetired).
-var errRetiredRequestWaiting = errors.New("bus: a retired session consumer reports a waiting pull request, so it is not deleted")
 
 // newFreshSessions is the fresh mode of s.
 func newFreshSessions(s *SessionConsumers) *freshSessions {
@@ -127,6 +116,9 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 		},
 		Metadata: naming.Metadata,
 		CheckKey: naming.CheckKey,
+		// A retired consumer a pull request waits on may be another relay's of the session, during
+		// a move between listeners (CleanRetired).
+		RequestWaiting: func(info *jetstream.ConsumerInfo) bool { return info.NumWaiting > 0 },
 		// Each create is a consumer request with no deadline of its own, which request bounds by
 		// storedMessageWait: the bound a create's candidate is kept named for once retired.
 		CreateBound: storedMessageWait,
@@ -176,7 +168,7 @@ func (s *SessionConsumers) ReadMarker(ctx context.Context) error {
 
 // GateOnMarker gives the session consumers' connection, in the fixed mode, its gate on the
 // selection bucket's cutover marker (Client.GateOnMarker): every consumer call of theirs (Ensure,
-// UpdateFilter, RestartAtFloor and RestartAtFloorAfter, Fence, ResetHandedOver, Delete, Info and
+// UpdateFilter, RestartAtFloor, Fence, ResetHandedOver, Delete, Info and
 // the listing), and KeepListed, is refused with ErrMarkerUnread until a read of the marker on the
 // connection it would go out on answers that the cutover did not convert the store. It does
 // nothing in the fresh mode.
@@ -488,7 +480,7 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 	return sel.Info, nil
 }
 
-// freshRestartAtFloor is RestartAtFloorAfter in the fresh mode, deciding as the fixed mode does on
+// freshRestartAtFloor is RestartAtFloor in the fresh mode, deciding as the fixed mode does on
 // its read of the session's current, the info Names read (atFloor): a current with nothing awaiting
 // an ack is kept, and one with messages awaiting an ack is reset to its ack floor by a RESET of the
 // current, which keeps its name, so neither creates a consumer, deletes one, or ends a pull request
@@ -612,10 +604,11 @@ func (s *SessionConsumers) RecordLastFloor(ctx context.Context, sessionID, name 
 
 // CleanRetired deletes sessionID's retired consumers the server still holds (consumernames
 // Names.Cleanup) and answers how many it deleted; the listener's sweep calls it. It deletes a
-// retired consumer only where the info read just before reports no pull request waiting on it: a
-// relay of the session, during a move between listeners, can still pull it. A predecessor kept so
-// stays retired for the sweep's next pass. JetStream has no conditional delete, so a pull that
-// reaches the server between that read and the delete ends once with the server's
+// retired consumer only after its own read of it succeeded and reported no pull request waiting
+// on it (consumernames Config.RequestWaiting): a relay of the session, during a move between
+// listeners, can still pull it. A predecessor that read reports a request waiting on, or whose read
+// failed, stays retired for the sweep's next pass. JetStream has no conditional delete, so a pull
+// that reaches the server between that read and the delete ends once with the server's
 // consumer-deleted answer. It does nothing in the fixed mode.
 func (s *SessionConsumers) CleanRetired(ctx context.Context, sessionID string) (int, error) {
 	if s.fresh == nil {

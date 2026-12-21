@@ -2262,7 +2262,7 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // server, which read the old connection's close at the cut, holds no waiting pull request for it
 // once the restart's detach has landed, so the restart's fence call finds none waiting and fences
 // nothing (bus.SessionConsumers.Fence), and the restart keeps the consumer
-// (bus.SessionConsumers.RestartAtFloorAfter); at its read under the session's lock (SetInfoFault,
+// (bus.SessionConsumers.RestartAtFloor); at its read under the session's lock (SetInfoFault,
 // a read while the restart holds its turn, after the fence call's read before it) the row
 // freezes the replies of the main connection, which holds the restart in its settle of the
 // filter, a read of the session's interest row, before it starts the next pull. Once that read
@@ -2344,7 +2344,7 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	}
 
 	// The first consumer read made while the relay holds a restart turn is the restart's own under
-	// the session's lock (RestartAtFloorAfter); its fence call (Fence) reads before the turn. At
+	// the session's lock (RestartAtFloor); its fence call (Fence) reads before the turn. At
 	// that read the row watches for the main connection's next read of the session's interest row,
 	// the restart's settle of the filter after that consumer read, and freezes that connection's
 	// replies, so the settle waits until the row lets them go.

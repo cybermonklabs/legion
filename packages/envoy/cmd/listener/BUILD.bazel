@@ -714,6 +714,7 @@ go_test(
         "session_state_test.go",
         "session_stop_hang_up_test.go",
         "session_successors_test.go",
+        "session_unsent_read_warn_test.go",
         "session_unsubscribe_lock_budget_test.go",
         "session_went_back_test.go",
         "setup_nats_test.go",

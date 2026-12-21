@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -181,6 +182,61 @@ func TestATakeOversRecordOfItsSubjectThatTimesOutNeverLandsLater(t *testing.T) {
 	r.requireBoundOnce(t, r.d.config(r.d.tuning))
 }
 
+// contextEndSpan is how long TestATakeOversRecordOfItsSubjectWritesOnAContextThatEndsOneSecondPastItsBudget
+// holds the token write's context quiet after a move of the hold clock: the context package ends a
+// context derived from a fake clock's one on a goroutine of its own after that one's end.
+const contextEndSpan = 100 * time.Millisecond
+
+// A take-over's record of the subject it bound (recordBound) writes the hold's token on a context
+// that ends duty.SetTokenMargin, 1 s, past the write's budget, takeOverCallTimeout, 3 s: 4 s after
+// the write began on the hold clock, and not at the end of retryHeld's 3 s try. The durable is
+// missing, so the record is the take-over's first token write. The pool holds the write's first
+// statement as it starts, before anything of it is sent (refusedDials.holdFirstWrite), with the
+// context the write acquired its connection with; the intake's hold clock is a fake that stood still
+// since the write began. The row moves it past the try's end and short of the guard, and the
+// write's context stays live; then past the guard, and the context ends. Let go, the write fails on
+// its ended context, and the next try records the subject.
+//
+// The control is the code of c88e5ff8, where the record ran on retryHeld's try context: the
+// write's context ends at the first move, at the try's end.
+func TestATakeOversRecordOfItsSubjectWritesOnAContextThatEndsOneSecondPastItsBudget(t *testing.T) {
+	t.Parallel()
+	dials := &refusedDials{holdFirstWrite: make(chan struct{}), writeHeld: make(chan context.Context, 1)}
+	var letGo sync.Once
+	release := func() { letGo.Do(func() { close(dials.holdFirstWrite) }) }
+	r := newLeaseLossRigOn(t, dials.leases)
+	t.Cleanup(release)
+	ctx := testwait.Context(t)
+	holdClock := r.d.holdClock.(*clocktest.Fake)
+	began := holdClock.Now()
+
+	attempted := make(chan struct{})
+	go func() {
+		defer close(attempted)
+		r.d.attempt(ctx)
+	}()
+	write := testwait.Receive(t, "the record's token write to begin its first statement", dials.writeHeld)
+	short := began.Add(takeOverCallTimeout + duty.SetTokenMargin/2)
+	holdClock.Set(short)
+	testwait.Quiet(t, fmt.Sprintf("the token write's context, the hold clock moved to %s after the write began, past the try's %s and short of its guard at %s",
+		short.Sub(began), takeOverCallTimeout, takeOverCallTimeout+duty.SetTokenMargin), write.Done(), contextEndSpan,
+		"the context package ends a context derived from the fake hold clock's on a goroutine of its own, which no state of the test reaches")
+	past := began.Add(takeOverCallTimeout + duty.SetTokenMargin + duty.SetTokenMargin/2)
+	holdClock.Set(past)
+	testwait.Receive(t, "the token write's context to end once the hold clock passed its guard", write.Done())
+	if err := write.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the token write's context ended %v with the hold clock %s after the write began, want its deadline past its guard", err, past.Sub(began))
+	}
+	t.Logf("the token write's context was live %s after the write began and had ended at its deadline %s after it, its guard %s past its %s budget",
+		short.Sub(began), past.Sub(began), duty.SetTokenMargin, takeOverCallTimeout)
+	release()
+	retry := past.Add(takeOverFirstRetry)
+	holdClock.AwaitArmedAt(t, "the wait before the record's next try", retry)
+	holdClock.Set(retry)
+	testwait.Receive(t, "the take-over to record its subject at the next try", attempted)
+	r.requireBoundOnce(t, r.d.config(r.d.tuning))
+}
+
 // loggedStepRetried is the error of the first try of step the intake logged as tried again
 // (takeOverStepRetried), empty when it logged none.
 func (r *leaseLossRig) loggedStepRetried(step string) string {
@@ -263,12 +319,18 @@ func (r *leaseLossRig) loggedError(msg string) (string, bool) {
 // refusing is set, as a network that refuses a connection does. As its tracer it notes the
 // statement_timeout each statement on it sets (budgets) and the backend of the first token write's
 // statement (awaitWriter), and sets refusing as that statement starts when refuseOnWrite is set.
+// When holdFirstWrite is set, it holds the first token write's first statement as it starts,
+// before anything of it is sent, until holdFirstWrite is closed, and sends that statement's context,
+// the one the write acquired its connection with, on writeHeld.
 type refusedDials struct {
-	refusing      atomic.Bool
-	refuseOnWrite atomic.Bool
-	mu            sync.Mutex
-	set           []string
-	writer        uint32
+	refusing       atomic.Bool
+	refuseOnWrite  atomic.Bool
+	holdFirstWrite chan struct{}
+	writeHeld      chan context.Context
+	mu             sync.Mutex
+	set            []string
+	writer         uint32
+	heldWrite      bool
 }
 
 func (r *refusedDials) leases(t *testing.T, pool *store.Pool) DurableLeases {
@@ -291,6 +353,16 @@ func (r *refusedDials) leases(t *testing.T, pool *store.Pool) DurableLeases {
 }
 
 func (r *refusedDials) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if r.noted(conn, data) {
+		r.writeHeld <- ctx
+		<-r.holdFirstWrite
+	}
+	return ctx
+}
+
+// noted notes what TraceQueryStart reads of a statement, and reports whether the tracer holds it:
+// the first token write's first statement, when holdFirstWrite is set.
+func (r *refusedDials) noted(conn *pgx.Conn, data pgx.TraceQueryStartData) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
@@ -298,13 +370,17 @@ func (r *refusedDials) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 		if budget, ok := data.Args[0].(string); ok {
 			r.set = append(r.set, budget)
 		}
+		if r.holdFirstWrite != nil && !r.heldWrite {
+			r.heldWrite = true
+			return true
+		}
 	case strings.Contains(data.SQL, "update duty_holds set token") && r.writer == 0:
 		r.writer = conn.PgConn().PID()
 		if r.refuseOnWrite.Load() {
 			r.refusing.Store(true)
 		}
 	}
-	return ctx
+	return false
 }
 
 func (*refusedDials) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

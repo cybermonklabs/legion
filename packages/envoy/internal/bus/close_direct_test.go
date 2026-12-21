@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -194,6 +195,42 @@ func heldSessionConsumers(t *testing.T, sessionID string) (*Client, *SessionCons
 		t.Fatalf("create the session's consumer: %v", err)
 	}
 	return owner, consumers, hold
+}
+
+// A KV watch created on a handle of a running client's connection once that connection is closed
+// answers the loss of that connection (ErrRequestLostWithConnection), rather than the
+// nats.ErrConnectionClosed nats.go refuses it with, and Reconnected matches it once the hold is
+// restored. The handle was opened on the closed connection, which the client has then replaced, so
+// a watch made on it again answers nats.ErrConnectionClosed, which no retry answers, and not the
+// loss, which its caller would retry for ever; a handle opened on the client's connection watches
+// the bucket, and once the client is stopped the same handle's watch answers nats.go's own error.
+//
+// The control is WatchKeys answering its create's error as it is, with no lostIfClosed: the first
+// watch answers nats.ErrConnectionClosed.
+func TestAWatchOnARunningClientsClosedConnectionIsLost(t *testing.T) {
+	client, hold := heldClient(t)
+	kv := lostReplyBucket(t, client)
+	ctx := testwait.Context(t)
+	closeHeld(t, client, hold)
+	_, err := kv.WatchKeys(ctx, jetstream.AllKeys)
+	requireLost(t, "a KV watch on the closed connection", err, client, false, nats.ErrConnectionClosed)
+	requireReconnected(t, "the KV watch", hold, err)
+	if _, err := kv.WatchKeys(ctx, jetstream.AllKeys); !closedNotLost(err) {
+		t.Fatalf("a watch on the handle of the replaced connection answered %v, want nats.ErrConnectionClosed and not the loss", err)
+	}
+	fresh := lostReplyBucket(t, client)
+	watcher, err := fresh.WatchKeys(ctx, jetstream.AllKeys)
+	if err != nil {
+		t.Fatalf("a watch on a handle of the client's connection answered %v", err)
+	}
+	if err := watcher.Stop(); err != nil {
+		t.Fatalf("stop the watch: %v", err)
+	}
+	DrainWatcher(watcher)
+	client.Close()
+	if _, err := fresh.WatchKeys(ctx, jetstream.AllKeys); !closedNotLost(err) {
+		t.Fatalf("a watch on a stopped client answered %v, want nats.ErrConnectionClosed and not the loss", err)
+	}
 }
 
 // An acknowledgement of a pulled message, and the pull's detach, made once the running client's

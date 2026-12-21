@@ -163,7 +163,7 @@ func runLossCut(t *testing.T, cut lossCut) {
 
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = consumers.RestartAtFloor(ctx, cut.session, filters)
+		restarted, err = consumers.RestartAtFloor(ctx, cut.session, filters, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)

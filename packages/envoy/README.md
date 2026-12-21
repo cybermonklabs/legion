@@ -597,7 +597,8 @@ are in [`consumernames/README.md`](consumernames/README.md).
 - **The counter.** `envoy_session_consumer_names_total{op,outcome}` on `/metrics` counts each
   selection step in the fresh mode. `op` is one of `select`, `create`, `replace`, `delete`,
   `recover`, `missing_current`, `last_floor` or `cleanup`. `outcome` is one of `ok`, `adopted`,
-  `retired`, `refused`, `conflict`, `limit` or `error`.
+  `retired`, `refused`, `conflict`, `limit`, `kept` or `error`; `cleanup`'s `kept` is a retired
+  consumer it did not delete because a pull request waits on it.
 - **Local runs.** `ENVOY_CONSUMER_NAMES=fresh packages/envoy/scripts/e2e-local.sh` makes the
   selection bucket and its sentinel, with the cutover done, before the listener serves, and checks
   the same answers as the default run.

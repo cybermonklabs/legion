@@ -489,6 +489,16 @@ func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
 // given up (keepDurable); attempt then waits for that connection holding no lease (reconnected),
 // and the moment it is back tries again from its lookup. It answers what takeHold answers while
 // this intake does not hold the hold, and zero once it does.
+//
+// The steps of a take-over that change only this intake run outside the lease. Before it takes the
+// lease, attempt mints the take-over's fresh deliver subject and subscribes to it (subscribe), a
+// try that takes no context and so has no bound of its own; the SUB still goes out on the client's
+// connection before the create's or the update's request (takeOver). Once the lease is given up, it
+// drops that subscription when the take-over did not adopt it, and stops delivering when a step
+// after the adoption failed (endTakeOver), before it waits for the connection and before the next
+// attempt. Nothing that deletes, creates or updates the durable, or writes the hold's token, runs
+// outside the lease: while this intake holds its hold, the one other taker of the lease is a
+// process of the build before holds (keepDurable).
 func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	if d.hold == nil {
 		if left = d.takeHold(ctx); d.hold == nil {
@@ -500,15 +510,49 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 		if err == nil && d.boundElsewhere(info) {
 			return 0
 		}
-		// The take-over asked for mutual exclusion and nothing else, and no tick is due (the zero
-		// time). The lease's lines are the intake's, so they go to its logger.
-		var lost error
-		duty.Exclusive(ctx, d.tuning.log, d.leases, consumerLease(d.name), time.Time{}, 0, func(leased context.Context) {
-			lost = d.takeOver(leased)
-		})
-		if lost == nil || !d.reconnected(ctx, lost) {
+		wanted := d.config(d.tuning)
+		fresh, err := d.subscribe(wanted.DeliverSubject)
+		if err != nil {
+			d.tuning.log.Error("dispatch delivery: bind NATS consumer", "name", d.name, "subject", wanted.FilterSubject, "error", err)
 			return 0
 		}
+		// The take-over asked for mutual exclusion and nothing else, and no tick is due (the zero
+		// time). The lease's lines are the intake's, so they go to its logger.
+		var end takeOverEnd
+		duty.Exclusive(ctx, d.tuning.log, d.leases, consumerLease(d.name), time.Time{}, 0, func(leased context.Context) {
+			end = d.takeOver(leased, wanted, fresh)
+		})
+		d.endTakeOver(fresh, end)
+		if end.lost == nil || !d.reconnected(ctx, end.lost) {
+			return 0
+		}
+	}
+}
+
+// takeOverEnd is how a take-over ended, which attempt acts on once the consumer lease is given up
+// (endTakeOver).
+type takeOverEnd struct {
+	// adopted is set once the take-over made its fresh subscription the intake's delivery (adopt),
+	// before it created or updated the durable to deliver there.
+	adopted bool
+	// failed is set when a step after the adoption failed, so the durable may deliver to the
+	// subscription while the hold does not record it.
+	failed bool
+	// lost is the loss of a keep's update with its connection (keepDurable).
+	lost error
+}
+
+// endTakeOver acts on end, a take-over's on fresh, outside the consumer lease: a subscription the
+// take-over did not adopt -- one that skipped, failed before it created or updated the durable, or
+// found the durable bound elsewhere -- is dropped (dropFresh), and one adopted by a take-over a
+// later step of which failed is stopped (stopDeliveringWithin), giving its handlers intakeHoldRenew
+// and handing back what they did not finish.
+func (d *heldDurable) endTakeOver(fresh *intakeDelivery, end takeOverEnd) {
+	switch {
+	case !end.adopted:
+		d.dropFresh(fresh)
+	case end.failed:
+		d.stopDeliveringWithin(intakeHoldRenew)
 	}
 }
 

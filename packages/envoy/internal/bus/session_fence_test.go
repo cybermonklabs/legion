@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -312,9 +314,13 @@ func TestASessionConsumerCarriesItsPullExpiryAsItsMaxRequestExpires(t *testing.T
 }
 
 // CleanRetired deletes no retired predecessor while its info reports a pull request waiting on it,
-// as a relay of the session can still pull it during a move between listeners, and deletes it once
-// no request waits. The predecessor is the one a replace published past and could not delete, its
-// delete failed by the row, so it stays retired for the clean-up.
+// as a relay of the session can still pull it during a move between listeners, and counts it kept,
+// not as a failed clean-up, in the counters' callback (ObserveNames); it deletes it once no request
+// waits. The predecessor is the one a replace published past and could not delete, its delete
+// failed by the row, so it stays retired for the clean-up.
+//
+// The control is the code of c88e5ff8, where the bus refused that delete behind the clean-up's read
+// and the clean-up counted the refusal as cleanup/error.
 func TestCleanRetiredDeletesNoRetiredConsumerAPullRequestWaitsOn(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -366,8 +372,21 @@ func TestCleanRetiredDeletesNoRetiredConsumerAPullRequestWaitsOn(t *testing.T) {
 	}
 	old := sendOldRequest(t, url, predecessor, consumers.pullExpires)
 	awaitWaiting(t, consumers, predecessor, 1)
+	var observedMu sync.Mutex
+	var observed []string
+	consumers.ObserveNames(func(op consumernames.Operation, outcome consumernames.Outcome) {
+		observedMu.Lock()
+		defer observedMu.Unlock()
+		observed = append(observed, string(op)+"/"+string(outcome))
+	})
 	if deleted, err := consumers.CleanRetired(ctx, session); err != nil || deleted != 0 {
 		t.Fatalf("CleanRetired with a pull request waiting on the retired %s deleted %d, %v; want none", predecessor, deleted, err)
+	}
+	observedMu.Lock()
+	counted := slices.Clone(observed)
+	observedMu.Unlock()
+	if !slices.Contains(counted, "cleanup/kept") || slices.Contains(counted, "cleanup/error") {
+		t.Fatalf("CleanRetired that kept the retired %s, a pull request waiting on it, counted %v; want cleanup/kept and no cleanup/error", predecessor, counted)
 	}
 	if _, err := consumers.info(ctx, predecessor); err != nil {
 		t.Fatalf("the retired %s, a pull request waiting on it, after CleanRetired: %v; want it still held", predecessor, err)

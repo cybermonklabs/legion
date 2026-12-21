@@ -107,6 +107,13 @@ func WithReconnectWaitTick(tick func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
 }
 
+// ReportConnectionEventForTest reports a connection event as the client's callbacks do
+// (connectionChanged), waking every wait on ConnectionChanged to read the connection again. It is
+// compiled into the package's tests only.
+func (c *Client) ReportConnectionEventForTest() {
+	c.connectionChanged()
+}
+
 // ReconnectWorkDone reports whether the client has worked through every connection event its
 // callbacks handed it (queueReconnect): nothing is queued and no goroutine of the client's is
 // working one. It is compiled into the package's tests only.

@@ -42,9 +42,7 @@ const maxPages = 100
 // request's episode without answering it, and ClearVerifyStop restores a stopped head proved
 // current after a whole read.
 // ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost or
-// a workflow run waiting for approval (Reconciler.Verify). Reconnected waits, holding nothing, for
-// the connection a write under the head's lock met down (connectionDown) to be back, and answers
-// whether the write is made again (writeUnderHeadLock; cistore's Writer.Reconnected).
+// a workflow run waiting for approval (Reconciler.Verify).
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
@@ -62,7 +60,6 @@ type Writer interface {
 	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)
 	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
 	DoneReading(context.Context, contracts.CIHead, uint64) error
-	Reconnected(context.Context, error) bool
 }
 
 // headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and

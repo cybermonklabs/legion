@@ -415,18 +415,17 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // before it left and ends the fence (filterWriteNotMade). A call whose answer did not come back may
 // have set this row's filter, so it is the fence's to judge like one that answered
 // (filterWriteLanded, consumerCallAnswered). The read's, the judgement's or the call's failure,
-// which it logs, is its third answer, nil for a pass that met none (storedFilterWrite). A request
-// that sent nothing because its connection was down (bus.RequestUnsent) is no failure it logs: the
-// pass made nothing, and its caller makes the fence again once the connection is back
-// (storedFilterWrite's relockAfterReconnect, and the relay's restart after settleFilter).
+// which it logs, is its third answer, nil for a pass that met none (storedFilterWrite). A read of
+// the row that sent nothing because its connection was down (bus.RequestUnsent) is logged too, so
+// a session whose filter an outage leaves unwritten has its line in the log even where its caller
+// drops the error. A consumer call that sent nothing is not logged: the pass made nothing, and its
+// caller makes the fence again once the connection is back (storedFilterWrite's
+// relockAfterReconnect, and the relay's restart after settleFilter).
 //
 // It takes no lock and bounds nothing: the caller holds the session's lock over every pass of
 // the fence and bounds ctx (storedFilterWrite, and sessionRelays.settleFilter under a restart).
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string) (uint64, filterWriteOutcome, error) {
 	topics, revision, err := storedTopics(ctx, registry, sessionID)
-	if bus.RequestUnsent(err) {
-		return 0, filterWriteNotMade, err
-	}
 	if err != nil {
 		m.logger.Warn("session consumer filter left unchanged: the session's interests could not be read",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))

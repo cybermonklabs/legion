@@ -209,6 +209,11 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 // An unanswered request leaves the episode open but does not extend the wait. A read that
 // finds the bucket at its copies or missing sends no update, so it leaves an update's
 // episode open. The backoff is timed on the client's clock (WithReconnectErrClock).
+//
+// The read runs in the bucket's probe slot (probeCopiedBucket), which every other probe of the
+// bucket waits on, so it holds no wait for the connection: a read lost with its connection answers
+// the loss (WithLockHeld, sentAgain), the slot is let go, and the read is made again in a slot of
+// its own once the connection is back (Reconnected).
 func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
 	if replicas <= 1 {
 		return
@@ -227,10 +232,15 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		var from int
 		var readBefore time.Time
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
-				readBefore = c.bucketRefusalDeadline(read)
-				return readBucketStream(ctx, c.log(), js, bucket)
-			})
+			for {
+				info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+					readBefore = c.bucketRefusalDeadline(read)
+					return readBucketStream(WithLockHeld(ctx), c.log(), js, bucket)
+				})
+				if !Reconnected(ctx, err) {
+					break
+				}
+			}
 			if err != nil {
 				return err
 			}

@@ -503,6 +503,18 @@ func stopDeliveringJoined(t testing.TB, ctx context.Context, intake *Intake) {
 	testwait.Returns(t, "the intake's stop to return once its handlers have", func() { intake.StopDelivering(ctx) })
 }
 
+// subscribeAdopted subscribes d to its durable's deliveries at deliverSubject and adopts the
+// subscription as d's delivery, as a take-over does before its create or update (heldDurable.subscribe,
+// adopt), for a test that makes the durable deliver there itself.
+func (d *heldDurable) subscribeAdopted(deliverSubject string) (*natsgo.Subscription, error) {
+	delivery, err := d.subscribe(deliverSubject)
+	if err != nil {
+		return nil, err
+	}
+	d.adopt(delivery)
+	return delivery.sub, nil
+}
+
 // intakeStreamFixtures tracks the one stream provision per test account, even when a test
 // opens several clients as separate Dispatch processes.
 var intakeStreamFixtures sync.Map // *testing.T -> *sync.Once

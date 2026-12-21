@@ -88,7 +88,7 @@ const (
 //   - The filter write that settles a registration the route did not answer (registerSession)
 //     also has this timeout. So does an unsubscribe's filter write (refollow), inside its route's
 //     sendRequestBudget.
-const sessionConsumerCallTimeout = 5 * time.Second
+const sessionConsumerCallTimeout = bus.SessionConsumerCallBound
 
 // noGrantBackoff is how long, after a consumer call the server refused for want of a grant, every
 // registration that asks for a consumer is refused no_grant without a call to the server; the next
@@ -577,6 +577,18 @@ func callAgainIfRefused(ctx context.Context, call func() error) error {
 		return err
 	}
 	return call()
+}
+
+// callAgainOnceBack makes call, a consumer call of a registration, through callAgainIfRefused, and
+// makes it so again each time back reports the connection back within ctx after the call's loss:
+// bus.Reconnected, or relockAfterReconnect for a call made under the session's lock. It answers
+// the last call's error.
+func callAgainOnceBack(ctx context.Context, call func() error, back func(context.Context, error) bool) error {
+	err := callAgainIfRefused(ctx, call)
+	for back(ctx, err) {
+		err = callAgainIfRefused(ctx, call)
+	}
+	return err
 }
 
 // registrationCallBudgetOr is the bound on a registration's own consumer call
@@ -1109,11 +1121,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			streamID, lastSeq, err = m.consumers.StreamIDAndLastSequence(ctx)
 			return err
 		}
-		err = callAgainIfRefused(ctx, read)
-		for bus.Reconnected(ctx, err) {
-			err = callAgainIfRefused(ctx, read)
-		}
-		return err
+		return callAgainOnceBack(ctx, read, bus.Reconnected)
 	}); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
 	}
@@ -1169,10 +1177,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
 			return err
 		}
-		err = callAgainIfRefused(ctx, prepare)
-		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			err = callAgainIfRefused(ctx, prepare)
-		}
+		err = callAgainOnceBack(ctx, prepare, func(ctx context.Context, err error) bool {
+			return m.relockAfterReconnect(ctx, body.SessionID, &unlock, err)
+		})
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	}); err != nil {
@@ -1469,10 +1476,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			landed, err = create.Send(sendCtx)
 			return err
 		}
-		err = callAgainIfRefused(sendCtx, send)
-		for bus.Reconnected(sendCtx, err) {
-			err = callAgainIfRefused(sendCtx, send)
-		}
+		err = callAgainOnceBack(sendCtx, send, bus.Reconnected)
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	})

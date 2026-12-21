@@ -261,7 +261,13 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	if len(requests) == 0 && len(reads) == 0 {
 		return next
 	}
-	answer := func(ctx context.Context) { r.answer(ctx, writer, requests, reads) }
+	// A write that meets its connection down ends the answers, which frees the lease
+	// (writeUnderHeadLock).
+	answer := func(ctx context.Context) {
+		ctx, release := leasedPass(ctx)
+		defer release()
+		r.answer(ctx, writer, requests, reads)
+	}
 	if r.VerifyLeases == nil {
 		answer(ctx)
 		return next
@@ -512,8 +518,8 @@ type requestedRead struct {
 // nil where that read failed. created is when the request was stored, zero for a verify request,
 // which carries no time. A Reconciler with no Pool, a test's, writes with no lock. answered writes
 // under the context it is handed, which the lock marks (writeUnderHeadLock), and answers a write
-// that met its connection down (connectionDown), nil for any other end: under the lock, what GitHub
-// answered and the answer are both written again once the connection is back.
+// that met its connection down (connectionDown), nil for any other end: such a write ends the pass,
+// and the next pass reads the head again and writes both what GitHub answered and the answer.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(context.Context, headAnswer) error) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
@@ -561,7 +567,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		_ = write(ctx)
 	} else {
 		var standing headStanding
-		wrote, err := r.writeUnderHeadLock(ctx, writer, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
+		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
 			read, err := r.openHead(ctx, tx, head, created)
 			if err != nil {
 				if before != nil || ctx.Err() != nil {
@@ -575,6 +581,11 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 			}
 			return standing == *before, nil
 		}, write)
+		// A write that met its connection down ended the pass (writeUnderHeadLock): the request is
+		// left, with no failure counted against it, for the next pass to answer.
+		if errors.Is(context.Cause(ctx), errPassEndedAtLoss) {
+			return requestedRead{stopped: true}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return requestedRead{stopped: true}

@@ -271,7 +271,7 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 		name, _ := SessionConsumerName(session)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 		err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, filters)
+			_, err := consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 			return err
 		})
 		consumers.SetCreateFault(nil)

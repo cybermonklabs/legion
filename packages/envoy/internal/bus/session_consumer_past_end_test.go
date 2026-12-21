@@ -493,7 +493,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 		held := below(t, session, lastSeq)
 		var start SessionConsumerStart
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			start, err = consumers.RestartAtFloor(ctx, session, filters)
+			start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 			return err
 		}); err != nil {
 			t.Fatalf("restart at floor: %v", err)
@@ -540,7 +540,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 		} else {
 			var again SessionConsumerStart
 			if err := madeAgainOnceBack(ctx, func() (err error) {
-				again, err = consumers.RestartAtFloor(ctx, session, filters)
+				again, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 				return err
 			}); err != nil {
 				t.Fatalf("restart at floor: %v", err)
@@ -559,7 +559,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 //
 // The read a caller holds can trail the sequence it fixed: create's first read can begin before
 // the message its start is then fixed to was stored (Client.NextStoredMessage), and atFloor's
-// read is joined before the consumer's info is read (RestartAtFloorAfter), so it can begin before
+// read is joined before the consumer's info is read (RestartAtFloor), so it can begin before
 // the consumer's own next sequence was reached. This case is that read: the stream's real state with
 // its last sequence lowered by two, as a read that began two messages ago holds it. Each sequence
 // above that stale end and at or below the sequence after the stream's real last is not past the

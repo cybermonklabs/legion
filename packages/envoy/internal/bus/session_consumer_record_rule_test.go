@@ -49,7 +49,7 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	createAsAnEarlierBuild(t, consumers, session, filters, 3)
 
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
-	if _, err := consumers.RestartAtFloor(ctx, session, filters); err == nil {
+	if _, err := consumers.RestartAtFloor(ctx, session, filters, SessionFence{}); err == nil {
 		t.Fatal("RestartAtFloor whose create faulted reported no error")
 	}
 	consumers.SetCreateFault(nil)

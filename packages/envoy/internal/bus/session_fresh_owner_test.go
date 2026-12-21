@@ -65,8 +65,11 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 		"UpdateFilter": func() error {
 			return consumers.UpdateFilter(ctx, forger, forgerSubjects)
 		},
-		"RestartAtFloor": func() error { _, err := consumers.RestartAtFloor(ctx, forger, forgerSubjects); return err },
-		"Info":           func() error { _, err := consumers.Info(ctx, forger); return err },
+		"RestartAtFloor": func() error {
+			_, err := consumers.RestartAtFloor(ctx, forger, forgerSubjects, SessionFence{})
+			return err
+		},
+		"Info": func() error { _, err := consumers.Info(ctx, forger); return err },
 		"KeepListed": func() error {
 			info, err := consumers.info(ctx, start.Name)
 			if err != nil {

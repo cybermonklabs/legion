@@ -65,7 +65,7 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 			t.Fatalf("ensure the consumer of %s: %v", scanSession, err)
 		}
 		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects)
+			_, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects, SessionFence{})
 			return err
 		}); err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)
@@ -166,7 +166,7 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 			t.Fatalf("ensure the consumer of %s: %v", scanSession, err)
 		}
 		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects)
+			_, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects, SessionFence{})
 			return err
 		}); err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)

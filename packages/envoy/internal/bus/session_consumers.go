@@ -716,15 +716,10 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // RestartAtFloor restarts sessionID's consumer at its ack floor, filtering on what subjects reduce
 // to, so the consumer delivers again, in stream order and each as a first delivery, every message
 // it delivered and was not acked for, and the ones acked out of order after them. It returns
-// ErrSessionConsumerNotFound when the session has no consumer. It is RestartAtFloorAfter with no
-// fence call before it.
-func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.RestartAtFloorAfter(ctx, sessionID, subjects, SessionFence{})
-}
-
-// RestartAtFloorAfter is RestartAtFloor for a caller that ran the fence call first (Fence), and
-// read fence there, before it took the session's lock. The restart decides on its own read of the
-// consumer, made under that lock, and sends at most one call that changes where the consumer is:
+// ErrSessionConsumerNotFound when the session has no consumer. fence is what the fence call
+// (Fence) read, for a caller that ran it before it took the session's lock, and the zero
+// SessionFence for one that ran none. The restart decides on its own read of the consumer, made
+// under that lock, and sends at most one call that changes where the consumer is:
 //
 //   - A consumer with nothing awaiting an ack (NumAckPending 0) has nothing to deliver again, and
 //     the sequence it examines next is already the one after its floor (ackFloor reads its last
@@ -803,7 +798,7 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 // is missing its Ensure creates it at the start it is given, or, given none, at what the stream
 // holds on the session's own agent subject, its restart reads the consumer as missing, and its
 // calls are not ordered with this one's.
-func (s *SessionConsumers) RestartAtFloorAfter(ctx context.Context, sessionID string, subjects []string, fence SessionFence) (SessionConsumerStart, error) {
+func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string, fence SessionFence) (SessionConsumerStart, error) {
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, fence)
 	}
@@ -858,7 +853,7 @@ func (s *SessionConsumers) RestartAtFloorAfter(ctx context.Context, sessionID st
 	}
 }
 
-// atFloor is the restart's decision (RestartAtFloorAfter) on consumer name, read as info, short of
+// atFloor is the restart's decision (RestartAtFloor) on consumer name, read as info, short of
 // the repair of a consumer past the stream's end: it keeps a consumer with nothing awaiting an ack,
 // updating its filters and settings in place, resets one with messages awaiting an ack
 // (resetAtFloor), drops any pending start (the consumer exists, so it holds its own position), and
@@ -869,7 +864,7 @@ func (s *SessionConsumers) RestartAtFloorAfter(ctx context.Context, sessionID st
 // repair.
 //
 // On nats-server v2.15.1 the consumers that reach that check past the end are the two whose ack
-// floor, as the server reports it, is above the stream's last sequence (RestartAtFloorAfter): the
+// floor, as the server reports it, is above the stream's last sequence (RestartAtFloor): the
 // one a one-copy stream's loss of every message left unreconciled, and one an earlier build created
 // past the end, which that server reports with an ack floor of OptStartSeq - 1. A live consumer's
 // delivered sequence never passes the stream's last sequence, and the reconcile after a one-copy
@@ -898,7 +893,7 @@ func (s *SessionConsumers) atFloor(ctx context.Context, sessionID, name string, 
 }
 
 // resetAtFloor resets consumer name, read as info, with messages awaiting an ack, to its ack floor
-// (RestartAtFloorAfter): a RESET with no sequence, and then the update of its filters and settings
+// (RestartAtFloor): a RESET with no sequence, and then the update of its filters and settings
 // where they differ, so the consumer delivers from the RESET's sequence on what filters reduce to.
 // The start returned is the sequence the RESET answers, the server's ack floor plus one, with Gap
 // and StreamID from state, the stream read that settled the consumer was not past the end, and the
@@ -939,7 +934,7 @@ func (s *SessionConsumers) resetAtFloor(ctx context.Context, sessionID, name str
 }
 
 // repairPastEnd repairs consumer name of sessionID, read as info, whose next sequence is past the
-// sequence after the stream's last (RestartAtFloorAfter): it deletes the consumer and creates it
+// sequence after the stream's last (RestartAtFloor): it deletes the consumer and creates it
 // again at that next sequence, which create clamps to the stream's first sequence, under the repair
 // claim keyed to the consumer (consumerRepairs.repairPastEnd, repairCalls). It is the fixed mode's
 // one restart that deletes a session consumer, so it deletes even while the server reports a pull
@@ -979,7 +974,7 @@ func (s *SessionConsumers) repairPastEnd(ctx context.Context, sessionID, name st
 // read's end is held to a second read (streamState, whose read begins after this call), because
 // read can trail seq: in create, a message stored after read can be the first one on the
 // session's agent subject (Client.NextStoredMessage), which a start of 0 is then fixed to; in
-// atFloor, read was joined before the consumer's info was read (RestartAtFloorAfter), so it can
+// atFloor, read was joined before the consumer's info was read (RestartAtFloor), so it can
 // begin before that info read and trail the consumer's next sequence. pastStreamEnd then returns
 // that newer read, and true only when seq is past its end too, so a seq that is not past the
 // stream's real end is never read as past it. A second read that fails returns its error.
@@ -1378,7 +1373,7 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 // AckFloor, and the stream's identity and the gap, from a stream read shared as streamState
 // shares it) and true, with no API call of its own. Otherwise it returns false, and the caller
 // runs the fence call with the listing as its first read (Fence) and then restarts the consumer
-// (RestartAtFloorAfter), which repairs a consumer past the stream's end.
+// (RestartAtFloor), which repairs a consumer past the stream's end.
 //
 // A listing that reports a waiting pull request is not kept: during a move between listeners
 // that request can be the old relay's, or one a lost connection left, which would take the next
@@ -1389,13 +1384,10 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 // one read settles it here. The caller holds the session's lock, as for RestartAtFloor.
 //
 // A consumer whose ack floor, as the server reports it (AckFloor.Stream), is above the stream's
-// last sequence, the stream's sequences having gone back (RestartAtFloorAfter), needs no check of
+// last sequence, the stream's sequences having gone back (RestartAtFloor), needs no check of
 // its own: ackFloor reads no lower than that floor, so the consumer's next sequence is past the
 // sequence after the stream's last, and KeepListed answers not kept for it on that next sequence.
 func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, subjects []string, info *jetstream.ConsumerInfo) (SessionConsumerStart, bool, error) {
-	if info != nil {
-		s.repairs.noteCreated(info)
-	}
 	if s.fresh != nil {
 		return s.freshKeepListed(ctx, sessionID, subjects, info)
 	}
@@ -1999,9 +1991,6 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 	info, err := s.client.upsertConsumer(ctx, name, config, action)
 	var refused *jetstream.APIError
 	if !errors.As(err, &refused) {
-		if err == nil {
-			s.repairs.noteCreated(info)
-		}
 		return info, err
 	}
 	// The server refuses a create once the stream holds its max_consumers, and that refusal is the
@@ -2029,9 +2018,6 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 	info, err := s.client.consumerInfo(ctx, name)
 	var refused *jetstream.APIError
 	if !errors.As(err, &refused) {
-		if err == nil {
-			s.repairs.noteCreated(info)
-		}
 		return info, err
 	}
 	if refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
@@ -2109,7 +2095,6 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) error {
 	if response.Error != nil && response.Error.ErrorCode != jetstream.JSErrCodeConsumerNotFound {
 		return fmt.Errorf("bus: delete session consumer %s: %w", name, response.Error)
 	}
-	s.repairs.forgetCreated(name)
 	return nil
 }
 

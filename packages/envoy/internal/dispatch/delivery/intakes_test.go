@@ -516,13 +516,11 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 // delivery intake's bind on the same client is refused with bus.ErrSubscriptionHeld and logged at
 // ERROR, and the job intake's durable keeps its subscriber.
 //
-// The delivery intake's take-over tries the bind again until its bound, takeOverFinishWithin, and
-// logs the refusal at ERROR as it gives up (retryHeld, failedStep). That bound and its waits between
-// tries run on the intake's hold clock (heldDurable.holdClock), a fake the row moves to the bound
-// once the take-over has armed it. Its stop's deadline is on its own clock (heldDurable.clock), a
-// fake the row never moves, so the row reads its Run's context ended once that deadline is armed,
-// and then moves the hold clock past the bound of the take-over the loop began again meanwhile,
-// which the stop waits for.
+// The delivery intake's attempt makes its bind before it takes the durable's consumer lease, once,
+// and logs the refusal at ERROR (heldDurable.attempt); it tries again at its next bind tick, on the
+// intake's hold clock (heldDurable.holdClock), a fake the row never moves, so the row reads the one
+// attempt's refusal. Its stop's deadline is on its own clock (heldDurable.clock), a fake the row
+// never moves either: the stop waits for no take-over, since none began.
 func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -552,29 +550,9 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 
 	seedDeliverySettings(t, ctx, pool)
 	holdClock, stopClock := fakeIntakeClock(), fakeIntakeClock()
-	start := holdClock.Now()
 	intake := newIntake(tuningFor(t), shared, pool, leases, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.clock, intake.holdClock = stopClock, holdClock
-	stop := runIntake(t, intake)
-	// Registered after runIntake's, so it runs first: the take-over the loop began again after the
-	// one the row gave up holds Run until it gives up too.
-	t.Cleanup(func() {
-		stopped := make(chan struct{})
-		go func() {
-			defer close(stopped)
-			stop()
-		}()
-		stopClock.AwaitArmedAt(t, "the delivery intake's stop deadline, armed as its Run's context ended", stopClock.Now().Add(tuningFor(t).stopBudget))
-		holdClock.Advance(takeOverFinishWithin)
-		testwait.Receive(t, "the delivery intake's Run to return once its take-over gave up", stopped)
-	})
-	holdClock.AwaitArmedAt(t, "the delivery intake's take-over bound, takeOverFinishWithin past its start", start.Add(takeOverFinishWithin))
-	holdClock.Set(start.Add(takeOverFinishWithin))
-	// The move ends the take-over at its bound, and the loop begins it again at once (its tick came
-	// due during the move), with a bound takeOverFinishWithin past then. The cleanup's move ends that
-	// one, so it waits here for the bound to be armed: a move made before the take-over armed it would
-	// push the bound past anything the cleanup reaches.
-	holdClock.AwaitArmedAt(t, "the delivery intake's next take-over bound, takeOverFinishWithin past the first one's", start.Add(2*takeOverFinishWithin))
+	runIntake(t, intake)
 	var refusal map[string]any
 	waitFor(t, func() bool {
 		for _, record := range logs() {

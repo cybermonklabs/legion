@@ -874,8 +874,9 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheDrop(t *testing.T) {
 	}
 }
 
-// A read made under a consumer lease must return its native reconnect refusal without admission
-// or a resend, so the caller can release the lease before waiting for the connection.
+// A read made under a consumer lease while its connection is down sends nothing and answers a
+// reconnect refusal at once, without admission or a resend, so the caller can release the lease
+// before waiting for the connection.
 func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSending(t *testing.T) {
 	t.Parallel()
 	const durable = "without-admission"
@@ -899,7 +900,6 @@ func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSendi
 	t.Cleanup(cancel)
 	waited := client.reconnectWaits.Load()
 	var calls atomic.Int64
-	var native error
 	returned := make(chan error, 1)
 	done := make(chan struct{})
 	t.Cleanup(func() {
@@ -911,15 +911,13 @@ func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSendi
 		defer close(done)
 		_, err := RequestOnConnectionWithoutWait(ctx, client, func(call context.Context) (*nats.ConsumerInfo, error) {
 			calls.Add(1)
-			info, err := client.JS().ConsumerInfo(Stream, durable, nats.Context(call))
-			native = err
-			return info, err
+			return client.JS().ConsumerInfo(Stream, durable, nats.Context(call))
 		})
 		returned <- err
 	}()
 	err = testwait.Receive(t, "the no-admission read to refuse while its connection is still down", returned)
-	if !errors.Is(err, ErrReconnecting) || err != native || errors.Is(err, ErrRequestLostWithConnection) {
-		t.Fatalf("the no-admission read answered %v, native %v; want the unchanged reconnect refusal, not an in-flight loss", err, native)
+	if !errors.Is(err, ErrReconnecting) || !sentNothingWhileDown(ctx, err) || errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the no-admission read answered %v; want a reconnect refusal that sent nothing, not an in-flight loss", err)
 	}
 	if ctx.Err() != nil || conn.Status() != nats.RECONNECTING {
 		t.Fatalf("control: the caller ended (%v) or the connection returned (%s) before the read refused", ctx.Err(), conn.Status())
@@ -927,8 +925,8 @@ func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSendi
 	if got := client.reconnectWaits.Load(); got != waited {
 		t.Fatalf("the no-admission read entered the reconnect wait: count %d, was %d", got, waited)
 	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("the no-admission read invoked its request %d times, want one native refusal", got)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("the no-admission read made its request %d times while its connection was down, want none", got)
 	}
 	if got := relay.Sent(); got != 0 {
 		t.Fatalf("the disconnected no-admission read sent %d requests, want none", got)

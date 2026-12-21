@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -433,25 +434,46 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 // the one write it does not order (the accepted boundary of this serialization: such a write lands
 // on the former head as a late webhook does). No GitHub request is made while it is held.
 //
-// Nor is NATS waited for while it is held, since the head's other writers need none. write runs
-// under ctx marked as made under a lock (underHeadLock), so a record write that meets its
-// connection down answers at once rather than wait for it (cistore's Store.write), and write
-// answers such an answer (connectionDown), nil for any other end: a call the connection's loss
-// cut off, or one nats.go refused while it reconnected the connection, which sent nothing. On
-// either the lock is let go, and once writer's connection is back (Writer.Reconnected) the lock is
-// taken again, check is read again and write runs again: a write the record already holds applies
-// as no change, so what the first try landed is not written twice, and what it never sent means
-// the same sent now. That happens once, since a writer whose bucket handle is on a connection the
-// client has replaced meets the loss again at every try until a pass binds a writer afresh
-// (Reconciler.Open). A second such answer, and a connection not back within ctx, answer true, as a
-// write that failed does, and write's caller reads the failure from what write left.
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, writer Writer, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context) error) (bool, error) {
+// Nor is NATS waited for while it is held, nor under the duty lease the pass holds across it (the
+// reconcile pass's Lease, the verify pass's VerifyLease): write runs under ctx marked as made
+// under a lock (underHeadLock), so a record write that meets its connection down answers at once
+// rather than wait for it (cistore's Store.write), and write answers such an answer
+// (connectionDown), nil for any other end: a call the connection's loss cut off, or one nats.go
+// refused while it reconnected the connection, which sent nothing. On it the lock is let go and the
+// pass is ended (endPassAtLoss), which frees its lease, and the next pass, on whichever replica
+// takes the lease, reads the head again and writes it: a write the record already holds applies as
+// no change, so what the first try landed is not written twice. It answers true then, as a write
+// that failed does.
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context) error) (bool, error) {
 	wrote, down, err := r.writeOnceUnderHeadLock(ctx, repo, number, sha, check, write)
-	if err != nil || down == nil || !writer.Reconnected(ctx, down) {
-		return wrote, err
+	if down != nil {
+		r.Logger.Warn("ci reconcile ends its pass: a write of a head met its connection down; the next pass writes the head again",
+			"repository", repo, "pr", number, "sha", sha, "error", down)
+		endPassAtLoss(ctx, down)
 	}
-	wrote, _, err = r.writeOnceUnderHeadLock(ctx, repo, number, sha, check, write)
 	return wrote, err
+}
+
+// passEndKey is the context key of the function that ends a pass under its duty lease (leasedPass).
+type passEndKey struct{}
+
+// errPassEndedAtLoss is the cause of a pass a write ended at its connection's loss (endPassAtLoss).
+var errPassEndedAtLoss = errors.New("ci reconcile: a write met its connection down")
+
+// leasedPass is ctx for a pass that runs under its duty lease, which a write meeting its
+// connection down ends (endPassAtLoss), so the lease is freed at once rather than held across a
+// wait for the connection. Its function releases the context.
+func leasedPass(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, end := context.WithCancelCause(ctx)
+	return context.WithValue(ctx, passEndKey{}, end), func() { end(nil) }
+}
+
+// endPassAtLoss ends the pass of ctx (leasedPass) with down, the answer of a write that met its
+// connection down. A ctx of no such pass is left as it is.
+func endPassAtLoss(ctx context.Context, down error) {
+	if end, ok := ctx.Value(passEndKey{}).(context.CancelCauseFunc); ok {
+		end(fmt.Errorf("%w: %w", errPassEndedAtLoss, down))
+	}
 }
 
 // writeOnceUnderHeadLock is one try of writeUnderHeadLock, in a transaction of its own whose end
@@ -697,6 +719,10 @@ func (r *Reconciler) Pass(ctx context.Context) {
 			headsUntil = r.deadlineClock().Now().Add(r.PassTimeout - r.PassTimeout/CIResultsShare)
 		}
 	}
+	// A write that meets its connection down ends the pass, which frees its lease
+	// (writeUnderHeadLock).
+	ctx, release := leasedPass(ctx)
+	defer release()
 	// The row this pass leaves behind, opened before it reads anything and closed on every way
 	// out below, on a context detached from the pass's own (duty.LeaseCall).
 	var at *stop
@@ -942,16 +968,19 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	judged := err == nil
 	c.heads++
 	c.mark(pull)
-	// changed holds across the tries of writeUnderHeadLock: a write the first try landed before its
-	// connection went down changed the record, though the second try finds it there.
 	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, writer, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
 	}, func(locked context.Context) error {
 		changedNow, ok, down := r.record(locked, writer, pull, answer)
-		changed, landed = changed || changedNow, ok
+		changed, landed = changedNow, ok
 		return down
 	})
+	// A write that met its connection down ended the pass (writeUnderHeadLock): the head is left as
+	// it stands, with no failure counted against it, for the next pass to read and write again.
+	if errors.Is(context.Cause(ctx), errPassEndedAtLoss) {
+		return nil
+	}
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			c.failed++

@@ -264,7 +264,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 // passed; that a message stored after it reaches the session after it; and that the server
 // delivered nothing to the old pull's inbox on the connection the proxy kept. It runs in each
 // consumer-names mode, since the fresh mode restarts at the floor through a path of its own
-// (bus.SessionConsumers.RestartAtFloorAfter's fresh form).
+// (bus.SessionConsumers.RestartAtFloor's fresh form).
 func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing.T) {
 	// Not parallel: each consumer-names mode holds its message about 35 s behind the restart's
 	// fence, and the old pull request must still stand at the server, inside the 30 s a pull

@@ -70,7 +70,7 @@ func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T
 	})
 	go func() {
 		defer close(restarted)
-		_, _ = delivery.consumers.RestartAtFloor(ctx, restarting, agent)
+		_, _ = delivery.consumers.RestartAtFloor(ctx, restarting, agent, bus.SessionFence{})
 	}()
 	testwait.Next(t, "the relay to drop the restart's stream read", &relay.swallowed, func(subject string) bool {
 		return strings.HasPrefix(subject, "$JS.API.STREAM.INFO."+bus.Stream)

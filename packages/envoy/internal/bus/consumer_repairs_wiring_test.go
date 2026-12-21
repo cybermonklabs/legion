@@ -3,6 +3,7 @@ package bus
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -35,7 +36,7 @@ func TestARestartPastTheEndWhoseDeleteWentUnansweredCreatesNothingWhileItsWaitSt
 	}
 	consumers.SetDeleteAnswerFault(func(string) error { return errors.New("the delete's answer was lost") })
 	err = madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.RestartAtFloor(ctx, session, subjects)
+		_, err := consumers.RestartAtFloor(ctx, session, subjects, SessionFence{})
 		return err
 	})
 	consumers.SetDeleteAnswerFault(nil)
@@ -44,7 +45,7 @@ func TestARestartPastTheEndWhoseDeleteWentUnansweredCreatesNothingWhileItsWaitSt
 		map[string]any{"cause": ErrRepairWaitNotRun.Error(), "claim": repairKey(session, pastEnd.Created)})
 
 	err = madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.RestartAtFloor(ctx, session, subjects)
+		_, err := consumers.RestartAtFloor(ctx, session, subjects, SessionFence{})
 		return err
 	})
 	requireCause(t, err, ErrRepairWaitNotRun, "the restart that finds the consumer missing while the delete's wait stands")
@@ -66,13 +67,13 @@ func TestARestartPastTheEndWhoseDeleteWentUnansweredCreatesNothingWhileItsWaitSt
 	})
 }
 
-// A pull whose consumer is deleted under it ends with ErrSessionConsumerDeleted, naming the consumer
-// and carrying the creation time its SessionConsumers answered when it created the consumer, which
-// the relay reads the session's repair claims against.
+// A pull whose consumer is deleted under it ends with ErrSessionConsumerDeleted naming the
+// consumer, which the relay reads the session's repair claims for, against the creation time of
+// the consumer it started the pull on.
 //
-// Its control is a pull that answers the consumer-deleted status as any other: the error is not a
-// SessionConsumerDeletedError.
-func TestAPullWhoseConsumerIsDeletedEndsCarryingItsCreationTime(t *testing.T) {
+// Its control is a pull that answers the consumer-deleted status as any other: the error is not
+// ErrSessionConsumerDeleted.
+func TestAPullWhoseConsumerIsDeletedEndsNamingTheDeletedConsumer(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	const session = "ses_wired_deleted"
@@ -85,10 +86,6 @@ func TestAPullWhoseConsumerIsDeletedEndsCarryingItsCreationTime(t *testing.T) {
 		t.Fatalf("Ensure: %v", err)
 	}
 	name := fixedName(t, session)
-	created, err := owner.JS().ConsumerInfo(Stream, name, nats.Context(ctx))
-	if err != nil {
-		t.Fatalf("read the consumer: %v", err)
-	}
 	pull := pullSession(t, consumers, session)
 	testwait.Until(t, "the pull's request to wait at the server", func() (int, bool) {
 		info, err := owner.JS().ConsumerInfo(Stream, name, nats.Context(ctx))
@@ -100,9 +97,8 @@ func TestAPullWhoseConsumerIsDeletedEndsCarryingItsCreationTime(t *testing.T) {
 	if err := owner.JS().DeleteConsumer(Stream, name, nats.Context(ctx)); err != nil {
 		t.Fatalf("delete the consumer under the pull: %v", err)
 	}
-	_, err = pull.Next(ctx)
-	var deleted *SessionConsumerDeletedError
-	if !errors.As(err, &deleted) || !errors.Is(err, ErrSessionConsumerDeleted) || deleted.Consumer != name || !deleted.Created.Equal(created.Created) {
-		t.Fatalf("the pull's end after its consumer was deleted = %v (%+v), want ErrSessionConsumerDeleted naming %s created at %s", err, deleted, name, created.Created)
+	_, err := pull.Next(ctx)
+	if !errors.Is(err, ErrSessionConsumerDeleted) || !strings.Contains(err.Error(), name) {
+		t.Fatalf("the pull's end after its consumer was deleted = %v, want ErrSessionConsumerDeleted naming %s", err, name)
 	}
 }

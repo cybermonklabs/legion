@@ -790,7 +790,7 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the consumer of %s before its restart: %v", target, err)
 		}
-		restarted, err := consumers.RestartAtFloor(ctx, target, filter(target))
+		restarted, err := consumers.RestartAtFloor(ctx, target, filter(target), bus.SessionFence{})
 		if err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", target, err)
 		}

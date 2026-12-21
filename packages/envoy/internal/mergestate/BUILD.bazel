@@ -38,6 +38,7 @@ MODEL_TESTS = [
 go_test(
     name = "mergestate_test",
     srcs = [
+        "bound_loss_test.go",
         "canonical_replay_test.go",
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",

@@ -99,6 +99,18 @@ func (r *takeOverLossRig) bound(t *testing.T) {
 	}
 }
 
+// takeOver runs one take-over of the intake as attempt does, on a fresh subscription it adopts or
+// drops (endTakeOver), but outside the consumer lease, and answers the subscribe's error.
+func (r *takeOverLossRig) takeOver(ctx context.Context) error {
+	wanted := r.d.config(r.d.tuning)
+	fresh, err := r.d.subscribe(wanted.DeliverSubject)
+	if err != nil {
+		return err
+	}
+	r.d.endTakeOver(fresh, r.d.takeOver(ctx, wanted, fresh))
+	return nil
+}
+
 // A take-over's read whose reply the drop of its connection lost ends the attempt it is part of
 // while the connection is still down, holding nothing and binding nothing, and the next attempt,
 // once the connection is back, takes the durable over: the attempt's read of the durable
@@ -132,11 +144,17 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 			if r.d.takeHold(ctx); !r.d.holds() {
 				t.Fatal("take the intake's hold, though the test's database is its own")
 			}
-			r.lose(t, durableRead, func() { r.d.takeOver(ctx) })
+			var subscribed error
+			r.lose(t, durableRead, func() { subscribed = r.takeOver(ctx) })
+			if subscribed != nil {
+				t.Fatalf("subscribe the take-over's fresh deliver subject: %v", subscribed)
+			}
 			if got, ok := r.loggedError("dispatch delivery: look up NATS consumer"); !ok || !strings.Contains(got, lost) || r.d.subject != "" {
 				t.Fatalf("the take-over whose read of the durable the drop lost logged %q (%v) and bound %q, want an ERROR naming %q and nothing bound", got, ok, r.d.subject, lost)
 			}
-			r.d.takeOver(ctx)
+			if err := r.takeOver(ctx); err != nil {
+				t.Fatalf("subscribe the next take-over's fresh deliver subject: %v", err)
+			}
 			r.bound(t)
 		}},
 		{"heldDurable.readStreamEnds", func(t *testing.T, r *takeOverLossRig) {
@@ -144,11 +162,17 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 			if r.d.takeHold(ctx); !r.d.holds() {
 				t.Fatal("take the intake's hold, though the test's database is its own")
 			}
-			r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() { r.d.takeOver(ctx) })
+			var subscribed error
+			r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() { subscribed = r.takeOver(ctx) })
+			if subscribed != nil {
+				t.Fatalf("subscribe the take-over's fresh deliver subject: %v", subscribed)
+			}
 			if got, ok := r.loggedError("dispatch delivery: read the stream's ends to take NATS consumer over"); !ok || !strings.Contains(got, lost) || r.d.subject != "" {
 				t.Fatalf("the take-over whose read of the stream's ends the drop lost logged %q (%v) and bound %q, want an ERROR naming %q and nothing bound", got, ok, r.d.subject, lost)
 			}
-			r.d.takeOver(ctx)
+			if err := r.takeOver(ctx); err != nil {
+				t.Fatalf("subscribe the next take-over's fresh deliver subject: %v", err)
+			}
 			r.bound(t)
 		}},
 	} {

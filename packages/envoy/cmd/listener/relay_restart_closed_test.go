@@ -15,7 +15,7 @@ import (
 // consumer, so the restart logs it at INFO and returns relayReconnected, on which the relay waits
 // for that connection holding nothing and restarts once it is back, at once where it already is.
 // The hold withholds the reply of the restart's consumer read under the session's lock
-// (RestartAtFloorAfter's info). The row holds that lock until the restart waits for it, which the
+// (RestartAtFloor's info). The row holds that lock until the restart waits for it, which the
 // restart does only after its fence call's reads (bus.SessionConsumers.Fence), and arms the hold
 // then. It closes the connection (bus.SessionConsumers.CloseConnection) only once that read's
 // publish has reached the server and the PONG of its flush has been sent on to the client

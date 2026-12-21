@@ -792,7 +792,7 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	if _, err := intake.subscribe(wanted.DeliverSubject); err != nil {
+	if _, err := intake.subscribeAdopted(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe at %s: %v", wanted.DeliverSubject, err)
 	}
 	t.Cleanup(func() { stopDeliveringJoined(t, context.Background(), intake) })
@@ -853,7 +853,7 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 	}
 	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	stoppedDurable := recreate()
-	if _, err := intake.subscribe(stoppedDurable.DeliverSubject); err != nil {
+	if _, err := intake.subscribeAdopted(stoppedDurable.DeliverSubject); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { stopDeliveringJoined(t, context.Background(), intake) })
@@ -908,7 +908,7 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 			info.PushBound, info.Delivered.Consumer, info.NumPending)
 	}
 
-	if _, err := intake.subscribe(recreate().DeliverSubject); err != nil {
+	if _, err := intake.subscribeAdopted(recreate().DeliverSubject); err != nil {
 		t.Fatalf("subscribe again on the same client: %v", err)
 	}
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 8, map[string]string{

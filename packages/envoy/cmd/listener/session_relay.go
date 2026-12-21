@@ -241,9 +241,10 @@ const (
 	// (sessionRelays.restart); the others wait their turn. A listener that starts relays every
 	// session it owns at once, and a thousand restarts sent together made the server answer none
 	// within the call timeout: on the 2-CPU load-test box most of the 1,000 timed out on their info
-	// or delete. Restarting 1,000 consumers on the in-process server of that box, each by two
-	// consumer calls (a delete and a create), 1,000 at once took
-	// 4.6 s with every call waiting 3.7 s at the median and 4.5 s at worst; 8 at a time took 4.6 s
+	// or delete. The measurement below is of a restart of two consumer calls, a delete and a create;
+	// a restart sends at most a RESET and an update after its read. Restarting 1,000 consumers that
+	// way on the in-process server of that box, 1,000 at once
+	// took 4.6 s with every call waiting 3.7 s at the median and 4.5 s at worst; 8 at a time took 4.6 s
 	// too, at 33 ms a restart; 32 took 4.0 s, the most restarts a second (250), at 126 ms a restart
 	// (190 ms p99); 64 took 4.2 s at 257 ms. So the server's throughput is reached from about 8 on,
 	// and more only lengthens each call's wait at the server, which a registration's consumer calls
@@ -1913,7 +1914,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 // pull of the run that itself ended or reported a connection event (relayRun.lost) makes it once
 // it has detached that pull; every other restart asks it to read the consumer again after a second
 // before it fences, since a healthy old relay detaches its pull when it hands the session over.
-// Under the lock the restart decides on its own read (bus.SessionConsumers.RestartAtFloorAfter):
+// Under the lock the restart decides on its own read (bus.SessionConsumers.RestartAtFloor):
 // it keeps a consumer with nothing awaiting an ack, resets one with messages awaiting an ack to its
 // ack floor, which sends them again in stream order, each as a first delivery, and repairs one
 // past the stream's end. The relay holds no fence logic of its own.
@@ -2070,7 +2071,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		unlock()
 		return m.storedFilterFailed(run, err)
 	}
-	start, err := m.delivery.consumers.RestartAtFloorAfter(locked, sessionID, filter, fence)
+	start, err := m.delivery.consumers.RestartAtFloor(locked, sessionID, filter, fence)
 	// A restart the server answered with a refusal left no filter of this row on the consumer; a
 	// restart whose answer did not come back may have created it on that filter, so it is settled
 	// against the bucket's newest row like one that answered (consumerCallAnswered).
@@ -3159,21 +3160,22 @@ func (m *sessionRelays) endGiveBacks(sessionID string, verdict frameVerdict) {
 // retry backoff once the connection is back instead (sessionRelays.relay). Any other end is retried
 // after the relay's backoff (relayRetry). It logs the line that matches. A pull whose consumer the
 // server answered deleted (bus.ErrSessionConsumerDeleted) also has the session's repair claims
-// read against its consumer's creation time (bus.SessionConsumers.WarnDeletedUnderClaim), on a
-// goroutine of its own bounded as a restart's calls are, so the read delays nothing the relay does;
-// its WARN line names a claim of another consumer of the session that stands. Either way the run
-// keeps the pull and its frames until its next restart starts a pull or the run returns
-// (relayNATS, relayRun.lost).
+// read against the creation time of the consumer the run's restart started the pull on
+// (relayRun.consumerCreated, bus.SessionConsumers.WarnDeletedUnderClaim), on a goroutine of its
+// own bounded as a restart's calls are, so the read delays nothing the relay does; its WARN line
+// names a claim of another consumer of the session that stands. Either way the run keeps the pull
+// and its frames until its next restart starts a pull or the run returns (relayNATS,
+// relayRun.lost).
 func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	if errors.Is(err, bus.ErrSessionPullReconnected) {
 		return m.connectionLost(run, "pull the session's consumer", err, false)
 	}
-	if deleted := (*bus.SessionConsumerDeletedError)(nil); errors.As(err, &deleted) {
+	if errors.Is(err, bus.ErrSessionConsumerDeleted) {
 		go func(sessionID string, created time.Time) {
 			readCtx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, relayRestartCallBudget())
 			defer cancel()
 			m.delivery.consumers.WarnDeletedUnderClaim(readCtx, sessionID, created)
-		}(run.sessionID, deleted.Created)
+		}(run.sessionID, run.consumerCreated)
 	}
 	m.logger.Warn("session relay pull ended; restarting at the ack floor", slog.String("session_id", run.sessionID), slog.String("error", err.Error()))
 	return relayRetry

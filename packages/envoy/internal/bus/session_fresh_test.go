@@ -160,7 +160,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 				t.Fatalf("Ensure = %v, want a refusal for the cutover or lost selection state", err)
 			}
 			if err := madeAgainOnceBack(ctx, func() error {
-				_, err := consumers.RestartAtFloor(ctx, session, filters)
+				_, err := consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 				return err
 			}); err == nil {
 				t.Fatal("RestartAtFloor in the fresh mode was served")
@@ -217,7 +217,7 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	waitForAckPending(t, consumers, session, 1)
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = consumers.RestartAtFloor(ctx, session, filters)
+		restarted, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -279,7 +279,7 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	freshCurrentPastTheEnd(t, owner, consumers, session, back.Name, filters)
 	var repaired SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		repaired, err = consumers.RestartAtFloor(ctx, session, filters)
+		repaired, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -338,7 +338,7 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = consumers.RestartAtFloor(ctx, session, []string{agent})
+		restarted, err = consumers.RestartAtFloor(ctx, session, []string{agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart the consumer of %s: %v", session, err)
@@ -494,7 +494,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		publishStored(t, owner, agent, "one")
 		createAsAnEarlierBuild(t, consumers, session, []string{agent}, 3)
 		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
+			_, err := consumers.RestartAtFloor(ctx, session, []string{agent}, SessionFence{})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -526,7 +526,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			pull.Stop()
 			waitForAckPending(t, consumers, session, 1)
 			if err := madeAgainOnceBack(ctx, func() (err error) {
-				start, err = consumers.RestartAtFloor(ctx, session, filters)
+				start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -545,14 +545,14 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		// A repair whose create faults before it is sent, and the recovery that follows.
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, filters)
+			_, err := consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 			return err
 		}); err == nil {
 			t.Fatal("the faulted repair succeeded")
 		}
 		consumers.SetCreateFault(nil)
 		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, filters)
+			_, err := consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -1045,7 +1045,7 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 	var faulted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		faulted, err = consumers.RestartAtFloor(ctx, session, filters)
+		faulted, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err == nil {
 		t.Fatalf("the faulted restart = %+v, want its create's error", faulted)
@@ -1062,7 +1062,7 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = consumers.RestartAtFloor(ctx, session, filters)
+		restarted, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("the restart after the server removed %s: %v", created.Name, err)

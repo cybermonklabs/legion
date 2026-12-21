@@ -63,9 +63,9 @@ import (
 // takeover_start.go, withinStream(floor+1, ends): withinStream(floor, ends) creates the durable at
 // its floor, so pull request 3 reaches the standby again; withinStream(floor+2, ends) creates it
 // past pull request 4, which then never reaches the standby. The bound's own control is applied
-// the same way to subscribeHeld in held_durable_takeover.go: a bind that fails its first four tries
-// waits 3.75 s between them on the hold clock (takeOverBackoff), before the durable is created, so
-// the standby's first fetch comes past the bound.
+// the same way to the create step of finishTakeOver in held_durable_takeover.go: a create that fails
+// its first four tries waits 3.75 s between them on the hold clock (takeOverBackoff), before the
+// durable is created, so the standby's first fetch comes past the bound.
 func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -17,11 +17,13 @@ import (
 )
 
 const (
-	// sessionFenceMargin is D, what a fence's pause lasts past the time the server reports plus
-	// L, so the fence step's second read seldom has to pause again (Fence). It is a length, the
-	// 5 s of a consumer call's bound in cmd/listener (sessionConsumerCallTimeout), and not that
-	// bound, which a test build can raise.
-	sessionFenceMargin = 5 * time.Second
+	// SessionConsumerCallBound is D, the bound of one session consumer call that no client waits
+	// for: cmd/listener bounds each such call by it (sessionConsumerCallTimeout), a fence's pause
+	// lasts D past the time the server reports plus L, so the fence step's second read seldom has to
+	// pause again (Fence), and a repair claim's delete lands within D and a margin of its send
+	// (repairDeleteLands). It is a length, which a test build's bound on those calls does not
+	// change.
+	SessionConsumerCallBound = 5 * time.Second
 	// sessionFenceReadAgain is how long the fence call of a restart that follows no lost pull waits,
 	// holding nothing, before it reads the consumer again (Fence): a healthy old relay detaches its
 	// pull when it hands the session over, which ends its request at the server.
@@ -41,7 +43,7 @@ const (
 )
 
 // SessionFence is what a fence call (Fence) read of a session's consumer, which the calls the relay
-// makes after it take: its restart (RestartAtFloorAfter) and the hand-over's RESET
+// makes after it take: its restart (RestartAtFloor) and the hand-over's RESET
 // (ResetHandedOver). The zero SessionFence is no fence call.
 type SessionFence struct {
 	sessionID string
@@ -71,7 +73,7 @@ type CallBound func(context.Context) (context.Context, context.CancelFunc)
 // application ends every such request with no message selected after it applied. A delivery the
 // consumer selected before the pause applied can still leave after the read that reports paused;
 // that read counts it as awaiting an ack, and the RESET that follows it gives it back
-// (RestartAtFloorAfter, ResetHandedOver). The relay never resumes a consumer: the server ends the
+// (RestartAtFloor, ResetHandedOver). The relay never resumes a consumer: the server ends the
 // pause.
 //
 // The call reads the consumer's info first; listed, when not nil, is that read where it names the
@@ -82,7 +84,7 @@ type CallBound func(context.Context) (context.Context, context.CancelFunc)
 //
 //  1. Its last read, ts its server time.
 //  2. A pause until the later of the pause end the read reports and ts + L + D
-//     (sessionFenceMargin): ts is the server's clock, which the server compares the pause with.
+//     (SessionConsumerCallBound): ts is the server's clock, which the server compares the pause with.
 //  3. Reads until the info reports paused with an end no earlier than that time. Only the
 //     consumer's leader answers such a read, and the server answers a pause before it applies it
 //     in a cluster.
@@ -94,7 +96,7 @@ type CallBound func(context.Context) (context.Context, context.CancelFunc)
 // first read, the second, and the whole fence step. A session with no consumer is no error: the
 // call answers a SessionFence that read none, and the restart after it says so. The call returns
 // the error of a read, a pause or a wait that failed, a pause the server refused or did not
-// confirm within its bound among them, which writes gap 4's line (fenceGap); a refusal under the
+// confirm within its bound among them, which writes gap 4's line (fenceGapOf); a refusal under the
 // grant is ErrConsumerNotGranted, as every consumer call's is.
 //
 // At most sessionFenceLimit calls run at once; a call waits its turn under ctx, holding nothing.
@@ -177,7 +179,7 @@ func (s *SessionConsumers) fenceTarget(ctx context.Context, sessionID string, li
 // after it, and the pause that read may need.
 func (s *SessionConsumers) fenceStep(ctx context.Context, fence SessionFence) (SessionFence, error) {
 	first := fence.last
-	until := later(pauseEnd(first), first.TimeStamp.Add(s.pullExpires+sessionFenceMargin))
+	until := later(pauseEnd(first), first.TimeStamp.Add(s.pullExpires+SessionConsumerCallBound))
 	confirmed, err := s.pauseConfirmed(ctx, fence, until)
 	if err != nil {
 		return fence, err
@@ -201,16 +203,16 @@ func (s *SessionConsumers) fenceStep(ctx context.Context, fence SessionFence) (S
 
 // pauseConfirmed pauses fence's consumer until until, and reads its info until it reports paused
 // with an end no earlier than until, which it returns. A pause the server refused, and one ctx
-// ended before a read confirmed it, return the error and write gap 4's line (fenceGap).
+// ended before a read confirmed it, return the error and write gap 4's line (fenceGapOf).
 func (s *SessionConsumers) pauseConfirmed(ctx context.Context, fence SessionFence, until time.Time) (*jetstream.ConsumerInfo, error) {
 	if err := s.pause(ctx, fence.name, until); err != nil {
-		s.fenceGap(fence, "pause", err)
+		s.fenceGapOf(fence.sessionID, fence.name, "pause", err)
 		return nil, err
 	}
 	for wait := sessionFencePoll; ; wait = min(2*wait, sessionFencePollMax) {
 		info, err := s.info(ctx, fence.name)
 		if err != nil {
-			s.fenceGap(fence, "confirm the pause", err)
+			s.fenceGapOf(fence.sessionID, fence.name, "confirm the pause", err)
 			return nil, err
 		}
 		if info.Paused && !pauseEnd(info).Before(until) {
@@ -218,7 +220,7 @@ func (s *SessionConsumers) pauseConfirmed(ctx context.Context, fence SessionFenc
 		}
 		if err := fenceWait(ctx, wait); err != nil {
 			err = fmt.Errorf("bus: the pause of session consumer %s until %s was not confirmed: %w", fence.name, until.UTC().Format(time.RFC3339Nano), err)
-			s.fenceGap(fence, "confirm the pause", err)
+			s.fenceGapOf(fence.sessionID, fence.name, "confirm the pause", err)
 			return nil, err
 		}
 	}
@@ -247,16 +249,14 @@ func (s *SessionConsumers) ResetHandedOver(ctx context.Context, fence SessionFen
 		return false, err
 	}
 	if info.NumWaiting > fence.last.NumWaiting {
-		s.logger.Warn("session consumer fence gap 1: a pull request reached the consumer after the fence call's last read, so no fence step held it off",
-			slog.String("session_id", fence.sessionID), slog.String("consumer", fence.name), slog.Int("gap", 1),
-			slog.String("step", "hand-over"), slog.Int("fence_num_waiting", fence.last.NumWaiting), slog.Int("num_waiting", info.NumWaiting))
+		s.noteGap1(fence, gapStepHandOver, info)
 	}
 	s.noteShortened(fence, info)
 	return true, nil
 }
 
 // noteAfterFence writes, for a restart's read under the session's lock of consumer name, info, the
-// lines fence decides (RestartAtFloorAfter): gap 1's, when info reports more waiting requests than
+// lines fence decides (RestartAtFloor): gap 1's, when info reports more waiting requests than
 // the fence call's last read did, or a delivered stream sequence past that read's; and gap 2's
 // (noteShortened). A zero fence, or one of another consumer, decides neither.
 func (s *SessionConsumers) noteAfterFence(fence SessionFence, name string, info *jetstream.ConsumerInfo) {
@@ -264,12 +264,27 @@ func (s *SessionConsumers) noteAfterFence(fence SessionFence, name string, info 
 		return
 	}
 	if info.NumWaiting > fence.last.NumWaiting || info.Delivered.Stream > fence.last.Delivered.Stream {
-		s.logger.Warn("session consumer fence gap 1: a pull request reached the consumer after the fence call's last read, so no fence step held it off",
-			slog.String("session_id", fence.sessionID), slog.String("consumer", name), slog.Int("gap", 1),
-			slog.String("step", "restart"), slog.Int("fence_num_waiting", fence.last.NumWaiting), slog.Int("num_waiting", info.NumWaiting),
-			slog.Uint64("fence_delivered_stream", fence.last.Delivered.Stream), slog.Uint64("delivered_stream", info.Delivered.Stream))
+		s.noteGap1(fence, gapStepRestart, info)
 	}
 	s.noteShortened(fence, info)
+}
+
+// The steps after a fence call that write gap 1's line (noteGap1).
+const (
+	gapStepHandOver = "hand-over"
+	gapStepRestart  = "restart"
+)
+
+// noteGap1 writes gap 1's line: info, the read step made after fence's last read, reports a pull
+// request that reached the consumer after that read, so no fence step held it off. A restart's
+// line also names both reads' delivered stream sequences, which its check compares.
+func (s *SessionConsumers) noteGap1(fence SessionFence, step string, info *jetstream.ConsumerInfo) {
+	attributes := []any{slog.String("session_id", fence.sessionID), slog.String("consumer", fence.name), slog.Int("gap", 1),
+		slog.String("step", step), slog.Int("fence_num_waiting", fence.last.NumWaiting), slog.Int("num_waiting", info.NumWaiting)}
+	if step == gapStepRestart {
+		attributes = append(attributes, slog.Uint64("fence_delivered_stream", fence.last.Delivered.Stream), slog.Uint64("delivered_stream", info.Delivered.Stream))
+	}
+	s.logger.Warn("session consumer fence gap 1: a pull request reached the consumer after the fence call's last read, so no fence step held it off", attributes...)
 }
 
 // noteShortened writes gap 2's line when info, a read after fence's confirmed pause, reports a
@@ -285,13 +300,8 @@ func (s *SessionConsumers) noteShortened(fence SessionFence, info *jetstream.Con
 		slog.Time("confirmed_until", fence.until), slog.Time("pause_until", pauseEnd(info)))
 }
 
-// fenceGap writes gap 4's line: a pause or a RESET of fence's consumer refused or not confirmed in
-// time, which step names, with err.
-func (s *SessionConsumers) fenceGap(fence SessionFence, step string, err error) {
-	s.fenceGapOf(fence.sessionID, fence.name, step, err)
-}
-
-// fenceGapOf is fenceGap for consumer name of sessionID.
+// fenceGapOf writes gap 4's line: a pause or a RESET of consumer name of sessionID refused or not
+// confirmed in time, which step names, with err.
 func (s *SessionConsumers) fenceGapOf(sessionID, name, step string, err error) {
 	s.logger.Warn("session consumer fence gap 4: a pause or a reset of the consumer was refused or not confirmed in time",
 		slog.String("session_id", sessionID), slog.String("consumer", name), slog.Int("gap", 4),

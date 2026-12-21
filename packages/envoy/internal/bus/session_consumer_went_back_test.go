@@ -133,7 +133,7 @@ func TestRestartAtFloorRestartsAConsumerAWholeLossLeftUnreconciledAtTheStreamsFi
 		ctx := testwait.Context(t)
 		var start SessionConsumerStart
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			start, err = consumers.RestartAtFloor(ctx, session, filters)
+			start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 			return err
 		}); err != nil {
 			t.Fatalf("restart at floor: %v", err)
@@ -172,7 +172,7 @@ func TestKeepListedLeavesAConsumerAWholeLossLeftUnreconciledToARestartAtTheStrea
 		}
 		var start SessionConsumerStart
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			start, err = consumers.RestartAtFloor(ctx, session, filters)
+			start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 			return err
 		}); err != nil {
 			t.Fatalf("restart at floor: %v", err)

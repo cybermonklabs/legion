@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,8 +21,8 @@ import (
 // machines' clocks drift apart does, which the margin covers.
 //
 // repairDeleteLands, C, is the longest a session consumer's delete can still land after its call:
-// the consumer-call bound D, repairConsumerCallBound (cmd/listener's sessionConsumerCallTimeout,
-// which bounds every call of a relay restart), plus a margin of 8 minutes. A delete its caller gave
+// the consumer-call bound D, SessionConsumerCallBound (which cmd/listener bounds every call of a
+// relay restart by), plus a margin of 8 minutes. A delete its caller gave
 // up on has been written to the connection, and can still reach the server while the server keeps
 // that connection. At nats-server's defaults (ping_interval 2 minutes, ping_max 2) the server
 // closes a client connection that went silent at the fourth tick of its ping timer after the last
@@ -45,10 +44,9 @@ import (
 // remove. The holder sent that delete within S of the reservation write, which the bucket stored
 // before any other restart read the revision, and the delete lands within C of its send.
 const (
-	repairConsumerCallBound = 5 * time.Second
-	repairDeleteLands       = repairConsumerCallBound + 8*time.Minute
-	repairSendWindow        = 15 * time.Second
-	repairTakeover          = repairDeleteLands + repairSendWindow
+	repairDeleteLands = SessionConsumerCallBound + 8*time.Minute
+	repairSendWindow  = 15 * time.Second
+	repairTakeover    = repairDeleteLands + repairSendWindow
 )
 
 // The causes a past-end repair fails with (ConsumerRepairError), each of which ends the restart:
@@ -113,10 +111,6 @@ type consumerRepairs struct {
 	// unanswered holds, by key of a claim of this holder's, the instant just before it sent a
 	// delete under the claim that brought no answer.
 	unanswered map[string]time.Time
-	// created holds, by session consumer name, the creation time the server last answered for it
-	// (noteCreated), which a pull of that consumer carries into its consumer-deleted error
-	// (SessionConsumerDeletedError, WarnDeletedUnderClaim).
-	created map[string]time.Time
 }
 
 // seenClaim is a revision of another holder's claim and the instant this instance first read it.
@@ -137,7 +131,6 @@ func newConsumerRepairs(client *Client, logger *slog.Logger) *consumerRepairs {
 		holder:     fmt.Sprintf("%s/%s/%d/%s", client.name, host, os.Getpid(), id.New()),
 		seen:       map[string]seenClaim{},
 		unanswered: map[string]time.Time{},
-		created:    map[string]time.Time{},
 	}
 }
 
@@ -456,31 +449,6 @@ func (run *repairRun) failed(cause, err error) (SessionConsumerStart, bool, erro
 	return SessionConsumerStart{}, false, &ConsumerRepairError{SessionID: run.sessionID, Claim: run.key, Cause: cause, Err: err}
 }
 
-// noteCreated records the creation time info answers as its consumer's, for a session consumer's
-// name alone, so the counter consumers passedOverBy creates and deletes leave nothing.
-func (r *consumerRepairs) noteCreated(info *jetstream.ConsumerInfo) {
-	if !strings.HasPrefix(info.Name, sessionConsumerPrefix) && !strings.HasPrefix(info.Name, SessionConsumerNamePrefix) {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.created[info.Name] = info.Created
-}
-
-// createdOf is the creation time last noted for consumer name, zero where none was.
-func (r *consumerRepairs) createdOf(name string) time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.created[name]
-}
-
-// forgetCreated drops the creation time noted for consumer name, once a delete of it landed.
-func (r *consumerRepairs) forgetCreated(name string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.created, name)
-}
-
 // repairCalls are the consumer calls of the fixed mode's repair of consumer name of sessionID under
 // its claim (consumerRepairs): the info read, with the past-end judgement atFloor makes against a
 // stream read joined before it (pastStreamEnd); the delete by name, which leaves startSeq pending
@@ -548,12 +516,12 @@ func (s *SessionConsumers) logRepairFailed(sessionID string, err error) {
 }
 
 // ensureCreated makes the read of a consumer Ensure created (warnEnsureUnderReservation) on a
-// goroutine of its own, within repairConsumerCallBound on the client's own clock and apart from
+// goroutine of its own, within SessionConsumerCallBound on the client's own clock and apart from
 // the registration's context, so the read changes nothing the registration does, its time and its
 // budget included.
 func (s *SessionConsumers) ensureCreated(ctx context.Context, sessionID string) {
 	go func() {
-		readCtx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), repairConsumerCallBound)
+		readCtx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallBound)
 		defer cancel()
 		s.warnEnsureUnderReservation(readCtx, sessionID)
 	}()

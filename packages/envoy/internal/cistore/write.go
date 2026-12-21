@@ -70,8 +70,8 @@ const (
 // Dispatch's under the lock of a pull request's head, answers such a loss, and a call refused while
 // nats.go reconnects, at once: it neither waits for the connection nor backs off into the outage,
 // either of which would hold that lock for as long as the outage lasts. Its caller lets the lock
-// go, waits for the connection itself (Writer.Reconnected) and writes again. A lost
-// compare-and-swap is still tried again, since it waits for no connection.
+// go and answers the loss too: Dispatch's CI passes end, which frees their lease, and the next pass
+// writes again. A lost compare-and-swap is still tried again, since it waits for no connection.
 //
 // The record's bounds: a write that would take the record past maxRecordBytes, or its settlement
 // past maxSettlementBytes, is refused with bus.ErrTooLarge, which a redelivery would meet again,
@@ -209,30 +209,6 @@ func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error)
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	defer cancel()
 	return bus.Reconnected(waitCtx, lost)
-}
-
-// Reconnected reports whether err, the answer of a write of w's made under a lock's mark
-// (bus.WithLockHeld), is a call its connection's loss cut off (bus.ErrRequestLostWithConnection) or
-// one nats.go refused while it reconnected that connection (bus.ErrReconnecting), and that
-// connection is back within ctx, so the caller, which holds nothing across this wait, writes again.
-// A loss is waited for as bus.Reconnected waits for it. A refusal sent nothing, so a write made
-// again means what it meant; it is waited for on the connection of the store's bucket handle
-// (bus.Bounded's wait), which only the client that owns it can replace, so a connection nats.go
-// closed reports false. Any other err, and a ctx that has ended, report false at once.
-func (w *Writer) Reconnected(ctx context.Context, err error) bool {
-	switch {
-	case ctx.Err() != nil:
-		return false
-	case errors.Is(err, bus.ErrRequestLostWithConnection):
-		return bus.Reconnected(ctx, err)
-	case !errors.Is(err, bus.ErrReconnecting):
-		return false
-	}
-	conn := w.store.kv().Conn()
-	if _, _, waitErr := bus.Bounded(ctx, conn, func() (struct{}, error) { return struct{}{}, nil }); waitErr != nil {
-		return false
-	}
-	return conn.IsConnected()
 }
 
 // sealRecord makes st, a record its write changed, ready to write to key: where an existing

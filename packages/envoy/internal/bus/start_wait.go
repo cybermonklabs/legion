@@ -394,8 +394,11 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // bound out, and ended the program over a send that was never going to be answered.
 //
 // A send the connection's loss cut off is sent again once the client is connected again, waiting
-// at most RequestTimeout on the run's clock each time (awaitReconnect). A send refused while the
-// connection is already reconnecting still answers ErrReconnecting at once.
+// at most RequestTimeout on the run's clock each time (awaitReconnect), except under a context its
+// caller marks as made while it holds something across the send (WithLockHeld), which answers the
+// loss at once, for the caller to let go of what it holds before it waits (the keeper's probe slot,
+// keepBuckets). A send refused while the connection is already reconnecting still answers
+// ErrReconnecting at once.
 func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
 	var last T
 	var lastErr error
@@ -406,7 +409,7 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		if !answered {
 			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
 		}
-		if !unanswered(err) {
+		if !unanswered(err) || LockHeld(ctx) && errors.Is(err, ErrRequestLostWithConnection) {
 			return answer, err
 		}
 		last, lastErr = answer, err

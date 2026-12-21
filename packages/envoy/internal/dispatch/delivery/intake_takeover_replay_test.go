@@ -120,9 +120,9 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 //
 // The negative controls are applied by go test -overlay: takeOverStart never asking to keep the
 // durable makes the take-over create it again at the sequence after its floor, so its bind does not
-// say kept and every pull request from 4 on reaches the standby again; a bind that fails its first
-// four tries (subscribeHeld) waits 3.75 s between them on the hold clock, before keepDurable's
-// update, so pull request 4 reaches the standby past the bound.
+// say kept and every pull request from 4 on reaches the standby again; an update that fails its
+// first four tries (keepDurable's update step) waits 3.75 s between them on the hold clock, before
+// the update lands, so pull request 4 reaches the standby past the bound.
 func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBound(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)

@@ -40,7 +40,7 @@ func TestAStopWhoseDrainTheConnectionsCloseCutOffLogsAtInfo(t *testing.T) {
 	}
 	durable := newHeldDurable(tuningFor(t), client, nil, func(*intakeTuning) natsgo.ConsumerConfig { return wanted }, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.clock = fakeIntakeClock()
-	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe at %s: %v", wanted.DeliverSubject, err)
 	}
 	conn := client.Connection()

@@ -867,7 +867,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 				}
 				return fmt.Sprintf("ack_floor=%d", info.AckFloor.Stream), info.AckFloor.Stream == msg.StreamSeq
 			})
-			restarted, err := consumers.RestartAtFloor(ctx, liveSession, filters)
+			restarted, err := consumers.RestartAtFloor(ctx, liveSession, filters, bus.SessionFence{})
 			require.NoError(t, err)
 			require.Equal(t, msg.StreamSeq+1, restarted.StartSeq)
 			// A restart with a message awaiting an ack resets the consumer to its floor, the RESET
@@ -899,7 +899,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			require.True(t, fence.Fenced())
 			pull.Stop()
 			waiting.Stop()
-			reset, err := consumers.RestartAtFloorAfter(ctx, liveSession, filters, fence)
+			reset, err := consumers.RestartAtFloor(ctx, liveSession, filters, fence)
 			require.NoError(t, err)
 			require.False(t, reset.Created)
 			require.Equal(t, msg.StreamSeq+1, reset.StartSeq)

@@ -3129,11 +3129,13 @@ const reconnectRecheck = time.Second
 // polled: with the reconnect buffer off, a publish while reconnecting would otherwise fail at once,
 // and a webhook that fails answers 503 to a sender that does not redeliver. A wait whose ctx ends
 // first returns ErrReconnecting with ctx's error (reconnectWaitEnded), so the caller's answer says
-// the bus is reconnecting, and the caller sends nothing. A closed connection is replaced by
-// dialling a new one, unless the client is stopped. Callers that find the same connection closed
-// at once (the recovery its ClosedCB starts, and a publish) each dial one, and only the first to
-// finish replaces it: the others close theirs and serve with that one. So every connection the
-// client dials is either c.Conn, which Close and Drain close, or closed already; one
+// the bus is reconnecting, and the caller sends nothing. An ended ctx ends the wait before every
+// read of the connection past the first, since a select picks at random among its ready cases and
+// a stream of connection events would otherwise keep an ended wait reading. A closed connection is
+// replaced by dialling a new one, unless the client is stopped. Callers that find the same
+// connection closed at once (the recovery its ClosedCB starts, and a publish) each dial one, and
+// only the first to finish replaces it: the others close theirs and serve with that one. So every
+// connection the client dials is either c.Conn, which Close and Drain close, or closed already; one
 // left open beside it would outlive Close, and, with MaxReconnect -1, reconnect forever once its
 // server is gone. A client that connects in the background (WithConnectInBackground) holds, from
 // its constructor on, a connection nats.go has yet to connect for the first time and does not
@@ -3153,7 +3155,10 @@ const reconnectRecheck = time.Second
 // (ensureConn) reads at once on the caller's goroutine, and waits for the lock as long as nats.go
 // holds it.
 func (c *Client) ensureConnWithContext(ctx context.Context) error {
-	for {
+	for first := true; ; first = false {
+		if !first && ctx.Err() != nil {
+			return reconnectWaitEnded(ctx)
+		}
 		c.mu.Lock()
 		conn := c.Conn
 		// The channel is taken with the connection, before its state is read, so an event that
@@ -4263,9 +4268,7 @@ var errHandleReplaced = errors.New("bus: the send's JetStream context is of a co
 // connection connForRequest serves, which waits for nothing on a withLossAtOnce client or under
 // WithLockHeld, and answers the loss, unsent, at once there when that connection is down: after
 // that loss, for every write, since nothing of it reached the stream; and after
-// nats.ErrConnectionClosed with no loss named, which a send made while nats.go read its connection
-// as reconnecting can get (RequestOnConnectionWithoutWait then follows no connection), for a write
-// not sent once.
+// nats.ErrConnectionClosed with no loss named, for a write not sent once.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and

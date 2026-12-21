@@ -102,7 +102,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	})
 	var start bus.SessionConsumerStart
 	waitFor(t, "the relay's restart to keep the current at the second message", func() bool {
-		start, err = delivery.consumers.RestartAtFloor(ctx, sessionID, []string{subject})
+		start, err = delivery.consumers.RestartAtFloor(ctx, sessionID, []string{subject}, bus.SessionFence{})
 		return err == nil && !start.Created && start.StartSeq == seqs[1]
 	})
 	relays := &sessionRelays{delivery: delivery, logger: logging.NewWithWriter("test", io.Discard)}

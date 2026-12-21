@@ -99,8 +99,9 @@ func TestARelayWhoseRestartWaitsInLineStillBacksOffAQuickSecondLoss(t *testing.T
 	// The second loss: the restart's own consumer call, made with the connection down again,
 	// after the restart waited 1.1 s on the relay's clock in line for the lock.
 	proxy.Cut()
+	probe := testwait.Context(t)
 	testwait.Until(t, "the session-consumer connection to read down through the cut", func() (string, bool) {
-		err := sessionConsumerCall(rig, sessionID)
+		err := sessionConsumerCall(probe, rig, sessionID)
 		return fmt.Sprint(err), errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
 	})
 	fake.Advance(1100 * time.Millisecond)
@@ -131,12 +132,10 @@ func TestARelayWhoseRestartWaitsInLineStillBacksOffAQuickSecondLoss(t *testing.T
 	})
 }
 
-// sessionConsumerCall reads sessionID's consumer on the listener's own session-consumer
+// sessionConsumerCall reads sessionID's consumer within ctx on the listener's own session-consumer
 // connection, the one the relay restarts and pulls on: it fails at once while nats.go reconnects
 // that connection, and answers once the connection is back.
-func sessionConsumerCall(rig *relayRig, sessionID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+func sessionConsumerCall(ctx context.Context, rig *relayRig, sessionID string) error {
 	_, err := rig.deps.consumers.consumers.Info(ctx, sessionID)
 	return err
 }

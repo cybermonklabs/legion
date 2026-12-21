@@ -103,24 +103,8 @@ var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull req
 
 // ErrSessionConsumerDeleted is matched by the error of a pull whose request the server ended with
 // its consumer-deleted answer (409 Consumer Deleted): something deleted the consumer under the
-// pull. The error is a *SessionConsumerDeletedError.
+// pull. The error names the consumer.
 var ErrSessionConsumerDeleted = errors.New("bus: the session consumer was deleted under its pull")
-
-// SessionConsumerDeletedError is the error of a pull whose consumer was deleted under it
-// (ErrSessionConsumerDeleted): the consumer's name and its creation time as the pull's
-// SessionConsumers last read it before the pull started, zero where it read none. The server's
-// answer names no remover, so the relay reads the session's repair claims against that creation
-// time (SessionConsumers.WarnDeletedUnderClaim).
-type SessionConsumerDeletedError struct {
-	Consumer string
-	Created  time.Time
-}
-
-func (e *SessionConsumerDeletedError) Error() string {
-	return fmt.Sprintf("%v: %s", ErrSessionConsumerDeleted, e.Consumer)
-}
-
-func (e *SessionConsumerDeletedError) Unwrap() error { return ErrSessionConsumerDeleted }
 
 // errSessionPullLateConfirmation identifies a drain whose initial-flush bound passed
 // before Detach read the server's answer. Pending callbacks have no such deadline.
@@ -147,9 +131,6 @@ type SessionPull struct {
 	// pull request's body.
 	sessionID, name, next, inbox, ack string
 	request                           []byte
-	// created is the consumer's creation time as its SessionConsumers last read it when the pull
-	// started, zero where it read none, which a consumer-deleted error carries.
-	created time.Time
 	// logger is the logger of the SessionConsumers that started it.
 	logger *slog.Logger
 	// remaining is how many messages the pull request in flight may still deliver; 0 when none is.
@@ -294,7 +275,6 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun,
-		created: s.repairs.createdOf(name),
 	}
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
@@ -429,7 +409,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		case status == pullStatusNoResponders:
 			return SessionMessage{}, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, p.name)
 		case status == pullStatusConflict && description == pullConsumerDeleted:
-			return SessionMessage{}, &SessionConsumerDeletedError{Consumer: p.name, Created: p.created}
+			return SessionMessage{}, fmt.Errorf("%w: %s", ErrSessionConsumerDeleted, p.name)
 		default:
 			return SessionMessage{}, fmt.Errorf("bus: pull of session consumer %s: %s %s", p.name, status, description)
 		}

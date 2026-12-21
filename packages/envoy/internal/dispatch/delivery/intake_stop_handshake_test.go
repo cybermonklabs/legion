@@ -89,7 +89,7 @@ func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelo
 	durable := newHeldDurable(tuningFor(t), client, nil, func(*intakeTuning) natsgo.ConsumerConfig { return wanted }, key, handle)
 	clock := fakeIntakeClock()
 	durable.clock = clock
-	sub, err := durable.subscribe(wanted.DeliverSubject)
+	sub, err := durable.subscribeAdopted(wanted.DeliverSubject)
 	if err != nil {
 		t.Fatalf("subscribe at %s: %v", wanted.DeliverSubject, err)
 	}

@@ -99,7 +99,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	keepHoldRowLive(t, pool, durable.holder)
-	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder at %s: %v", wanted.DeliverSubject, err)
 	}
 	if _, err := client.JS().AddConsumer(bus.Stream, &wanted); err != nil {

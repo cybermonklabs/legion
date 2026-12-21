@@ -215,7 +215,7 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 		return killed
 	})
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		_, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}, SessionFence{})
 		return err
 	}); !errors.Is(err, killed) {
 		t.Fatalf("the restart = %v, want the kill", err)
@@ -310,7 +310,7 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	freshCurrentPastTheEnd(t, r.owner, r.consumers, s.id, forcedName(s.start, s.id), []string{s.agent})
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart: %v", err)
@@ -349,7 +349,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	s := r.pendingSession(t, "ses_forced_answered_unled")
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart: %v", err)
@@ -647,7 +647,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("the restart at a full cap: %v", err)
@@ -730,7 +730,7 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	waitForAckPending(t, r.consumers, id, 1)
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, id, []string{agent})
+		restarted, err = r.consumers.RestartAtFloor(ctx, id, []string{agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatal(err)

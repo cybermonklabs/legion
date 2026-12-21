@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,5 +79,85 @@ func TestAnUnknownConfirmIsSettledThenTakenOverAndCountedOnce(t *testing.T) {
 	}
 	if stored.Cursor.Kept != kept.sequence || stored.Cursor.Claiming != 0 {
 		t.Fatalf("the cursor stands at %+v, want past the copy at %d with nothing claimed", stored.Cursor, kept.sequence)
+	}
+}
+
+// The keep sweep's handover of a role's lane (handOverSweptRole), whose walk's confirm of a
+// forwarded copy the stream stored while the connection's loss took its acknowledgement, and whose
+// read back found the connection down, settles that confirm once the connection is back with the
+// guard let go (settleConfirm), takes the guard again and goes on to the lane's next copy in the
+// same pass of the sweep: both copies are forwarded in order, each is reported once, and nothing
+// is logged at ERROR.
+//
+// The hold withholds the acknowledgement of the walk's first cursor write after its first forward,
+// the confirm, which the stream stores; the row then cuts the hold and refuses every reconnect, so
+// the confirm answers the loss and its read back, made under the role's guard (bus.WithLockHeld),
+// answers the loss at once, unsent. The row takes the guard while the connection is down, gives it
+// back and restores the hold.
+//
+// The control is a pass that ends its handover once that settle has taken the guard again
+// (keptLaneHandover.outlasts answering false): the sweep's handover ends with the first copy, and
+// the row fails at its check that the second copy was forwarded.
+func TestASweptHandoverWhoseConfirmCouldNotBeReadBackGoesOnToTheLanesNextCopy(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	client := setupPublishTestClientOn(t, hold.URL())
+	harness := newListenerDeliveryHarnessOn(t, client)
+	cfg := harness.config
+	const (
+		role   = "kept-settle-sweep-goes-on"
+		holder = "ses_kept_settle_sweep_goes_on"
+	)
+	first := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
+	second := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-2")
+	for _, item := range []contracts.Envelope{first, second} {
+		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+			t.Fatalf("keep %s; the listener log says why:\n%s", item.DedupeKey, harness.logs.String())
+		}
+	}
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+	var (
+		mu        sync.Mutex
+		forwarded []string
+		holding   sync.Once
+		held      *testnats.HeldReplies
+		armed     = make(chan struct{})
+	)
+	cfg.forwardRole = inlineForward(func(_ string, item contracts.Envelope, _ string, _ time.Duration) error {
+		mu.Lock()
+		forwarded = append(forwarded, item.DedupeKey)
+		mu.Unlock()
+		holding.Do(func() {
+			held = hold.Hold(bus.KeptRoleCursorSubject(role))
+			close(armed)
+		})
+		return nil
+	})
+
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		sweepOnce(testwait.Context(t), cfg)
+	}()
+	testwait.Receive(t, "the walk's first forward", armed)
+	testwait.Receive(t, "the hold to withhold the acknowledgement of the walk's confirm", held.Withheld())
+	hold.Cut()
+	t.Cleanup(hold.Restore)
+	requireGuardLetGoWhileDown(t, cfg.roleKeepDrains, client, role, ended)
+	hold.Restore()
+	testwait.Receive(t, "the sweep's pass to end", ended)
+
+	mu.Lock()
+	got := append([]string(nil), forwarded...)
+	mu.Unlock()
+	logs := harness.logs.String()
+	if len(got) != 2 || !strings.HasSuffix(got[0], first.DedupeKey) || !strings.HasSuffix(got[1], second.DedupeKey) {
+		t.Fatalf("the sweep's pass forwarded %v, want the first copy and then the second; log:\n%s", got, logs)
+	}
+	if n := len(linesIn(logs, "listener role forwarded", map[string]any{"role": role})); n != 2 {
+		t.Fatalf("the sweep's pass reported %d forwards, want each copy once; log:\n%s", n, logs)
+	}
+	if strings.Contains(logs, `"level":"ERROR"`) {
+		t.Fatalf("the sweep's pass logged at ERROR:\n%s", logs)
 	}
 }

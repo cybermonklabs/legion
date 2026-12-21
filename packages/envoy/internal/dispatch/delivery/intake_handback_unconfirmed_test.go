@@ -438,7 +438,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	}
 	keepHoldRowLive(t, pool, durable.holder)
 	first := durable.config(durable.tuning)
-	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
 	if _, err := publisher.JS().AddConsumer(bus.Stream, &first); err != nil {
@@ -492,7 +492,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 
 	durable.StopDelivering(cancelled())
 	second := durable.config(durable.tuning)
-	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
 	if latest := delivering(&durable); latest == earlier || latest.hold != earlier.hold || latest.handedBack() {
@@ -585,7 +585,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	}
 	keepHoldRowLive(t, pool, durable.holder)
 	first := durable.config(durable.tuning)
-	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
 	if _, err := client.JS().AddConsumer(bus.Stream, &first); err != nil {
@@ -653,7 +653,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	}
 
 	second := durable.config(durable.tuning)
-	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
 	if latest := delivering(&durable); latest == earlier || latest.hold != earlier.hold || latest.handedBack() {
@@ -741,7 +741,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	first := durable.config(durable.tuning)
-	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
 	if _, err := publisher.JS().AddConsumer(bus.Stream, &first); err != nil {
@@ -799,7 +799,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	}
 	relay.AwaitParked(t)
 	second := durable.config(durable.tuning)
-	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
 	if latest := delivering(&durable); latest == earlier || latest.hold != earlier.hold || latest.handedBack() {
