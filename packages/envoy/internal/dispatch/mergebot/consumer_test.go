@@ -34,8 +34,7 @@ type runnerEventStore interface {
 }
 
 // A lost acknowledgement and a republish after the server's duplicate window must not repeat
-// the handler's database write. The second publish is checked to have reached the stream. A second
-// upload of one run and a re-run of the results workflow are new events, each applied once.
+// the handler's database write. The second publish is checked to have reached the stream.
 func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) {
 	requireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
@@ -148,45 +147,6 @@ func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) 
 	if writes != 1 || identities != 1 {
 		t.Fatalf("handler writes = %d, identity rows = %d, want one each", writes, identities)
 	}
-
-	// published carries the uploading workflow run, and a workflow envelope its run attempt, in the
-	// event's identity: a new upload or a re-run keeps the run ID and is not a repeat. Each message is
-	// left unacknowledged once applied, and its redelivery changes nothing.
-	r := newRunnerConsumerRig(t)
-	c := r.consumer(t, "acme/widgets")
-	if err := c.Bind(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	for i, step := range []struct {
-		name    string
-		publish func()
-	}{
-		{"run-p's upload by workflow run 111", func() { r.publishPublished(t, "run-p", "111") }},
-		{"run-p's second upload, by workflow run 222", func() { r.publishPublished(t, "run-p", "222") }},
-		{"runner-results run 1234, attempt 1", func() { r.publishWorkflow(t, "acme", "widgets", "1234", "1") }},
-		{"the re-run of runner-results run 1234, attempt 2", func() { r.publishWorkflow(t, "acme", "widgets", "1234", "2") }},
-	} {
-		step.publish()
-		if err := c.Apply(t.Context(), r.fetch(t)); err != nil {
-			t.Fatalf("apply %s: %v", step.name, err)
-		}
-		if writes, identities := r.counts(t); writes != i+1 || identities != i+1 {
-			t.Fatalf("after %s: handler writes %d, identity rows %d, want %d each", step.name, writes, identities, i+1)
-		}
-		again := r.fetch(t)
-		if meta, err := again.Metadata(); err != nil || meta.NumDelivered < 2 {
-			t.Fatalf("%s: redelivery metadata = %+v, %v", step.name, meta, err)
-		}
-		if err := c.Apply(t.Context(), again); err != nil {
-			t.Fatalf("apply the redelivery of %s: %v", step.name, err)
-		}
-		if writes, identities := r.counts(t); writes != i+1 || identities != i+1 {
-			t.Fatalf("after the redelivery of %s: handler writes %d, identity rows %d, want %d each", step.name, writes, identities, i+1)
-		}
-		if err := again.AckSync(); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 // streamIdentity is the stream's identity (bus.StreamIDMetadataKey).
@@ -263,22 +223,13 @@ func (r *runnerConsumerRig) consumer(t *testing.T, repos ...string) *mergebot.Ru
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"started", "finished", "published", "workflow"} {
+	for _, kind := range []string{"started", "finished"} {
 		kind := kind
 		if err := consumer.Register(kind, func(ctx context.Context, tx pgx.Tx, event mergebot.RunnerConsumerEvent) error {
-			var run string
-			if kind == "workflow" {
-				if event.Workflow == nil || event.Workflow.Action != "completed" || event.Workflow.Fields["repo"] != "acme/widgets" {
-					return fmt.Errorf("wrong workflow event: %+v", event.Workflow)
-				}
-				run = event.Workflow.RunID
-			} else {
-				if event.Runner == nil || string(event.Runner.Kind) != kind || event.Runner.Repository != "acme/widgets" || event.Runner.StagingID != "stage-a" {
-					return fmt.Errorf("wrong runner event: %+v", event.Runner)
-				}
-				run = event.Runner.RunID
+			if event.Runner == nil || string(event.Runner.Kind) != kind || event.Runner.Repository != "acme/widgets" || event.Runner.StagingID != "stage-a" {
+				return fmt.Errorf("wrong runner event: %+v", event.Runner)
 			}
-			_, err := tx.Exec(ctx, `insert into runner_consumer_writes (run_id, event) values ($1, $2)`, run, kind)
+			_, err := tx.Exec(ctx, `insert into runner_consumer_writes (run_id, event) values ($1, $2)`, event.Runner.RunID, kind)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -289,31 +240,17 @@ func (r *runnerConsumerRig) consumer(t *testing.T, repos ...string) *mergebot.Ru
 
 func (r *runnerConsumerRig) publish(t *testing.T, kind, run string) *natsgo.PubAck {
 	t.Helper()
-	subject := contracts.MergeBotRunSubject("infra", kind)
-	source, id := "envoy", run+":"+kind
-	var body []byte
-	var err error
-	if kind == "workflow" {
-		subject = contracts.GithubWorkflowSubject("acme", "widgets", "runner-results.yaml", "completed")
-		source, id = "github", "delivery-"+run
-		body, err = json.Marshal(map[string]string{"kind": "workflow", "action": "completed", "run_id": run, "run_attempt": "1", "repo": "acme/widgets", "path": ".github/workflows/runner-results.yaml"})
-	} else {
-		// The runner writes push as a JSON number, not as a string.
-		body = []byte(fmt.Sprintf(`{"source_event_id":%q,"run_id":%q,"repository":"acme/widgets","staging_id":"stage-a","push":1,"sha":"a","arch":"x86_64","occurred_at":"2026-12-20T08:00:00Z"}`, id, run))
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r.publishEnvelope(t, subject, source, id, body)
+	return r.publishRunner(t, kind, run, "acme/widgets")
 }
 
-// publishPublished publishes run's published event for the workflow run that uploaded it, under
-// the identity the runner gives it, "<run id>:published:<workflow run id>".
-func (r *runnerConsumerRig) publishPublished(t *testing.T, run, workflowRun string) *natsgo.PubAck {
+// publishRunner publishes run's kind event of repository under the identity the runner gives it,
+// "<run id>:<kind>".
+func (r *runnerConsumerRig) publishRunner(t *testing.T, kind, run, repository string) *natsgo.PubAck {
 	t.Helper()
-	id := run + ":published:" + workflowRun
-	body := []byte(fmt.Sprintf(`{"source_event_id":%q,"run_id":%q,"repository":"acme/widgets","staging_id":"stage-a","push":1,"sha":"a","arch":"x86_64","occurred_at":"2026-12-20T08:00:00Z","artifact_name":"merge-bot-runner-x86_64","artifact_digest":"sha256:a","workflow_run_id":%q}`, id, run, workflowRun))
-	return r.publishEnvelope(t, contracts.MergeBotRunSubject("infra", "published"), "envoy", id, body)
+	id := run + ":" + kind
+	// The runner writes push as a JSON number, not as a string.
+	body := []byte(fmt.Sprintf(`{"source_event_id":%q,"run_id":%q,"repository":%q,"staging_id":"stage-a","push":1,"sha":"a","arch":"x86_64","occurred_at":"2026-12-20T08:00:00Z"}`, id, run, repository))
+	return r.publishEnvelope(t, contracts.MergeBotRunSubject("infra", kind), "envoy", id, body)
 }
 
 func (r *runnerConsumerRig) publishEnvelope(t *testing.T, subject, source, id string, body []byte) *natsgo.PubAck {
@@ -423,7 +360,7 @@ func (r *runnerConsumerRig) awaitWrites(t *testing.T, want int, running func()) 
 
 // A process that dies after committing but before acknowledging leaves the durable and its
 // creation time unchanged. The next process binds it and applies the redelivery and later event
-// once each; a workflow envelope is routed through the same durable.
+// once each.
 func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	first := r.consumer(t, "acme/widgets")
@@ -476,14 +413,8 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 	if err := third.ReadOne(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if ack := r.publish(t, "workflow", "1234"); ack.Duplicate {
-		t.Fatal("workflow event was a duplicate")
-	}
-	if err := third.ReadOne(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if writes, identities := r.counts(t); writes != 3 || identities != 3 {
-		t.Fatalf("writes %d, identities %d, want 3 each", writes, identities)
+	if writes, identities := r.counts(t); writes != 2 || identities != 2 {
+		t.Fatalf("writes %d, identities %d, want 2 each", writes, identities)
 	}
 }
 
@@ -536,7 +467,6 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	ack := r.publish(t, "started", "run-a")
-	workflow := r.publish(t, "workflow", "1234")
 	before, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
 	if err != nil {
 		t.Fatal(err)
@@ -553,7 +483,7 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 	if err != nil || !after.Created.Equal(before.Created) {
 		t.Fatalf("takeover replaced the durable: before %v, after %+v, %v", before.Created, after, err)
 	}
-	want := []string{"notifications.legion.infra.mergebot.run.>", "notifications.github.*.*.workflow.runner-results_yaml.>"}
+	want := []string{"notifications.legion.infra.mergebot.run.>"}
 	if !slices.Equal(after.Config.FilterSubjects, want) {
 		t.Fatalf("filters = %v, want %v", after.Config.FilterSubjects, want)
 	}
@@ -563,9 +493,6 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 	}
 	if _, err := r.js.GetMsg(bus.Stream, ack.Sequence); err != nil {
 		t.Fatalf("takeover removed the runner event: %v", err)
-	}
-	if _, err := r.js.GetMsg(bus.Stream, workflow.Sequence); err != nil {
-		t.Fatalf("takeover removed the workflow event: %v", err)
 	}
 	// The control is a real delete and recreate on this test's server, not production's path.
 	if err := r.js.DeleteConsumer(bus.Stream, "merge-bot-runner-events"); err != nil {
@@ -577,7 +504,10 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 	}
 }
 
-func TestRunnerConsumerFiltersDoNotOverlapCI(t *testing.T) {
+// The durable's one filter is the deployment's run subject: it overlaps no GitHub subject, CI's
+// included, and lies under the keeper's Legion subjects. The control, the runner-results.yaml
+// workflow filter that INFRA-6469 root plan v301 cut, overlaps GitHub's subjects.
+func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
 	if err := c.Bind(t.Context()); err != nil {
@@ -587,19 +517,54 @@ func TestRunnerConsumerFiltersDoNotOverlapCI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	filters := info.Config.FilterSubjects
-	if len(filters) != 2 {
-		t.Fatalf("got %d filters, want runner and workflow: %v", len(filters), filters)
+	want := []string{"notifications.legion.infra.mergebot.run.>"}
+	if info.Config.FilterSubject != "" || !slices.Equal(info.Config.FilterSubjects, want) {
+		t.Fatalf("filters %q %v, want %v alone", info.Config.FilterSubject, info.Config.FilterSubjects, want)
 	}
-	const ci = "notifications.github.*.*.ci.>"
-	if natsserver.SubjectsCollide(filters[0], filters[1]) || natsserver.SubjectsCollide(filters[0], ci) || natsserver.SubjectsCollide(filters[1], ci) {
-		t.Fatalf("runner filters overlap one another or CI: %v", filters)
+	github := contracts.GithubTopicPrefix + ">"
+	if natsserver.SubjectsCollide(want[0], github) {
+		t.Fatalf("the run filter %s overlaps GitHub's subjects %s", want[0], github)
 	}
-	if !natsserver.SubjectsCollide("notifications.github.acme.widgets.>", ci) {
-		t.Fatal("the broad GitHub filter control did not overlap CI")
+	if !natsserver.SubjectsCollide(contracts.GithubTopicPrefix+"*.*.workflow.runner-results_yaml.>", github) {
+		t.Fatal("the control, the cut runner-results.yaml filter, did not overlap GitHub's subjects")
 	}
-	if !slices.Contains(contracts.GithubTopicKinds, "workflow") || !slices.Contains(bus.StreamCarriedSubjects(), "notifications.legion.>") {
-		t.Fatal("the keeper's source subjects do not cover workflow and Legion events")
+	if !slices.Contains(bus.StreamCarriedSubjects(), "notifications.legion.>") {
+		t.Fatal("the keeper's source subjects do not cover Legion events")
+	}
+}
+
+// The durable reads the runner's run events alone (INFRA-6469 root plan v301: test output reaches
+// its readers through Bazel's Build Event Protocol upload). The consumer refuses a handler for a
+// runner-results.yaml workflow envelope or a published event; such an envelope on the stream never
+// reaches the durable, and a published event on the run subject is refused as an unknown kind and
+// not applied.
+func TestRunnerConsumerReadsNoWorkflowEnvelopeAndNoPublishedEvent(t *testing.T) {
+	r := newRunnerConsumerRig(t)
+	c := r.consumer(t, "acme/widgets")
+	for _, kind := range []string{"workflow", "published"} {
+		if err := c.Register(kind, func(context.Context, pgx.Tx, mergebot.RunnerConsumerEvent) error { return nil }); err == nil {
+			t.Errorf("Register(%q) took a handler, want it refused", kind)
+		}
+	}
+	if err := c.Bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.publishWorkflow(t, "acme", "widgets", "1234", "1")
+	info, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.NumPending != 0 {
+		t.Fatalf("the durable holds %d pending messages after a runner-results.yaml workflow envelope, want 0", info.NumPending)
+	}
+	r.publish(t, "published", "run-p")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := c.ReadOne(ctx); err == nil || !strings.Contains(err.Error(), `unknown runner event "published"`) {
+		t.Fatalf("read a published event: %v, want it refused as an unknown runner event", err)
+	}
+	if writes, identities := r.counts(t); writes != 0 || identities != 0 {
+		t.Fatalf("a published event wrote %d times and %d identities, want none", writes, identities)
 	}
 }
 
@@ -625,9 +590,10 @@ func (r *runnerConsumerRig) publishWorkflow(t *testing.T, owner, repo, run, atte
 	}
 }
 
-// Both mixed-case and dotted repository names are selected from the payload, not the sanitized
-// subject. A per-repository filter built from the lowercased setting receives neither event.
-func TestRunnerConsumerWorkflowSelectsMixedCaseAndDottedRepositories(t *testing.T) {
+// A run event's repository is matched without its case against the lowercased setting: events of
+// Acme/Widgets and of the dotted acme/Dot.Repo reach the handler once each, and an event of a
+// repository with no shadow or runner setting is acknowledged and not applied.
+func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets", "acme/dot.repo"}, AckWait: 500 * time.Millisecond,
@@ -635,8 +601,8 @@ func TestRunnerConsumerWorkflowSelectsMixedCaseAndDottedRepositories(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Register("workflow", func(ctx context.Context, tx pgx.Tx, event mergebot.RunnerConsumerEvent) error {
-		_, err := tx.Exec(ctx, `insert into runner_consumer_writes values ($1, 'workflow')`, event.Workflow.RunID)
+	if err := c.Register("started", func(ctx context.Context, tx pgx.Tx, event mergebot.RunnerConsumerEvent) error {
+		_, err := tx.Exec(ctx, `insert into runner_consumer_writes values ($1, 'started')`, event.Runner.RunID)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -644,41 +610,28 @@ func TestRunnerConsumerWorkflowSelectsMixedCaseAndDottedRepositories(t *testing.
 	if err := c.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct{ owner, repo, run string }{
-		{"Acme", "Widgets", "1234"},
-		{"Acme", "Dot.Repo", "1235"},
+	for _, row := range []struct{ repository, run string }{
+		{"Acme/Widgets", "run-1234"},
+		{"acme/Dot.Repo", "run-1235"},
 	} {
-		filter := contracts.GithubWorkflowSubject("acme", strings.ToLower(row.repo), "runner-results.yaml", ">")
-		name := "case-control-" + row.run
-		if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: name, FilterSubject: filter, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
-			t.Fatal(err)
-		}
-		control, err := r.js.PullSubscribe(filter, "", natsgo.Bind(bus.Stream, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = control.Unsubscribe() })
-		r.publishWorkflow(t, row.owner, row.repo, row.run, "1")
+		r.publishRunner(t, "started", row.run, row.repository)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		err = c.ReadOne(ctx)
+		err := c.ReadOne(ctx)
 		cancel()
 		if err != nil {
-			t.Fatalf("read %s/%s: %v", row.owner, row.repo, err)
-		}
-		if messages, err := control.Fetch(1, natsgo.MaxWait(500*time.Millisecond)); !errors.Is(err, natsgo.ErrTimeout) || len(messages) != 0 {
-			t.Fatalf("lowercased per-repository control received %d messages, error %v", len(messages), err)
+			t.Fatalf("read %s: %v", row.repository, err)
 		}
 	}
 	if writes, identities := r.counts(t); writes != 2 || identities != 2 {
-		t.Fatalf("mixed-case and dotted workflows wrote %d times and %d identities, want 2 each", writes, identities)
+		t.Fatalf("mixed-case and dotted repositories wrote %d times and %d identities, want 2 each", writes, identities)
 	}
-	// A workflow from a repository without shadow or runner mode is acknowledged but not applied.
-	r.publishWorkflow(t, "Other", "Repo", "1236", "1")
+	// An event of a repository without shadow or runner mode is acknowledged but not applied.
+	r.publishRunner(t, "started", "run-1236", "Other/Repo")
 	if err := c.ReadOne(t.Context()); err != nil {
 		t.Fatalf("acknowledge an unconfigured repository: %v", err)
 	}
 	if writes, identities := r.counts(t); writes != 2 || identities != 2 {
-		t.Fatalf("unconfigured workflow changed %d writes and %d identities", writes, identities)
+		t.Fatalf("an unconfigured repository changed %d writes and %d identities", writes, identities)
 	}
 }
 
@@ -793,8 +746,8 @@ func TestRunnerConsumerRunKeepsReadingThroughAReconnect(t *testing.T) {
 	r.awaitWrites(t, 1, running)
 }
 
-// Dispatch's actual grant can create the two-filter pull consumer and acknowledge its delivery,
-// but the server refuses its request to delete that same durable.
+// Dispatch's actual grant can create the pull consumer and acknowledge its delivery, but the
+// server refuses its request to delete that same durable.
 func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	requireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
@@ -836,7 +789,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := c.Bind(t.Context()); err != nil {
-		t.Fatalf("Dispatch could not create and bind the two-filter durable: %v", err)
+		t.Fatalf("Dispatch could not create and bind the durable: %v", err)
 	}
 	r := &runnerConsumerRig{pool: pool, conn: admin, js: adminJS}
 	r.publish(t, "started", "run-grant")
