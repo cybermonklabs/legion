@@ -52,7 +52,7 @@ func (g *codecGen) text() string {
 
 func (g *codecGen) flag() bool { return g.r.IntN(2) == 0 }
 
-// codecList draws nil first and an empty list second: the two encode the same.
+// codecList draws nil first and an empty list second. A plain list encodes both alike.
 func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 	shape := g.r.IntN(5)
 	if g.lists < 2 {
@@ -428,6 +428,18 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		})
 	}
+	t.Run("AttestationTargets", func(t *testing.T) {
+		t.Parallel()
+		states := []workflow.State{
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{}}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{"a"}}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "z"}}}},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, states, leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()
 		for i, s := range codecValues((*codecGen).state) {

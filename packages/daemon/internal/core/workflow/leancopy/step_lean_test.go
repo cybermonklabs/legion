@@ -1018,6 +1018,20 @@ func (g *stepGen) start() workflow.State {
 		// Ids minted past the largest int64 wrap, as Go's and the copy's Int64 do.
 		g.s.LastEffect = math.MaxInt64 - core.EffectID(r.IntN(2))
 	}
+	// Draw c's selection last so it does not change the rest of a seed's start state.
+	if g.shape == "attesting plan" {
+		if i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.ID == "c" && len(t.Needs) > 0 }); i >= 0 {
+			c := &tasks[i]
+			switch r.IntN(4) {
+			case 1:
+				c.AttestationTargets = []string{}
+			case 2:
+				c.AttestationTargets = []string{c.Needs[r.IntN(len(c.Needs))]}
+			case 3:
+				c.AttestationTargets = []string{c.Needs[0], "z"}
+			}
+		}
+	}
 	return g.s
 }
 
@@ -3072,6 +3086,25 @@ func stepCases() []stepCase {
 	selectedC.Tasks[2].AttestationTargets = []string{"a"}
 	passC := caseReport("c-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", `{"head":"c1","verdict":"pass"}`)
 	passC.Task, passC.Commit, passC.Read = "c", "c1", failA.Read
+	failB := failA
+	failB.FailedTasks = []string{"b"}
+	noTargetsC := caseAttesting()
+	noTargetsC.Tasks[2].AttestationTargets = []string{}
+
+	refusesFailedTask := func(start workflow.State, code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			wantKinds(t, "the failed-task report", effects[0], workflow.EffectRefuse)
+			if got := effects[0][0].Refuse.Code; got != code {
+				t.Fatalf("the failed-task report was refused with %q, want %q", got, code)
+			}
+			want := start
+			want.LastEffect++
+			if !reflect.DeepEqual(states[0], want) {
+				t.Fatal("the refused report changed workflow state beyond issuing the refusal")
+			}
+		}
+	}
 
 	reviewPull := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
 	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
@@ -3312,6 +3345,18 @@ func stepCases() []stepCase {
 					t.Fatalf("the pass answered %+v, want the end of c's passed step", effects[0])
 				}
 			},
+		},
+		{
+			name:   "attest_explicit_target_refuses_unselected_need",
+			start:  selectedC,
+			events: []workflow.Event{workflow.NewReport(200, failB)},
+			check:  refusesFailedTask(selectedC, "FAILED_TASK_INVALID"),
+		},
+		{
+			name:   "attest_explicit_empty_refuses_failed_need",
+			start:  noTargetsC,
+			events: []workflow.Event{workflow.NewReport(200, failA)},
+			check:  refusesFailedTask(noTargetsC, "FAILED_TASKS_UNEXPECTED"),
 		},
 		{
 			name:   "review_linked_changes_return",
