@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,6 +235,89 @@ func TestNextChangeReusesATaskHeldByTheRecordedIntegrateHead(t *testing.T) {
 	}
 	if notices := rig.refKeptNotices(t); len(notices) != 0 {
 		t.Errorf("notices = %q, want none", notices)
+	}
+}
+
+// An open pull request must not follow the name of its ref into the next change.
+// The proposed start contains the old tip, so without the open pull request it could move.
+// Losing GitHub's close response must not let a retry reset the ref after the pull request closes.
+func TestNextChangeKeepsTheRefAndRetiresItsEarlierOpenPullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "a"})
+	branch := rig.branch(t, "a")
+	closing := &closingGitHub{}
+	rig.pullRequestsOnGitHub(t, closing, branch)
+	var closeApplied atomic.Bool
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPatch || r.URL.Path != "/repos/acme/widgets/pulls/1" {
+			return closing.comment(w, r)
+		}
+		reply := httptest.NewRecorder()
+		if !rig.github.Handler(reply, r) || reply.Code != http.StatusOK {
+			t.Errorf("GitHub fixture could not apply the close: %d %s", reply.Code, reply.Body.String())
+		} else {
+			closeApplied.Store(true)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	})
+	old := rig.github.Head(t, branch)
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/main", old)
+	rig.github.Commit(t, "main", map[string]string{"main.txt": "new base\n"}, "advance main")
+
+	next := taskBranchIssue
+	next.Generation, next.NextChange = 2, 2
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+			return err
+		}
+		if err := rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, false); err != nil {
+			return err
+		}
+		return startReusedTask(t, ctx, tx, rig, next, "a")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task := rig.taskAt(t, next.Generation, "a")
+	if task.Branch != branch || task.BranchAllocation == 0 {
+		t.Fatalf("next change's task a = %+v, want a new allocation of %s", task, branch)
+	}
+	row, err := rig.queueAt(next.Generation, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.execute(row); err == nil || !closeApplied.Load() {
+		t.Fatalf("first preparation = %v, close applied = %v; want a lost close response", err, closeApplied.Load())
+	}
+	if err := rig.execute(row); err != nil {
+		t.Fatalf("retry the next change after the lost response: %v", err)
+	}
+	if got := rig.github.Head(t, branch); got != old {
+		t.Errorf("reused ref = %s, want its old tip %s", got, old)
+	}
+	if got := rig.pullRequestStates()[1]; got != "closed" {
+		t.Errorf("earlier pull request #1 = %q, want closed", got)
+	}
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		clear, _, err := rig.records.PullRequestOpening(ctx, tx, "acme/widgets", "", 1, next.Key, branch)
+		if err != nil {
+			return err
+		}
+		if !clear.RetiredTask {
+			t.Error("the earlier pull request's number was not retired")
+		}
+		pr, err := rig.records.PullRequestOfTask(ctx, tx, task.ID)
+		if pr != nil {
+			t.Errorf("the new task owns pull request #%d, want none", pr.Number)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.requireRefKeptNotice(t, branch, old)
+	if got := rig.refKeptNotices(t); len(got) != 1 || !strings.Contains(got[0], "#1") {
+		t.Errorf("notices = %q, want one naming the earlier pull request #1", got)
 	}
 }
 

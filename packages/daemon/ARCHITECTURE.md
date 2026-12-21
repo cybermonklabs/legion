@@ -98,8 +98,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - At its first start, a task takes `legion/<KEY>` if its id is `default`, or `legion/<KEY>.<task slug>` otherwise.
   An assigned branch, including a numbered branch or an existing pull request's branch, stays with its task.
   Registration refuses to re-add a removed task whose earlier work has no disposition, including work only on GitHub that the new start, a recorded merge or a need does not keep.
-  A reused ref moves only from a checked tip, so a push between registration and start cannot lose its commits.
-  A push that the move would drop belongs to the new task, which starts with those commits and tells its architect.
+  A re-added task resets its reused ref only from the tip read at registration.
+  A push after that read belongs to the new task, which starts with the ref as found and tells its architect.
+  If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits, closes that pull request, and tells the architect.
   The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.

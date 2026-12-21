@@ -162,24 +162,22 @@ type RefStart struct {
 	MergedHeads []string
 	// CanDiscard is an optional proof for the exact tip when neither the start nor a merged head holds it.
 	CanDiscard func(ctx context.Context, tip string) (bool, error)
+	// Before, when set by registration, is the only tip this start can move from.
 	Before     string
 	BeforeKept bool
 }
 
 // StartAt advances a retired ref only if the new start or a recorded merged head holds the tip,
 // or CanDiscard proves that the extra commits can be replaced.
-// A conditional move rejected for a changed tip can move only after checking that tip.
+// Registration's tip never authorizes a move from a later tip, even if the start holds it.
 func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch string, start RefStart, rules *leakguard.RuleSet) (_ Result, err error) {
 	defer func() { err = withRefusal(err) }()
 	if _, err := refOf(ctx, repo, branch, rules); err != nil {
 		return Result{}, err
 	}
-	head, tip := start.Head, start.Before
-	if !start.BeforeKept {
-		tip = ""
-	}
+	head, tip := start.Head, ""
 	for {
-		if tip == "" || tip == start.Before && tip == head {
+		if tip == "" {
 			var created bool
 			tip, created, err = startRef(ctx, github, repo, branch, head)
 			if err != nil {
@@ -190,6 +188,9 @@ func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo
 			}
 		}
 		result := Result{Tip: tip, Head: head, Outcome: Left}
+		if start.Before != "" && tip != start.Before {
+			return result, nil
+		}
 		if tip == head {
 			result.Outcome = Stands
 			return result, nil
@@ -219,6 +220,9 @@ func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo
 		switch {
 		case err != nil:
 			return Result{}, err
+		case start.Before != "" && now != "":
+			result.Tip = now
+			return result, nil
 		case moved:
 			result.Outcome = Moved
 			return result, nil
