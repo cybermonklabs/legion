@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -107,20 +108,27 @@ func (w *workflowRuntime) enqueueWorkerEvent(ctx context.Context, event workerev
 	})
 }
 
-// enqueueWorkerPrompt queues a phase assignment's prompt event and, in the same transaction, the
-// send_back its move back left for that delivery (record.TakeSendBack), hashed over the prompt
-// text the worker receives. The move is taken once, so a later send of the delivery records only
-// its own prompt.
+// enqueueWorkerPrompt is queueWorkerPrompt in a transaction of its own.
 func (w *workflowRuntime) enqueueWorkerPrompt(ctx context.Context, prompt workerevent.Event, delivery supervise.Delivery, text string) error {
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := w.queueWorkerEvent(ctx, tx, prompt); err != nil {
-			return err
-		}
-		back, err := record.TakeSendBack(ctx, tx, prompt.Issue, delivery.Generation, delivery.PlanTask, delivery.Role, delivery.PhaseAssignmentEntry)
-		if err != nil || back.Kind == "" {
-			return err
-		}
-		back.TextSHA256 = workerevent.TextDigest(text)
-		return w.queueWorkerEvent(ctx, tx, back)
+		return w.queueWorkerPrompt(ctx, tx, prompt, delivery, text)
 	})
+}
+
+// queueWorkerPrompt queues a phase assignment's prompt event and, in tx, the send_back its move
+// back left for that delivery (record.TakeSendBack), hashed over text, the prompt the worker
+// receives. The move was bound to the role of the step the start raised; a delivery names that
+// role only where it is not the claim's own (supervise.Delivery.Role), and the prompt names the
+// claim's. The move is taken once, so a later send of the delivery records only its own prompt.
+func (w *workflowRuntime) queueWorkerPrompt(ctx context.Context, tx pgx.Tx, prompt workerevent.Event, delivery supervise.Delivery, text string) error {
+	if err := w.queueWorkerEvent(ctx, tx, prompt); err != nil {
+		return err
+	}
+	role := cmp.Or(delivery.Role, claim.Role(prompt.Role))
+	back, err := record.TakeSendBack(ctx, tx, prompt.Issue, delivery.Generation, delivery.PlanTask, role, delivery.PhaseAssignmentEntry)
+	if err != nil || back.Kind == "" {
+		return err
+	}
+	back.TextSHA256 = workerevent.TextDigest(text)
+	return w.queueWorkerEvent(ctx, tx, back)
 }
