@@ -311,9 +311,14 @@ function ThreadTurns({
   // staging has drawn it.
   const newestId = (replies.at(-1) ?? root)?.id;
   const later = useRef<HTMLDivElement>(null);
+  // The first draw holds the first unread message wherever the layout effect above reads it: the
+  // turn a thread standing alone scrolls to, and the turn it tells the document owner under Oldest
+  // first, standing alone or under its block.
   const { drawn, finish } = useStagedReplies(
     shown,
-    openAt === undefined ? undefined : firstUnreadId,
+    openAt !== undefined || (placement !== undefined && openedOldestFirst)
+      ? firstUnreadId
+      : undefined,
     threadId,
     dataAt,
     later
