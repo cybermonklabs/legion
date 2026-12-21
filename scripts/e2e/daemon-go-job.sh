@@ -164,6 +164,12 @@ daemon_go_shared() {
   [[ $read =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $read" >&2; return 1; }
   printf '%s\n' "$read"
 }
+# shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_fetch_jj() {
+  # shellcheck disable=SC2016 # The nested shell expands $0 and $1.
+  CI_TOOLS_MANIFEST="$1" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$2"
+}
+
 # daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commits
 # and trees of its history, without their files. It runs under daemon_go_shared with errexit off, so
 # the walks are joined with && to keep a failed first walk from packing a snapshot without its files.
@@ -266,8 +272,7 @@ if [ "$dry" = false ]; then
       refuse 'the tested tree has no CI Jujutsu version'
     [ -n "$jj_version" ] || refuse 'the tested tree has no CI Jujutsu version'
     jj_object="${output%/*}/jj/$jj_digest/jj"
-    # shellcheck disable=SC2016 # The nested shell expands $0 and $1.
-    jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" env CI_TOOLS_MANIFEST="$manifest" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$ci_tools") ||
+    jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" daemon_go_fetch_jj "$manifest") ||
       refuse "could not stage the tested tree's CI-pinned Jujutsu executable"
     read -r jj_gen jj_sha <<<"$jj_copy"
     [ "$jj_sha" = "$jj_digest" ] || refuse 'the staged Jujutsu checksum does not match the CI pin'

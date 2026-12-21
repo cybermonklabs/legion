@@ -111,7 +111,7 @@ images:
 
   # That image with pg_textsearch 1.5.1 preloaded, an index for linux/amd64 and linux/arm64, since
   # CI's jobs run on runners of both: the `services:` Postgres of CI's jobs, the server
-  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing.md,
+  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing/the-server-legion_test_pg_dsn-names.md,
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile

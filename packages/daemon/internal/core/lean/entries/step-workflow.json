@@ -8021,6 +8021,21 @@
       "test": "TestLean_Progress_factsOKL_of"
     },
     {
+      "name": "Workflow.Progress.oneSink_refutes_two_sinks",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_oneSink_refutes_two_sinks"
+    },
+    {
+      "name": "Workflow.Progress.oneSink_one_sink",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_oneSink_one_sink"
+    },
+    {
+      "name": "Workflow.Progress.oneSink_two_sinks_at_merge",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_oneSink_two_sinks_at_merge"
+    },
+    {
       "name": "Workflow.Progress.allEventsKeep_step",
       "module": "Cores.Workflow.ProgressWhole",
       "test": "TestLean_Progress_allEventsKeep_step"
