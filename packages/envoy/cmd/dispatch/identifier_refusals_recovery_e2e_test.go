@@ -5596,7 +5596,7 @@ func recoveryFillControlFinding(before, after recoveryStartupSnapshot, version i
 // recoveryLegacyWindow is how recently a process of a build with no recorded display tree version
 // must have beaten to keep retention at the older versions (retainBoundQuery's fleet term):
 // store.OwnerLockLegacyWindow (ownerlock.go:78, the same at B, H and R).
-const recoveryLegacyWindow = store.OwnerLockLegacyWindow
+var recoveryLegacyWindow = store.OwnerLockLegacyWindow
 
 // recoveryLegacyRows counts the registry rows that keep retention at the older versions: each
 // process of a build that text_tree_builds records no version of, whose heartbeat is within $1
