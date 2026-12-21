@@ -62,8 +62,9 @@ tracked_tree(
 # gazelle_test is not used: it runs Gazelle over the workspace the BUILD file's runfile links to,
 # not its data, so it tags itself no-sandbox, no-cache and external and runs on every run. Gazelle
 # reads every Go file and BUILD file of the tree, so a change to any file of the tree reaches it,
-# and Bazel reuses its result until a file of the tree or a tracked path changes; it ran in 4
-# minutes in the checkout, within the moderate timeout's 5. It runs in test-arm64.
+# and Bazel reuses its result until a file of the tree or a tracked path changes. It took 2.6 s
+# uncached in the checkout (.github/ci/test-times.json, run 49384048764) and 17.7 s in the tree in
+# CI (run 50747794514), within the moderate timeout. It runs in test-arm64.
 # keep
 with_tools_test(
     name = "gazelle_test",
