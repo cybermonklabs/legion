@@ -242,7 +242,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
-		} else if target, ok := read.target(full); ok {
+		} else if target, ok := read.target(full); ok && read.whole { // PLANTED FAULT: a repair's pull requests bypass the pass's file set
 			files = append(files, target)
 		}
 	}
