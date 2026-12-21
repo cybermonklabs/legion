@@ -55,10 +55,8 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 // setHolds' own, so a link added while the issue waits in verifying holds its close there as it held
 // the move into verifying (dispatch://INFRA-5910 D4); a move into verifying reads none, since
 // closeMerged makes it only where none holds. The production term reads every check of the
-// generation (CL-24): the judge itself leaves a replaced assessment out. Each task's passed head
-// that no merged head holds is the newest read's (record.CheckReadAnswer.Unmerged) where that read
-// counts, and none otherwise: a read that does not count leaves the wait unread anyway, and a
-// stale read's heads start no change (LEGION 2026-12-18 15:49Z).
+// generation and leaves out replaced assessments in the judge. The unmerged heads come from
+// the newest read that counts; a stale read cannot start a change.
 func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, stored record.StoredWait) (closeView, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
@@ -287,6 +285,17 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 			change.Since = was.Since
 		}
 		stored.NextChange = &change
+		// Keep the failed checks whose reasons the change carries visible until its own read
+		// counts. The judge uses view.wait alone; these terms record why the change began.
+		if wait.Unread && len(stored.Checks) == 0 && !view.facts.ReadCounts() {
+			for _, check := range prior.Checks {
+				if slices.ContainsFunc(change.Reasons, func(reason record.WaitReason) bool {
+					return reason.Kind == record.DefectKindCheck && reason.Check == check.ID
+				}) {
+					stored.Checks = append(stored.Checks, check)
+				}
+			}
+		}
 	}
 	if wait.Unread && !keeps {
 		// A counted read's Unread takes its since from the kept terms (prior), a failed read's from
@@ -429,7 +438,7 @@ func worksOpenChange(issue record.Issue) bool {
 // of the Verification document, ask for that read where this holds, and a parked change asks for
 // none.
 func checksJudged(issue record.Issue) bool {
-	return issue.Phase == phase.Verifying || worksOpenChange(issue)
+	return issue.Phase == phase.Verifying && InWorkflow(issue) || worksOpenChange(issue)
 }
 
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one
@@ -701,6 +710,9 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 		if record.OnNextChange(*issue) {
 			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil)
 		}
+		return intake.Result{}, nil
+	}
+	if !InWorkflow(*issue) {
 		return intake.Result{}, nil
 	}
 	if err := e.closeNoResultAtRead(ctx, tx, *issue, read.ReadAt, answer); err != nil {
@@ -1103,7 +1115,7 @@ func (e *Engine) productionCheckOfMerge(ctx context.Context, tx pgx.Tx, issue re
 // assessedChecksOf is each production check of issue's generation, oldest first, less each
 // assessment a corrective merge replaced (assessedOf): a reopened look and a result's selection
 // must never read a replaced assessment's outcome as the change's. The close's judge reads every
-// check and leaves one out itself (record's productionTerm, CL-24).
+// check and leaves replaced assessments out itself.
 func (e *Engine) assessedChecksOf(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
 	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -1268,7 +1280,7 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // An older publication row therefore reads that wait, not an empty non-closed one. The boot's own
 // sweep judges the close again over the links the boot took (judgeEachOnChecks).
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	if issue.Phase != phase.Verifying {
+	if issue.Phase != phase.Verifying || !InWorkflow(issue) {
 		return nil
 	}
 	view, err := e.closeWait(ctx, tx, issue)
@@ -1604,14 +1616,14 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	now := e.now()
 	for _, live := range issues {
-		if live.Phase != phase.Verifying {
+		if live.Phase != phase.Verifying || !InWorkflow(live) {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, live.Key)
 		if err != nil {
 			return err
 		}
-		if issue == nil || issue.Phase != phase.Verifying {
+		if issue == nil || issue.Phase != phase.Verifying || !InWorkflow(*issue) {
 			continue
 		}
 		if told := issue.StandingToldAt; told != nil && told.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly) {

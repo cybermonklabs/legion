@@ -939,6 +939,7 @@ type Store interface {
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
 	// oldest first.
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
+	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string) ([]UnmergedHead, error)
 	// OpenPersonRequests is, of keys, each issue that holds an open request of a person (a defect
 	// of kind DefectKindRequest whose role is RequesterPerson, as OpenDefects would answer it),
 	// true by its key, in one read.

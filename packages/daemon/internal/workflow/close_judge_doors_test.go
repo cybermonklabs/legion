@@ -323,7 +323,9 @@ var closeDoorSites = map[string]string{
 	// enterVerifying, holdBeforeRetro, startReady, returnAttested) name a phase of a line or
 	// verifying.
 	"arrive: moveTask(to, state)":                  "a: engine_transition.go:388, or a line with no merge",
-	`transitionReporting: leave("done")`:           "n: engine_transition.go:338, the last step of a line with no merge, which never enters verifying",
+	"arrive: OwnState = record.IssueVerifying":     "n: the last non-merging task finished after another task merged",
+	"arrive: TriggerChecksPassed":                  "a: a successful close judge can move to done; a last task after a merge cannot",
+	`transitionReporting: leave("done")`:           "n: arrive has checked that this generation has no merge",
 	"takeMerge: moveTask(row.To, record.TaskDone)": "n: pullrequest.go:1587, the merge's move into verifying in a lingering tree",
 	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
 	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
@@ -379,7 +381,7 @@ func TestTheWritesOfDoneAreTheClassifiedOnes(t *testing.T) {
 	for _, site := range stale {
 		t.Errorf("classified write no longer in the source: %q", site)
 	}
-	t.Logf("writes read: %d, classified: %d", len(sites), len(closeDoorSites))
+	t.Logf("writes read: %d, classified: %d", len(sites), len(sites)-len(unclassified))
 
 	t.Run("control: a door planted outside the judge is named", func(t *testing.T) {
 		t.Parallel()
@@ -394,18 +396,42 @@ func (e *Engine) plantedClose(ctx context.Context, tx pgx.Tx, s TaskScope) error
 			t.Fatalf("unclassified writes of the planted door = %q, want %q", unclassified, want)
 		}
 	})
+	t.Run("control: a second dispatch leave cannot reuse the existing classification", func(t *testing.T) {
+		t.Parallel()
+		planted := doneSites(t, map[string]string{"engine_dispatch.go": `package workflow
+func (e *Engine) dispatchIssue() error {
+	if bypass {
+		return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+	}
+	e.closeWaitDoor(ctx, tx, *issue, fact)
+	return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+}`})
+		unclassified, _ := classifySites(planted)
+		want := []string{"dispatchIssue: leave(fact.Status)"}
+		if !slices.Equal(unclassified, want) {
+			t.Fatalf("unclassified writes of the planted duplicate = %q, want %q", unclassified, want)
+		}
+	})
 }
 
-// classifySites is each of sites closeDoorSites does not classify, and each it classifies that
-// sites lacks, a site classified once standing for each of its copies.
+// classifySites consumes one classification per actual occurrence.
 func classifySites(sites []string) (unclassified, stale []string) {
+	unused := make(map[string]int, len(closeDoorSites))
+	for site := range closeDoorSites {
+		unused[site] = 1
+	}
+	// The close selects and applies its row. The task move assigns the state with and without plan rows.
+	unused["closeOnChecks: TriggerChecksPassed"]++
+	unused["moveTask: OwnState = own"]++
 	for _, site := range sites {
-		if _, ok := closeDoorSites[site]; !ok {
+		if unused[site] == 0 {
 			unclassified = append(unclassified, site)
+		} else {
+			unused[site]--
 		}
 	}
-	for _, site := range slices.Sorted(maps.Keys(closeDoorSites)) {
-		if !slices.Contains(sites, site) {
+	for _, site := range slices.Sorted(maps.Keys(unused)) {
+		for range unused[site] {
 			stale = append(stale, site)
 		}
 	}
@@ -527,4 +553,45 @@ func TestTheOnlyRowOutOfVerifyingIsTheCloseOnTheChecks(t *testing.T) {
 			t.Errorf("line %v: %d rows out of verifying and %d merge rows, want %d of each", line, out, mergeRows, want)
 		}
 	}
+}
+
+func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	seedTasks(t, rig.pool, waitRoot, waitGeneration,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
+			needs: []string{"b"}, state: record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}},
+		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"},
+			state: record.TaskRunning, place: stepPlace(1)})
+	seedTaskBranch(t, rig.pool, waitRoot, "a", claim.IssueBranch(waitRoot))
+	seedTaskBranch(t, rig.pool, waitRoot, "b", claim.IssueBranch(waitRoot)+".b")
+	tester := wakeTokenOf(t, waitRoot, claim.RoleTester)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleTester, Claim: tester, StepTask: "b", StepPlace: 1})
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+		tester, record.RunEntry{Entry: 1, Task: "Test b."}, waitMergedAt.Add(-time.Minute), true)
+
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		pr, err := records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, "a"))
+		if err != nil {
+			return err
+		}
+		if pr == nil {
+			return fmt.Errorf("no pull request for the task that merged")
+		}
+		pr.State, pr.MergeSHA, pr.MergedAt, pr.MergedAsOwn = record.PullRequestMerged, waitRootMerge, waitMergedAt, true
+		if err := records.PutPullRequest(ctx, tx, *pr); err != nil {
+			return err
+		}
+		_, err = records.PutMergeSnapshot(ctx, tx, waitRoot, pr.MergeSnapshot())
+		return err
+	})
+	if got := rig.issue(waitRoot); got.Phase != phase.Testing || !got.Merge.Merged() {
+		t.Fatalf("after a merges with b running, issue = %s with merge %+v; want b still testing and a's merge recorded", got.Phase, got.Merge)
+	}
+	taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
+	holdsItsWait(t, rig, waitRoot)
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
 }

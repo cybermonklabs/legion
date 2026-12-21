@@ -113,10 +113,8 @@ not Legion), with its evidence and a recommendation, and you decide whether it n
 The controller files that issue, with the `legion` label only when your answer asks Legion to work
 it. An architect also files the children of its own issue.
 
-The only statuses the controller sets are `todo`, `backlog` and `icebox` (`triage` is set by
-whoever files an issue); its `backlog` or `icebox` on a merged issue whose close waits is set back
-([the close](#what-changes-a-check-and-who-else-closes-an-issue)). It reads pull requests as the
-review App.
+The controller can set `todo`, `backlog` and `icebox`. It can pause verification but cannot close
+an issue. It reads pull requests as the review App.
 
 ## Trees and the architect
 
@@ -1166,12 +1164,11 @@ and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
-A status out of the workflow (`done`, `backlog`, `icebox` or `triage`) on an issue whose merged work
-waits for its close, in `verifying` or on a next change, is set back unless a person wrote it: an
-agent session's, whatever claim of the tree it holds or none, and the controller's `backlog` or
-`icebox`. The daemon writes its own status back, tells the architect, and judges the close: such an
-issue closes by its checks or by a person. The owning architect's `done` on any child whose pull
-request merged is set back the same way.
+When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
+`icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
+verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
+verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
+child is also set back.
 A child held with its task stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.

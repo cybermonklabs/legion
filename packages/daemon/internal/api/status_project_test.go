@@ -169,13 +169,8 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 	}
 }
 
-// The controller's set_status takes the door every writer that is no person takes on a merged issue
-// whose close waits (workflow's closeWaitDoor; Close.Faults.ControllerPark in the Lean model): its
-// backlog or icebox lands in Dispatch, and the record keeps the child in verifying, with the
-// daemon's testing written back over it, so only its checks or a person end the wait. The
-// operator's grant names a person, whose same write parks the child: the control that the route's
-// write reaches the record at all, and that the case can fail.
-func TestTheControllersParkOfAMergedChildWhoseCloseWaitsIsSetBack(t *testing.T) {
+// A controller's park is accepted without closing a verification wait.
+func TestTheControllersParkOfAMergedChildKeepsItsVerificationWait(t *testing.T) {
 	for _, status := range []string{"backlog", "icebox"} {
 		for _, grant := range controllerGrantMints {
 			t.Run(status+" by "+grant.name, func(t *testing.T) {
@@ -206,8 +201,8 @@ func TestTheControllersParkOfAMergedChildWhoseCloseWaitsIsSetBack(t *testing.T) 
 					}
 					return
 				}
-				if got.Phase != phase.Verifying || got.Status != "testing" || setBacks != 1 {
-					t.Fatalf("the child after the controller's %s = phase %s, status %s, %d set-backs; want it in verifying at testing with testing written back once",
+				if got.Phase != phase.Verifying || got.Status != status || got.ClosedOnChecksAt != nil || setBacks != 0 {
+					t.Fatalf("the child after the controller's %s = phase %s, status %s, %d set-backs; want its verification parked, not closed",
 						status, got.Phase, got.Status, setBacks)
 				}
 			})

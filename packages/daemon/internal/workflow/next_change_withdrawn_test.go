@@ -570,6 +570,9 @@ func TestAnApprovedVersionThatRemovesTheCarriedChecksEndsTheChange(t *testing.T)
 			if queuedStepStands(t, rig, queued) {
 				t.Fatalf("the implementer's queued task of the ended change still stands, want it gone")
 			}
+			rig.now = rig.now.Add(time.Second)
+			rig.runQueuedRead(waitRoot, approved)
+			closedOnChecks(t, rig, waitRoot)
 		})
 	}
 }

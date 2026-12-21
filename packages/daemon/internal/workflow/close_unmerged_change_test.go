@@ -66,6 +66,20 @@ func TestTheJudgeStartsTheNextChangeWithTheUnmergedHead(t *testing.T) {
 	})
 }
 
+func TestTwoTasksAtOneUnmergedHeadCreateOneChangeReason(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+	answer.Unmerged = []record.UnmergedHead{{Task: "t", Head: "h1"}, {Task: "u", Head: "h1"}}
+	rig.read(waitRoot, answer)
+
+	heads, carried := unmergedHeadOf(t, rig, waitRoot)
+	if len(heads) != 1 || heads[0] != "h1" || carried[0] != changeGeneration {
+		t.Fatalf("unmerged-head reasons = %v carried by %v; want one reason for h1 carried by change %d", heads, carried, changeGeneration)
+	}
+}
+
 // The change an unmerged head starts waits for the issue's open runs, as every next change does
 // (Close.Unmerged.unmerged_waits_for_runs): LEGION-208 runs to merging and merges, its retro beside
 // the merge never reports, and a read past the hour names t passed at h1 unmerged. No change starts
