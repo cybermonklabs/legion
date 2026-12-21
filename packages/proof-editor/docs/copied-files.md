@@ -344,6 +344,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     A level whose widest text is in its own font keeps `20ch`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
 
+93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
@@ -364,6 +366,7 @@ The source of `src/directive-factories.ts` is its three files joined in the mani
 It fails, naming the copy, where the copy or one of its snapshots is missing, a snapshot is not the bytes whose sha256 the manifest pins, the record's header names another copy, source or revision than the manifest, or the diff of the copy is not the one its record holds, and then it says where the two part.
 It fails too where the manifest names no copy (`UNKNOWN: checked 0 copies`), or one copy twice.
 It formats both sides with the repository's own Biome (`node_modules/.bin/biome`) and the root `biome.json`, each as the copy's path, and diffs them with `git diff --no-index`: it fetches nothing and reads no installed package's source, so a patch of a dependency changes no source.
+That configuration loads `.github/biome/no-test-sleep.grit`, so a scratch tree that copies the configuration copies the plugin too.
 A test-arm64 leg of ci.yaml runs the same command as Bazel target `//packages/proof-editor:check_copies`.
 
 After an edit of a copy, of a kind above, run `bun run check:copies --update` in `packages/proof-editor`: it rewrites the diff of each record whose copy changed, keeps the record's header lines, and refuses a record whose header does not match the manifest.

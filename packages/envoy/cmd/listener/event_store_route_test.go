@@ -81,8 +81,8 @@ var listenerRoutes = []string{"listener-publish", "github-webhook", "github-ci"}
 // stream (listenerSender). A case of another route is logged; TestOneRecord sends it directly.
 //
 // Beyond the harness, the routes as the daemon and GitHub send them: the daemon's state message
-// under its dedupe key legion-outbox:31 is stored at its first send and answered duplicate at its
-// second, since the route names a daemon outbox message by its key and a hash of its content
+// under its timed dedupe key is stored at its first send and answered duplicate at its second,
+// since the route names a daemon outbox message by its key and a hash of its content
 // (bus.MsgIDKey), so the stream holds one envelope of it, under that id, with the sender the first
 // send's route stamped; and its table holds 3 rows before the message of one content and a new seq
 // and 4 after; GitHub's redelivery of a delivery is answered duplicate on every topic and stores
@@ -408,8 +408,9 @@ func (l *listenerSender) postGitHub(t testing.TB, path, event, delivery string, 
 
 // ciLaneLine is the line the webhook route's CI lane writes for a workflow_job or workflow_run
 // delivery it took (internal/webhook's publishCILane): its result, stored, duplicate or marker, the
-// delivery, the subject and the stream sequence.
-var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)\\?" subject=(\S+) sequence=(\d+)`)
+// delivery, the App whose webhook delivered it (target_id, which the pattern does not capture), the
+// subject and the stream sequence.
+var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)\\?" target_id=\\?"[^"\\]*\\?" subject=(\S+) sequence=(\d+)`)
 
 // deliverCI posts a github-ci publish to the listener's GitHub route as GitHub sends it, its event
 // and its body as sent (telemetrytest.Publish.CIBody), signed, and answers the CI lane's result for
@@ -521,7 +522,7 @@ func heldUnder(t testing.TB, js natsgo.JetStreamContext, subject, msgID string) 
 }
 
 // requireDaemonRoute holds the daemon's state message to its route as the daemon sends it: under
-// its dedupe key legion-outbox:31, its first send is answered duplicate false and stores one
+// its timed dedupe key, its first send is answered duplicate false and stores one
 // message, and its second, the same bytes, is answered duplicate and stores none, since the route
 // names a daemon outbox message by its key and a hash of its summary and payload (bus.MsgIDKey);
 // the stream holds one envelope under that key, the first send's, stored under the Nats-Msg-Id
@@ -531,7 +532,7 @@ func heldUnder(t testing.TB, js natsgo.JetStreamContext, subject, msgID string) 
 // second sends keep.
 func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	const subject, key = "notifications.legion.lg.state", "legion-outbox:31"
+	const subject, key = "notifications.legion.lg.state", "legion-outbox:31:1767225600000000"
 	sends := l.sendsOf(filepath.Join("daemon-state", "01-three-events.json"))
 	if len(sends) != 2 {
 		t.Fatalf("daemon-state's state message went through the listener %d times, want twice", len(sends))

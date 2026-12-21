@@ -81,7 +81,7 @@ Measures count delivered deliveries, not sends: the shim can acknowledge multipl
 A delivery was delivered when one of its sends was.
 Releases name the pod by its uid, and ends name the session.
 An empty pod uid means the runtime could not read its identity.
-Each message's `dedupe_key` is its outbox key, `legion-outbox:<row id>`, and the listener stores it under a `Nats-Msg-Id` made of that key, the subject and a hash of the message's content.
+Each message's `dedupe_key` is `legion-outbox:<row id>:<created_at>`, where `created_at` is the row's creation time in microseconds since the Unix epoch. The listener stores the message under a `Nats-Msg-Id` made from that key, the subject and a hash of the message's content.
 The daemon composes a worker row's message from the row alone, so every try publishes the same bytes: a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own.
 
 ## Browser snippet authority and accounts
@@ -125,6 +125,7 @@ granularity they need using wildcard patterns.
 |-----------|----------------|
 | PR opened/closed/merged, or out of the merge queue (a `dequeued` payload has an optional `reason`, GitHub's word for why the pull request left the queue; an `auto_merge_enabled` or `auto_merge_disabled` payload has GitHub's `reason` too) | `notifications.github.{owner}.{repo}.pr.{number}` |
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
+| PR head conflicts with its base: a copy on each subscribed session's own consumer, not a broadcast | logical `notifications.github.{owner}.{repo}.pr.{number}.merge_state` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |
 | Merge group checks requested or destroyed (a `destroyed` payload has an optional `reason`: `dequeued`, `invalidated` or `merged`) | `notifications.github.{owner}.{repo}.merge_group` |

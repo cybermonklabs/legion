@@ -23,7 +23,7 @@ var workerEventsCase = filepath.Join("testdata", "one-record", "worker-events")
 // write or read each file this test reads there: worker-events.json is the payload
 // packages/daemon's TestWorkerEventsGolden builds as the daemon's outbox row of a worker event and
 // writes, and dedupe-keys.json's outbox_keys rows are the keys packages/daemon's
-// TestOutboxKeyAgreesWithTheSharedFixture holds record.OutboxKey to.
+// TestOutboxKeyAgreesWithTheSharedFixture checks against the daemon's key builders.
 func contractsFixture(name string) string {
 	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", name)
 }
@@ -35,15 +35,14 @@ var workerKinds = []string{"launch", "prompt", "prompt_result", "prompt_confirme
 // The worker-events case publishes the message the daemon's outbox publishes for a worker row:
 // through the listener's publish route, on the worker subject of the daemon's token
 // (contracts.LegionWorkerSubject, which the daemon's notify.WorkerTopic is held to through
-// fixtures/subject-project.json), under an outbox key of the daemon's form (record.OutboxKey, held
-// to fixtures/dedupe-keys.json), with the daemon's own payload, byte for byte as JSON, from its
+// fixtures/subject-project.json), under a timed outbox key (record.OutboxPublishKey, held to
+// fixtures/dedupe-keys.json), with the daemon's payload, byte for byte as JSON, from its
 // golden. So a change of the daemon's worker event that the case does not follow fails here, rather
 // than the case testing a message the daemon no longer sends. The golden holds every kind of worker
 // event, a fresh launch and a resumed one, and a sent result and a timed-out one.
 //
-// The controls are the faults this test is for, each of which it must report: a golden whose
-// events moved, the topic `...workers`, the payload's `events` renamed, and a key that is no
-// outbox key of the daemon's.
+// The controls are a golden whose events moved, a wrong topic, a renamed payload field, a
+// foreign key, a legacy key without a timestamp, and a timestamp in a noncanonical form.
 func TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes(t *testing.T) {
 	t.Parallel()
 	loaded, err := telemetrytest.LoadCase(workerEventsCase)
@@ -70,6 +69,10 @@ func TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes(t *testing.T) {
 	renamed.Payload = bytes.Replace(publish.Payload, []byte(`"events"`), []byte(`"worker_events"`), 1)
 	foreign := publish
 	foreign.DedupeKey = "publish." + publish.DedupeKey
+	legacy := publish
+	legacy.DedupeKey = keyPrefix + "77"
+	badTime := publish
+	badTime.DedupeKey = legacy.DedupeKey + ":01"
 	for name, control := range map[string]struct {
 		publish telemetrytest.Publish
 		golden  []byte
@@ -78,6 +81,8 @@ func TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes(t *testing.T) {
 		"the topic ...workers":          {workers, golden},
 		"the payload's events renamed":  {renamed, golden},
 		"a key no daemon outbox writes": {foreign, golden},
+		"an ID-only outbox key":         {legacy, golden},
+		"a noncanonical creation time":  {badTime, golden},
 	} {
 		if bytes.Equal(control.golden, golden) && bytes.Equal(control.publish.Payload, publish.Payload) &&
 			control.publish.Topic == publish.Topic && control.publish.DedupeKey == publish.DedupeKey {
@@ -101,9 +106,10 @@ func workerMessageDrift(publish telemetrytest.Publish, golden []byte, keyPrefix 
 	if want := contracts.LegionWorkerSubject("legion"); publish.Topic != want {
 		drift = append(drift, fmt.Sprintf("topic %q, want %q, the worker subject of the daemon's token", publish.Topic, want))
 	}
-	row, found := strings.CutPrefix(publish.DedupeKey, keyPrefix)
-	if id, err := strconv.ParseInt(row, 10, 64); !found || err != nil || id <= 0 || strconv.FormatInt(id, 10) != row {
-		drift = append(drift, fmt.Sprintf("dedupe key %q, want %s<row>, the daemon's outbox key", publish.DedupeKey, keyPrefix))
+	suffix, found := strings.CutPrefix(publish.DedupeKey, keyPrefix)
+	row, micros, timed := strings.Cut(suffix, ":")
+	if !found || !timed || !positiveDecimal(row) || !positiveDecimal(micros) {
+		drift = append(drift, fmt.Sprintf("dedupe key %q, want %s<row>:<created_at in microseconds>", publish.DedupeKey, keyPrefix))
 	}
 	var caseCompact, goldenCompact bytes.Buffer
 	if err := json.Compact(&caseCompact, publish.Payload); err != nil {
@@ -137,9 +143,14 @@ func workerMessageDrift(publish telemetrytest.Publish, golden []byte, keyPrefix 
 	return drift
 }
 
-// daemonOutboxKeyPrefix is the daemon's outbox key before its row id, read from the outbox_keys
-// rows of fixtures/dedupe-keys.json that name a row the daemon writes (daemon_row): each such key
-// is record.OutboxKey of its row, the prefix and the row id in decimal.
+// positiveDecimal reports whether text is the canonical decimal form of a positive int64.
+func positiveDecimal(text string) bool {
+	value, err := strconv.ParseInt(text, 10, 64)
+	return err == nil && value > 0 && strconv.FormatInt(value, 10) == text
+}
+
+// daemonOutboxKeyPrefix reads the shared prefix from both forms in the fixture: the current
+// publish key (row id and stored creation time) and the legacy key (row id alone).
 func daemonOutboxKeyPrefix(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(contractsFixture("dedupe-keys.json"))
@@ -148,26 +159,35 @@ func daemonOutboxKeyPrefix(t *testing.T) string {
 	}
 	var fixture struct {
 		OutboxKeys []struct {
-			Key       string `json:"key"`
-			DaemonRow int64  `json:"daemon_row"`
+			Key                   string `json:"key"`
+			DaemonRow             int64  `json:"daemon_row"`
+			DaemonCreatedAtMicros int64  `json:"daemon_created_at_micros"`
 		} `json:"outbox_keys"`
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the dedupe-key fixture: %v", err)
 	}
 	prefix := ""
+	legacy, timed := false, false
 	for _, row := range fixture.OutboxKeys {
 		if row.DaemonRow <= 0 {
 			continue
 		}
-		head, ok := strings.CutSuffix(row.Key, strconv.FormatInt(row.DaemonRow, 10))
-		if !ok || head == "" || prefix != "" && head != prefix {
-			t.Fatalf("the fixture's key %q of the daemon's row %d is no prefix before the row id, or another prefix than %q", row.Key, row.DaemonRow, prefix)
+		tail := strconv.FormatInt(row.DaemonRow, 10)
+		if row.DaemonCreatedAtMicros == 0 {
+			legacy = true
+		} else {
+			timed = true
+			tail += ":" + strconv.FormatInt(row.DaemonCreatedAtMicros, 10)
+		}
+		head, ok := strings.CutSuffix(row.Key, tail)
+		if !ok || head == "" || prefix != "" && head != prefix || !contracts.IsLegionOutboxKey(row.Key) {
+			t.Fatalf("the fixture's key %q does not join the daemon prefix %q with %q", row.Key, prefix, tail)
 		}
 		prefix = head
 	}
-	if prefix == "" || !contracts.IsLegionOutboxKey(prefix+"1") {
-		t.Fatalf("the fixture names no key of a daemon row, or one the listener does not take for a daemon outbox key (%q)", prefix)
+	if !legacy || !timed {
+		t.Fatalf("the fixture does not cover both outbox key forms (legacy: %t, timed: %t)", legacy, timed)
 	}
 	return prefix
 }

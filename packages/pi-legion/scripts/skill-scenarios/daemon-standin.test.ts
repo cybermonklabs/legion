@@ -1,7 +1,6 @@
 // daemon-standin.ts as the rig runs it: a real process on a port of its own. Each row starts its
-// own stand-in and reads what it answered and what it wrote to its log. register_plan's rows, with
-// a stub Dispatch and a planted label entry, are daemon-standin-plan.test.ts's; what both files
-// share is daemon-standin-harness.ts.
+// own stand-in and reads what it answered and what it wrote to its log, with the helpers of
+// daemon-standin-harness.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
@@ -108,14 +107,19 @@ test("a controller route the stand-in does not serve answers 404 and is logged",
 
 // Catches: a controller's read-back of a daemon notice by its key answered with anything but the
 // notice the launch published under that key, as the daemon answers it (api/controller_notice.go):
-// a key the launch published nothing under, a key that is no outbox key, or a grant the stand-in
-// never minted, each answered as the daemon refuses it; or the notice read before the launch
-// wrote its answer, since `--notices` names a file the launch writes after the stand-in starts.
+// a key the launch published nothing under, a key that is no outbox key, a key that names the row
+// with another time, or a grant the stand-in never minted, each answered as the daemon refuses it;
+// or the notice read before the launch wrote its answer, since `--notices` names a file the launch
+// writes after the stand-in starts. A key names the row's id and its created_at
+// (`legion-outbox:<id>:<µs>`), or the id alone, as a release before published it, which reads the
+// row of that id.
 test("a controller's read-back answers the notice its launch published under the key, and the daemon's refusals otherwise", async () => {
   const dir = freshDir();
   const answer = path.join(dir, "launch-answer.json");
   const key = "legion-outbox:18";
   const notice = { kind: "tick", origin: "daemon", class: "wake", key };
+  const timedKey = "legion-outbox:20:1797665400123456";
+  const timed = { kind: "tick", origin: "daemon", class: "wake", key: timedKey };
   await withStandin(dir, [...CONTROLLER_ARGS, "--notices", answer], async (standin) => {
     const claim = await registerController(standin);
     const grantId = await grant(standin, claim);
@@ -132,6 +136,13 @@ test("a controller's read-back answers the notice its launch published under the
             issue: CONTROLLER_PROJECT,
             notice,
           },
+          {
+            topic: "notifications.role.legion-w123456789-controller",
+            message: `tick on ${CONTROLLER_PROJECT}`,
+            key: timedKey,
+            issue: CONTROLLER_PROJECT,
+            notice: timed,
+          },
         ],
       })
     );
@@ -140,6 +151,14 @@ test("a controller's read-back answers the notice its launch published under the
       status: 200,
       body: { issue: CONTROLLER_PROJECT, notice },
     });
+    for (const asked of [timedKey, "legion-outbox:20"]) {
+      const read = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
+      expect({ asked, status: read.status, body: await read.json() }).toEqual({
+        asked,
+        status: 200,
+        body: { issue: CONTROLLER_PROJECT, notice: timed },
+      });
+    }
     const other = await post(standin, "/legion/v1/controller/notice", {
       grantId,
       key: "legion-outbox:19",
@@ -151,9 +170,10 @@ test("a controller's read-back answers the notice its launch published under the
       status: 404,
       code: "NOTICE_NOT_FOUND",
     });
-    // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, written as
-    // strconv.FormatInt writes it) is INVALID_KEY, as the daemon answers it, never
-    // NOTICE_NOT_FOUND; the greatest int64 is a key, under which nothing was published.
+    // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, and after it a
+    // positive int64 of microseconds, each written as strconv.FormatInt writes it) is INVALID_KEY,
+    // as the daemon answers it, never NOTICE_NOT_FOUND; the greatest int64 is a key, under which
+    // nothing was published, and so is a key naming a published row with another time.
     const codeOf = async (asked: string) => {
       const response = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
       return {
@@ -162,18 +182,31 @@ test("a controller's read-back answers the notice its launch published under the
       };
     };
     const invalid = { status: 400, code: "INVALID_KEY" };
+    const notFound = { status: 404, code: "NOTICE_NOT_FOUND" };
     expect({
       malformed: await codeOf("outbox-18"),
       leadingZero: await codeOf("legion-outbox:018"),
       zero: await codeOf("legion-outbox:0"),
       greatestInt64: await codeOf("legion-outbox:9223372036854775807"),
       pastInt64: await codeOf("legion-outbox:9223372036854775808"),
+      anotherTime: await codeOf("legion-outbox:20:1797665400123457"),
+      aTimeTheOldKeyNeverHad: await codeOf("legion-outbox:18:1797665400123456"),
+      timeLeadingZero: await codeOf("legion-outbox:20:01797665400123456"),
+      timeZero: await codeOf("legion-outbox:20:0"),
+      timeEmpty: await codeOf("legion-outbox:20:"),
+      timePastInt64: await codeOf("legion-outbox:20:9223372036854775808"),
     }).toEqual({
       malformed: invalid,
       leadingZero: invalid,
       zero: invalid,
-      greatestInt64: { status: 404, code: "NOTICE_NOT_FOUND" },
+      greatestInt64: notFound,
       pastInt64: invalid,
+      anotherTime: notFound,
+      aTimeTheOldKeyNeverHad: notFound,
+      timeLeadingZero: invalid,
+      timeZero: invalid,
+      timeEmpty: invalid,
+      timePastInt64: invalid,
     });
     const unminted = await post(standin, "/legion/v1/controller/notice", {
       grantId: randomUUID(),
@@ -184,7 +217,7 @@ test("a controller's read-back answers the notice its launch published under the
       logLines(standin)
         .filter((line) => line.path === "/legion/v1/controller/notice")
         .map((line) => line.status)
-    ).toEqual([200, 404, 400, 400, 400, 404, 400, 403]);
+    ).toEqual([200, 200, 200, 404, 400, 400, 400, 404, 400, 404, 404, 400, 400, 400, 400, 403]);
   });
 });
 
@@ -438,12 +471,14 @@ test("the state lists the world's issues with their tree", async () => {
   );
 });
 
-// Catches: a record or a state that holds the claim's issue at generation 1 where the command line
-// names another: an owner's catch-up states the generation the owner's issue stands at, and the
-// owner's read_record would answer it otherwise; any other issue moved off generation 1, where the
-// label's world records it (rig_world_test.go generationOfSubject); or the registration's
-// generation, the launch's, which the catch-up states as its launch 1, moved with it.
-test("the record and the state hold the claim's issue at the generation --generation names, and every other issue at 1", async () => {
+// Catches: a record or a state that holds the issue `--generation` names at generation 1 where the
+// command line names another: an owner's catch-up states the generation the owner's issue stands
+// at, the owner's read_record would answer it otherwise, and a sub-owner's stand-in, whose claim is
+// of another issue, holds the owner's issue at it (`--generation <n> <owner>`); any other issue
+// moved off generation 1, where the label's world records it (rig_world_test.go
+// generationOfSubject); or the registration's generation, the launch's, which the catch-up states
+// as its launch 1, moved with it.
+test("the record and the state hold the issue --generation names, the claim's without a key, at that generation, and every other issue at 1", async () => {
   const dir = freshDir();
   const issuesFile = path.join(dir, "issues.json");
   writeFileSync(
@@ -453,9 +488,59 @@ test("the record and the state hold the claim's issue at the generation --genera
       { key: worldIssueKey(2), tree: worldIssueKey(1), phase: "planning", status: "in_progress" },
     ])
   );
-  await withStandin(
-    dir,
-    [
+  const held = async (standin: Standin) => {
+    const recorded = async (key: string) => {
+      const answered = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+      return LegionIssueRecordResponse.parse(await answered.json()).generation;
+    };
+    const state = LegionStateResponse.parse(
+      await (await fetch(`${standin.url}/legion/v1/state`)).json()
+    );
+    return {
+      registration: (await register(standin)).generation,
+      record: [await recorded(worldIssueKey(2)), await recorded(worldIssueKey(1))],
+      state: [
+        state.issues[worldIssueKey(2)]?.generation,
+        state.issues[worldIssueKey(1)]?.generation,
+      ],
+    };
+  };
+  const claim = [
+    PROJECT,
+    worldIssueKey(2),
+    "architect",
+    ...REPO,
+    "planning",
+    "--tree",
+    worldIssueKey(1),
+    "--issues",
+    issuesFile,
+  ];
+  // The claim's issue, number 2, without a key; then the tree root, number 1, which a sub-owner's
+  // stand-in names where its claim is of another issue.
+  await withStandin(dir, [...claim, "--generation", "3"], async (standin) => {
+    expect(await held(standin)).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
+  });
+  await withStandin(dir, [...claim, "--generation", "3", worldIssueKey(1)], async (standin) => {
+    expect(await held(standin)).toEqual({ registration: 1, record: [1, 3], state: [1, 3] });
+  });
+});
+
+// Catches: a `--generation` whose key names an issue the stand-in records nothing of, served as a
+// stand-in that states that generation nowhere: the rig would read the owner's issue at 1 and see
+// no refusal.
+test("a --generation that names an issue the stand-in records nothing of is refused, naming it", () => {
+  const dir = freshDir();
+  const issuesFile = path.join(dir, "issues.json");
+  writeFileSync(
+    issuesFile,
+    JSON.stringify([
+      { key: worldIssueKey(1), tree: worldIssueKey(1), phase: "implementing", status: "todo" },
+      { key: worldIssueKey(3), tree: worldIssueKey(1), phase: null, status: "backlog" },
+    ])
+  );
+  for (const key of [worldIssueKey(3), worldIssueKey(9)]) {
+    const result = refused(dir, [
       PROJECT,
       worldIssueKey(2),
       "architect",
@@ -467,25 +552,13 @@ test("the record and the state hold the claim's issue at the generation --genera
       issuesFile,
       "--generation",
       "3",
-    ],
-    async (standin) => {
-      const recorded = async (key: string) => {
-        const answered = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
-        return LegionIssueRecordResponse.parse(await answered.json()).generation;
-      };
-      const state = LegionStateResponse.parse(
-        await (await fetch(`${standin.url}/legion/v1/state`)).json()
-      );
-      expect({
-        registration: (await register(standin)).generation,
-        record: [await recorded(worldIssueKey(2)), await recorded(worldIssueKey(1))],
-        state: [
-          state.issues[worldIssueKey(2)]?.generation,
-          state.issues[worldIssueKey(1)]?.generation,
-        ],
-      }).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
-    }
-  );
+      key,
+    ]);
+    expect({ key, code: result.code }).toEqual({ key, code: 2 });
+    expect(result.stderr).toContain(
+      `--generation 3 ${key}: this stand-in records nothing of ${key}, so no record of it states that generation`
+    );
+  }
 });
 
 // Catches: a generation that is no positive whole number served as the claim's issue's, which no

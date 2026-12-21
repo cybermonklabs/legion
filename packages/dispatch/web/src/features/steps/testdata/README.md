@@ -32,3 +32,4 @@ Each file's value is the captured one; only the layout of those arrays differs f
 A run's record at this head carries `start_commit`, `end_commit` and `fix_check`, each `null` for a run that holds no commit and no check (`model.StepRecord`, added by #6444 after the capture).
 The files hold none of the three, and the model reads a record without them as one that holds them null (`stepRow` in `steps-model.ts`), so each row reads the same.
 Capture again, and the files hold the three keys.
+It also carries `repo` and `pull_request`, the pull request the run worked on, both `null` for a run that names none (added for dispatch://INFRA-3570 after the capture); the files hold neither, and the model reads neither.

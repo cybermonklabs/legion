@@ -129,36 +129,30 @@ type PromptResult struct {
 	Generation   uint64
 }
 
-// LateRefusal is OMP answering `{success:false}` for a prompt no request still waits on that is
-// this connection's acknowledged prompt, one whose wait ran out, or one an earlier connection sent
-// (Conn.answer); a refusal of any other prompt nothing waits on is logged. For a prompt OMP had
-// already answered `{success:true}`, it is its busy answer once it finds a turn it did not start,
-// or whatever a prompt that failed before any turn began says (worker-rpc.ts:359-368). DeliveryID
-// is the delivery that prompt carried, so a delivery the supervisor counted as started by a turn
-// that was never its own can be taken back. A refusal OMP gave while no daemon was connected
-// reaches the next connection from the shim's backlog, and a refusal of a prompt whose wait ran
-// out with no answer reaches the connection that sent it after that wait ended; the prompt's
-// request id names its delivery, so each is a LateRefusal too (Unawaited). Error is OMP's reason,
-// verbatim, for the log, and Outcome the member minted here from the code beside it
-// (PromptRefusalOutcome), which is what the supervisor decides on.
+// LateRefusal is OMP answering `{success:false}` for a prompt no request still waits on
+// (Conn.answer). For its last acknowledged prompt, the refusal takes the acknowledgement back:
+// OMP found a turn it did not start, or the prompt failed before its turn began
+// (worker-rpc.ts:359-368). A refusal can also answer a prompt whose wait ran out (Unanswered)
+// or one an earlier connection sent (Replayed). Other refusals that no request waits on are
+// logged without an event. DeliveryID is the delivery the prompt carried. Error is OMP's
+// reason for the log; Outcome is what the supervisor decides on, minted here from the code
+// beside that reason (PromptRefusalOutcome).
 type LateRefusal struct {
 	Claim      claim.Token
 	DeliveryID string
-	// SendID is the request id of the send the refusal answers (runtime.Send), as the refusal names
-	// it: the send this connection's acknowledged prompt went under, or the send an unawaited
-	// refusal names. Every prompt of a task carries its one delivery id, so only the send tells
-	// which send of the task is refused. A refusal the shim fans out to a later send of the same
-	// delivery names that later send (shimwire's Dedupe).
+	// SendID is the request id of the send the refusal names (runtime.Send). Every prompt for a
+	// task carries its one delivery id, so only SendID tells which send was refused. A refusal
+	// the shim fans out to a later send of the same delivery names that later send (shimwire.Dedupe).
 	SendID  string
 	Error   string
 	Outcome runtime.Outcome
-	// Unawaited is a refusal of a prompt the daemon no longer waits on and that is not this
-	// connection's acknowledged one: a prompt an earlier connection sent, read from the shim's
-	// backlog, or one this connection sent whose wait ran out with no answer (Prompt's
-	// runtime.ErrPromptUnanswered). It answers a send made before the one the daemon may be
-	// waiting on now, or the very send the daemon still holds in flight, whose outcome it has not
-	// yet read.
-	Unawaited bool
+	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
+	// backlog: it answers a prompt an earlier connection sent.
+	Replayed bool
+	// Unanswered is a refusal for a prompt this connection sent and stopped waiting on: its wait
+	// ran out before any answer came (runtime.ErrPromptUnanswered), and this is that answer, late.
+	// It says the prompt ran no turn.
+	Unanswered bool
 	// ConnSequence is the registration sequence of the connection the refusal arrived on
 	// (Conn.Sequence): the supervisor compares it with the newest connection it sent the delivery
 	// through.

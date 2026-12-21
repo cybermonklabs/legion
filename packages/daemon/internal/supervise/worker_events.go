@@ -190,7 +190,7 @@ func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID 
 // names, whatever the machine then does with it: one of the pending delivery, of an earlier one
 // still outstanding after a re-queue, of a send the machine forgot, of a send an earlier
 // connection made, which the shim replays from its backlog, or of a send whose wait ran out, which
-// the connection that sent it passes on after that wait ended (StreamLateRefusal.Unawaited).
+// the connection that sent it passes on after that wait ended (StreamLateRefusal.Unanswered).
 //
 // A send this machine remembers (Machine.sends) and the worker acknowledged is refused after
 // acceptance. A refusal of a written but unanswered send, including an unawaited one, also names
@@ -209,7 +209,7 @@ func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) 
 	if at := m.sendAt(r.SendID); at >= 0 {
 		send, known = m.sends[at], true
 	}
-	if send.refused || (r.Unawaited && send.answer == sendFailed) || send.session == "" {
+	if send.refused || (r.unawaited() && send.answer == sendFailed) || send.session == "" {
 		return
 	}
 	event := workerevent.Event{Kind: workerevent.PromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),

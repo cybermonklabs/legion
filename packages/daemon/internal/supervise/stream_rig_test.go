@@ -68,7 +68,7 @@ func superviseEventOf(event stream.Event) (Event, bool) {
 			TurnSequence: ev.TurnSequence}, true
 	case stream.LateRefusal:
 		return StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID, Error: ev.Error,
-			Outcome: ev.Outcome, Unawaited: ev.Unawaited, ConnSequence: ev.ConnSequence}, true
+			Outcome: ev.Outcome, Replayed: ev.Replayed, Unanswered: ev.Unanswered, ConnSequence: ev.ConnSequence}, true
 	}
 	return nil, false
 }

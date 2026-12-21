@@ -1,5 +1,5 @@
 // Package model declares the review.
-package model
+package model // want `^approvalreaders: anchor G16 of the approval reader inventory \(packages/contracts/testdata/approval-readers\.json\) cites "type GoneReviewRow struct \{", which no non-test file of envoy/internal/dispatch/model/ holds, so it lists nothing: correct it there and in approvalreaders\.Anchors$`
 
 // ArtifactReview is the review.
 type ArtifactReview struct { // allowed: the review's own declaration holds no review

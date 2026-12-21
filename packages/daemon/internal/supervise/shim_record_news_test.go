@@ -85,7 +85,7 @@ func TestAReplayedRefusalThenAResendWithOtherNewsCreditsNoNews(t *testing.T) {
 					t.Fatalf("prompts through the replacement before the refusal = %+v, want the task once", sent)
 				}
 			}
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first, Error: "pre-turn failure", Unawaited: true,
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first, Error: "pre-turn failure", Replayed: true,
 				ConnSequence: replacement.Sequence()})
 			h.observe(runtime.Alive)
 			if sent := replacement.Prompts(); len(sent) != tc.wantSends || sent[len(sent)-1].Message != start.movedTask {
@@ -127,7 +127,7 @@ func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t
 		t.Fatalf("prompts Oh My Pi took = %+v, want the second carrying the moved task", got)
 	}
 	h.conns.Register(testToken, c)
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: task, Error: "pre-turn failure", Unawaited: true,
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: task, Error: "pre-turn failure", Replayed: true,
 		ConnSequence: c.Sequence()})
 	answer.task, answer.news = tc.start.Task, tc.start.News
 	h.observe(runtime.Alive)

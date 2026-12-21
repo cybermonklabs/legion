@@ -5,9 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
-// The daemon's outbox key (OutboxKey, ParseOutboxKey) against the outbox_keys rows of
+// The daemon's outbox keys (OutboxPublishKey, OutboxKey, ParseOutboxKey) against the outbox_keys rows of
 // packages/contracts/fixtures/dedupe-keys.json, which the listener's contracts.IsLegionOutboxKey is
 // tested against too (TestIsLegionOutboxKey in packages/envoy/internal/contracts): the listener
 // hashes every key the daemon writes with its content (bus.MsgIDKey), so a change of the daemon's
@@ -21,33 +22,45 @@ func TestOutboxKeyAgreesWithTheSharedFixture(t *testing.T) {
 	}
 	var fixture struct {
 		OutboxKeys []struct {
-			Name           string `json:"name"`
-			Key            string `json:"key"`
-			DaemonRow      int64  `json:"daemon_row"`
-			ListenerHashes bool   `json:"listener_hashes"`
+			Name                  string `json:"name"`
+			Key                   string `json:"key"`
+			DaemonRow             int64  `json:"daemon_row"`
+			DaemonCreatedAtMicros int64  `json:"daemon_created_at_micros"`
+			ListenerHashes        bool   `json:"listener_hashes"`
 		} `json:"outbox_keys"`
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the dedupe-key fixture: %v", err)
 	}
-	daemonRows := 0
+	legacyRows, timedRows := 0, 0
 	for _, row := range fixture.OutboxKeys {
-		id, ok := ParseOutboxKey(row.Key)
-		if want := row.DaemonRow > 0; ok != want || (ok && id != row.DaemonRow) {
-			t.Errorf("%s: ParseOutboxKey(%q) = %d, %v; want %d, %v", row.Name, row.Key, id, ok, row.DaemonRow, want)
+		var wantTime time.Time
+		if row.DaemonCreatedAtMicros != 0 {
+			wantTime = time.UnixMicro(row.DaemonCreatedAtMicros).UTC()
+		}
+		id, createdAt, ok := ParseOutboxKey(row.Key)
+		if want := row.DaemonRow > 0; ok != want || (ok && (id != row.DaemonRow || !createdAt.Equal(wantTime))) {
+			t.Errorf("%s: ParseOutboxKey(%q) = %d, %s, %v; want %d, %s, %v", row.Name, row.Key, id, createdAt, ok, row.DaemonRow, wantTime, want)
 		}
 		if row.DaemonRow == 0 {
 			continue
 		}
-		daemonRows++
-		if got := OutboxKey(row.DaemonRow); got != row.Key {
-			t.Errorf("%s: OutboxKey(%d) = %q, want %q", row.Name, row.DaemonRow, got, row.Key)
+		var built string
+		if wantTime.IsZero() {
+			legacyRows++
+			built = OutboxKey(row.DaemonRow)
+		} else {
+			timedRows++
+			built = OutboxPublishKey(row.DaemonRow, wantTime)
+		}
+		if built != row.Key {
+			t.Errorf("%s: key for row %d at %s = %q, want %q", row.Name, row.DaemonRow, wantTime, built, row.Key)
 		}
 		if !row.ListenerHashes {
 			t.Errorf("%s: the daemon writes %q, and the fixture has the listener not hash it", row.Name, row.Key)
 		}
 	}
-	if daemonRows == 0 {
-		t.Fatal("the fixture's outbox_keys hold no key the daemon writes")
+	if legacyRows == 0 || timedRows == 0 {
+		t.Fatalf("the fixture must cover both outbox key forms, got %d ID-only and %d timed rows", legacyRows, timedRows)
 	}
 }

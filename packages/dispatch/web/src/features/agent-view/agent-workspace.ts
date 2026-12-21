@@ -12,6 +12,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { holdHandOff } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
+import { type ComposerNarrowingRoom, measuredComposerRoom } from "./composer-narrowing-room";
 import { useLiveViews } from "./live-views";
 import { focusLostFrom, PANE_ATTRIBUTE, paneElement } from "./workspace-focus";
 import { fitsTwoPanes, PANE_GAP, paneWidths } from "./workspace-width";
@@ -53,7 +54,7 @@ export interface AgentWorkspace {
   close: (sessionId: string) => void;
   focusOnClose: () => void;
   focusOnEntry: () => void;
-  focusOnNarrowing: (caused: () => boolean) => void;
+  focusOnNarrowing: (caused: () => boolean, layoutCaused: () => boolean) => void;
   focusPane: (pane: AgentPane) => void;
   invalid: string | null;
   left: string | null;
@@ -101,6 +102,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const pendingPaneFocus = paneFocus.current;
   // What lets go of the reader's press that the pane area's narrowing holds (`measure`).
   const narrowingHold = useRef(() => {});
+  const narrowingRoom = useRef<ComposerNarrowingRoom | null>(null);
   // An ordinary link from another page still opens its target when the old split no longer fits.
   const left =
     !settling &&
@@ -111,6 +113,14 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       : requestedLeft;
   const active = right !== null && selected === right ? "right" : "left";
   const activeSession = active === "right" ? right : (left ?? invalid);
+
+  useLayoutEffect(
+    () => () => {
+      narrowingRoom.current?.release();
+      narrowingRoom.current = null;
+    },
+    [left, login, shown]
+  );
 
   useLayoutEffect(() => {
     const box = area.current;
@@ -128,6 +138,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       measured = width;
       const focused = document.activeElement;
       const narrow = compact || !fitsTwoPanes(width);
+      narrowingRoom.current = measuredComposerRoom(narrowingRoom.current, box, narrow, changed);
       if (
         narrow &&
         paneElement(box, "right") !== null &&
@@ -195,7 +206,8 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   // (`useWorkspaceFocusFallback`), says this tab's reader or viewport caused the loss. A sidebar
   // shown in another tab, or a live update, narrows the area as much at a fixed
   // viewport and is no act of this tab's reader's: its loss stays on the body, with no scroll.
-  const focusOnNarrowing = (caused: () => boolean) => {
+  const focusOnNarrowing = (caused: () => boolean, layoutCaused: () => boolean) => {
+    if (right === null) narrowingRoom.current?.commit(layoutCaused());
     narrowingHold.current();
     const focused = pendingPaneFocus.narrowing;
     if (focused === null || right !== null || paneElement(area.current, "left") === null) return;

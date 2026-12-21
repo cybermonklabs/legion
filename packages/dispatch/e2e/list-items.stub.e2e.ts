@@ -62,9 +62,7 @@ function editorRoot(testId: string, editable: boolean): string {
   );
 }
 
-// One row, not one per root or scope: each row of this file runs on the pull-request lane, which
-// holds a row budget (e2e/__tests__/pull-request-lane.test.ts).
-test("listItems reads a document's items and no list of a block's slots, editable or read-only, whole or in a block @pr", async ({
+test("listItems reads a document's items and no list of a block's slots, editable or read-only, whole or in a block", async ({
   page,
 }) => {
   await page.setContent(

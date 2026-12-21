@@ -3,7 +3,7 @@
   "topic": "notifications.legion.legion.worker",
   "message": "LEGION worker event",
   "source": "legion",
-  "dedupe_key": "legion-outbox:77",
+  "dedupe_key": "legion-outbox:77:1797665400123456",
   "payload": {
     "project": "LEGION",
     "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",

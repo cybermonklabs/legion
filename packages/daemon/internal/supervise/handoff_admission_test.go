@@ -294,7 +294,7 @@ func TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce(t *testing.T) {
 			before := h.claim().Budgets
 
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: gated.lastSend().ID, Error: "refused",
-				Outcome: tc.outcome, Unawaited: true, ConnSequence: gated.Sequence() + tc.later})
+				Outcome: tc.outcome, Replayed: tc.later != 0, Unanswered: tc.later == 0, ConnSequence: gated.Sequence() + tc.later})
 			h.m.Wait()
 
 			c := h.claim()
@@ -390,7 +390,7 @@ func TestARefusalOfAnEarlierSendOfTheHeldDeliveryLeavesTheHeldPrompt(t *testing.
 			earlier := sent + runtime.SendSeparator + "an-earlier-send"
 
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: earlier, Error: "refused",
-				Outcome: tc.outcome, Unawaited: true, ConnSequence: gated.Sequence() + tc.later})
+				Outcome: tc.outcome, Replayed: tc.later != 0, Unanswered: tc.later == 0, ConnSequence: gated.Sequence() + tc.later})
 			h.m.Wait()
 
 			c := h.claim()
@@ -406,7 +406,7 @@ func TestARefusalOfAnEarlierSendOfTheHeldDeliveryLeavesTheHeldPrompt(t *testing.
 			}
 
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: heldSend, Error: "refused",
-				Outcome: tc.outcome, Unawaited: true, ConnSequence: gated.Sequence() + tc.later})
+				Outcome: tc.outcome, Replayed: tc.later != 0, Unanswered: tc.later == 0, ConnSequence: gated.Sequence() + tc.later})
 			h.m.Wait()
 			c = h.claim()
 			if c.Pending == nil || c.Pending.ID != sent || !c.Pending.DeliveredAt.IsZero() {
@@ -454,7 +454,7 @@ func TestTheHeldSendsRefusalAfterAnEarlierAcknowledgedSendTakesTheTaskBackAtOnce
 			h.m.mu.Unlock()
 
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: heldSend, Error: "refused",
-				Outcome: tc.outcome, Unawaited: true, ConnSequence: gated.Sequence() + tc.later})
+				Outcome: tc.outcome, Replayed: tc.later != 0, Unanswered: tc.later == 0, ConnSequence: gated.Sequence() + tc.later})
 			h.m.Wait()
 			c := h.claim()
 			if _, held := h.m.heldPrompt(); held {

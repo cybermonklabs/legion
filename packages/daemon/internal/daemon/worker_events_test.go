@@ -32,13 +32,13 @@ func TestWorkerEventOutboxPublishesOnWorkerSubject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row.ID = 42
+	row.ID, row.CreatedAt = 42, time.UnixMicro(1797665400123456).UTC()
 	if err := runner.run(context.Background(), row); err != nil {
 		t.Fatal(err)
 	}
 	sent := publisher.publishes()
-	if len(sent) != 1 || sent[0].topic != "notifications.legion.legion.worker" || sent[0].key != record.OutboxKey(42) || !reflect.DeepEqual(sent[0].payload, payload) {
-		t.Fatalf("worker publishes = %#v, want the event on the worker subject with the row key", sent)
+	if len(sent) != 1 || sent[0].topic != "notifications.legion.legion.worker" || sent[0].key != "legion-outbox:42:1797665400123456" || !reflect.DeepEqual(sent[0].payload, payload) {
+		t.Fatalf("worker publishes = %#v, want the event on the worker subject with the row's id and created_at", sent)
 	}
 }
 

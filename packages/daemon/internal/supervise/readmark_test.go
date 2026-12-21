@@ -564,7 +564,7 @@ func TestAReplayedRefusalOfTheLostResendLeavesTheEarlierMark(t *testing.T) {
 
 	next := fake.NewConn()
 	h.conns.Register(testToken, next)
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent.DeliveryID, Error: "Agent is busy", Unawaited: true,
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent.DeliveryID, Error: "Agent is busy", Replayed: true,
 		ConnSequence: next.Sequence(), SendID: resent.SendID})
 
 	if p := h.pending(); p.DeliveredAt.IsZero() {

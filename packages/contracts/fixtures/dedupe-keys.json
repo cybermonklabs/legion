@@ -159,6 +159,13 @@
       "name": "no key",
       "key": "",
       "listener_hashes": false
+    },
+    {
+      "name": "an outbox row with its stored creation time",
+      "key": "legion-outbox:7:1797665400123456",
+      "daemon_row": 7,
+      "daemon_created_at_micros": 1797665400123456,
+      "listener_hashes": true
     }
   ]
 }

@@ -57,13 +57,17 @@ func (h *harness) prompt(p *peer, deliveryID, message string) (shimwire.Prompt, 
 }
 
 // The ack is Prompt's return: `{success:true}` returns nil, and the frame on the wire carries the
-// delivery id, the message, and a request id of its own (worker-rpc.ts:452).
+// delivery id, the message, and the caller's send id as its request id (worker-rpc.ts:452).
 func TestPromptReturnsNilOnTheAck(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
-	frame, result := h.prompt(p, "delivery-1", "verify <#41> & report")
-	if frame.DeliveryID != "delivery-1" || frame.Message != "verify <#41> & report" || frame.ID == "" {
-		t.Fatalf("prompt frame = %#v", frame)
+	conn := h.conn()
+	send := runtime.NewSend("delivery-1")
+	result := async(func() error { return conn.Prompt(context.Background(), send, "verify <#41> & report") })
+	p.negotiate()
+	frame := p.expect(shimwire.TypePrompt).(shimwire.Prompt)
+	if frame.DeliveryID != send.Delivery || frame.Message != "verify <#41> & report" || frame.ID != send.ID {
+		t.Fatalf("prompt frame = %#v, want send %#v and the message", frame, send)
 	}
 	select {
 	case err := <-result:
@@ -667,10 +671,55 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 	}
 }
 
-// A refusal that belongs to no acknowledged prompt this connection sent and no prompt whose wait ran
-// out — an id no prompt carried, a prompt whose turn already ended (worker-rpc.test.ts:320-347), one
-// a later prompt superseded, one whose caller gave up its wait, or one refused while its request
-// waited — reverses nothing: no event, one log line.
+// A prompt whose wait ran out before any answer came may still be answered: OMP took it late and
+// refused it. That refusal is the prompt's own answer, and says it ran no turn, so it is one event
+// naming the send and marked unanswered. Repeating the refusal emits no event. A late success
+// emits no event and consumes the unanswered marker, so a refusal after it emits none either.
+func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		success bool
+	}{
+		{name: "a late refusal then a repeat", success: false},
+		{name: "a late success then a refusal", success: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{rpcTimeout: 300 * time.Millisecond})
+			p := h.connect(testToken)
+			frame, result := h.prompt(p, "delivery-1", "verify #41")
+			if err := awaitResult(t, result); !errors.Is(err, runtime.ErrPromptUnanswered) {
+				t.Fatalf("Prompt with no answer within its wait = %v, want runtime.ErrPromptUnanswered", err)
+			}
+			conn := h.conn()
+			refusal := shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"}
+			if test.success {
+				p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+			} else {
+				p.send(refusal)
+			}
+			p.send(refusal)
+			p.conn.Close()
+			want := []Event{Closed{Claim: testClaim}}
+			if !test.success {
+				want = append([]Event{LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "Agent is busy",
+					Outcome: runtime.OutcomeUnrecognised, Unanswered: true, ConnSequence: conn.Sequence()}}, want...)
+			}
+			var got []Event
+			for range want {
+				got = append(got, h.next())
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("events = %#v, want %#v", got, want)
+			}
+			if rest := h.stop(); len(rest) != 0 {
+				t.Fatalf("further events = %#v, want none", rest)
+			}
+		})
+	}
+}
+
+// A refusal that matches neither a currently acknowledged prompt nor a prompt whose wait ran
+// out reverses nothing in these cases: no event, one log line.
 func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
 	refusal := func(id string) shimwire.Response {
 		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"}
@@ -765,7 +814,7 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 	replacement.conn.Close()
 	want := []Event{
 		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
-			Unawaited: true, ConnSequence: replaced.Sequence()},
+			Replayed: true, ConnSequence: replaced.Sequence()},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -784,12 +833,10 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 
 // A prompt whose wait ran out with no answer was written, and Oh My Pi can answer it after the
 // daemon stopped waiting: it parks a prompt that reaches it while a handoff runs
-// (runtime.ErrPromptUnanswered). A refusal of it on the connection that sent it is then an
-// unawaited LateRefusal naming that send, as a refusal the shim replays on a later connection is:
-// the daemon waits on neither. The wait runs out by the request's own bound or by its caller's
-// deadline, and a later prompt the connection sent and Oh My Pi acknowledged before the refusal
-// came leaves the refusal the timed-out prompt's.
-func TestARefusalOfAPromptWhoseWaitRanOutIsAnUnawaitedLateRefusal(t *testing.T) {
+// (runtime.ErrPromptUnanswered). A refusal on the connection that sent it names that send and
+// sets Unanswered, not Replayed. The wait runs out by the request's own bound or its caller's
+// deadline. A later acknowledgement does not change which send the timed-out refusal names.
+func TestALateRefusalNamesTheTimedOutSend(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		rpcTimeout time.Duration
@@ -842,7 +889,7 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsAnUnawaitedLateRefusal(t *testing.T) 
 			p.conn.Close()
 			want := []Event{
 				LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "busy", Outcome: runtime.OutcomeAgentBusy,
-					Unawaited: true, ConnSequence: conn.Sequence()},
+					Unanswered: true, ConnSequence: conn.Sequence()},
 				Closed{Claim: testClaim},
 			}
 			// Every event up to the connection's close, so a refusal that becomes none fails on
@@ -860,11 +907,11 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsAnUnawaitedLateRefusal(t *testing.T) 
 			}
 			var lines []string
 			for _, line := range h.logs.Lines() {
-				if strings.Contains(line, "refusal") {
+				if strings.Contains(line, "refus") {
 					lines = append(lines, line)
 				}
 			}
-			if len(lines) != 1 || !strings.HasPrefix(lines[0], "worker-stream: a refusal of an earlier connection's prompt, or of one whose wait ran out, names its delivery") ||
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], "worker-stream: prompt refused after its send's wait ran out") ||
 				!strings.Contains(lines[0], "replayed=false") {
 				t.Fatalf("lines of the refusal = %q, want one naming its delivery, not replayed", lines)
 			}
@@ -878,8 +925,8 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsAnUnawaitedLateRefusal(t *testing.T) 
 // end or the close although the reader has taken the answer, and an answer the reader took is the
 // request's answer all the same (waitEnded): a refusal is not lost as a timeout, nor a success left
 // acknowledged on the connection while the send reads as unanswered. A prompt still waited on when
-// its wait runs out is marked for an unawaited refusal of it; one whose caller gave up, or whose
-// connection closed, is not.
+// its wait runs out is marked so the first response can report an Unanswered refusal. A prompt
+// whose caller canceled or whose connection closed is not marked.
 func TestAnAnswerTheReaderTookAsTheWaitEndedIsTheAnswer(t *testing.T) {
 	refusal := func(id string) shimwire.Response {
 		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: "busy", Code: shimwire.CodeSessionBusy}
@@ -913,7 +960,7 @@ func TestAnAnswerTheReaderTookAsTheWaitEndedIsTheAnswer(t *testing.T) {
 			frame := shimwire.Prompt{ID: send.ID, DeliveryID: "delivery-1", Message: "verify #41"}
 			answer := make(chan shimwire.Frame, 1)
 			conn.mu.Lock()
-			conn.sent[send.ID] = false
+			conn.sent[send.ID] = struct{}{}
 			if tc.taken == nil {
 				conn.pending[send.ID] = pendingRequest{answer: answer, deliveryID: "delivery-1"}
 			} else {
@@ -925,7 +972,7 @@ func TestAnAnswerTheReaderTookAsTheWaitEndedIsTheAnswer(t *testing.T) {
 
 			conn.mu.Lock()
 			_, waiting := conn.pending[send.ID]
-			marked := conn.sent[send.ID]
+			_, marked := conn.unanswered[send.ID]
 			conn.mu.Unlock()
 			if waiting || marked != tc.marked {
 				t.Fatalf("after the wait: waited on %t, marked %t; want waited on false, marked %t", waiting, marked, tc.marked)
@@ -1358,11 +1405,13 @@ func TestEveryTextAPanesShimSendsReachesItsReaderCutToTheBound(t *testing.T) {
 			nextAs[LateRefusal](t, h)
 			return nil, []string{h.logged("worker-stream: prompt refused after its acknowledgement")}
 		}},
-		{"a refusal replayed from an earlier connection: the delivery its request id names", func(t *testing.T, h *harness) ([]string, []string) {
+		{"a refusal replayed from an earlier connection: its send id and the delivery it names", func(t *testing.T, h *harness) ([]string, []string) {
 			p := h.connect(testToken)
-			p.sendChunked("replayed-refusal", mustJSON(t, shimwire.Response{ID: wrote + runtime.SendSeparator + "x", Command: shimwire.TypePrompt, Error: "Agent is busy", Code: shimwire.CodeSessionBusy}))
+			id := wrote + runtime.SendSeparator + "x"
+			p.sendChunked("replayed-refusal", mustJSON(t, shimwire.Response{ID: id, Command: shimwire.TypePrompt, Error: "Agent is busy", Code: shimwire.CodeSessionBusy}))
 			refusal := nextAs[LateRefusal](t, h)
-			return []string{refusal.DeliveryID, h.logged("worker-stream: a refusal of an earlier connection's prompt, or of one whose wait ran out, names its delivery")}, nil
+			paneusertest.CutToTheBound(t, refusal.SendID, mark, "Q", len(id))
+			return []string{refusal.DeliveryID, h.logged("worker-stream: a refusal replayed from an earlier connection names its delivery")}, nil
 		}},
 		{"a refusal nobody waits on: its request id, on the line that logs it", func(t *testing.T, h *harness) ([]string, []string) {
 			p := h.connect(testToken)
@@ -2163,7 +2212,6 @@ func TestTheFrameDecidesNotTheText(t *testing.T) {
 		answer     func(id string) shimwire.Frame
 		cannotRead bool
 	}{
-		{"a response frame with Oh My Pi's words", func(id string) shimwire.Frame { return olderShimRefusal(id) }, true},
 		{"a result frame with Oh My Pi's words", func(id string) shimwire.Frame {
 			return shimwire.WorkspaceWorkResult{ID: id, OK: false, Error: "Unknown command: workspace-work"}
 		}, false},

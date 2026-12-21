@@ -2181,12 +2181,10 @@ func adoptionGatedReady(t *testing.T) (*harness, *gatedAdoption, func(Event)) {
 	return h, gated, handle
 }
 
-// resendAfterALateTurn is the first road to a resend that an earlier prompt's answer makes moot.
-// The wait for a phase task's prompt runs out after its frame was written, so the daemon reads the
-// prompt as lost to the transport; Oh My Pi admits it late and runs its turn. That turn's start
-// names no delivery, so it is matched to no prompt, and its end sends the task again under the same
-// id, which the shim holds a record of. It answers that id, with the resend held at its adoption.
-func resendAfterALateTurn(t *testing.T, h *harness, gated *gatedAdoption, handle func(Event)) string {
+// lateUnansweredTurn drives the turn of a prompt whose frame went out but whose
+// reply did not come in time. Main takes its nameless turn for the task's in
+// doubt, and does not retry at the turn's end before the result wait runs out.
+func lateUnansweredTurn(t *testing.T, h *harness, gated *gatedAdoption, handle func(Event)) string {
 	t.Helper()
 	h.conn.FailPrompt(unansweredPrompt)
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
@@ -2200,11 +2198,49 @@ func resendAfterALateTurn(t *testing.T, h *harness, gated *gatedAdoption, handle
 	h.conn.FailPrompt(nil)
 
 	handle(StreamTurnStart{Claim: testToken})
-	if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending in the late turn = %+v, want %s unconfirmed: the turn's start names no delivery", p, id)
+	if p := h.pending(); p.ID != id || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending in the late turn = %+v, want %s confirmed: the turn is its unanswered prompt's", p, id)
+	}
+	if lines := h.logs.lines(AwaitsResultLine, id, "unanswered prompt"); len(lines) != 1 {
+		t.Fatalf("lines of the confirmation in doubt = %v, want one naming the unanswered prompt", lines)
 	}
 	handle(StreamTurnEnd{Claim: testToken})
-	waitFor(t, "the turn end's send's adoption", gated.entered)
+	h.m.mu.Lock()
+	resent := h.m.send != nil
+	h.m.mu.Unlock()
+	if resent {
+		t.Fatal("the turn's end sent the task again, before its prompt's result")
+	}
+	return id
+}
+
+func TestAnUnansweredPromptsLateTurnHoldsItsTaskUntilItsResult(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+	id := lateUnansweredTurn(t, h, gated, handle)
+	handle(StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true})
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+	}
+	h.m.Wait()
+	if prompts := h.prompts(); len(prompts) != 1 {
+		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
+	}
+}
+
+// resendAfterALateTurn waits out the doubt, then holds the resend at its
+// adoption so a result of the original send can make the retry moot.
+func resendAfterALateTurn(t *testing.T, h *harness, gated *gatedAdoption, handle func(Event)) string {
+	t.Helper()
+	id := lateUnansweredTurn(t, h, gated, handle)
+	h.m.mu.Lock()
+	arm, ok := h.m.timers[TimerRestoredResult]
+	h.m.mu.Unlock()
+	if !ok {
+		t.Fatal("the turn's end armed no wait for the unanswered prompt's result")
+	}
+	h.clock.Advance(arm.due.Sub(h.clock.Now()))
+	waitFor(t, "the result timer's resend's adoption", gated.entered)
 	return id
 }
 

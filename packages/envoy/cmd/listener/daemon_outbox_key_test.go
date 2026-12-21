@@ -1,5 +1,6 @@
 // How the listener names a stored copy of a Legion daemon outbox publish, by its outbox key
-// (legion-outbox:<row id>) and a hash of its content (bus.MsgIDKey): in the stream's message id,
+// (legion-outbox:<row id>:<created_at>, or the legacy ID-only form) and a hash of its content
+// (bus.MsgIDKey): in the stream's message id,
 // with the subject, and in its own records of a forward. A republish of one row, which carries the
 // same bytes, is stored once; a distinct message under the same key is stored as its own.
 
@@ -100,10 +101,9 @@ func TestADaemonOutboxRowPublishedAgainIsStoredOnce(t *testing.T) {
 	}
 }
 
-// A message under an outbox key another message already took is its own message: a new daemon
-// store numbers its rows from 1 again, and a caller of the route may choose such a key. Each row
-// publishes the first message and then one that shares its key but not its content, and the
-// stream holds both, neither answered a duplicate.
+// A caller of the route can publish two messages under one outbox key. Each case publishes the
+// first message and then one that shares its key but not its content. The stream holds both,
+// neither answered a duplicate.
 func TestADistinctMessageUnderATakenOutboxKeyIsStoredAsItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)
@@ -137,7 +137,7 @@ func TestADaemonRoleNoticePublishedAgainLeavesTheHolderOneCopy(t *testing.T) {
 	role := "outbox-notice-" + id.New()
 	holder := "ses_outbox_holder_" + id.New()
 	claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
-	body := daemonNotice(t, contracts.RoleTopicPrefix+role, "legion-outbox:12", "phase-finished on LEGION-1", outboxLaunched, nil)
+	body := daemonNotice(t, contracts.RoleTopicPrefix+role, "legion-outbox:12:1767225600000000", "phase-finished on LEGION-1", outboxLaunched, nil)
 
 	publishOutbox(t, harness.publishDeps(t), body).require(t, "the notice", http.StatusOK, false)
 	again := publishOutbox(t, harness.publishDeps(t), body)
@@ -159,8 +159,9 @@ func TestADaemonRoleNoticePublishedAgainLeavesTheHolderOneCopy(t *testing.T) {
 func TestADistinctRoleMessageUnderATakenOutboxKeyReachesTheHolder(t *testing.T) {
 	t.Parallel()
 	type publish struct{ key, message, payload string }
-	daemonLaunched := publish{"legion-outbox:3", "launched on LEGION-1", outboxLaunched}
-	daemonReleased := publish{"legion-outbox:3", "released on LEGION-1", outboxReleased}
+	const key = "legion-outbox:3:1767225600000000"
+	daemonLaunched := publish{key, "launched on LEGION-1", outboxLaunched}
+	daemonReleased := publish{key, "released on LEGION-1", outboxReleased}
 	crafted := publish{bus.MsgIDKey(contracts.Envelope{DedupeKey: daemonLaunched.key, PayloadSummary: daemonLaunched.message,
 		Payload: daemonLaunched.payload}).String(), "released on LEGION-1", outboxReleased}
 	for _, row := range []struct {

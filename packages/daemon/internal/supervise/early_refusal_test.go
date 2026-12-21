@@ -42,7 +42,7 @@ func holdSendOutcome(t *testing.T, h *harness) (waitAsked, release func()) {
 func refuseUnawaited(t *testing.T, h *harness, gated *gatedConn, sent string, outcome runtime.Outcome, later uint64) {
 	t.Helper()
 	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: gated.lastSend().ID,
-		Error: "refused", Outcome: outcome, Unawaited: true, ConnSequence: gated.Sequence() + later}); err != nil {
+		Error: "refused", Outcome: outcome, Replayed: later != 0, Unanswered: later == 0, ConnSequence: gated.Sequence() + later}); err != nil {
 		t.Fatalf("the refusal: %v", err)
 	}
 }

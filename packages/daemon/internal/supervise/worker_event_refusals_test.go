@@ -167,7 +167,7 @@ func TestARefusalReadTwiceIsRecordedOnce(t *testing.T) {
 	h.m.Wait()
 	h.must(sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()))
 	replayed := sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()+1)
-	replayed.Unawaited = true
+	replayed.Replayed = true
 	h.must(replayed)
 	h.m.Wait()
 	if facts, want := factsOf(events(), sent.SendID), []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:agent_busy"}; !slices.Equal(facts, want) {
@@ -224,7 +224,7 @@ func TestAReplayedRefusalOfAnEarlierSendLeavesTheReSendDelivered(t *testing.T) {
 		t.Fatalf("the restart re-sent %s, want %s: this test proves nothing", resend.Delivery, first.DeliveryID)
 	}
 	replayed := sendRefusal(h, first, runtime.OutcomeAgentBusy, gated.Sequence())
-	replayed.Unawaited = true
+	replayed.Replayed = true
 	if err := h.m.Handle(h.ctx, replayed); err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestAReplayedCopyOfAnOutrightRefusalRecordsNoRefusal(t *testing.T) {
 		t.Fatalf("the re-send went under %s, want the lost send's %s: this test proves nothing", second.DeliveryID, first.DeliveryID)
 	}
 	replayed := sendRefusal(h, first, runtime.OutcomeUnrecognised, h.conn.Sequence())
-	replayed.Unawaited = true
+	replayed.Replayed = true
 	h.must(replayed)
 	h.m.Wait()
 	for _, event := range events() {
@@ -304,7 +304,7 @@ func TestAReplayedRefusalLeavesTheReSendDeliveredInEitherOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			replayed := sendRefusal(h, first, runtime.OutcomeAgentBusy, gated.Sequence())
-			replayed.Unawaited = true
+			replayed.Replayed = true
 			if refusalFirst {
 				if err := h.m.Handle(h.ctx, replayed); err != nil {
 					t.Fatal(err)
@@ -326,7 +326,7 @@ func TestAReplayedRefusalLeavesTheReSendDeliveredInEitherOrder(t *testing.T) {
 }
 
 // A send whose wait ran out was never answered, so a refusal of it is its answer: one the shim
-// replays on a later connection (StreamLateRefusal.Unawaited) is recorded under the send, which
+// replays on a later connection (StreamLateRefusal.Replayed) is recorded under the send, which
 // reads not delivered. A refusal on the connection that sent the send reaches the same record, and
 // is tested end to end, through the stream, in
 // TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded.
@@ -344,7 +344,7 @@ func TestAReplayedRefusalOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	sent := h.wantPrompts(1)[0]
 	h.m.Wait()
 	refusal := sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()+1)
-	refusal.Unawaited = true
+	refusal.Replayed = true
 	h.must(refusal)
 	h.m.Wait()
 	got := events()
@@ -373,7 +373,7 @@ func TestARefusalOfASendThisDaemonNeverMadeIsItsResult(t *testing.T) {
 	h.m.Wait()
 	earlier := fake.Prompt{DeliveryID: sent.DeliveryID, SendID: sent.DeliveryID + runtime.SendSeparator + "ANEARLIERDAEMONSSEND"}
 	replayed := sendRefusal(h, earlier, runtime.OutcomeUnrecognised, h.conn.Sequence())
-	replayed.Unawaited = true
+	replayed.Replayed = true
 	h.must(replayed)
 	h.m.Wait()
 	got := events()

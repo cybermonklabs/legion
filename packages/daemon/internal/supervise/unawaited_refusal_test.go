@@ -76,7 +76,7 @@ func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if !refusal.Unawaited || refusal.ConnSequence != conn.Sequence() || refusal.SendID != prompt.ID {
+		if !refusal.Unanswered || refusal.Replayed || refusal.ConnSequence != conn.Sequence() || refusal.SendID != prompt.ID {
 			t.Fatalf("the refusal = %#v, want an unawaited one of send %s on connection %d", refusal, prompt.ID, conn.Sequence())
 		}
 		mapped, _ := superviseEventOf(refusal)
