@@ -11,8 +11,9 @@ import (
 )
 
 // keeper checks the keeper consumer the rig's stream holds: `keeper -consumer <file>` reads the
-// consumer's info as `nats consumer info --json` writes it, and fails unless the keeper has a
-// filter and none of its filters reaches a CI copy (keeperLeavesOutCI).
+// consumer's info as `nats consumer info --json` writes it. It passes where the keeper has a filter
+// and none of its filters reaches a CI copy (keeperLeavesOutCI), fails where one does, and answers
+// errKeeperUnknown where it cannot judge: the info cannot be read, or names no filter.
 func keeper(args []string) error {
 	flags := flag.NewFlagSet("keeper", flag.ContinueOnError)
 	file := flags.String("consumer", "", "the keeper consumer's info, as nats consumer info --json writes it")
@@ -24,11 +25,14 @@ func keeper(args []string) error {
 	}
 	data, err := os.ReadFile(*file)
 	if err != nil {
-		return fmt.Errorf("keeper: %w", err)
+		return fmt.Errorf("%w: %w", errKeeperUnknown, err)
 	}
 	filters, err := keeperFilters(data)
 	if err != nil {
-		return fmt.Errorf("keeper: %w", err)
+		return fmt.Errorf("%w: %w", errKeeperUnknown, err)
+	}
+	if len(filters) == 0 {
+		return fmt.Errorf("%w: the keeper has no filter, so it keeps every subject", errKeeperUnknown)
 	}
 	if reaching, ok := keeperLeavesOutCI(filters); !ok {
 		return fmt.Errorf("keeper: the filters %q reach the CI copies (%s): %q", filters, ciCopyFilter, reaching)
@@ -42,10 +46,13 @@ var errKeeperUnknown = errors.New("keeper: cannot judge the keeper")
 
 // exitCode is the command's exit code for err: 0 for none, 2 for errKeeperUnknown, 1 for any other.
 func exitCode(err error) int {
-	if err != nil {
-		return 1
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errKeeperUnknown):
+		return 2
 	}
-	return 0
+	return 1
 }
 
 // keeperFilters is the filter subjects of a consumer's info, its filter_subjects and its
