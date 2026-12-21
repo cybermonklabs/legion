@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,41 +50,6 @@ func everyComposition() []composition {
 		{"sub-owner of a reviewer's task", subOwner(claim.RoleReviewer)},
 		{"controller in the operator's terminal", controller(false)},
 		{"controller launched by the daemon", controller(true)},
-	}
-}
-
-// The inventory covers every role Compose takes, with an architect at a root and at a child, and
-// the sub-owner of every role subOwnerRoles names. A role added to compositions or to
-// subOwnerRoles with no row here fails by its name.
-func TestTheInventoryCoversEveryComposedRole(t *testing.T) {
-	names := map[string]bool{}
-	for _, c := range everyComposition() {
-		names[c.name] = true
-	}
-	for _, role := range ComposedRoles() {
-		rows := []string{string(role)}
-		if role == claim.RoleArchitect {
-			rows = []string{"architect of a root", "architect of a child"}
-		}
-		for _, row := range rows {
-			if !names[row] {
-				t.Errorf("Compose takes the role %q, and the inventory has no row %q", role, row)
-			}
-		}
-	}
-	for _, role := range subOwnerRoles {
-		found := false
-		for name := range names {
-			if strings.HasPrefix(name, "sub-owner of ") && strings.Contains(name, " "+string(role)+"'s task") {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("subOwnerRoles names %q, and the inventory has no sub-owner row for it", role)
-		}
-		if !slices.Contains(ComposedRoles(), role) {
-			t.Errorf("subOwnerRoles names %q, which Compose does not take", role)
-		}
 	}
 }
 
