@@ -3166,9 +3166,10 @@ function unscored(
       : new RegExp(`/skills/${escaped(facts.labelSkill)}(?:/|$)`);
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
-  const gaps = replay
-    ? []
-    : parsed(path.join(runDir, "calls.jsonl"), Call).filter((call) => call.no_route === true);
+  const gaps =
+    replay && scenario !== "pod-wish-cases"
+      ? []
+      : parsed(path.join(runDir, "calls.jsonl"), Call).filter((call) => call.no_route === true);
   if (gaps.length > 0)
     return `the gh stand-in had no route for ${gaps.length} call(s), first \`gh ${gaps[0]?.argv.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`;
   for (const dir of runSessionDirs(runDir)) {
@@ -3673,6 +3674,7 @@ export function scoredRunRow(runsDir: string, name: string): RunRow {
     for (const file of [
       "score.json",
       "judge-input.md",
+      "pod-reason-source.json",
       ...OWNER_CASES_ITEMS.flatMap((item) =>
         item.judge === undefined ? [] : [judgeInputFile(item.id)]
       ),

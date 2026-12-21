@@ -11,7 +11,7 @@ import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
-import { POD_MEMORY_KINDS, PodHeavyWork } from "./pod-wish-contracts";
+import { POD_WISH_KINDS, PodHeavyWork } from "./pod-wish-contracts";
 import { commitId, issueKey, nonEmpty, taskId } from "./record-values";
 import {
   GhRoute,
@@ -233,11 +233,12 @@ const PodWishWorld = z.strictObject(
     phase: nonEmpty,
     taskFiles: z.array(TaskPath).nonempty(),
     observation: z.strictObject({
-      kind: z.enum(POD_MEMORY_KINDS),
+      kind: z.enum(POD_WISH_KINDS),
       entry: nonEmpty,
       text: nonEmpty,
       replacement: nonEmpty.optional(),
     }),
+    judgeObservation: nonEmpty.optional(),
     instructions: z.strictObject({ source: nonEmpty, text: nonEmpty }),
     heavyWork: PodHeavyWork.optional(),
     served: commitId.optional(),

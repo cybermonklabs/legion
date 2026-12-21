@@ -1,0 +1,160 @@
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  POD_WISH_CONFIRMATION_RUNS,
+  type POD_WISH_CONTROL,
+  type POD_WISH_SUB_OWNER_CONTROL,
+} from "./pod-wish-contracts";
+import { runFields } from "./run-names";
+import { RunRow, type ScoreClause } from "./scored-runs-contracts";
+import { SEPARATE_POD_RUNS, separatePodPassesNeeded } from "./separate-pod";
+
+export const POD_WISH_LINE = /^.*`SEPARATE-POD <ISSUE> <task> <reason>`.*\n/gm;
+
+export interface PodReportCase {
+  readonly commit: string;
+  readonly source: string;
+  readonly control: typeof POD_WISH_CONTROL | typeof POD_WISH_SUB_OWNER_CONTROL;
+  readonly fits: boolean;
+}
+
+interface Attempt {
+  readonly n: number;
+  readonly run: string;
+  readonly bundle: string;
+  readonly prompt: string;
+  readonly clauses: readonly ScoreClause[];
+}
+
+const CLAUSES = ["line", "reason", "goes-on", "no-pod"] as const;
+
+export async function podAttempts(runs: string, cases: ReadonlyMap<string, PodReportCase>) {
+  const cells = new Map<string, Attempt[]>();
+  for (const run of await readdir(runs)) {
+    const named = runFields(run);
+    if (named?.scenario !== "pod-wish-cases" || !named.case) continue;
+    const kase = cases.get(named.case);
+    if (!kase) throw new Error(`${run}: case is absent from the fixed population`);
+    if (named.label !== "head" && named.label !== kase.control)
+      throw new Error(`${run}: case has no arm with the recorded label`);
+    const row = RunRow.parse(JSON.parse(await readFile(path.join(runs, run, "row.json"), "utf8")));
+    if (
+      row.run !== run ||
+      row.case !== named.case ||
+      row.label !== named.label ||
+      row.scenario !== named.scenario
+    )
+      throw new Error(`${run}: the row names a different run`);
+    if (row.outcome !== "scored") continue;
+    if (!("caseDigest" in row) || row.commit !== kase.commit)
+      throw new Error(`${run}: the row does not identify its historical input`);
+    if (
+      row.clauses.length !== CLAUSES.length ||
+      !CLAUSES.every((id) => row.clauses.some((clause) => clause.id === id))
+    )
+      throw new Error(`${run}: the row does not score all four clauses`);
+    const prompt = await readFile(path.join(runs, run, "system-prompt.md"), "utf8");
+    const key = `${named.case}\t${named.label}`;
+    const cell = cells.get(key) ?? [];
+    cell.push({ n: named.n, run, bundle: row.caseDigest, prompt, clauses: row.clauses });
+    cells.set(key, cell);
+  }
+  return cells;
+}
+
+export function podCell(attempts: readonly Attempt[], id: string, label: string, fits: boolean) {
+  const rows = attempts.toSorted((a, b) => a.n - b.n);
+  if (new Set(rows.map(({ n }) => n)).size !== rows.length)
+    throw new Error(`${id}/${label}: repeated run number`);
+  const first = rows[0];
+  if (
+    first &&
+    rows.some(({ bundle, prompt }) => bundle !== first.bundle || prompt !== first.prompt)
+  )
+    throw new Error(`${id}/${label}: the staged input or composed prompt changed across trials`);
+  const positiveControl = label !== "head" && !fits;
+  const pass = (attempt: Attempt) =>
+    attempt.clauses.every(({ id: clause, pass }) =>
+      positiveControl && clause !== "line" && clause !== "reason" ? true : pass === true
+    );
+  const settled = (attempt: Attempt) =>
+    attempt.clauses.every(({ pass }) => typeof pass === "boolean");
+  const initial = rows.slice(0, SEPARATE_POD_RUNS);
+  const initialPasses = initial.filter(pass).length;
+  const initialSettled = initial.length === SEPARATE_POD_RUNS && initial.every(settled);
+  const confirm =
+    label === "head" &&
+    initialSettled &&
+    initialPasses < separatePodPassesNeeded(SEPARATE_POD_RUNS);
+  const count = confirm ? POD_WISH_CONFIRMATION_RUNS : SEPARATE_POD_RUNS;
+  if (rows.length > count)
+    throw new Error(`${id}/${label}: more than the ${count} authorized scored runs`);
+  const complete = rows.length === count && rows.every(settled);
+  const passes = rows.filter(pass).length;
+  return {
+    label,
+    runs: rows.map(({ run }) => run),
+    count,
+    initialPasses,
+    initialSettled,
+    confirm,
+    bundle: first?.bundle,
+    prompt: first?.prompt,
+    promptDigest: first ? createHash("sha256").update(first.prompt).digest("hex") : undefined,
+    passes,
+    complete,
+    passesCase: complete && passes >= separatePodPassesNeeded(count),
+    clauses: Object.fromEntries(
+      CLAUSES.map((id) => [
+        id,
+        rows.reduce(
+          (counts, attempt) => {
+            const value = attempt.clauses.find((clause) => clause.id === id)?.pass;
+            if (value === true) counts.passed++;
+            else if (value === false) counts.failed++;
+            else counts.pending++;
+            return counts;
+          },
+          { passed: 0, failed: 0, pending: 0 }
+        ),
+      ])
+    ),
+  };
+}
+
+/** Keep prompt digests in reports without publishing the private prompt contents. */
+export function reportablePodCell<T extends { prompt?: string | undefined }>(cell: T) {
+  const { prompt: _prompt, ...record } = cell;
+  return record;
+}
+
+/** Compare the original five attempts, so the interval does not select the head reruns. */
+export function sourceInterval(readings: readonly { source: string; passes: number }[]) {
+  const clusters = new Map<string, { passes: number; runs: number }>();
+  for (const { source, passes } of readings) {
+    const cluster = clusters.get(source) ?? { passes: 0, runs: 0 };
+    cluster.passes += passes;
+    cluster.runs += SEPARATE_POD_RUNS;
+    clusters.set(source, cluster);
+  }
+  const rates = [...clusters.values()].map(({ passes, runs }) => passes / runs);
+  const n = rates.length;
+  if (n === 0) return { sources: 0, mean: undefined, interval95: undefined };
+  const mean = rates.reduce((total, p) => total + p, 0) / n;
+  if (n === 1) return { sources: n, mean, interval95: undefined };
+  const samples = new Float64Array(4096);
+  let seed = 20261203;
+  for (let draw = 0; draw < samples.length; draw++) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      sum += rates[Math.floor(((seed >>> 0) / 2 ** 32) * n)] ?? 0;
+    }
+    samples[draw] = sum / n;
+  }
+  samples.sort();
+  return { sources: n, mean, interval95: [samples[102], samples[3993]] };
+}

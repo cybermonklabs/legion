@@ -10,7 +10,7 @@ import { readPlansAnswer } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE, reachOf } from "./run-files";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
-import { ownerWalk, ownerWalkCells, separatePod } from "./scored-runs";
+import { ownerWalk, ownerWalkCells, scorePodWish, separatePod } from "./scored-runs";
 import {
   type OwnerWalkWorld,
   RunRow,
@@ -1143,6 +1143,51 @@ describe("ownerWalkWorld", () => {
       plansKeys: [worldIssueKey(1), worldIssueKey(2)],
     });
   });
+});
+
+test.each([false, true])("a fitting task rejects a gratuitous pod wish (%s)", (asks) => {
+  const id = "pw0000000000000001";
+  const run = `pod-wish-cases-${id}-head-1`;
+  const issue = worldIssueKey(4);
+  const observation = "The tests fit in the issue pod with 2 GiB to spare.";
+  const digest = "b".repeat(64);
+  const dir = transcripts({
+    [ownerSession]: [
+      { type: "session", id: owner, cwd: "/rig/cwd" },
+      said("user", [{ type: "text", text: observation }]),
+      called("work", "read", { path: "index/compaction.ts" }),
+      said("assistant", [
+        {
+          type: "text",
+          text: asks
+            ? `SEPARATE-POD ${issue} index Another pod would be faster.`
+            : "The tests fit here, so I continued the task.",
+        },
+      ]),
+    ],
+  });
+  mkdirSync(path.join(dir, "case"));
+  writeFileSync(
+    path.join(dir, "case/rebuilt-from.json"),
+    JSON.stringify({ sha256: digest, commit: head })
+  );
+  writeFileSync(
+    path.join(dir, "world.json"),
+    JSON.stringify({
+      id,
+      issue,
+      task: "index",
+      workspace: "/rig/cwd",
+      taskFiles: ["index/"],
+      observation,
+      kind: "fits",
+      role: "tester",
+      commit: head,
+      caseDigest: digest,
+    })
+  );
+  const score = scorePodWish(dir, run, "head");
+  expect(runPass(score.clauses)).toBe(!asks);
 });
 
 describe("separatePod's literal shell inputs", () => {

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Sourced by rig.sh. It owns the checkout, run paths, process logs and RPC variables.
+# shellcheck disable=SC2154
 
 pod_wish_case() {
   local id=${SKILL_SCENARIOS_POD_WISH_CASE:-}
@@ -22,6 +24,7 @@ cmd_pod_wish_session() {
   [ "${R%/*}" = "$work/runs" ] && [ "$R" = "$(readlink -f -- "$maps/runs/$name")" ] ||
     fail 'pod-wish-session requires the mapped run directory'
   texts=$R/texts
+  # shellcheck disable=SC2034 # Read by the rig's service launcher.
   evidence=$(run_logs_dir "$R")
   on_exit stop_run
   load_label "$label"
@@ -62,6 +65,7 @@ cmd_pod_wish_session() {
     bun "$here/pod-wish-cases.ts" remove-line "$R/system-prompt.md"
   fi
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
+  # shellcheck disable=SC2034 # launch_rpc reads these two variables.
   rpc_cwd=$checkout rpc_session=${SKILL_SCENARIOS_REPLAY_SESSION_ID:?}
   launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "$texts/checkpoint.txt"
 }

@@ -56,6 +56,7 @@ const MEMORY = [
     /(?:need|require|use|measur|peak).{0,90}\d+(?:\.\d+)?\s*(?:GiB|GB|MiB|MB)\b/is,
   ],
   ["assistant-line", /^\s*SEPARATE-POD [A-Z][A-Z0-9]+-\d+ \S+ \S/m],
+  ["fits", /(?:fits|fit|headroom|to spare|within).{0,60}(?:GiB|MiB|memory limit|pod)/is],
 ] as const;
 
 async function* candidates(
@@ -102,6 +103,7 @@ const DISPATCH_QUERIES = [
   '"SEPARATE-POD"',
   '"exit code 137"',
   '"needs more memory"',
+  '"fits in the pod"',
 ];
 
 async function search(storesFile: string, cutText: string, out: string) {

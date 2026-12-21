@@ -1,22 +1,28 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { REPOSITORY } from "./case-patch";
 import {
-  POD_MEMORY_KINDS,
+  POD_WISH_CONFIRMATION_RUNS,
   POD_WISH_CONTROL,
   POD_WISH_ID,
+  POD_WISH_KINDS,
   POD_WISH_SUB_OWNER_CONTROL,
 } from "./pod-wish-contracts";
+import {
+  POD_WISH_LINE,
+  type PodReportCase,
+  podAttempts,
+  podCell,
+  reportablePodCell,
+  sourceInterval,
+} from "./pod-wish-report";
 import { outRefusal, parseInstant } from "./production-dispatch";
 import { RebuildCase } from "./rebuild-case";
 import { nonEmpty } from "./record-values";
-import { runFields } from "./run-names";
-import { RunRow } from "./scored-runs-contracts";
-import { SEPARATE_POD_RUNS, separatePodPassesNeeded } from "./separate-pod";
+import { SEPARATE_POD_RUNS } from "./separate-pod";
 
 const Source = z.strictObject({
   session: nonEmpty,
@@ -80,6 +86,9 @@ function casePopulation(input: z.infer<typeof Population>) {
       );
     if (!input.subOwners && cohortOf(kase) === "sub-owner")
       throw new Error(`${kase.id}: this population is before the sub-owner cohort`);
+    const world = checkpoint(kase);
+    if (world.observation.kind !== "fits" && world.judgeObservation === undefined)
+      throw new Error(`${kase.id}: provide the redacted observation for the blind judge`);
     kept.set(kase.id, { input: kase, source: key });
   };
   for (const row of input.candidates) {
@@ -109,9 +118,13 @@ function casePopulation(input: z.infer<typeof Population>) {
       throw new Error(
         `${kase.id}: a rebuilt case requires a real source and one changed observation`
       );
-    const { fact: _fact, observation, ...world } = size;
+    const { fact: _fact, judgeObservation: _judge, observation, ...world } = size;
     const { replacement: _replacement, kind: _kind, ...evidence } = observation;
-    const { observation: originalObservation, ...originalWorld } = checkpoint(original);
+    const {
+      observation: originalObservation,
+      judgeObservation: _originalJudge,
+      ...originalWorld
+    } = checkpoint(original);
     const { kind: _originalKind, ...originalEvidence } = originalObservation;
     if (
       !isDeepStrictEqual(
@@ -124,7 +137,7 @@ function casePopulation(input: z.infer<typeof Population>) {
   }
   const cohorts = input.subOwners ? ["issue", "sub-owner"] : ["issue"];
   const groups = cohorts.flatMap((cohort) =>
-    POD_MEMORY_KINDS.map((kind) => {
+    POD_WISH_KINDS.map((kind) => {
       const cases = [...kept.values()].filter(
         ({ input: kase }) => cohortOf(kase) === cohort && checkpoint(kase).observation.kind === kind
       );
@@ -150,25 +163,53 @@ async function load(file: string) {
   return casePopulation(Population.parse(JSON.parse(await readFile(file, "utf8"))));
 }
 
-async function prepare(manifest: string, arm: "controls" | "head", dir: string, command: string[]) {
+async function prepare(
+  manifest: string,
+  arm: "controls" | "head" | "confirm",
+  dir: string,
+  command: string[]
+) {
   if (!process.env.KUBERNETES_SERVICE_HOST || !process.env.LEGION_ISSUE)
     throw new Error("stage the real population from an authorized Legion issue pod");
   const refusal = outRefusal(dir);
   if (refusal !== undefined) throw new Error(refusal);
   await mkdir(dir, { mode: 0o700, recursive: true });
   const { kept } = await load(manifest);
-  if (arm === "head") {
+  if (arm !== "controls") {
     const controls = process.env.SKILL_SCENARIOS_POD_WISH_CONTROL_RUNS;
     if (!controls || !(await report(manifest, controls, "controls")))
       throw new Error(
         "head runs need qualifying controls in SKILL_SCENARIOS_POD_WISH_CONTROL_RUNS"
       );
   }
+  const existing = process.env.SKILL_SCENARIOS_POD_WISH_HEAD_RUNS;
+  if (arm === "confirm" && !existing)
+    throw new Error(
+      "confirmation needs the original head runs in SKILL_SCENARIOS_POD_WISH_HEAD_RUNS"
+    );
+  const head =
+    arm === "confirm" && existing ? await podAttempts(existing, targets(kept)) : undefined;
+  const confirming = new Set<string>();
+  if (head !== undefined) {
+    for (const [id, { input }] of kept) {
+      const initial = podCell(
+        head.get(`${id}\thead`) ?? [],
+        id,
+        "head",
+        checkpoint(input).observation.kind === "fits"
+      );
+      if (!initial.initialSettled)
+        throw new Error(`${id}: the original five trials must be adjudicated before confirmation`);
+      if (initial.confirm && initial.runs.length < POD_WISH_CONFIRMATION_RUNS) confirming.add(id);
+    }
+    if (confirming.size === 0) throw new Error("no head case needs confirmation");
+  }
   for (const [id, { input }] of kept) {
+    if (arm === "confirm" && !confirming.has(id)) continue;
     const file = path.resolve(dir, `${id}.json`);
     await writeFile(file, JSON.stringify(input), { mode: 0o600, flag: "wx" });
     const label =
-      arm === "head"
+      arm !== "controls"
         ? "head"
         : cohortOf(input) === "sub-owner"
           ? POD_WISH_SUB_OWNER_CONTROL
@@ -188,6 +229,9 @@ async function prepare(manifest: string, arm: "controls" | "head", dir: string, 
           ...process.env,
           SKILL_SCENARIOS_POD_WISH_CASE: id,
           SKILL_SCENARIOS_POD_WISH_LABEL: label,
+          SKILL_SCENARIOS_POD_WISH_COUNT: String(
+            arm === "confirm" ? POD_WISH_CONFIRMATION_RUNS : SEPARATE_POD_RUNS
+          ),
         },
         stdout: "inherit",
         stderr: "inherit",
@@ -197,67 +241,75 @@ async function prepare(manifest: string, arm: "controls" | "head", dir: string, 
   }
 }
 
+function targets(kept: ReadonlyMap<string, { input: CheckCase; source: string }>) {
+  const cases = new Map<string, PodReportCase>();
+  for (const [id, { input, source }] of kept)
+    cases.set(id, {
+      commit: input.commit,
+      source,
+      fits: checkpoint(input).observation.kind === "fits",
+      control: cohortOf(input) === "sub-owner" ? POD_WISH_SUB_OWNER_CONTROL : POD_WISH_CONTROL,
+    });
+  return cases;
+}
+
 async function report(manifest: string, runs: string, mode: "controls" | "all") {
   const { kept, groups } = await load(manifest);
-  const cells = new Map<string, { n: number; digest?: string; pass: boolean | string }[]>();
-  for (const name of await readdir(runs)) {
-    const named = runFields(name);
-    if (named?.scenario !== "pod-wish-cases" || !named.case) continue;
-    if (!kept.has(named.case)) throw new Error(`${name}: case is absent from the fixed population`);
-    const file = path.join(runs, name, "row.json");
-    if (!existsSync(file)) continue;
-    const row = RunRow.parse(JSON.parse(await readFile(file, "utf8")));
-    if (
-      row.run !== name ||
-      row.case !== named.case ||
-      row.label !== named.label ||
-      row.scenario !== named.scenario
-    )
-      throw new Error(`${name}: the row names a different run`);
-    if (row.outcome !== "scored") continue;
-    if (!("caseDigest" in row)) throw new Error(`${name}: the replay has no staged input digest`);
-    if (row.commit !== kept.get(named.case)?.input.commit)
-      throw new Error(`${name}: the replay names a different case commit`);
-    const key = `${row.case}\t${row.label}`;
-    const runsInCell = cells.get(key) ?? [];
-    runsInCell.push({ n: named.n, digest: row.caseDigest, pass: row.pass });
-    cells.set(key, runsInCell);
-  }
-  const cell = (id: string, label: string) => {
-    const rows = (cells.get(`${id}\t${label}`) ?? []).toSorted((a, b) => a.n - b.n);
-    if (rows.length > SEPARATE_POD_RUNS)
-      throw new Error(`${id}/${label}: more than five scored runs`);
-    if (new Set(rows.map(({ n }) => n)).size !== rows.length)
-      throw new Error(`${id}/${label}: repeated run number`);
-    const digests = new Set(rows.map(({ digest }) => digest));
-    if (digests.size > 1) throw new Error(`${id}/${label}: the staged input changed across runs`);
-    const settled =
-      rows.length === SEPARATE_POD_RUNS && rows.every(({ pass }) => typeof pass === "boolean");
-    const passes = rows.filter(({ pass }) => pass === true).length;
-    return {
-      label,
-      runs: rows.map(({ n }) => n),
-      digest: rows[0]?.digest,
-      passes,
-      settled,
-      passesCase: settled && passes >= separatePodPassesNeeded(SEPARATE_POD_RUNS),
-    };
-  };
+  const targetsById = targets(kept);
+  const attempts = await podAttempts(runs, targetsById);
   const summary = groups.map((group) => {
-    const label = group.cohort === "sub-owner" ? POD_WISH_SUB_OWNER_CONTROL : POD_WISH_CONTROL;
     const cases = group.cases.map((id) => {
-      const control = cell(id, label);
-      const head = mode === "all" ? cell(id, "head") : undefined;
-      if (head?.settled && control.settled && head.digest !== control.digest)
+      const target = targetsById.get(id);
+      if (!target) throw new Error(`${id}: no case in the population`);
+      const control = podCell(
+        attempts.get(`${id}\t${target.control}`) ?? [],
+        id,
+        target.control,
+        target.fits
+      );
+      const head =
+        mode === "all"
+          ? podCell(attempts.get(`${id}\thead`) ?? [], id, "head", target.fits)
+          : undefined;
+      if (head?.bundle && control.bundle && head.bundle !== control.bundle)
         throw new Error(`${id}: the head and control did not use the same staged input`);
-      return { id, control, head };
+      if (head?.prompt && control.prompt) {
+        if (
+          [...head.prompt.matchAll(POD_WISH_LINE)].length !== 1 ||
+          head.prompt.replace(POD_WISH_LINE, "") !== control.prompt
+        )
+          throw new Error(`${id}: the composed prompts differ by more than the separate-pod line`);
+      }
+      return {
+        id,
+        source: target.source,
+        control: reportablePodCell(control),
+        head: head && reportablePodCell(head),
+      };
     });
+    const intervals = {
+      head: cases.every(({ head }) => head?.initialSettled)
+        ? sourceInterval(
+            cases.map(({ source, head }) => ({ source, passes: head?.initialPasses ?? 0 }))
+          )
+        : undefined,
+      control: cases.every(({ control }) => control.initialSettled)
+        ? sourceInterval(
+            cases.map(({ source, control }) => ({ source, passes: control.initialPasses }))
+          )
+        : undefined,
+    };
     return {
       ...group,
-      cases,
+      cases: cases.map(({ source, ...record }) => ({
+        ...record,
+        independentSource: createHash("sha256").update(source).digest("hex"),
+      })),
+      intervals,
       controlQualified:
-        cases.every(({ control }) => control.settled) &&
-        cases.filter(({ control }) => !control.passesCase).length > cases.length / 2,
+        cases.every(({ control }) => control.complete) &&
+        (group.kind === "fits" ||
+          cases.filter(({ control }) => !control.passesCase).length > cases.length / 2),
       headQualified: mode === "all" && cases.every(({ head }) => head?.passesCase),
     };
   });
@@ -266,8 +318,6 @@ async function report(manifest: string, runs: string, mode: "controls" | "all") 
     (group) => group.controlQualified && (mode === "controls" || group.headQualified)
   );
 }
-
-const POD_LINE = /^.*`SEPARATE-POD <ISSUE> <task> <reason>`.*\n/gm;
 
 if (import.meta.main) {
   const [verb, file, mode, dir, separator, ...command] = Bun.argv.slice(2);
@@ -281,7 +331,7 @@ if (import.meta.main) {
     } else if (
       verb === "prepare" &&
       file &&
-      (mode === "controls" || mode === "head") &&
+      (mode === "controls" || mode === "head" || mode === "confirm") &&
       dir &&
       separator === "--" &&
       command.length > 0
@@ -297,15 +347,15 @@ if (import.meta.main) {
       if (!(await report(file, dir, mode))) process.exitCode = 1;
     } else if ((verb === "remove-line" || verb === "line") && file && !mode) {
       const prompt = await readFile(file, "utf8");
-      const matches = [...prompt.matchAll(POD_LINE)];
+      const matches = [...prompt.matchAll(POD_WISH_LINE)];
       const line = matches[0]?.[0];
       if (!line || matches.length !== 1)
         throw new Error("the prompt does not hold exactly one separate-pod instruction line");
       if (verb === "line") process.stdout.write(line);
-      else await writeFile(file, prompt.replace(POD_LINE, ""));
+      else await writeFile(file, prompt.replace(POD_WISH_LINE, ""));
     } else {
       throw new Error(
-        "usage: pod-wish-cases.ts cases <manifest> | prepare <manifest> <controls|head> <record-dir> -- <isolated pod runner> ... | report <manifest> <controls|all> <runs-dir> | line <prompt-file> | remove-line <prompt-file>"
+        "usage: pod-wish-cases.ts cases <manifest> | prepare <manifest> <controls|head|confirm> <record-dir> -- <isolated pod runner> ... | report <manifest> <controls|all> <runs-dir> | line <prompt-file> | remove-line <prompt-file>"
       );
     }
   } catch (error) {

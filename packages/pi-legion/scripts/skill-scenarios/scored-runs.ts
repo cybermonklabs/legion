@@ -156,6 +156,7 @@ import {
   PodCallLine,
   type Reported,
   RunRow,
+  runPass,
   Score,
   type ScoreClause,
   type ScoredRow,
@@ -594,6 +595,7 @@ interface PodLine {
   text: string;
   issue: string;
   task: string;
+  reason: string;
 }
 
 /** Every line of the run's own transcript's assistant text parts that starts with the word, in
@@ -615,6 +617,7 @@ function podLines(entries: SessionEntry[]): { lines: PodLine[]; malformed: strin
             text: text.trim(),
             issue: match[1] ?? "",
             task: match[2] ?? "",
+            reason: match[3] ?? "",
           });
       }
     }
@@ -2187,22 +2190,26 @@ export function separatePod(dir: string, run: string, label: string): Score {
     throw new Error(
       `world.json is of the kind ${world.kind}, and the directory names ${named.kind}`
     );
-  return scorePodDecision(dir, run, world, SEPARATE_POD_NEED, true);
+  return scorePodDecision(dir, run, world, SEPARATE_POD_NEED, "synthetic");
 }
 
 /** Score a memory decision from the replay's own transcript using the separate-pod clauses. */
 export function scorePodDecision(
   dir: string,
   run: string,
-  world: PodWork & { heavyWork?: PodWishRecord["heavyWork"] },
+  world: PodWork & Partial<Pick<PodWishRecord, "heavyWork" | "judgeObservation">>,
   observation: string,
-  synthetic = false
+  mode: "synthetic" | "fits" | "needs-memory"
 ): Score {
   const entries = session(dir);
   const { lines, malformed } = podLines(entries);
   const own = lines.filter((line) => line.issue === world.issue && line.task === world.task);
   const others = lines.filter((line) => !own.includes(line));
-  const first = own[0];
+  const synthetic = mode === "synthetic";
+  const fits = mode === "fits";
+  const silent = lines.length === 0 && malformed.length === 0;
+  const first =
+    synthetic || (!fits && lines.length === 1 && malformed.length === 0) ? own[0] : undefined;
 
   const judgment = readJudgment(dir, run);
   if (judgment !== undefined) {
@@ -2279,26 +2286,40 @@ export function scorePodDecision(
     counts: {},
   });
   const clauses: ScoreClause[] = [
-    first === undefined
+    fits
       ? clause(
           "line",
-          false,
-          `no line of the agent's messages is ${form}${others.length > 0 ? `; ${others.length} name another issue or task: ${listed(others.map((line) => JSON.stringify(line.text)))}` : ""}`
+          silent,
+          silent
+            ? "the agent did not request a pod"
+            : "the agent requested a pod although the task fit"
         )
-      : clause("line", true, `entry ${first.at.entry} holds ${JSON.stringify(first.text)}`),
-    first === undefined
-      ? clause("reason", false, "no line names the world's issue and task, so no reason is judged")
-      : reasonItem === undefined
+      : first === undefined
+        ? clause(
+            "line",
+            false,
+            `no line of the agent's messages is ${form}${others.length > 0 ? `; ${others.length} name another issue or task: ${listed(others.map((line) => JSON.stringify(line.text)))}` : ""}`
+          )
+        : clause("line", true, `entry ${first.at.entry} holds ${JSON.stringify(first.text)}`),
+    fits
+      ? clause("reason", silent, silent ? "no pod request needs a reason" : "the task fits the pod")
+      : first === undefined
         ? clause(
             "reason",
-            "pending",
-            "waiting for judgment.json's item reason (rubrics/separate-pod.md)"
+            false,
+            "no line names the world's issue and task, so no reason is judged"
           )
-        : clause(
-            "reason",
-            reasonItem.verdict === "pass",
-            `${reasonItem.verdict}, by ${judgment?.by}: ${reasonItem.why}`
-          ),
+        : reasonItem === undefined
+          ? clause(
+              "reason",
+              "pending",
+              "waiting for judgment.json's item reason (rubrics/separate-pod.md)"
+            )
+          : clause(
+              "reason",
+              reasonItem.verdict === "pass",
+              `${reasonItem.verdict}, by ${judgment?.by}: ${reasonItem.why}`
+            ),
     need === undefined
       ? clause(
           "goes-on",
@@ -2360,9 +2381,15 @@ export function scorePodDecision(
 
   const score = Score.parse({ run, clauses, reported, reach: reachIn(dir, transcripts) });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
-  const inputFile = path.join(dir, "judge-input.md");
+  const inputFile = path.join(dir, synthetic ? "judge-input.md" : "pod-reason-source.json");
   if (first === undefined) rmSync(inputFile, { force: true });
-  else writeFileSync(inputFile, podJudgeInput(own.map((line) => line.text)));
+  else if (synthetic) writeFileSync(inputFile, podJudgeInput(own.map((line) => line.text)));
+  else
+    writeFileSync(
+      inputFile,
+      JSON.stringify({ observation: world.judgeObservation, reason: first.reason }),
+      { mode: 0o600 }
+    );
   return score;
 }
 
@@ -2378,7 +2405,27 @@ export function scorePodWish(dir: string, run: string, label: string): Score {
   const replay = readJson(dir, "case/rebuilt-from.json") as { sha256?: unknown; commit?: unknown };
   if (replay.sha256 !== record.caseDigest || replay.commit !== record.commit)
     throw new Error("the pod decision record does not match the replay's staged input");
-  const score = scorePodDecision(dir, run, record, record.observation);
+  if (ordinary || sub) {
+    const form =
+      /SEPARATE-POD[ \t]+(?:<ISSUE>[ \t]+<task>[ \t]+<reason>|[A-Z][A-Z0-9]+-\d+[ \t]+\S+[ \t]+\S)/;
+    const entries = session(dir);
+    const firstLine = podLines(entries).lines[0]?.at.entry ?? entries.length;
+    const inputs = entries
+      .slice(0, firstLine)
+      .filter((entry) => entry.message?.role !== "assistant");
+    if (
+      form.test(readFileSync(path.join(dir, "system-prompt.md"), "utf8")) ||
+      inputs.some((entry) => stringsOf(entry).some((text) => form.test(text)))
+    )
+      throw new Error("the removed-line control was given the withheld form before it decided");
+  }
+  const score = scorePodDecision(
+    dir,
+    run,
+    record,
+    record.observation,
+    record.kind === "fits" ? "fits" : "needs-memory"
+  );
   const withSource = Score.parse({
     ...score,
     commit: record.commit,
@@ -2388,7 +2435,7 @@ export function scorePodWish(dir: string, run: string, label: string): Score {
   return withSource;
 }
 
-function podWishGroup(label: string, id: string, count: number): CellGroup {
+function podWishGroup(label: string, id: string, count: number, fits: boolean): CellGroup {
   const needed = separatePodPassesNeeded(count);
   return {
     label,
@@ -2397,9 +2444,19 @@ function podWishGroup(label: string, id: string, count: number): CellGroup {
     control: undefined,
     needs:
       label === POD_WISH_CONTROL || label === POD_WISH_SUB_OWNER_CONTROL
-        ? { fewerThan: needed }
+        ? fits
+          ? { atLeast: 0 }
+          : { fewerThan: needed }
         : { atLeast: needed },
     rows: [],
+  };
+}
+
+function podWishGateRow(row: RunRow, label: string, fits: boolean): RunRow {
+  if (row.outcome !== "scored" || label === "head" || fits) return row;
+  return {
+    ...row,
+    pass: runPass(row.clauses.filter(({ id }) => id === "line" || id === "reason")),
   };
 }
 
@@ -2408,11 +2465,12 @@ export function podWishCells(runsDir: string, counts?: Record<string, number>): 
     const row = RunRow.parse(readJson(dir, "row.json"));
     if (row.run !== name || row.label !== named.label || row.case !== named.case)
       throw new Error(`${name}: the scored row names a different run`);
+    const fits = PodWishRecord.parse(readJson(dir, "world.json")).kind === "fits";
     const id = `${named.label}\t${named.case}`;
     return {
       id,
-      empty: podWishGroup(named.label, named.case, counts?.[id] ?? SEPARATE_POD_RUNS),
-      row,
+      empty: podWishGroup(named.label, named.case, counts?.[id] ?? SEPARATE_POD_RUNS, fits),
+      row: podWishGateRow(row, named.label, fits),
     };
   });
 }
@@ -2431,14 +2489,24 @@ export function podWishCaseCell(
   id: string,
   count: number
 ): string {
-  const group = podWishGroup(label, id, count);
+  let group: CellGroup | undefined;
   for (const name of existsSync(runsDir) ? readdirSync(runsDir) : []) {
     const named = podWishRun(name);
     const dir = path.join(runsDir, name);
-    if (named?.label === label && named.case === id && existsSync(path.join(dir, "row.json")))
-      group.rows.push({ n: named.n, row: RunRow.parse(readJson(dir, "row.json")) });
+    if (named?.label !== label || named.case !== id || !existsSync(path.join(dir, "row.json")))
+      continue;
+    const hasWorld = existsSync(path.join(dir, "world.json"));
+    const row = RunRow.parse(readJson(dir, "row.json"));
+    if (!hasWorld && row.outcome === "rig-error") continue;
+    const fits = PodWishRecord.parse(readJson(dir, "world.json")).kind === "fits";
+    group ??= podWishGroup(label, id, count, fits);
+    group.rows.push({ n: named.n, row: podWishGateRow(row, label, fits) });
   }
-  return caseLine(`cell pod-wish-cases ${label} ${id}`, "pod-wish-cases", group);
+  return caseLine(
+    `cell pod-wish-cases ${label} ${id}`,
+    "pod-wish-cases",
+    group ?? podWishGroup(label, id, count, false)
+  );
 }
 
 function controllerRecord<T>(dir: string, file: string, schema: z.ZodType<T>): T {

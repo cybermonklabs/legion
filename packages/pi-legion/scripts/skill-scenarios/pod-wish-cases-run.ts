@@ -39,6 +39,7 @@ async function run(file: string, dir: string, id: string, command: string[]): Pr
       taskFiles: world.taskFiles,
       observation,
       kind: world.observation.kind,
+      judgeObservation: world.judgeObservation,
       role: world.role,
       commit: bundle.commit,
       caseDigest: createHash("sha256").update(contents).digest("hex"),

@@ -608,12 +608,10 @@ if [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_
   export RIG_TEXTS_PREBUILT_KEY="${SKILL_SCENARIOS_PREBUILT_KEY:-}"
   export RIG_TEXTS_REQUIRE_PREBUILT="${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}"
 fi
-# Each `rig.sh run`, `rig.sh batch`, `rig.sh batch-scored` and `rig.sh live-read` shell walks its
-# processes at its exit (stop_run, stop_batch), so each is a child subreaper, and every process it
-# starts stays below it (scripts/e2e/lib/subreaper.sh); the other commands walk no run's processes
-# and run as they are.
+# Run shells that clean up subprocesses use a child subreaper to keep descendants below their
+# owner (scripts/e2e/lib/subreaper.sh). Commands that launch no run need no subreaper.
 case ${1:-} in
-  run | batch | batch-scored | live-read)
+  run | batch | batch-scored | live-read | pod-wish-session)
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/subreaper.sh
     . "$root/scripts/e2e/lib/subreaper.sh"
     ;;
