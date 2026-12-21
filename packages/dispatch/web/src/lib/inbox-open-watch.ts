@@ -498,23 +498,11 @@ function judged(
   return INBOX_ENTRY_CHECK.accepted;
 }
 
-type LowerBound = { readonly at: number; readonly hold: InboxOpenIncomplete };
-
-/** The open's lower bound at `now`: the hold its last pass stopped at, still holding then, or the
- *  last hold a pass got past and when. */
-function lowerBound(open: OpenWatch, now: number): LowerBound {
-  return open.holding !== undefined
-    ? { at: now, hold: open.holding }
-    : (open.released ?? { at: now, hold: INBOX_OPEN_INCOMPLETE.targetUnpainted });
-}
-
-function missedPaint(
-  open: OpenWatch,
-  bound = lowerBound(open, performance.now())
-): InboxOpenWatchRecord | undefined {
+function missedPaint(open: OpenWatch): InboxOpenWatchRecord | undefined {
   const { acts, journal } = open;
   const last = journal.last;
   if (last === undefined) return;
+  const now = performance.now();
   const checks: Partial<Record<InboxEntryCheck, number>> = {};
   const received = journal.received.map((entry, index) => {
     const held = index < journal.held;
@@ -591,6 +579,10 @@ function missedPaint(
     at_ms: msFromPress(open, act.at),
     ...(beforePaint ? { before_paint: true as const } : {}),
   });
+  const bound =
+    open.holding !== undefined
+      ? { at: now, hold: open.holding }
+      : (open.released ?? { at: now, hold: INBOX_OPEN_INCOMPLETE.targetUnpainted });
   const changes = keepRecords(journal.changes, () => 0);
   const record = {
     changes: changes.kept.map(({ at, change, identifier }) => ({
@@ -671,9 +663,6 @@ export function waitForInboxOpen(
   }
 ): (ends?: boolean) => boolean {
   let frameBound: Draw | undefined;
-  // The lower bound the result had when the estimate was taken: a hold that came after that
-  // completion bounds no end at the estimate.
-  let completion: LowerBound | undefined;
   let painted = false;
   // The end rule reads when each element was put into the page and the entries this watch was
   // offered, from the press where the press holds the page, else from this arming; it and a
@@ -785,9 +774,9 @@ export function waitForInboxOpen(
   /** Ends the open at the watch's estimate where it took one, with the record of why no native
    *  paint ended it where that record can be made: the result was then complete but for its
    *  native paint. A result drawing again since ends there only where the open ends with the watch
-   *  (`ends`, or the open no longer current), its record naming the hold its last pass stopped at
-   *  and the lower bound its completion had; while the open goes on, the redrawn result's own end
-   *  is still to come. Says whether it ended the open. */
+   *  (`ends`, or the open no longer current), its record naming the hold still holding, which
+   *  bounds it below at this moment as staying would; while the open goes on, the redrawn result's
+   *  own end is still to come. Says whether it ended the open. */
   const endAtEstimate = (ends = false): boolean => {
     const draw = frameBound;
     if (draw === undefined || !draws.isWatching(receive)) return false;
@@ -795,7 +784,7 @@ export function waitForInboxOpen(
     const { attempt, rethrow } = failuresCollected("An Inbox open's missed-paint record failed");
     let missed: InboxOpenWatchRecord | undefined;
     attempt(() => {
-      missed = missedPaint(open, open.drawing ? completion : undefined);
+      missed = missedPaint(open);
     });
     output(draw, missed);
     rethrow();
@@ -847,7 +836,6 @@ export function waitForInboxOpen(
       return;
     }
     frameBound = draw;
-    completion = lowerBound(open, draw.at);
     const waitNative = (wait: number) => {
       clearTimeout(timeout);
       timeout = setTimeout(() => {
