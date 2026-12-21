@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
@@ -121,9 +122,20 @@ func (s *session) resolveExtensions() error {
 	resolved, err := bundle.Resolve(s.def, s.head.Spec.ClientDefinition, s.d.cfg.Extensions, s.d.cfg.Bundles, workspace)
 	if err != nil {
 		s.extensionHooks, s.extensionServers = nil, nil
+		s.bundleSkills, s.bundleAgents = nil, nil
 		return err
 	}
 	s.extensionHooks = append(resolved.Hooks, s.inheritedHooks...)
 	s.extensionServers = resolved.MCPServers
+	s.bundleSkills, s.bundleAgents = resolved.Skills, resolved.Agents
 	return s.checkExtensionHandlers()
+}
+
+func bundledAgent(agents []agentdef.Definition, name string) (agentdef.Definition, bool) {
+	for _, def := range agents {
+		if def.Name == name {
+			return def, true
+		}
+	}
+	return agentdef.Definition{}, false
 }

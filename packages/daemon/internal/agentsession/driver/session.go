@@ -13,9 +13,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -39,19 +39,21 @@ type session struct {
 	// to (nil for none); base is the tools its authority allows; allowed is those it may call now:
 	// the tools its window's head offers, and only the driver-placed ones while it has no
 	// workspace.
-	def       agentdef.Definition
-	routes    []modelcall.Route
-	reqHead   reqctx.Head
-	setupErr  error
-	bound     []string
-	base      []string
-	allowed   []string
-	depth     int
-	workspace *event.WorkspaceRef
+	def              agentdef.Definition
+	routes           []modelcall.Route
+	reqHead          reqctx.Head
+	setupErr         error
+	bound            []string
+	base             []string
+	allowed          []string
+	depth            int
+	workspace        *event.WorkspaceRef
 	extensionHooks   []hooks.Spec
 	extensionServers []mcpclient.ServerSpec
 	inheritedHooks   []hooks.Spec
 	extensionErr     error
+	bundleSkills     []agentdef.Skill
+	bundleAgents     []agentdef.Definition
 
 	state core.State
 	// fed is the newest seq the driver has fed to Step, or read up to.
@@ -309,7 +311,7 @@ func (s *session) setup() {
 	s.extensionErr = s.resolveExtensions()
 	s.base = s.d.tools.Allowed(def.Tools, s.bound)
 	s.reqHead = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules}
-	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err != nil {
+	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills, s.bundleSkills...); err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
 		return
 	}
@@ -326,6 +328,11 @@ func (s *session) setup() {
 func (s *session) definition() (agentdef.Definition, error) {
 	spec := s.head.Spec
 	if spec.AgentDigest == "" {
+		for _, b := range s.d.cfg.Bundles {
+			if def, ok := bundledAgent(b.Agents, spec.Agent); ok {
+				return def, nil
+			}
+		}
 		return s.d.cfg.Agents(spec.Agent)
 	}
 	_, body, err := s.log().AgentDefinition(s.ctx(), spec.AgentDigest)
@@ -368,7 +375,7 @@ func (s *session) placeable(names []string) []string {
 func (s *session) newWindowHead() event.WindowHead {
 	head, base := s.reqHead, s.base
 	if def, err := s.definition(); err == nil {
-		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err == nil {
+		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills, s.bundleSkills...); err == nil {
 			head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
 			base = s.d.tools.Allowed(def.Tools, s.bound)
 		}

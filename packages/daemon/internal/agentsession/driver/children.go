@@ -30,9 +30,16 @@ func (r *refusal) Error() string { return r.err.Error() }
 // so a task call run again after a crash finds the child the first run made. The task reaches the
 // child as its first input, which wakes it.
 func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
-	def, err := s.d.cfg.Agents(c.Agent)
-	if err != nil {
-		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
+	def, indexed := bundledAgent(s.bundleAgents, c.Agent)
+	if !indexed {
+		var err error
+		def, err = s.d.cfg.Agents(c.Agent)
+		if err != nil {
+			return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
+		}
+	}
+	if len(def.Raw) == 0 {
+		return uuid.Nil, &refusal{fmt.Errorf("agent %q has no definition body to pin", c.Agent)}
 	}
 	digest, err := s.log().PutAgentDefinition(ctx, c.Agent, def.Raw)
 	if err != nil {
@@ -58,7 +65,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	}
 	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
 		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,
-		Items: []event.Item{event.Text(event.RoleUser, c.Task)},
+		Items:          []event.Item{event.Text(event.RoleUser, c.Task)},
 		InheritedHooks: inheritedHooks,
 	})
 	if err != nil {

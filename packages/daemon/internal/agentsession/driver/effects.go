@@ -136,6 +136,17 @@ func (s *session) runTool(call core.CallID) error {
 	if s.extensionErr != nil {
 		return s.refuseTool(plan, s.extensionErr.Error())
 	}
+	if plan.Placement == event.PlacementDriver {
+		var mcpCall bool
+		if s.d.mcp.plan != nil {
+			_, mcpCall = s.d.mcp.plan(s, s.replyCalls[call])
+		}
+		if !mcpCall {
+			if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
+				return s.refuseTool(plan, problem.Error())
+			}
+		}
+	}
 	if reason := s.missingToolHook(plan); reason != "" {
 		return s.refuseTool(plan, reason)
 	}
@@ -238,29 +249,20 @@ func (s *session) toolEnv() map[string]string {
 	return env
 }
 
-// runDriverTool runs a call the driver holds (task, notes, history) or answers a call tools.Plan
-// refused with its reason, and writes the result. A call that runs is started first by a fenced
-// tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
-// call started with no result, which the next driver shows as may-have-run rather than run again.
+// runDriverTool starts a validated built-in or compiled-in call. A fenced start with no result
+// tells the next driver the call may have run and must not be sent again.
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
-	var result event.CallToolResult
-	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
-		result = event.TextResult(problem.Error(), true)
-	} else {
-		started, err := s.startDriverTool(plan)
-		if err != nil || !started {
-			return err
-		}
-		r, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
-		var refused *refusal
-		switch {
-		case errors.As(err, &refused):
-			result = event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true)
-		case err != nil:
-			return fmt.Errorf("call %s (%s): %w", plan.CallID, plan.Name, err)
-		default:
-			result = r
-		}
+	started, err := s.startDriverTool(plan)
+	if err != nil || !started {
+		return err
+	}
+	result, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
+	var refused *refusal
+	switch {
+	case errors.As(err, &refused):
+		result = event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true)
+	case err != nil:
+		return fmt.Errorf("call %s (%s): %w", plan.CallID, plan.Name, err)
 	}
 	status := event.StatusOK
 	if result.IsError {

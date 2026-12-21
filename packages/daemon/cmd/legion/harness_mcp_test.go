@@ -66,7 +66,7 @@ func TestHarnessMCPListPrintsEachServerAndItsTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := runHarnessMCPList(context.Background(), config, workspace, &stdout, &stderr)
+	code := runHarnessMCPList(context.Background(), harnessBundleSources{config: config}, workspace, &stdout, &stderr)
 	want := strings.Join([]string{
 		"server=files placement=executor protocol=2026-07-28 status=ok tools=6",
 		"  mcp__files__a", "  mcp__files__add_tool", "  mcp__files__b", "  mcp__files__big", "  mcp__files__block", "  mcp__files__echo",
@@ -89,7 +89,7 @@ func TestHarnessMCPListRefusesAConfigurationItCannotRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := runHarnessMCPList(context.Background(), config, "", &stdout, &stderr); code != 1 || stdout.Len() != 0 ||
+	if code := runHarnessMCPList(context.Background(), harnessBundleSources{config: config}, "", &stdout, &stderr); code != 1 || stdout.Len() != 0 ||
 		!strings.Contains(stderr.String(), `apify: json: unknown field "lazy"`) {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1, nothing listed, and the refused field named", code, stdout.String(), stderr.String())
 	}
@@ -195,7 +195,7 @@ func TestHarnessMCPLoginStoresTheTokenListUses(t *testing.T) {
 	}
 	var listOut, listErr bytes.Buffer
 	const want = "server=oauthsrv placement=driver protocol=2026-07-28 status=ok tools=6\n"
-	if code := runHarnessMCPList(ctx, config, "", &listOut, &listErr); code != 0 || !strings.HasPrefix(listOut.String(), want) {
+	if code := runHarnessMCPList(ctx, harnessBundleSources{config: config}, "", &listOut, &listErr); code != 0 || !strings.HasPrefix(listOut.String(), want) {
 		t.Fatalf("list after the login: exit %d, stdout %q, stderr %q; want exit 0 and %q", code, listOut.String(), listErr.String(), want)
 	}
 }

@@ -267,10 +267,8 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 type required interface{ missing() string }
 
 func decode[T required](args json.RawMessage) (T, error) {
-	var v T
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&v); err != nil {
+	v, err := filetool.DecodeArguments[T](args)
+	if err != nil {
 		return v, fmt.Errorf("the arguments do not fit the tool: %w", err)
 	}
 	if name := v.missing(); name != "" {

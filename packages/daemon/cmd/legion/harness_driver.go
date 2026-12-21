@@ -51,7 +51,7 @@ type driverFlags struct {
 	outputTokens       int
 	costLimit          float64
 	// models is harness.models of --config, which --models-file overrides.
-	models *agentdef.ModelTable
+	models     *agentdef.ModelTable
 	extensions bundle.Config
 }
 
@@ -86,6 +86,9 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	}
 	_, _, bundles, err := bundle.LoadConfig(f.extensions, dataRoot)
 	if err != nil {
+		return driver.Config{}, err
+	}
+	if err := configureHarnessInterceptor(f.extensions.BashInterceptor); err != nil {
 		return driver.Config{}, err
 	}
 	env := map[string]string{}

@@ -742,7 +742,7 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 		}
 		return s
 	}
-	definition := legionacp.AgentDefinition{Name: "reviewer", Body: "---\nmodel: test\n---\nReview the change."}
+	definition := legionacp.AgentDefinition{Name: "reviewer", Body: "---\nmodel: test\nmcpServers: {remote: {url: 'https://example.test/mcp'}}\n---\nReview the change."}
 	_, err := create(map[string]any{legionacp.KeyAgent: "implementer", legionacp.KeyAgentDefinition: definition})
 	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, legionacp.KeyAgent) || !strings.Contains(data.Detail, legionacp.KeyAgentDefinition) {
 		t.Fatalf("a session/new naming an agent and carrying one answered %v; want %s naming both keys", err, legionacp.ErrInvalidParams)
@@ -750,9 +750,9 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 
 	for _, tc := range []struct{ field, config string }{
 		{"hooks", "hooks: {PreToolUse: [{hooks: [{type: command, command: 'exit 0'}]}]}"},
-		{"mcpServers", "mcpServers: {local: {type: stdio, command: example}}"},
-		{"bearerTokenFile", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', bearerTokenFile: /private}}"},
-		{"oauth.clientSecretFile", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', oauth: {clientId: a, clientSecretFile: /private}}}"},
+		{"local: stdio", "mcpServers: {local: {type: stdio, command: example}}"},
+		{"bearerTokenFile", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', auth: bearer_file, bearerTokenFile: /private}}"},
+		{"oauth.clientSecretFile", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', auth: oauth, oauth: {clientId: a, clientSecretFile: /private}}}"},
 		{"auth", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', auth: session}}"},
 	} {
 		bad := legionacp.AgentDefinition{Name: "untrusted", Body: "---\nmodel: test\n" + tc.config + "\n---\nUntrusted."}
