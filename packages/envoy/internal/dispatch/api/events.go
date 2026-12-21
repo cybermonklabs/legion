@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -97,7 +98,7 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -109,13 +110,12 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
-	issueHeld := false
+	lastSeq, createdAt, issueHeld, err := s.issueEventSequence(r.Context(), r.PathValue("key"), viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if !atCut {
-		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
 		if answerNotModified(w, r, etag) {
 			return
@@ -124,12 +124,14 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		issueHeld = held
 	}
-	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	events := []model.Event{}
+	if issueHeld {
+		events, err = s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := eventPageAtTheCut(r.Context(), events); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -189,11 +191,12 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 // path the caller spelled (writeListAnswer). Every append to the issue advances the column in
 // the append's own transaction (events/broker.go), and nothing moves the stamp, so this one
 // statement is the whole of what the feed's validator reads.
-func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.Time, bool, error) {
+func (s *server) issueEventSequence(ctx context.Context, key string, viewer model.Viewer) (int, time.Time, bool, error) {
 	var lastSeq int
 	var createdAt time.Time
-	err := s.deps.Store.Pool.QueryRow(ctx,
-		`select last_seq, created_at from issues where key = $1`, key).Scan(&lastSeq, &createdAt)
+	err := s.deps.Store.Pool.QueryRow(asof.WithoutCut(ctx),
+		`select last_seq, created_at from public.issues where key = $1 and `+access.ProjectClause("project_key", "$2"),
+		key, access.VisibilityArgument(viewer)).Scan(&lastSeq, &createdAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, time.Time{}, false, nil
 	}

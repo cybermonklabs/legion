@@ -377,11 +377,12 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
 // (listIssueEvents), keyed apart from that feed's.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), key)
+	lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), key, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -404,7 +405,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
+	events, err := s.readOwnerEventsV2(r.Context(), who, issueOwner(key), read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

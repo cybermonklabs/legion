@@ -396,7 +396,7 @@ export function withAccount(error: unknown, account: string): Error {
 }
 
 /**
- * Whether Dispatch itself answered `404 NOT_FOUND` for the thing asked for. A router's no-route
+ * Whether Dispatch answered `404 NOT_FOUND` or `404 ISSUE_NOT_FOUND` for the thing asked for. A router's no-route
  * 404, which every build gives a path that names no route, is a `DispatchNoRouteError` and is no
  * answer about the thing: it is what tells a correction that the server predates post
  * corrections, so it is never read as a missing post.
@@ -405,7 +405,7 @@ function dispatchNotFound(error: unknown): error is DispatchServiceError {
   return (
     !(error instanceof DispatchNoRouteError) &&
     dispatchAnswered(error, 404) &&
-    error.code === "NOT_FOUND"
+    (error.code === "NOT_FOUND" || error.code === "ISSUE_NOT_FOUND")
   );
 }
 

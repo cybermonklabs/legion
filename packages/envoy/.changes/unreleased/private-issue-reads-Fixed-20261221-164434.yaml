@@ -1,5 +1,5 @@
 kind: Fixed
-body: Dispatch hides private issues from callers who cannot see their project. Issue detail reads treat a hidden issue as missing; v2 issue lists, children, maps, and issue references omit hidden issues.
+body: Issue detail, summary and event-log reads no longer show a private issue's title to callers outside its project. V2 issue lists, children, maps and issue references omit hidden issues.
 time: 2026-12-21T16:44:34Z
 custom:
     Issue: INFRA-7328

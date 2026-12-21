@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -91,7 +93,7 @@ func (s *server) issueReferenceMembers(
 		return model.Issue{}, nil, refs.References{}, err
 	}
 	if who.Viewer != nil && !viewerReads(*who.Viewer, issue.Project) {
-		return model.Issue{}, nil, refs.References{}, errorf(apicode.IssueNotFound, "no issue %s", key)
+		return model.Issue{}, nil, refs.References{}, pgx.ErrNoRows
 	}
 	closure, err := s.issueClosure(ctx, who, issue.Key)
 	if err != nil {

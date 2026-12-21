@@ -23346,7 +23346,7 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
    *  or Dispatch's own `not found`. Every other request, the write among them, gets the router's
    *  no-route 404. */
   const postFixture =
-    (postRead: "served" | "not found") =>
+    (postRead: "served" | "not found", missingIssueCode = "NOT_FOUND") =>
     async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const post = "11111111-2222-4333-8444-555555555555";
       const method = init?.method ?? "GET";
@@ -23354,7 +23354,7 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
       if (method === "GET" && /^\/api\/v1\/issues\/[^/]+$/.test(pathname)) {
         return issueStands
           ? response({ issue: { key: "CORE-1", title: "An issue", status: "todo" } })
-          : response({ code: "NOT_FOUND", error: "not found" }, 404);
+          : response({ code: missingIssueCode, error: "not found" }, 404);
       }
       const comment = pathname === `/api/v1/comments/${post}`;
       if (method === "GET" && (comment || pathname === `/api/v1/messages/${post}`)) {
@@ -23368,13 +23368,15 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
       return response({ code: "NOT_FOUND", error: `no route for ${method} ${pathname}` }, 404);
     };
 
-  test(`${tool} names what it could not find for ${name}`, async () => {
-    const error = await runWithFixture(tool, args, postFixture("not found"));
+  for (const code of ["NOT_FOUND", "ISSUE_NOT_FOUND"]) {
+    test(`${tool} names what it could not find for ${name} (${code})`, async () => {
+      const error = await runWithFixture(tool, args, postFixture("not found", code));
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain(named);
-    expect((error as Error).message).not.toContain("predates post corrections");
-  });
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain(named);
+      expect((error as Error).message).not.toContain("predates post corrections");
+    });
+  }
 
   test(`${tool} for ${name}, answered no route for the write, says the server predates post corrections`, async () => {
     const error = await runWithFixture(tool, args, postFixture("served"));

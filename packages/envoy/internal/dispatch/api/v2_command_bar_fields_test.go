@@ -8,8 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -34,6 +38,8 @@ func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
 		{"v1 summary", "/api/v1/issues/" + issue.Key + "/summary", true},
 		{"v2 direct", issuePath, true},
 		{"v2 direct without artifacts", issuePath + "?exclude=artifacts", true},
+		{"v2 event log", issuePath + "/events", true},
+		{"v1 event log", "/api/v1/issues/" + issue.Key + "/events", false},
 		{"v2 issue list", "/api/v2/issues", false},
 		{"v2 list by project", "/api/v2/issues?project=VAULT", false},
 		{"v2 list by key", "/api/v2/issues?ref=" + issue.Key, false},
@@ -80,6 +86,41 @@ func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("v1 references hide issue existence", func(t *testing.T) {
+		path := "/api/v1/issues/" + issue.Key + "/references"
+		alice := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		hidden := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		missing := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/VAULT-999/references", nil, "bob")
+		if alice.Code != http.StatusOK || hidden.Code != http.StatusNotFound ||
+			hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("references: owner=%d, hidden=%d %s, missing=%d %s",
+				alice.Code, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+	})
+
+	t.Run("v1 read after access is revoked", func(t *testing.T) {
+		seedMember(t, database, deps, "bob", "full", "VAULT")
+		seedMember(t, database, deps, "carol", "full", "VAULT")
+		path := "/api/v1/issues/" + issue.Key
+		before := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), title) {
+			t.Fatalf("Bob could not read before revocation: %d %s", before.Code, before.Body.String())
+		}
+		accessWrite(t, database, "remove Bob from VAULT's access list", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "VAULT", access.PrincipalPerson, "bob", model.BrowserActor("alice").Recorded())
+			return err
+		})
+		after := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		code, _ := refusalOf(t, after)
+		if after.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" || strings.Contains(after.Body.String(), title) {
+			t.Errorf("Bob after revocation: %d %s", after.Code, after.Body.String())
+		}
+		carol := dispatchRequest(t, handler, http.MethodGet, path, nil, "carol")
+		if carol.Code != http.StatusOK || !strings.Contains(carol.Body.String(), title) {
+			t.Errorf("Carol after Bob's revocation: %d %s", carol.Code, carol.Body.String())
+		}
+	})
 }
 
 // GET /api/v2/issues/{key} answers blocks, the keys of the issues whose blocked_by names the

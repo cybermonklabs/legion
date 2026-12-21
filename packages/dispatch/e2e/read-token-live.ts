@@ -592,11 +592,11 @@ async function main(): Promise<void> {
     `200 cut ${goldenCut}`
   );
   // The token with a cut reads Dispatch as of its cut. The issue, made after the cut, is not
-  // found then: the issue read's own 404 NOT_FOUND, which a gateway's page does not carry. A read
+  // found then: the issue read's own 404 ISSUE_NOT_FOUND, which a gateway's page does not carry. A read
   // that holds no past answer and the live socket refuse the token, naming its cut.
   answered(`GET ${issuePath} [${cutWhat}]`, await present(cutPresents, "GET", issuePath), {
     status: 404,
-    code: "NOT_FOUND",
+    code: "ISSUE_NOT_FOUND",
   });
   const references = `${issuePath}/references`;
   const noPastAnswer: Want = {
