@@ -22,11 +22,14 @@ import (
 // stays, no pass or move back is counted and the architect is told nothing. The move reaches the
 // daemon as a synchronize whose push may arrive before it, after it, or never. The daemon then
 // reads GitHub's merge state of the new head, as it does for any moved head, and a clean answer
-// moves nothing either; in merging, the merge GitHub then reports at the rebased head closes the
-// issue. The rebase's commits are new work, no merge of main, so it resets the approval
-// (INFRA-3570 spec v117, R13): in merging, where the approval is read, the review runs again in
-// place at the merge (R24) and the merger, told to merge the approved head, is told once to hold
-// (A8). Before the merge nothing reads the approval yet, so the rebase queues nothing.
+// moves nothing either. The rebase's commits are new work, no merge of main, so it resets the
+// approval (INFRA-3570 spec v117, R13): in merging, where the approval is read, the stale steps,
+// the test's and the review's, run again in place at the merge in line order (R24), and the
+// merger, told to merge the approved head, is told once to hold (A8). Before the merge nothing
+// reads the approval yet, so the rebase queues nothing. In merging, the merge GitHub then reports
+// at the rebased head is recorded and waits at the merge while a stale step has still to pass again
+// (LEGION's decision (b) of 2026-12-18 16:27Z); the last pass takes it and closes the issue, with
+// no second start of the merger.
 func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	rebase := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
@@ -88,9 +91,9 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					t.Fatalf("after the rebase the task counts %d passes and moves %v, want none",
 						got.Pass, got.BackwardMoves)
 				}
-				// In merging, the reset runs the review again in place at the merge (the core's
-				// obligation points, the rerun's run and the reviewer's start) and tells the merger
-				// once to hold; it queues nothing else. Before the merge it queues nothing.
+				// In merging, the reset runs the stale steps again in place at the merge (the core's
+				// obligation points, the first rerun's run and its start) and tells the merger once to
+				// hold; it queues nothing else. Before the merge it queues nothing.
 				var wantKinds []string
 				if at.phase == phase.Merging {
 					wantKinds = []string{"core_point", "core_point", "core_point", "step_record", "supervise", "role_message"}
@@ -106,9 +109,45 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if at.phase != phase.Merging {
 					return
 				}
+				places := todaysPlaces()
+				stale := []int64{int64(places[claim.RoleTester]), int64(places[claim.RoleReviewer])}
+				if got := taskOf(t, pool, engine, "LEGION-208").Reruns; !slices.Equal(got, stale) {
+					t.Fatalf("after the rebase in merging the task's reruns are %v, want %v: the test's and the review's steps, in line order", got, stale)
+				}
+				mergers := len(startsIn(t, pool, "LEGION-208", claim.RoleMerger, phase.Merging))
+
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "rebased"})
-				if got := issuePhase(t, pool); got != phase.Verifying {
-					t.Fatalf("after the merge at the rebased head the issue is in %s, want verifying: its close waits for its checks", got)
+				if got := recordedPR(t, pool, "LEGION-208"); got.State != record.PullRequestMerged || got.MergeSHA != "merge-42" || got.HeadSHA != "rebased" {
+					t.Fatalf("after the merge at the rebased head the pull request is %s at %q merged as %q, want it merged at rebased as merge-42",
+						got.State, got.HeadSHA, got.MergeSHA)
+				}
+				if got, reruns := issuePhase(t, pool), taskOf(t, pool, engine, "LEGION-208").Reruns; got != phase.Merging || !slices.Equal(reruns, stale) {
+					t.Fatalf("after the merge at the rebased head the issue is in %s with reruns %v, want merging with %v: the merge waits while a stale step has still to pass",
+						got, reruns, stale)
+				}
+
+				mustTake(t, "the tester's pass of its rerun at the merged head", complete(t, pool, engine, "rerun-test", intake.HandoffComplete{Generation: 1,
+					Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested again", Verdict: "pass",
+					Commit: "rebased", HandoffRecord: "test-2", HandoffVersion: 1}))
+				if got, reruns := issuePhase(t, pool), taskOf(t, pool, engine, "LEGION-208").Reruns; got != phase.Merging || !slices.Equal(reruns, stale[1:]) {
+					t.Fatalf("after the tester's pass of its rerun the issue is in %s with reruns %v, want merging with %v: the review's rerun has still to pass",
+						got, reruns, stale[1:])
+				}
+				mustTake(t, "the reviewer's report of its rerun at the merged head", complete(t, pool, engine, "rerun-review", intake.HandoffComplete{Generation: 1,
+					Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: seededClaim(t, claim.RoleReviewer), Summary: "reviewed again",
+					Commit: "rebased", HandoffRecord: "review-2", HandoffVersion: 2}))
+				if got := issuePhase(t, pool); got != phase.Merging {
+					t.Fatalf("after the reviewer's report of its rerun the issue is in %s, want merging: the rerun is owed until its round decides", got)
+				}
+				mustTake(t, "a writer's approval of the merged head", applyFacts(t, pool, engine)("rerun-approval", intake.PullRequestReview{
+					Repo: "sjawhar/legion", Number: 42, ID: 300, State: "approved", CommitID: "rebased",
+					Author: "maintainer", AuthorCanWrite: true, SubmittedAt: engine.Now()}))
+				if got, reruns := issuePhase(t, pool), taskOf(t, pool, engine, "LEGION-208").Reruns; got != phase.Verifying || len(reruns) != 0 {
+					t.Fatalf("after the last rerun's pass the issue is in %s with reruns %v, want verifying with none: the pass takes the merge made at the rebased head",
+						got, reruns)
+				}
+				if got := len(startsIn(t, pool, "LEGION-208", claim.RoleMerger, phase.Merging)); got != mergers {
+					t.Fatalf("taking the merge made at the rebased head left %d merger starts, want %d: the merge was made, and no merger starts again", got, mergers)
 				}
 			})
 		}
