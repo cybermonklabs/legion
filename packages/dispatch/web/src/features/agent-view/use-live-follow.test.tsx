@@ -878,6 +878,59 @@ test("a part that formats while the reader's wheel may still be moving the page 
   }
 });
 
+test("a part above the line in the reader's own turn that formats and lets go while their scroll may still be moving is held at that scroll's end", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    // `c` draws 60 px of held reasoning over a 40 px answer. At `scrollTop` 120 its top is 80 px
+    // under the top edge, and the middle of the viewport is in the answer, 140 px under it.
+    const turn = drawnTurn(live, "c");
+    const held = document.createElement("div");
+    held.setAttribute("data-height", "60");
+    const answer = document.createElement("div");
+    answer.setAttribute("data-height", "40");
+    turn.append(held, answer);
+    await settle();
+    live.scroll({ scrollTop: 110 });
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ scrollTop: 120 });
+    // The reasoning comes near and holds the line, formats 60 px taller and lets go at its
+    // formatted paint, all while the reader's wheel may still be moving the page.
+    const release = live.holdLine();
+    const formatted = document.createElement("div");
+    formatted.setAttribute("data-height", "120");
+    held.replaceWith(formatted);
+    live.layout({});
+    await settle();
+    release();
+    expect(live.position()).toBe(120);
+
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(live.position()).toBe(180);
+    expect(answer.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top).toBe(
+      140
+    );
+
+    // With no hold out, the reader's turn is held again: the reasoning growing 30 px more moves
+    // the answer under it, as at any other time.
+    formatted.setAttribute("data-height", "150");
+    formatted.append(document.createElement("div"));
+    live.layout({});
+    await settle();
+    expect(live.position()).toBe(180);
+    expect(answer.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top).toBe(
+      170
+    );
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
 test("growth during the reader's scroll of another box is held when that scroll ends, against the place this view held before it", async () => {
   const frames = heldFrames();
   const live = startHarness([...SIX]);

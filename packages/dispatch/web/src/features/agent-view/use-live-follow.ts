@@ -651,7 +651,8 @@ export function useLiveFollow({
    * holding the top of the turn the line is in, when a part of that turn above the line grows.
    * The line keeps its place, and a part the reader is inside grows below it. The line is taken
    * with the first hold, afresh wherever the reader's place is (`takeLine`), and at what they
-   * press.
+   * press. The last hold let go while the reader's scroll may still be moving the page leaves the
+   * line for the correction that scroll's end makes (`holdPlace`), which then lets it go.
    */
   const holdLine = useCallback((): (() => void) => {
     lineHolds.current += 1;
@@ -663,7 +664,7 @@ export function useLiveFollow({
       if (!held) return;
       held = false;
       lineHolds.current -= 1;
-      if (lineHolds.current === 0) line.current = null;
+      if (lineHolds.current === 0 && !theReaderIsScrolling()) line.current = null;
     };
   }, [viewport]);
 
@@ -826,7 +827,10 @@ export function useLiveFollow({
     };
     element.addEventListener("pointerdown", pressed, { capture: true, passive: true });
     element.addEventListener("keydown", pressed, { capture: true, passive: true });
-    const stopWatching = watchTheReadersScroll(() => holdPlace(element));
+    const stopWatching = watchTheReadersScroll(() => {
+      holdPlace(element);
+      if (lineHolds.current === 0) line.current = null;
+    });
     return () => {
       sizes.disconnect();
       rows.disconnect();
