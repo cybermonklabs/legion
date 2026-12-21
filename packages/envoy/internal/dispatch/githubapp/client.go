@@ -1233,7 +1233,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if slots, ok := c.limits.(graphQLSlots); ok && installationID != 0 {
 		waitCtx, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 		began := c.limitClock.Now()
-		release, err := slots.TakeGraphQLSlot(waitCtx, installationID, bool(lane))
+		release, err := slots.TakeGraphQLSlot(waitCtx, installationID, false)
 		times.Wait = c.limitClock.Now().Sub(began)
 		cancel()
 		if err != nil {
@@ -1242,11 +1242,6 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		defer release()
 		if err := ctx.Err(); err != nil {
 			return nil, 0, nil, times, err
-		}
-		// The previous holder may have recorded a cooldown while this query waited.
-		if held := c.heldGraphQL(ctx, scopes); held != nil {
-			noteFailure(ctx, held)
-			return nil, 0, nil, times, held
 		}
 	}
 	target := c.base + "/graphql"
@@ -1263,7 +1258,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		return body, status, header, times, nil
 	}
 	limited, secondary := graphQLRateLimitAt(status, header, body, c.limitNow())
-	if limited == nil {
+	if limited == nil || status == http.StatusOK && secondary {
 		return body, status, header, times, nil
 	}
 	c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
