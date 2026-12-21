@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -19,6 +19,7 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArtifactText,
   AskRead,
@@ -864,6 +865,87 @@ for (const action of [
     }
   });
 }
+
+// A Keep that lands with no answer (`409 KEY_COMMITTED`) has every read asked again as it lands
+// (`write-store.ts`). Offline, TanStack pauses the decisions read that starts, and answers a
+// refetch of a paused read at once. Keep stays held through that read until it runs once the
+// network returns, so it cannot be pressed again while the decision still shows waiting.
+test("offline, a Keep that lands with no answer stays held until the decisions read runs", async () => {
+  const online = onlineManager.isOnline();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  client.setQueryData(["issue", "CORE-1"], {
+    artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "choices-md" }],
+    key: "CORE-1",
+  } as unknown as IssueDetails);
+  const initial: IssueDecisions = {
+    decisions: [],
+    document: null,
+    entries: [item({}).decision],
+    open_questions: [],
+  };
+  const kept: DecisionKeep = {
+    artifact_id: DOCUMENT_ID,
+    block_id: "d-1",
+    changed_version: 2,
+    kept_at: "2026-10-03T00:00:00Z",
+    kept_by: "alice",
+  };
+  const reviewed: IssueDecisions = {
+    ...initial,
+    entries: [item({ kept, waiting_review: false }).decision],
+  };
+  client.setQueryData(["decisions", "CORE-1"], initial);
+  const answer = Promise.withResolvers<DecisionKeep>();
+  const read = Promise.withResolvers<IssueDecisions>();
+  const keep = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
+  const reread = spyOn(api, "getIssueDecisions").mockReturnValue(read.promise);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <TwoCopies reread />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = screen.getAllByRole("article", {
+      name: "Decision: Store notices in a table.",
+    })[0] as HTMLElement;
+    const pressed = within(card).getByRole("button", { name: "Keep" });
+    act(() => pressed.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    expect(keep).toHaveBeenCalledTimes(1);
+
+    act(() => onlineManager.setOnline(false));
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "Already made" }))
+    );
+    await afterFrameAndTasks();
+    expect(client.getQueryState(["decisions", "CORE-1"])?.fetchStatus).toBe("paused");
+    expect(reread).not.toHaveBeenCalled();
+    expect(pressed, "Keep let go while the decisions read was paused").toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(pressed).toHaveFocus();
+
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(reread).toHaveBeenCalled());
+    expect(pressed).toHaveAttribute("aria-disabled", "true");
+    await act(async () => read.resolve(reviewed));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+  } finally {
+    // The card and its reads go before the network returns, so no read paused offline goes on.
+    view.unmount();
+    client.clear();
+    onlineManager.setOnline(online);
+    read.resolve(reviewed);
+    keep.mockRestore();
+    reread.mockRestore();
+  }
+});
 
 // The decisions' region stands as tall as its lowest card and follows a card's height the moment
 // the card resizes, with no render of the list: a region that read the cards' heights at render

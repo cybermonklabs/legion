@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { DecisionEntry } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -27,8 +28,11 @@ import { useChangeSend } from "./useChangeSend";
  * Keep is `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep` on the decision's own block
  * (`decisionBlockId`) of the document it stands in, with the sum of the text the card showed, so
  * a decision the agent changed since is refused (`409 DECISION_CHANGED`) rather than agreed with.
- * Its answer is stored by `applyDecisionKeep`, so every card that reads the decisions from that
- * key settles with it, two copies of one decision among them.
+ * An answered Keep is stored by `applyDecisionKeep`, so every card that reads the decisions from
+ * that key settles with it, two copies of one decision among them. A Keep that landed with no
+ * answer reads the decisions again, and Keep stays held through that read, one the network paused
+ * included (`invalidateWaitingForPaused`), so it cannot be pressed again while the decision still
+ * shows waiting.
  *
  * Change is a comment of the issue anchored to the decision's words in the document its block
  * stands in (`changeCommentInput`), sent as `DecisionActions.tsx` sends it (`useChangeSend`, which
@@ -72,10 +76,7 @@ export function useDecisionWrites({
       // Not `applyDecisionKeep` for a Keep that landed with no answer (`null`): it drops the
       // re-read's promise, which the hold needs.
       if (kept === null) {
-        return holdThroughRead(
-          queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey }),
-          press
-        );
+        return holdThroughRead(invalidateWaitingForPaused(queryClient, decisionsKey), press);
       }
       applyDecisionKeep(queryClient, decisionsKey, kept, decision);
     },
