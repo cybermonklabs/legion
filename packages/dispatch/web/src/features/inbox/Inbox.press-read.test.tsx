@@ -846,41 +846,56 @@ test("a pressed decision question's mark names its block's readiness read, timed
   const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
   try {
     await waitFor(() => expect(rowIds()).toContain(asked.id));
-    press(shortRow(asked.id));
-    await waitFor(() => expect(selectedIds()).toEqual([asked.id]));
-    expect(sent.map((headers) => headers.get(DISPATCH_TIMING_HEADER))).toEqual(["1"]);
-    await act(async () =>
-      response.resolve(
-        Response.json(readiness, {
-          headers: { [DISPATCH_TIMING_ID_HEADER]: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57" },
+    // The column builds the document instead of the early form where the decision's reads stay
+    // out past the open's target (`EARLY_READ_GRACE_MS`), and builds it beside one drawn once the
+    // selection settles (`DOCUMENT_SETTLE_MS`). On the fake clock neither timer comes, so the
+    // early form is the result however long the machine takes to answer the held read.
+    jest.useFakeTimers();
+    try {
+      press(shortRow(asked.id));
+      await tick(1);
+      await onRealTurns(
+        () => sent.length === 1 && selectedIds().join() === asked.id,
+        "the decision selected and its readiness read sent"
+      );
+      expect(sent.map((headers) => headers.get(DISPATCH_TIMING_HEADER))).toEqual(["1"]);
+      await act(async () =>
+        response.resolve(
+          Response.json(readiness, {
+            headers: { [DISPATCH_TIMING_ID_HEADER]: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57" },
+          })
+        )
+      );
+      const tagged = `[elementtiming^="inbox-open:"][elementtiming*=":${asked.id}:"]`;
+      const drawn = () => {
+        const early = document.querySelector(`[data-inbox-pane-early] [data-inbox-decision]`);
+        return early === null ? [] : [...early.querySelectorAll<HTMLElement>(tagged)];
+      };
+      await onRealTurns(() => drawn().length > 0, "the decision's early form, tagged");
+      const targets = drawn();
+      screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+        new DOMRect(0, 0, 400, 600);
+      for (const element of [
+        ...targets,
+        ...document.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
+      ]) {
+        element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+      }
+      // A paint comes in a frame after the one that put the early form in the page.
+      await tick(1);
+      const paintedAt = performance.now();
+      act(() => visit.paint(targets.map((target) => elementPaint(target, paintedAt))));
+      expect(visit.mark).toHaveBeenCalledWith(
+        "dispatch.inbox.open",
+        expect.objectContaining({
+          render_source: "element",
+          request_id: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57",
+          request_route: "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
         })
-      )
-    );
-    const tagged = `[elementtiming^="inbox-open:"][elementtiming*=":${asked.id}:"]`;
-    const targets = await waitFor(() => {
-      const early = document.querySelector(`[data-inbox-pane-early] [data-inbox-decision]`);
-      const drawn = early === null ? [] : [...early.querySelectorAll<HTMLElement>(tagged)];
-      expect(drawn.length).toBeGreaterThan(0);
-      return drawn;
-    });
-    screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
-      new DOMRect(0, 0, 400, 600);
-    for (const element of [
-      ...targets,
-      ...document.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
-    ]) {
-      element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+      );
+    } finally {
+      realClock();
     }
-    const paintedAt = performance.now();
-    act(() => visit.paint(targets.map((target) => elementPaint(target, paintedAt))));
-    expect(visit.mark).toHaveBeenCalledWith(
-      "dispatch.inbox.open",
-      expect.objectContaining({
-        render_source: "element",
-        request_id: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57",
-        request_route: "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
-      })
-    );
   } finally {
     unmount();
     client.clear();
