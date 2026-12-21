@@ -1,0 +1,598 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agent"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+)
+
+const (
+	workerTLSAudience = "dispatch-command-worker-api"
+	workerTLSSubject  = "system:serviceaccount:dispatch:dispatch-command-worker"
+	workerTLSName     = "example.com" // A DNS name in the standard httptest certificate.
+	workerChatCanary  = "fixture-worker-chat"
+	serverDecisionKey = "fixture-server-decision"
+)
+
+// The fixture must bind the production listener, and return the production
+// client configured for its numeric address, TLS name and rotating token file.
+// No test protocol server, verifier or client substitutes for that binding.
+// Remove this missing-binding sentinel when wiring the production TLS entry points.
+var bindWorkerTLS func(t *testing.T, served *server, listener net.Listener, cert tls.Certificate, issuer, audience, subject, chat string, roots *x509.CertPool) workerTLSClients
+
+type workerTLSClients struct {
+	client func(address, name, tokenFile string) agentwire.Client
+	chat   func(context.Context, agentwire.Client) (string, error)
+}
+
+func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	var routes, decisions atomic.Int32
+	originalReads := served.agentReads
+	served.agentReads = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes.Add(1)
+		originalReads.ServeHTTP(w, r)
+	})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decisions.Add(1)
+		if r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer "+serverDecisionKey {
+			t.Error("typed request did not use the Dispatch decision credential")
+		}
+		_, _ = io.WriteString(w, `{"model":"fixture-decision","answers":{"zero":{"type":"noul","noul":0}},"usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer provider.Close()
+	served.deps.Decider = &Decider{timeout: 2 * time.Second, model: agentloop.Model{ID: "fixture-decision", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: provider.URL,
+		Token: func(context.Context) (string, error) { return serverDecisionKey, nil },
+	}}}
+	id, _ := s7SignedInQueue(t, mux, db, served, "Read my current Dispatch identity")
+	listener, clients, tokenFile, issuer, key := newWorkerTLSFixture(t, served)
+	good := clients.client(listener.Addr().String(), workerTLSName, tokenFile)
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	const instance = "private-loopback"
+	hello := agentwire.HelloRequest{Instance: instance}
+	if _, err := good.Hello(ctx, hello); err != nil {
+		t.Fatal("authenticated hello failed")
+	}
+	chat, err := clients.chat(ctx, good)
+	if err != nil || chat != workerChatCanary {
+		t.Fatal("pre-claim chat authorization did not return only the worker chat canary")
+	}
+	public := httptest.NewTLSServer(mux)
+	defer public.Close()
+	publicReq, err := http.NewRequestWithContext(ctx, http.MethodPost, public.URL+"/agent/v1", bytes.NewBufferString(`{"version":"agent/v1","call":"hello","body":{"instance":"private-loopback"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := issuer.Mint(t, key, issuer.Claims(workerTLSSubject, workerTLSAudience))
+	publicReq.Header.Set("Authorization", "Bearer "+valid)
+	publicReq.Header.Set("Content-Type", "application/json")
+	response, err := public.Client().Do(publicReq)
+	if err != nil {
+		t.Fatal("public HTTPS listener did not answer the worker route probe")
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
+		t.Fatalf("public worker route probe returned status %d; want refusal", response.StatusCode)
+	}
+	wrongName := clients.client(listener.Addr().String(), "not-worker.example", tokenFile)
+	_, err = wrongName.Hello(ctx, hello)
+	var nameError x509.HostnameError
+	if !errors.As(err, &nameError) {
+		t.Fatal("same listener and token with the wrong TLS name must fail certificate name verification")
+	}
+	// Use the same client, valid projected token and trusted TLS name on the
+	// public socket as well as looking for an HTTP alias there.
+	publicProbe, stopPublicProbe := context.WithTimeout(ctx, time.Second)
+	_, err = clients.client(public.Listener.Addr().String(), workerTLSName, tokenFile).Hello(publicProbe, hello)
+	stopPublicProbe()
+	var trustError x509.UnknownAuthorityError
+	if err == nil || errors.As(err, &nameError) || errors.As(err, &trustError) {
+		t.Fatal("public socket accepted agent/v1 hello or the probe failed before reaching the public protocol")
+	}
+
+	read := agentwire.CallRequest{Run: id, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"}
+	decision := agentwire.CallRequest{Run: id, Kind: agentwire.KindDecision,
+		Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`), Questions: map[string]agentloop.Question{"zero": {Type: "noul"}}}}
+	refuse := func(t *testing.T, route, ask agentwire.CallRequest, code string) {
+		t.Helper()
+		beforeRoutes, beforeDecisions := routes.Load(), decisions.Load()
+		for _, req := range []agentwire.CallRequest{route, ask} {
+			answer, err := good.Call(ctx, req)
+			workerTLSRequireCode(t, err, code)
+			if len(answer.Body) != 0 || answer.Decision != nil {
+				t.Error("refusal returned route or decision data")
+			}
+		}
+		if routes.Load() != beforeRoutes || decisions.Load() != beforeDecisions {
+			t.Error("refused request reached a route or decision provider")
+		}
+	}
+	t.Run("worker-only-cannot-read-before-claim", func(t *testing.T) {
+		refuse(t, read, decision, agentwire.CodeBadRequest)
+	})
+	claim := s7Claim(t, good, id, instance)
+	read.LeaseToken, decision.LeaseToken = claim.LeaseToken, claim.LeaseToken
+	answer, err := good.Call(ctx, read)
+	if err != nil || answer.Status != http.StatusOK || answer.Cut || !bytes.Contains(answer.Body, []byte("alice")) || routes.Load() != 1 {
+		t.Fatal("active lease did not reach the route as the signed-in person")
+	}
+	known, _ := readTypeOverSocket(t, good, claim, "issue")
+	unknown, _ := readTypeOverSocket(t, good, claim, "not_an_installed_type_s7")
+	if known.Type != "issue" || len(known.Fields) == 0 ||
+		unknown.Type != "" || len(unknown.Fields)+len(unknown.Relations)+len(unknown.Blocks) != 0 || len(unknown.KnownTypes) == 0 {
+		t.Fatal("schema query did not distinguish an installed type from an unknown type without disclosing instance data")
+	}
+	answer, err = good.Call(ctx, decision)
+	if err != nil || answer.Decision == nil || decisions.Load() != 1 {
+		t.Fatal("active lease did not return the typed decision")
+	}
+	zero, ok := answer.Decision.Answers["zero"]
+	if !ok || zero.Type != "noul" || zero.Noul != 0 {
+		t.Fatal("the typed numeric zero was lost or changed on the wire")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"expired-token", func(c map[string]any) { c["exp"] = time.Now().Add(-30 * time.Second).Unix() }},
+		{"wrong-issuer", func(c map[string]any) { c["iss"] = "https://another-issuer.example" }},
+		{"wrong-audience", func(c map[string]any) { c["aud"] = []string{"other-service"} }},
+		{"wrong-account", func(c map[string]any) { c["sub"] = "system:serviceaccount:dispatch:other-worker" }},
+		{"wrong-namespace", func(c map[string]any) { c["sub"] = "system:serviceaccount:other:dispatch-command-worker" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := issuer.Claims(workerTLSSubject, workerTLSAudience)
+			tc.change(claims)
+			// Change one signed claim and replace the same token file. The same
+			// production client must read it again even with live run authority.
+			writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, key, claims))
+			t.Cleanup(func() { writeWorkerTLSToken(t, tokenFile, valid) })
+			_, err := good.Hello(ctx, hello)
+			workerTLSRequireCode(t, err, agentwire.CodeUnauthorized)
+			got, err := clients.chat(ctx, good)
+			workerTLSRequireCode(t, err, agentwire.CodeUnauthorized)
+			if got != "" {
+				t.Error("refused chat authorization still returned a credential")
+			}
+			refuse(t, read, decision, agentwire.CodeUnauthorized)
+		})
+	}
+	t.Run("restored-token", func(t *testing.T) {
+		if _, err := good.Hello(ctx, hello); err != nil {
+			t.Fatal("restored projected token was not accepted")
+		}
+	})
+	t.Run("wrong-lease", func(t *testing.T) {
+		r, d := read, decision
+		r.LeaseToken = uuid.NewString()
+		d.LeaseToken = r.LeaseToken
+		refuse(t, r, d, agentwire.CodeStaleLease)
+	})
+	t.Run("wrong-person", func(t *testing.T) {
+		s7Exec(t, db, `update going_run_grants set login = 'bob' where run_id = $1`, id)
+		refuse(t, read, decision, agentwire.CodeGrantEnded)
+	})
+	t.Run("ended-person-grant", func(t *testing.T) {
+		s7Exec(t, db, `delete from going_run_grants where run_id = $1`, id)
+		refuse(t, read, decision, agentwire.CodeGrantEnded)
+	})
+	t.Run("expired-lease", func(t *testing.T) {
+		s7Exec(t, db, `insert into going_run_grants (run_id, kind, login) values ($1, 'header', 'alice')`, id)
+		s7Exec(t, db, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, id)
+		refuse(t, read, decision, agentwire.CodeStaleLease)
+	})
+}
+
+func TestS7PrivateWorkerTLSStop(t *testing.T) {
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	id, sessions := s7SignedInQueue(t, mux, db, served, "Read before Stop")
+	generation, err := sessions.EnsureSession(t.Context(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice", generation, testSigningKey, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, canceled := make(chan struct{}, 1), make(chan struct{}, 1)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error("could not read the typed request")
+			return
+		}
+		entered <- struct{}{}
+		<-r.Context().Done()
+		canceled <- struct{}{}
+	}))
+	defer provider.Close()
+	served.deps.Decider = &Decider{timeout: 15 * time.Second, model: agentloop.Model{ID: "fixture-stop", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: provider.URL,
+		Token: func(context.Context) (string, error) { return serverDecisionKey, nil },
+	}}}
+	listener, clients, tokenFile, _, _ := newWorkerTLSFixture(t, served)
+	client := clients.client(listener.Addr().String(), workerTLSName, tokenFile)
+	run := s7Claim(t, client, id, "private-tls-stop")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: run.LeaseToken, Kind: agentwire.KindDecision,
+			Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`),
+				Questions: map[string]agentloop.Question{"stop": {Type: "noul"}}}})
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("the leased decision never reached its provider")
+	}
+	origin := served.deps.Origins.Canonical()
+	req := newDispatchRequest(t, http.MethodPut, origin+commandBarRuns+"/"+id+"/state", map[string]string{"state": "stopped"}, "")
+	req.AddCookie(cookie)
+	req.Header.Set("Origin", origin)
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("signed-in Stop returned status %d", res.Code)
+	}
+	select {
+	case err := <-result:
+		workerTLSRequireCode(t, err, agentwire.CodeStaleLease)
+	case <-ctx.Done():
+		t.Fatal("Stop did not refuse the in-flight decision")
+	}
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("Stop did not cancel the in-flight provider")
+	}
+	var state string
+	var steps, plans, rows int
+	err = db.Pool.QueryRow(ctx, `select state,
+		(select count(*) from going_run_steps where run_id = $1),
+		(select count(*) from going_plans where run_id = $1),
+		(select count(*) from going_plan_rows where run_id = $1)
+		from going_runs where id = $1`, id).Scan(&state, &steps, &plans, &rows)
+	if err != nil || state != "stopped" || steps != 0 || plans != 0 || rows != 0 {
+		t.Fatalf("after Stop: state=%q, steps=%d, plans=%d, rows=%d, database error=%v", state, steps, plans, rows, err)
+	}
+}
+
+// Check the injector itself without an agent or a credential. A successful
+// request on each socket before the cut distinguishes a cut from a bad target.
+func TestS7PrivateWorkerTLSFaultInstrument(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		name := "close"
+		if silent {
+			name = "silent-drop"
+		}
+		t.Run(name, func(t *testing.T) {
+			entered, respond, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/held" {
+					close(entered)
+					<-respond
+					_, err := io.WriteString(w, "canary")
+					if err == nil {
+						err = http.NewResponseController(w).Flush()
+					}
+					finished <- err
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			listener := &workerFaultListener{Listener: srv.Listener, connections: make(map[*workerFaultConn]struct{})}
+			srv.Listener = listener
+			srv.StartTLS()
+			defer srv.Close()
+			release := sync.OnceFunc(func() { close(respond) })
+			defer release()
+			control, err := srv.Client().Get(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			control.Body.Close()
+			if control.StatusCode != http.StatusNoContent {
+				t.Fatalf("healthy TLS control returned status %d", control.StatusCode)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/held", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := make(chan error, 1)
+			go func() {
+				res, err := srv.Client().Do(req)
+				if res != nil {
+					res.Body.Close()
+				}
+				reply <- err
+			}()
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("held request did not enter the TLS handler")
+			}
+			listener.inject(silent)
+			release()
+			if silent {
+				select {
+				case <-reply:
+					t.Fatal("silence delivered a response or an explicit close")
+				case <-finished:
+					t.Fatal("silence let the held HTTP handler finish sending its reply")
+				case <-time.After(100 * time.Millisecond):
+				}
+				cancel()
+			}
+			select {
+			case err := <-reply:
+				if silent {
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("silent request ended without caller cancellation: %v", err)
+					}
+				} else if err == nil || ctx.Err() != nil {
+					t.Fatalf("explicit close was not observed before caller cancellation: %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("client did not observe explicit close or its own cancellation")
+			}
+		})
+	}
+}
+
+func workerTLSRequireCode(t *testing.T, err error, code string) {
+	t.Helper()
+	var refusal *agentwire.Error
+	if !errors.As(err, &refusal) {
+		t.Fatalf("want protocol refusal %s, got error type %T", code, err)
+	}
+	if refusal.Code != code {
+		t.Fatalf("want protocol refusal %s, got %s", code, refusal.Code)
+	}
+}
+
+func newWorkerTLSFixture(t *testing.T, served *server) (*workerFaultListener, workerTLSClients, string, *oidctest.Issuer, *oidctest.Key) {
+	t.Helper()
+	if bindWorkerTLS == nil {
+		t.Fatal("missing S7 binding: normal Dispatch boot has no private agent/v1 TLS listener and agentwire.Client still dials Unix")
+	}
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "fixture-worker")
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, key, issuer.Claims(workerTLSSubject, workerTLSAudience)))
+	tlsFixture := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := tlsFixture.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(tlsFixture.Certificate())
+	tlsFixture.Close()
+	raw, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := &workerFaultListener{Listener: raw, connections: make(map[*workerFaultConn]struct{})}
+	t.Cleanup(func() { _ = listener.Close() })
+	clients := bindWorkerTLS(t, served, listener, cert, issuer.URL(), workerTLSAudience, workerTLSSubject, workerChatCanary, roots)
+	return listener, clients, tokenFile, issuer, key
+}
+
+func writeWorkerTLSToken(t *testing.T, path, token string) {
+	t.Helper()
+	if err := os.WriteFile(path+".next", []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".next", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit time.Duration
+	}{
+		{"close", time.Second},
+		{"silent-drop", 11 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			issue := createInteractionIssue(t, mux, "DEMO", "Fixture status", "").Key
+			s7SignedInQueue(t, mux, db, served, "What is the title of "+issue+"?")
+			listener, clients, tokenFile, _, _ := newWorkerTLSFixture(t, served)
+			client := clients.client(listener.Addr().String(), workerTLSName, tokenFile)
+			entered, canceled := make(chan struct{}, 1), make(chan time.Time, 1)
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+workerChatCanary {
+					t.Error("prose request did not use the worker chat credential")
+					http.Error(w, "wrong fixture credential", http.StatusUnauthorized)
+					return
+				}
+				var input struct{ Tools []json.RawMessage }
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Tools) != 0 {
+					t.Error("prose must have valid input and no tools")
+					http.Error(w, "wrong fixture input", http.StatusBadRequest)
+					return
+				}
+				entered <- struct{}{}
+				<-r.Context().Done()
+				canceled <- time.Now()
+			}))
+			defer gateway.Close()
+			// A fixture deadline during the measurement could cancel the chat
+			// even if the worker never detected the lost connection.
+			ctx, stop := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				done <- agent.Run(ctx, client, agent.Config{Model: agentloop.Model{ID: "fixture-prose", Endpoint: agentloop.Endpoint{
+					Kind: agentloop.OpenAIChat, BaseURL: gateway.URL,
+					Token: func(ctx context.Context) (string, error) { return clients.chat(ctx, client) },
+				}}})
+			}()
+			defer func() {
+				stop()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+					t.Error("worker did not exit after fixture cancellation")
+				}
+			}()
+			select {
+			case <-entered:
+			case <-time.After(8 * time.Second):
+				t.Fatal("no active chat request before fault injection")
+			}
+			select {
+			case <-canceled:
+				t.Fatal("chat canceled before fault injection")
+			default:
+			}
+			injected := listener.inject(tc.name == "silent-drop")
+			select {
+			case ended := <-canceled:
+				if elapsed := ended.Sub(injected); elapsed < 0 || elapsed > tc.limit {
+					t.Fatalf("local fault to chat cancellation took %v, want at most %v", elapsed, tc.limit)
+				} else {
+					t.Logf("local fault to chat cancellation: %v", elapsed)
+				}
+			case <-time.After(time.Until(injected.Add(tc.limit))):
+				t.Fatalf("active chat did not cancel within %v of local fault injection", tc.limit)
+			}
+		})
+	}
+}
+
+// Cut a live stream or stop passing bytes without sending EOF. This wraps the
+// socket below TLS: it neither parses frames nor has access to credentials.
+type workerFaultListener struct {
+	net.Listener
+	mu          sync.Mutex
+	connections map[*workerFaultConn]struct{}
+	blocked     bool
+	blackhole   chan struct{}
+}
+
+type workerFaultConn struct {
+	net.Conn
+	owner *workerFaultListener
+	ended chan struct{}
+	once  sync.Once
+}
+
+func (l *workerFaultListener) Accept() (net.Conn, error) {
+	raw, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.blocked && l.blackhole == nil {
+		_ = raw.Close()
+		return nil, net.ErrClosed
+	}
+	c := &workerFaultConn{Conn: raw, owner: l, ended: make(chan struct{})}
+	l.connections[c] = struct{}{}
+	return c, nil
+}
+
+func (l *workerFaultListener) inject(silent bool) time.Time {
+	l.mu.Lock()
+	l.blocked = true
+	injected := time.Now()
+	if silent {
+		l.blackhole = make(chan struct{})
+		l.mu.Unlock()
+	} else {
+		l.mu.Unlock()
+		_ = l.Close()
+	}
+	return injected
+}
+
+func (l *workerFaultListener) Close() error {
+	err := l.Listener.Close()
+	l.mu.Lock()
+	l.blocked = true
+	connections := make([]*workerFaultConn, 0, len(l.connections))
+	for c := range l.connections {
+		connections = append(connections, c)
+	}
+	if l.blackhole != nil {
+		close(l.blackhole)
+		l.blackhole = nil
+	}
+	l.mu.Unlock()
+	for _, c := range connections {
+		_ = c.Close()
+	}
+	return err
+}
+
+func (c *workerFaultConn) Close() error {
+	c.once.Do(func() {
+		close(c.ended)
+		c.owner.mu.Lock()
+		delete(c.owner.connections, c)
+		c.owner.mu.Unlock()
+	})
+	return c.Conn.Close()
+}
+
+func (c *workerFaultConn) pass() error {
+	c.owner.mu.Lock()
+	blackhole := c.owner.blackhole
+	blocked := c.owner.blocked
+	c.owner.mu.Unlock()
+	if blackhole != nil {
+		select {
+		case <-blackhole:
+		case <-c.ended:
+		}
+	}
+	if blocked {
+		return net.ErrClosed
+	}
+	return nil
+}
+
+func (c *workerFaultConn) Read(p []byte) (int, error) {
+	if err := c.pass(); err != nil {
+		return 0, err
+	}
+	n, err := c.Conn.Read(p)
+	if blocked := c.pass(); blocked != nil {
+		return 0, blocked
+	}
+	return n, err
+}
+
+func (c *workerFaultConn) Write(p []byte) (int, error) {
+	if err := c.pass(); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(p)
+}
