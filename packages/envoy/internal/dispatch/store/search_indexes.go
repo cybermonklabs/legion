@@ -297,8 +297,11 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // whatever a role or database default sets: with a check, Postgres ends a statement whose client
 // has gone, and the build is to outlive its client (below).
 //
-// For each index it reads the catalog (searchIndexStateOn): one valid and ready is skipped; any other
-// is built through the migration runner's own path for a concurrent build
+// For each index it reads the catalog (searchIndexStateOn): one valid and ready is skipped. Before
+// any other it reads on its session whether another session builds a partial or expression index
+// (partialIndexBuildInProgress), whose table scan the build's last wait would wait for, and while
+// one does it answers ErrIndexBuildDeferred with the names built before it. Any other is built
+// through the migration runner's own path for a concurrent build
 // (pgmigrate.Locking.ExecNonTransactionalOutlivingCancel), which gives the session the runner's
 // build settings, each stated with its reason beside pgmigrate's indexBuildSettings, bounds each
 // lock wait by pgmigrate.IndexBuildLockTimeout, and first drops an INVALID index of the same name
@@ -352,6 +355,13 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		}
 		if state == searchIndexValid {
 			continue
+		}
+		partial, err := partialIndexBuildInProgress(ctx, conn)
+		if err != nil {
+			return built, err
+		}
+		if partial {
+			return built, partialIndexBuildDeferral()
 		}
 		bm25 := strings.Contains(index.Statement, searchBM25ConfigMarker)
 		if bm25 {

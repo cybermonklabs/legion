@@ -721,11 +721,13 @@ var productionPoolSizes = PoolSizes{
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
 //     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
 //     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), and the two index builds, the search index build and the meaning-vector
-//     index build (BuildMeaningVectorIndexes), whose lock watch reads on a second while their
-//     builds run on the first. The watch runs independently while a build's statement runs, and a
-//     holder's diagnosis after a timed-out wait acquires the second only within a bound
-//     (searchIndexWatchConn, which both builds use), so two connections serve every caller.
+//     acquireStepConn), and the three index builds, the search index build, the meaning-vector
+//     index build (BuildMeaningVectorIndexes) and the owed index build (BuildOwedIndexes), whose
+//     lock watch reads on a second while their builds run on the first. Each reads whether to defer
+//     to another session's partial build (partialIndexBuildInProgress) on its build's own session,
+//     so that read takes no second. The watch runs independently while a build's statement runs,
+//     and a holder's diagnosis after a timed-out wait acquires the second only within a bound
+//     (searchIndexWatchConn, which the three builds use), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).

@@ -45,7 +45,9 @@ type Store struct {
 	// that migration. Only a test sets it: the runner closes that connection before Migrate
 	// returns, so this is the one place the session that applied the statement can be asked
 	// whether it held a transaction around it. A marked build the step records as owed runs no
-	// statement, and no hook. Nil, as Open leaves it, runs nothing.
+	// statement, and no hook. The background job runs it too, on its session, once each owed
+	// build it built has returned (BuildOwedIndexes), its error a retry of that index. Nil, as
+	// Open leaves it, runs nothing.
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	// afterRunKey runs once a migration run holds MigrationRunLockKey, before any of its
 	// migrations applies, and its error fails the run. Only a test sets it, to hold two runs
@@ -95,6 +97,18 @@ type Store struct {
 	// never judges. Nil, as Open leaves it and as in a Store literal, is SupersededMigrations(); a
 	// store test sets a list of its own, an empty one included.
 	superseded []SupersededMigration
+	// owedIndexBuildTimeout is the lock bound of the background job's builds (BuildOwedIndexes).
+	// Zero, as Open leaves it and as in a Store literal, is owedIndexBuildLockTimeout. A store test
+	// sets a shorter one.
+	owedIndexBuildTimeout time.Duration
+	// owedIndexDropTimeout is the lock bound of the background job's drops of an owed index's
+	// INVALID index. Zero, as Open leaves it and as in a Store literal, is
+	// pgmigrate.IndexBuildLockTimeout, as RetireIndexes' drops have. A store test sets a shorter one.
+	owedIndexDropTimeout time.Duration
+	// afterOwedBuildFailure runs once a build of BuildOwedIndexes has failed for good, before the
+	// drop of the INVALID index it left, with the index's schema and name. Only a test sets it, to
+	// start another session's build of the table there; nil, as Open leaves it, runs nothing.
+	afterOwedBuildFailure func(ctx context.Context, index string)
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
@@ -501,8 +515,8 @@ func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
 
 // MigrationText is the whole text of the embedded forward migration numbered version, comments
 // included, as the runner applies it. It refuses a version no embedded forward migration carries,
-// and one that two carry. A caller that names an operator's remedy reads a migration's statement
-// here rather than keeping a second copy of it (graphcensus' refusal without its indexes).
+// and one that two carry. A caller that runs a migration's statement again reads it here rather
+// than keeping a second copy of it (api's widening of the delivery rank check after a rollback).
 func MigrationText(version int) (string, error) {
 	names, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
 	if err != nil {

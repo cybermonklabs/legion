@@ -718,8 +718,7 @@ func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
 }
 
 type BackfillIndex struct {
-	Name    string
-	Version int
+	Name string
 }
 
 // BackfillIndexes are the indexes the backfill's reads stand on (migrations 20261119020700 to
@@ -730,14 +729,14 @@ type BackfillIndex struct {
 // seeded database of 270,539 blocks and 28,338 comments the block and comment passes took 31
 // minutes without them.
 var BackfillIndexes = []BackfillIndex{
-	{Name: "events_artifact_version_number", Version: 20261119020700},
-	{Name: "events_comment_created_id", Version: 20261119020800},
-	{Name: "document_blocks_naming_no_node", Version: 20261119020900},
-	{Name: "block_refs_naming_no_node", Version: 20261119021000},
+	{Name: "events_artifact_version_number"},
+	{Name: "events_comment_created_id"},
+	{Name: "document_blocks_naming_no_node"},
+	{Name: "block_refs_naming_no_node"},
 }
 
 const backfillIndexesNotUsable = `
-	select wanted.place::int, i.indexrelid is not null, current_schema()
+	select wanted.name
 	from unnest($1::text[]) with ordinality as wanted (name, place)
 	left join pg_index i
 		on i.indexrelid = to_regclass(quote_ident(current_schema()) || '.' || quote_ident(wanted.name))
@@ -749,10 +748,11 @@ const backfillIndexesNotUsable = `
 // deployment holds, so a refusal before it writes anything costs less than a run that may not end.
 //
 // The command migrates the database before it runs this, so every index's version is recorded by
-// then, and the runner builds a recorded version no more: an index that is absent or invalid here
-// went so after its migration was recorded (its down file run by hand, or a concurrent build by
-// hand that failed), and no boot builds it again. So the refusal names the remedy that works in
-// that state, the build by hand (backfillIndexRemedy).
+// then: an index that is absent or invalid here is owed, its marked build recorded without its
+// build on a table above the store's bound, cut short, failed, or dropped since its migration ran.
+// The background index build of a serving process builds it (store.BuildOwedIndexes), dropping an
+// INVALID index of its name first, so the refusal names that remedy and prints no statement to run
+// by hand, which would race that build.
 func requireBackfillIndexes(ctx context.Context, database *store.Store) error {
 	names := make([]string, len(BackfillIndexes))
 	for i, index := range BackfillIndexes {
@@ -762,63 +762,15 @@ func requireBackfillIndexes(ctx context.Context, database *store.Store) error {
 	if err != nil {
 		return fmt.Errorf("read whether the indexes the backfill reads through are valid: %w", err)
 	}
-	type unusable struct {
-		place    int
-		invalid  bool
-		inSchema string
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (unusable, error) {
-		var u unusable
-		err := row.Scan(&u.place, &u.invalid, &u.inSchema)
-		return u, err
-	})
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return fmt.Errorf("read whether the indexes the backfill reads through are valid: %w", err)
 	}
-	if len(found) == 0 {
+	if len(missing) == 0 {
 		return nil
 	}
-	missing := make([]string, 0, len(found))
-	for _, u := range found {
-		missing = append(missing, BackfillIndexes[u.place-1].Name)
-	}
-	statements := []string{"set search_path to " + pgx.Identifier{found[0].inSchema}.Sanitize() + ";"}
-	for _, u := range found {
-		build, err := backfillIndexRemedy(BackfillIndexes[u.place-1], u.invalid)
-		if err != nil {
-			return fmt.Errorf("refused: the index(es) %s are absent or invalid, and the statements that build them again cannot be read: %w", strings.Join(missing, ", "), err)
-		}
-		statements = append(statements, build...)
-	}
 	return fmt.Errorf("refused: the index(es) %s are absent or invalid, and without them each batch reads a whole table. "+
-		"Their migrations' versions are recorded, so no boot builds them again: build them by hand with the statements below, "+
-		"each run on its own outside a transaction (as psql runs them, one per line, in its default autocommit), then run this again:\n  %s",
-		strings.Join(missing, ", "), strings.Join(statements, "\n  "))
-}
-
-// backfillIndexRemedy is the statements that build index again by hand: a drop of the index
-// where one of its name stands invalid, which its migration's create ... if not exists would
-// otherwise leave as it is, and then the migration's own statement, read from the migration the
-// runner applies (store.MigrationText) with its comments left out and its words joined by single
-// spaces, so it prints on one line.
-func backfillIndexRemedy(index BackfillIndex, invalid bool) ([]string, error) {
-	text, err := store.MigrationText(index.Version)
-	if err != nil {
-		return nil, err
-	}
-	var code []string
-	for _, line := range strings.Split(text, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "--") {
-			code = append(code, trimmed)
-		}
-	}
-	build := strings.Join(strings.Fields(strings.Join(code, " ")), " ")
-	if !strings.HasPrefix(build, "create index concurrently if not exists "+index.Name+" ") || !strings.HasSuffix(build, ";") ||
-		strings.Count(build, ";") != 1 {
-		return nil, fmt.Errorf("migration %d is not one statement building %s: %q", index.Version, index.Name, build)
-	}
-	if invalid {
-		return []string{"drop index concurrently if exists " + pgx.Identifier{index.Name}.Sanitize() + ";", build}, nil
-	}
-	return []string{build}, nil
+		"Each is an index a release owes, so the background index build of a serving Dispatch process builds it, "+
+		"first dropping an INVALID index of its name (packages/envoy/internal/dispatch/store/README.md, \"Background index builds\"): "+
+		"run this again once the catalog reads it valid", strings.Join(missing, ", "))
 }

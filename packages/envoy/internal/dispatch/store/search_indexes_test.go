@@ -322,6 +322,33 @@ func TestBuildSearchIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testin
 	requireSearchIndexesReady(t, store, true, "after the build once the key was free")
 }
 
+// A search index build defers to another session's build of a partial index, whose table scan its
+// own last wait would wait for: S builds a partial index of scanned, held in its scan, and
+// BuildSearchIndexes over a database whose search_items_kind_written_at is dropped answers
+// ErrIndexBuildDeferred and builds nothing; once S has ended, the next call builds that index. The
+// control is a build with no deferral read, which builds it at once and waits in its last phase.
+func TestASearchIndexBuildDefersToAPartialIndexBuild(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	if _, err := store.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
+		t.Fatal(err)
+	}
+	fillScanned(t, store)
+	_, end := startPartialScan(t, store, "scanned", "id")
+	built, err := store.BuildSearchIndexes(ctx)
+	if !errors.Is(err, ErrIndexBuildDeferred) || len(built) != 0 {
+		t.Fatalf("the search build beside S answered %q, %v; want nothing built and ErrIndexBuildDeferred", built, err)
+	}
+	if _, _, found := indexValidity(t, store, "search_items_kind_written_at"); found {
+		t.Fatal("search_items_kind_written_at stands after the deferred build, want no build started")
+	}
+	end()
+	if built, err := store.BuildSearchIndexes(ctx); err != nil || !slices.Equal(built, []string{"search_items_kind_written_at"}) {
+		t.Fatalf("the search build once S ended answered %q, %v; want [search_items_kind_written_at]", built, err)
+	}
+}
+
 // testOwnConnections is the application_name of the connections
 // TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool opens of its own, so its count of the
 // store's connections leaves them out.

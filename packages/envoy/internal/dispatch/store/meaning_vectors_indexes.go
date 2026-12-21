@@ -62,6 +62,9 @@ func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
 // It first reads meaningVectorIndexesPending on a pooled connection, and takes the build
 // session, which pins one connection and closes it at the end, only when a partition awaits
 // its graph: a pass while the fill runs or is paused, or once every graph is built, ends there.
+// Before each graph it builds it reads on that session whether another session builds a partial
+// or expression index (partialIndexBuildInProgress), whose table scan the build's last wait would
+// wait for, and while one does it answers ErrIndexBuildDeferred with the graphs built before it.
 func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, err error) {
 	var ready, pending bool
 	var defaultRows int64
@@ -179,6 +182,13 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	}
 	if !done || paused {
 		return meaningVectorIndexResult{paused: true}, nil
+	}
+	partial, err := partialIndexBuildInProgress(ctx, conn)
+	if err != nil {
+		return meaningVectorIndexResult{}, err
+	}
+	if partial {
+		return meaningVectorIndexResult{}, partialIndexBuildDeferral()
 	}
 	// A plain column with no predicate: PostgreSQL then sets the build's safe flag, and other
 	// concurrent index builds in the database do not wait for this one.
