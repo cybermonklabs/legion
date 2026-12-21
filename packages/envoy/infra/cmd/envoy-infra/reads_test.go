@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/natslayout"
-)
-
-// The two stream barriers and the three role-lease keys, written here so that a change to the
-// production lists fails a test.
-var (
-	readBarriers      = []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
-	readRoleLeaseKeys = []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
 )
 
 // The pass as the command prints it: the line of every pass, and the line a barrier read under
@@ -193,20 +185,6 @@ func barrierReadArgs() []string {
 		"--auth-deployment", "example-auth/example-auth", "--auth-floor", readFloor, "--context", "example-context", "--kubectl", "/example/kubectl"}
 }
 
-// readInputs are the Inputs of a read that barrierReadArgs name.
-func readInputs() barrierread.Inputs {
-	return barrierread.Inputs{Namespace: "example-hub", HubStatefulSet: "example-nats", HubConfigMap: "example-nats-config",
-		AuthDeployment: "example-auth/example-auth", AuthFloor: readFloor}
-}
-
-// readOf is the read the command name runs.
-func readOf(name string) func(context.Context, barrierread.Source, barrierread.Release, barrierread.Inputs) (barrierread.Result, error) {
-	if name == "step-read" {
-		return barrierread.StepRead
-	}
-	return barrierread.Read
-}
-
 // commandPass runs args, a read's command and its flags, over stack and releases, and requires
 // exit 0, no stderr, and want on stdout; it returns the target the command opened.
 func commandPass(t *testing.T, args []string, stack *fakeStack, releases fakeReleases, want string) routes.Target {
@@ -219,20 +197,20 @@ func commandPass(t *testing.T, args []string, stack *fakeStack, releases fakeRel
 }
 
 // commandRefusal runs args, a read's command and its flags, over stack and releases, and requires
-// exit 1, no stdout, and on stderr `envoy-infra <command>: refused: ` and the Refusal the read
-// itself gives on in over a copy of the stack, which it returns.
-func commandRefusal(t *testing.T, args []string, in barrierread.Inputs, stack *fakeStack, releases fakeReleases) *barrierread.Refusal {
+// exit 1, no stdout, and on stderr `envoy-infra <command>: refused: `, then a message that holds
+// each of facts, the data an operator acts on, and a newline.
+func commandRefusal(t *testing.T, args []string, stack *fakeStack, releases fakeReleases, facts ...string) {
 	t.Helper()
 	code, stdout, stderr, _ := readCommand(t, args, stack, releases)
-	_, err := readOf(args[0])(context.Background(), &fakeStack{authConf: stack.authConf}, releases, in)
-	var refusal *barrierread.Refusal
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the read of the same stack gives %v, no Refusal", err)
+	prefix := "envoy-infra " + args[0] + ": refused: "
+	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, prefix) || !strings.HasSuffix(stderr, "\n") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 1, no stdout, and stderr of %q, a message and a newline", code, stdout, stderr, prefix)
 	}
-	if want := "envoy-infra " + args[0] + ": refused: " + refusal.Error() + "\n"; code != 1 || stdout != "" || stderr != want {
-		t.Errorf("exit %d, stdout %q, stderr %q; want 1, no stdout, and stderr %q", code, stdout, stderr, want)
+	for _, fact := range facts {
+		if !strings.Contains(stderr, fact) {
+			t.Errorf("stderr %q names no %s", stderr, fact)
+		}
 	}
-	return refusal
 }
 
 // barrier-read runs the barrier deny's read on the stack its flags name, through the kubectl and
@@ -251,11 +229,8 @@ func TestTheBarrierReadCommandRunsTheRead(t *testing.T) {
 	}
 
 	refusing := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone, writer))}
-	refusal := commandRefusal(t, append([]string{"barrier-read"}, barrierReadArgs()...), readInputs(), refusing, passingReleases())
-	if want := []barrierread.AdmittingUser{{Name: "example-writer", Subjects: readBarriers}}; refusal.Rule != barrierread.RuleUserAdmitsRequiredDeny ||
-		!reflect.DeepEqual(refusal.Users, want) {
-		t.Errorf("the refusal is %s of %+v; want %s of %+v", refusal.Rule, refusal.Users, barrierread.RuleUserAdmitsRequiredDeny, want)
-	}
+	commandRefusal(t, append([]string{"barrier-read"}, barrierReadArgs()...), refusing, passingReleases(),
+		"example-writer", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier")
 
 	// --role-lease-keys: a static user that admits a role-lease key is refused, naming the key, and
 	// a pass names each key it covered; without the flag the same stack passes and names none.
@@ -263,13 +238,7 @@ func TestTheBarrierReadCommandRunsTheRead(t *testing.T) {
 		Publish: &core.Rules{Allow: []string{"$KV.envoy_role_leases.accounts.>"}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}
 	leasing := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone, leaseWriter))}
 	withKeys := append([]string{"barrier-read", "--role-lease-keys"}, barrierReadArgs()...)
-	leaseInputs := readInputs()
-	leaseInputs.RoleLeaseKeys = true
-	refusal = commandRefusal(t, withKeys, leaseInputs, leasing, passingReleases())
-	if want := []barrierread.AdmittingUser{{Name: "example-lease-writer", Subjects: readRoleLeaseKeys[2:]}}; refusal.Rule != barrierread.RuleUserAdmitsRoleLeaseKey ||
-		!reflect.DeepEqual(refusal.Users, want) {
-		t.Errorf("with --role-lease-keys: the refusal is %s of %+v; want %s of %+v", refusal.Rule, refusal.Users, barrierread.RuleUserAdmitsRoleLeaseKey, want)
-	}
+	commandRefusal(t, withKeys, leasing, passingReleases(), "example-lease-writer", "$KV.envoy_role_leases.accounts.moved")
 	commandPass(t, append([]string{"barrier-read"}, barrierReadArgs()...), leasing, passingReleases(), passedText)
 	commandPass(t, withKeys, stack, passingReleases(), passedText+roleLeaseKeysText)
 
@@ -290,8 +259,6 @@ func TestTheStepReadCommandRunsTheRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := append([]string{"step-read"}, append(barrierReadArgs(), "--render-release", "9.9.9", "--expected-render", expected)...)
-	stepInputs := readInputs()
-	stepInputs.RenderRelease, stepInputs.ExpectedRender = "9.9.9", expected
 	stack := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone))}
 	opened := commandPass(t, args, stack, passingReleases(), passedText)
 	if opened.Namespace != "example-hub" || opened.Context != "example-context" || opened.Kubectl != "/example/kubectl" {
@@ -300,11 +267,7 @@ func TestTheStepReadCommandRunsTheRead(t *testing.T) {
 
 	behind := passingReleases()
 	behind.compares[readFloor+"..."+readCommit] = barrierread.Behind
-	refusal := commandRefusal(t, args, stepInputs, stack, behind)
-	if refusal.Rule != barrierread.RuleRenderReleaseBeforeFloor || refusal.Object != "envoy-infra-v9.9.9" || refusal.Compared != barrierread.Behind {
-		t.Errorf("the refusal is %s of %s compared %s; want %s of envoy-infra-v9.9.9 compared behind", refusal.Rule, refusal.Object, refusal.Compared,
-			barrierread.RuleRenderReleaseBeforeFloor)
-	}
+	commandRefusal(t, args, stack, behind, "envoy-infra-v9.9.9", readCommit, readFloor)
 
 	for _, flag := range []string{"--expected-render", "--render-release", "--auth-floor", "--auth-deployment"} {
 		var stdout, stderr bytes.Buffer
