@@ -939,14 +939,14 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // whether it starts a worker (starts); the task's pull request and its saved selection; and whether
 // it instead stopped at a lost role, at lost.
 type childrenBack struct {
-	back            TaskScope
-	held            record.ChildrenWait
-	role            claim.Role
-	work            string
-	report, reason  string
-	pr              *record.PullRequest
-	pull            taskPull
-	starts          bool
+	back           TaskScope
+	held           record.ChildrenWait
+	role           claim.Role
+	work           string
+	report, reason string
+	pr             *record.PullRequest
+	pull           taskPull
+	starts         bool
 }
 
 // prMerged says whether the pull request of c's task, as the return read it (pr), merged during

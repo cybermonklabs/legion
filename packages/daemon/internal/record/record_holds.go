@@ -104,10 +104,10 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 
 // HeldTask is a held task of an issue's plan and the role that works its current place.
 type HeldTask struct {
-	Task    string
-	From    phase.Phase
-	Reason  HoldReason
-	Role    claim.Role
+	Task   string
+	From   phase.Phase
+	Reason HoldReason
+	Role   claim.Role
 }
 
 // HeldTasks returns the plan tasks that stand held, in task ID order.

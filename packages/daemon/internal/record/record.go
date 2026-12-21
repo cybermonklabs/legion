@@ -52,7 +52,7 @@ type Issue struct {
 	// AncestorInBacklog mirrors the Dispatch parent chain, which can cross daemon projects.
 	AncestorInBacklog bool
 	// BacklogAt identifies the episode whose process stops must finish before admission returns it.
-	BacklogAt *time.Time
+	BacklogAt      *time.Time
 	BacklogStopped bool
 	// TakenBack is whether the issue's run has stood in a phase of its own — one that carries a run
 	// (CarriesRun's rule: neither phase.Admitted nor phase.Done) — as part of the tree it now roots or
