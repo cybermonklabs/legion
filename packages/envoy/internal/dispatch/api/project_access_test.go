@@ -801,10 +801,12 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		person := agentRequest(t, f.handler, http.MethodGet, version+"/access/person?person="+accessRestricted, nil, account)
 		wantAccess(t, version+" the restricted member's answer", person, http.StatusOK, apicode.Code{})
 		got := decodeBody[map[string]any](t, person)
+		memberKindAt, _ := got["member_kind_as_of"].(string)
+		memberKindAsOf, err := time.Parse(time.RFC3339Nano, memberKindAt)
 		_, hasHeld := got["held"]
 		_, hasAsOf := got["as_of"]
-		if got["member_kind"] != "restricted" || hasHeld || hasAsOf {
-			t.Errorf("%s: the restricted member's answer without a standing reader = %+v, want restricted and no held or as_of", version, got)
+		if got["member_kind"] != "restricted" || err != nil || memberKindAsOf.IsZero() || hasHeld || hasAsOf {
+			t.Errorf("%s: the restricted member's answer without a standing reader = %+v, want restricted with member_kind_as_of and no held or as_of", version, got)
 		}
 		wantAccess(t, version+" a person answer naming nobody", agentRequest(t, f.handler, http.MethodGet, version+"/access/person", nil, account),
 			http.StatusBadRequest, apicode.InvalidQuery)

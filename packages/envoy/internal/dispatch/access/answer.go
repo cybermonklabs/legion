@@ -46,17 +46,14 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 	return answer, nil
 }
 
-// PersonAnswer reads the member kind separately so it can still be served if the credential
-// hold cannot be read. The route adds Held and AsOf together from its standing read and leaves
-// NotHeldUntil absent.
+// PersonAnswer reads the member kind and its database time together so the broker can order
+// membership changes even when the separate credential hold read fails.
 func PersonAnswer(ctx context.Context, q store.Queryer, person string) (model.PersonAnswer, error) {
-	login := model.CanonicalLogin(person)
-	var kind string
-	if err := q.QueryRow(ctx, `select coalesce((select member_kind from people where email = $1), '')`, login).Scan(&kind); err != nil {
+	answer := model.PersonAnswer{Person: model.CanonicalLogin(person)}
+	if err := q.QueryRow(ctx, `select coalesce((select member_kind from people where email = $1), ''), now()`, answer.Person).Scan(&answer.MemberKind, &answer.MemberKindAsOf); err != nil {
 		return model.PersonAnswer{}, fmt.Errorf("read a person's member kind: %w", err)
 	}
-	answer := model.PersonAnswer{Person: login, MemberKind: kind}
-	if model.MemberKind(kind) == model.MemberNone {
+	if model.MemberKind(answer.MemberKind) == model.MemberNone {
 		answer.MemberKind = model.MemberAnswerNone
 	}
 	return answer, nil

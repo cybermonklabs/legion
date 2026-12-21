@@ -89,6 +89,8 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, answer)
 }
 
+// getPersonAccessAnswer keeps the member-kind read's time separate from the hold read's time:
+// standing can refresh and read again after the member kind has changed.
 func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	if !s.accessAccount(w, r) {
 		return
