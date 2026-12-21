@@ -543,6 +543,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	for _, fact := range []intake.Fact{
 		intake.DispatchIssue{Key: "LEGION-105", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "backlog", Title: "LEGION-105"},
 		intake.ForeignIssue{Key: "OTHER-1", Seq: 1, Status: "todo"},
+		intake.DispatchChildRemoved{CloseIssues: []string{rewritten}},
 		intake.DispatchClaim{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchCheckState{}, intake.ChildAdoption{},

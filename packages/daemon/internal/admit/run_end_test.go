@@ -88,9 +88,9 @@ func appliedFactKinds(t *testing.T) []string {
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
-			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
-			DispatchResultChanged
-			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
+			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchChildRemoved
+			DispatchIssue DispatchResultChanged
+			EntrySweep ForeignIssue ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
@@ -418,6 +418,10 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
 			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
 				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
+		"DispatchChildRemoved": {{name: "removing a child does not end its former parent's step", arrange: none,
+			source: "dispatch", fact: intake.DispatchChildRemoved{CloseIssues: []string{planning, finishedRoot}}, keeps: planning}},
+		"ForeignIssue": {{name: "a foreign descendant change does not end an ancestor's step", arrange: none,
+			source: "dispatch", fact: intake.ForeignIssue{Key: "OTHER-1", Seq: 1, Status: "done", CloseAncestors: []string{planning}}, keeps: planning}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
