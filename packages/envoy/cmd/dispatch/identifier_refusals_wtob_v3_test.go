@@ -314,15 +314,119 @@ func wtobWB26Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 // column has no default and its create stores null (api/projects.go:220-222 at W, :223 at B).
 const wtobWB27RankOrder = "one_board_order"
 
-// wtobFxRankRevisions is, by project, the revision of each delivery_rank_project_revisions row d's
-// window added.
-func wtobFxRankRevisions(d *identifierRequestEffectDelta) map[string]int64 {
-	out := map[string]int64{}
-	for _, row := range wtobFxAdded(d, "delivery_rank_project_revisions") {
-		after := wtobFxImage(row, "after")
-		out[wtobFxText(after["project_key"])], _ = wtobFxInt(after["revision"])
+// wtobFxRankSide is what one side's rows say of each project's delivery rank: its windows' deltas,
+// in the order of their windows, and its rows after them (identifierWToBCase.LeftAfter,
+// identifierWToBObservationAfter), which hold delivery_rank_project_revisions, project_rank_orders
+// and projects (identifierWToBAfterTables) where the capture read them.
+type wtobFxRankSide struct {
+	// added is the revision of each delivery_rank_project_revisions row a window added, written
+	// each project whose row a window added, changed or deleted, and standing each project's
+	// revision after the windows.
+	added    map[string]int64
+	written  map[string]bool
+	standing map[string]int64
+	// settings is each project's delivery-rank setting as W's reads serve it, its
+	// project_rank_orders rank_order or priority_first where that is null
+	// (coalesce(rank_setting.rank_order, 'priority_first'), deliveryrank.SettingColumn,
+	// deliveryrank/rank.go:29 at W): the row a window wrote, else the row after the windows.
+	// settingsRead is whether the rows after them hold the table, where a project with no row
+	// reads priority_first.
+	settings     map[string]string
+	settingsRead bool
+	// created is each project whose projects row a window added, and lastSeq each project's
+	// last_seq before the first window that changed its row, else after the windows.
+	created map[string]bool
+	lastSeq map[string]int64
+}
+
+func wtobFxRankSideOf(after map[string]identifierSnapshotTable, deltas ...*identifierRequestEffectDelta) wtobFxRankSide {
+	s := wtobFxRankSide{added: map[string]int64{}, written: map[string]bool{}, standing: map[string]int64{},
+		settings: map[string]string{}, created: map[string]bool{}, lastSeq: map[string]int64{}}
+	setting := func(v any) string {
+		if order := wtobFxText(v); order != "" {
+			return order
+		}
+		return "priority_first"
 	}
-	return out
+	deltas = slices.DeleteFunc(slices.Clone(deltas), func(d *identifierRequestEffectDelta) bool { return d == nil })
+	slices.SortStableFunc(deltas, func(a, b *identifierRequestEffectDelta) int { return a.Window.Start.Compare(b.Window.Start) })
+	for _, d := range deltas {
+		for _, row := range d.Tables["delivery_rank_project_revisions"] {
+			image := wtobFxRowImage(row)
+			key := wtobFxText(image["project_key"])
+			s.written[key] = true
+			if wtobFxOperation(row) == "added" {
+				s.added[key], _ = wtobFxInt(image["revision"])
+			}
+		}
+		for _, row := range d.Tables["project_rank_orders"] {
+			if image := wtobFxImage(row, "after"); image != nil {
+				s.settings[wtobFxText(image["project_key"])] = setting(image["rank_order"])
+			}
+		}
+		for _, row := range d.Tables["projects"] {
+			key := wtobFxText(wtobFxRowImage(row)["key"])
+			if wtobFxOperation(row) == "added" {
+				s.created[key] = true
+			}
+			if before := wtobFxImage(row, "before"); before != nil {
+				if _, seen := s.lastSeq[key]; !seen {
+					s.lastSeq[key], _ = wtobFxInt(before["last_seq"])
+				}
+			}
+		}
+	}
+	rows := func(table string) []map[string]any {
+		var out []map[string]any
+		for _, row := range after[table].Rows {
+			image := map[string]any{}
+			for column, raw := range row {
+				decoder := json.NewDecoder(bytes.NewReader(raw))
+				decoder.UseNumber()
+				var v any
+				if decoder.Decode(&v) == nil {
+					image[column] = v
+				}
+			}
+			out = append(out, image)
+		}
+		return out
+	}
+	for _, image := range rows("delivery_rank_project_revisions") {
+		s.standing[wtobFxText(image["project_key"])], _ = wtobFxInt(image["revision"])
+	}
+	_, s.settingsRead = after["project_rank_orders"]
+	for _, image := range rows("project_rank_orders") {
+		if key := wtobFxText(image["project_key"]); s.settings[key] == "" {
+			s.settings[key] = setting(image["rank_order"])
+		}
+	}
+	for _, image := range rows("projects") {
+		if key := wtobFxText(image["key"]); key != "" {
+			if _, seen := s.lastSeq[key]; !seen {
+				s.lastSeq[key], _ = wtobFxInt(image["last_seq"])
+			}
+		}
+	}
+	return s
+}
+
+// setting is the delivery-rank setting the side's rows store for project, and whether they hold
+// it: a project with no row reads priority_first where the side read the table.
+func (s wtobFxRankSide) setting(project string) (string, bool) {
+	if order, ok := s.settings[project]; ok {
+		return order, true
+	}
+	return "priority_first", s.settingsRead
+}
+
+// wtobFxProjectOf is the project key an event's payload or an answer's project object carries.
+func wtobFxProjectOf(event, object map[string]any) string {
+	if event != nil {
+		payload, _ := event["payload"].(map[string]any)
+		return wtobFxText(payload["key"])
+	}
+	return wtobFxText(object["key"])
 }
 
 // wtobWB27Answer permits, for each project whose project_rank_orders row the window added on both
@@ -627,22 +731,45 @@ func wtobWB33KeyRow(at string, refusal []byte) identifierWToBPathRule {
 
 func wtobWB33Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-34: B's project.created payload carries no rank_order ----
+// ---- WB-34: B's projects carry no rank_order ----
 
-// wtobFxProjectCreated reports whether event is a project.created, the one event type WB-34 and
-// WB-35 judge.
+// wtobFxProjectCreated reports whether event is a project.created, the one event type WB-35
+// judges.
 func wtobFxProjectCreated(event map[string]any) bool {
 	return event != nil && wtobFxText(event["type"]) == "project.created"
 }
 
-// wtobFxProjectRankOrder is the rank_order W's project.created payload carries and B's lacks, since
-// 889f903887 (#7693) took Project.RankOrder out of B's model (model/model.go:543 at W): census 21
-// and the runs after it recorded W's value priority_first alone.
-var wtobFxProjectRankOrder = wtobFxStamped{
-	entry: "WB-34", member: "rank_order", want: `"priority_first" on a project.created`, holder: "W",
-	value:  func(event map[string]any, v any) bool { return v == "priority_first" && wtobFxProjectCreated(event) },
-	object: func(map[string]any) bool { return false },
-	event:  func(kind string) bool { return kind == "project.created" },
+// wtobFxProjectRankOrder is the rank_order W's serializations of a project carry and B's lack,
+// since 889f903887 (#7693) took Project.RankOrder out of B's model (model/model.go:543 at W): the
+// payload of every project.* event, in its events row and its notification's copy, and every
+// project object of an answer, a stored one too. W's value must be the setting w's rows store for
+// that project (wtobFxRankSide.setting); census 21 and the runs after it recorded priority_first,
+// the setting of a project whose row stores null.
+func wtobFxProjectRankOrder(w wtobFxRankSide) wtobFxStamped {
+	return wtobFxStamped{
+		entry: "WB-34", member: "rank_order", want: "the setting W's project_rank_orders row stores", holder: "W",
+		judge: func(event, object map[string]any, v any) error {
+			stored, ok := w.setting(wtobFxProjectOf(event, object))
+			switch {
+			case !ok:
+				return fmt.Errorf("W's rank_order is %v, and W's rows hold no project_rank_orders setting of that project", v)
+			case v != stored:
+				return fmt.Errorf("W's rank_order is %v, where W's project_rank_orders row of that project stores %s", v, stored)
+			}
+			return nil
+		},
+		object: func(obj map[string]any) bool { _, project := obj["gated_steps"]; return project },
+		event:  func(kind string) bool { return strings.HasPrefix(kind, "project.") },
+	}
+}
+
+// wtobFxWindowDeltas is the request effects of each window an R4 observation holds.
+func wtobFxWindowDeltas(obs r4Observation) []*identifierRequestEffectDelta {
+	var out []*identifierRequestEffectDelta
+	for _, name := range slices.Sorted(maps.Keys(obs.Answers)) {
+		out = append(out, obs.Answers[name].RequestEffects)
+	}
+	return out
 }
 
 // wtobFxSwapped is paths judged on the two sides swapped, so a member only W's copy carries is
@@ -660,13 +787,15 @@ func wtobFxSwapped(paths []identifierWToBPathRule) []identifierWToBPathRule {
 	return out
 }
 
-// wtobWB34Answer permits W's rank_order priority_first in the payload of a project.created, in its
-// events row and its notification's copy, where B's payload of the same event lacks the member.
+// wtobWB34Answer permits W's rank_order, where B's project of the same place lacks the member, in
+// a project.* event's payload, its events row and its notification's copy, and in each project
+// object of the answer, its paired GET and its stored answers.
 func wtobWB34Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, _, _ := wtobFxObserved(c)
 	swapped := *c
 	swapped.W, swapped.B = c.B, c.W
 	var rules identifierWToBRules
-	err := wtobFxProjectRankOrder.answer(&swapped, &rules)
+	err := wtobFxProjectRankOrder(wtobFxRankSideOf(c.LeftAfter, w)).answer(&swapped, &rules)
 	out.Paths = append(out.Paths, wtobFxSwapped(rules.Paths)...)
 	return err
 }
@@ -676,7 +805,7 @@ func wtobWB34Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	swapped := *c
 	swapped.W, swapped.B = c.B, c.W
 	var rules identifierWToBRules
-	err := wtobFxProjectRankOrder.observation(&swapped, &rules)
+	err := wtobFxProjectRankOrder(wtobFxRankSideOf(c.LeftAfter, wtobFxWindowDeltas(c.W)...)).observation(&swapped, &rules)
 	out.Paths = append(out.Paths, wtobFxSwapped(rules.Paths)...)
 	return err
 }
