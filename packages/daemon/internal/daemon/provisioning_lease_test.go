@@ -185,12 +185,8 @@ func provisioningRefusal(w http.ResponseWriter) {
 	fmt.Fprint(w, `{"message":"Validation Failed","errors":[{"resource":"Permission","code":"invalid"}]}`)
 }
 
-// The Sandbox runtime's provisioning token is a reading lease: implementTokens mints the
-// implement App's installation token on the owner of the repository the pod clones, narrowed to
-// the read lease's set cut to what the installation is granted — here contents, pull requests,
-// Actions, metadata, checks and commit statuses — each at read: reads alone, which is all a
-// clone, a fetch and a repository cache need (INFRA-1254, INFRA-513).
-// Four installations, one per case, so no case's mints or cached leases reach another's:
+// A pod only needs a read lease to clone and fetch. Each case uses its own installation
+// so one cached token cannot satisfy another case.
 //
 //   - one granted writeSet, an installation grant wider than the implement App's write set in
 //     statuses, less issues, security events and attestations: the one request names the reading

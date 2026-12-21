@@ -25,7 +25,7 @@ the node mounts the share and gVisor's gofer serves it to the sandbox.
 An inline `csi` volume is not offered because a CSI driver runs outside gVisor's isolation with privileged access to the node ([GKE Sandbox, External dependencies](https://cloud.google.com/kubernetes-engine/docs/concepts/sandbox-pods#limitations)), so a pod naming an arbitrary driver would reach past the sandbox;
 a share behind a CSI driver is mounted through a claim the operator made, whose driver the cluster's administrator chose.
 `host_path` is refused too: Autopilot refuses a host path, and one would hand the agent the node's files.
-A claim named as Legion's own claims are (`issue-legion-…`, `cache-legion-…`, an issue pod's own disk `legion-…-issue` and its test database's disk `legion-…-testpg`, and `tree-legion-…` of the earlier layout) is refused at load, since every pod would then mount an issue's workspace, one pod's test database or a repository cache.
+Name only a claim the operator owns, not one reserved for Legion: a shared mount would expose its data to every issue pod.
 The server must be an IP address or an ASCII DNS name with no scheme, port or path, and neither the node's loopback nor an unspecified address, and the export a clean absolute path;
 the claim a Kubernetes name, named by one volume only (the kubelet mounts a claim's volume once per pod, so two volumes of one claim would let one's `read_only` decide the other's;
 mount the one volume at each path instead).

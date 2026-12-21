@@ -12,45 +12,11 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    volume at `/legion`, and the config home.
    It runs `legion workspace-init provision --issue <KEY> --repo <owner>/<repo>
    --default-branch <branch> --root /legion --credential-helper '!legion git-credential'`.
-   It waits for a repository cache that is both ready and `defaultBranchOnly`; where one serves the
-   repository, it fills the new clone's `.git` from the cache's bucket, where the cache keeps its
-   packs in one, or else from the cache's `/tar` ("The bucket" in
-   [The repository cache](the-repository-cache.md#the-repository-cache)), checks each pack and its index against the
-   checksums git wrote into them and that every object the refs reach is there, then fetches the
-   GitHub delta with the one-shot credential.
-   Where no cache serves the repository, it builds the clone from that fetch alone.
-   The fetch keeps any Git URL routing the operator supplied in the init container's environment.
-   In either case it creates the clone at `/legion/repos/github.com/<owner>/<repo>` and the
-   colocated jj workspace on the issue volume.
-
-   Where a cache serves the repository, the log first names where the clone's history came from,
-   then gives the bytes and times of each source:
-
-   - From the bucket, `workspace-init: source=bucket`, then one line for each pack and index it
-     downloaded and verified, `workspace-init: bucket object=<name> size=<bytes> sha256=<hex>`
-     — the object's name in the bucket, its exact size, and the SHA-256 the provision computed of
-     the bytes it wrote, which matched the one the cache sent
-     — and then `workspace-init: <n> bytes from the repository cache <url> (bucket) in <d>, its
-     history verified in <d>; <m> bytes from GitHub for the delta (<k> refs)`.
-
-   - From `/tar`, `workspace-init: source=/tar reason=<why>`, `<why>` being `/packs is not served`
-     for a cache with no bucket or of a release before it, and otherwise the bucket's failure
-     ("The bucket" in [The repository cache](the-repository-cache.md#the-repository-cache)), then, as before the bucket, `workspace-init: <n> bytes from the
-     repository cache <url> in <d>, its history verified in <d>; <m> bytes from GitHub for the
-     delta (<k> refs)`.
-     Before `/tar` fills the clone's `.git`, the provision removes everything the bucket's attempt
-     wrote there.
-     A `/tar` that then fails fails the provision after the `source=/tar` line, and no summary line
-     is written.
-
-   The tester's production check reads these lines: the `source=` line of each new issue pod, and
-   one pod's `bucket object=` lines, each of whose name and size it compares with the bucket's own
-   listing of the repository's prefix.
-   No line names a signed address, its query, a token, or a ref's contents.
-   Once the fill may start — at once, or once the cache is ready — the bucket attempt has 15
-   minutes (`workspace.BucketFetchTimeout`), `/tar`'s verification 30 (`workspace.FetchTimeout`),
-   and the delta from GitHub 30 of its own, so neither leaves the delta short; the fill's waits,
-   transfers and checks end within 205 minutes (`workspace.FetchBudget`).
+   On a fresh disk, it makes a blobless partial clone at `/legion/repos/github.com/<owner>/<repo>` using the one-shot provisioning credential.
+   Git omits file contents from the history transfer (`--filter=blob:none`), then `workspace-init` fetches the blobs needed for checkout in a batch.
+   The deployment controls [Git transport](the-deployments-git-server.md#the-deployments-git-server), including any route supplied in the init container's environment.
+   The container creates a Jujutsu workspace on the same issue volume.
+   On a kept disk it fetches updates into the existing clone.
 
    The clone holds the current GitHub default branch, the issue branch `legion/<KEY>` and its task
    branches `legion/<KEY>.*` when GitHub has them, and no tag.
@@ -77,8 +43,7 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
      A push built on a destination branch the clone lacks can scan more commits, unless those commits count as published through the parent.
 
    The init container takes no lock and waits on no other issue pod.
-   A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the
-   stale locks a killed provision left.
+   A kubelet retry removes stale locks and fetches updates if the clone already exists.
 
 2. The `roles` container's PID 1 is one `legion launcher` in multi-role mode:
    `/opt/legion/bin/legion launcher --connect tcp://<advertise_host, or bind with none
@@ -206,7 +171,7 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
      The sweep treats a `packed-refs.new` at the top of the clone's git directory as a lock (`workspace.GitLocksOf`).
      git writes the new `packed-refs` to that file, and a git that a signal it runs no handler for (SIGKILL, or a crash) ends during that write leaves it there; after that, each later pack, each delete of a packed ref and each `git fetch --prune` that deletes one fails with `File exists`.
      The first pass removes such a file that no process holds at any age, and a clock pass removes it after 15 minutes.
-     The daemon's other removals of stale git locks remove it at any age, as they remove their `.lock` files, with no read of `/proc`: `workspace-init`'s (`workspace.RemoveStaleGitLocks`) and the repository cache's (`workspace.RemoveStaleCacheLocks`).
+     `workspace-init` also removes it at any age, as it does stale `.lock` files, without reading `/proc` (`workspace.RemoveStaleGitLocks`).
 
 5. The launcher, as the container's PID 1 alone, runs the pod's watchman, jj's file monitor for the issue's workspace, for the life of the container ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod), `internal/launcher/watchman.go`).
    It starts it right after the lock sweep's first pass, before any role, and no role's start waits for it.
@@ -275,7 +240,7 @@ Until then every bundle built for that role succeeds and the refresh keeps writi
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
-The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.
+The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and projects it into `workspace-init` alone.
 
 **Each role in namespaces of its own.**
 The launcher starts each role generation through the hidden `legion launcher role-init`, in its own Linux user, mount, PID and IPC namespaces.
@@ -741,10 +706,6 @@ Every pod runs:
   - a pod carrying it is refused outright under the `cloud.google.com/gke-spot` node selector or toleration (GKE offers no extended duration to a Spot Pod requested any other way, such as the `autopilot-spot` compute class);
     the boot probe ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)) carries only Karpenter's, so it does not catch a `gke-spot` scheduling config before every issue and controller launch is refused;
 
-  - a repository cache's pod ([The repository cache](the-repository-cache.md#the-repository-cache)) carries Karpenter's and `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"` in place of `"false"`, with its bucket on or off, so the cluster autoscaler can move it and remove its node:
-    a Sandbox is no controller the cluster autoscaler knows, so without that annotation the autoscaler keeps every node a cache pod runs on (`no.scale.down.node.pod.not.backed.by.controller`);
-    a move makes the pod again on the same volume, in the same zone, and a `/tar` stream the move cuts fails its fetch, and the daemon makes that issue pod again;
-
   - the image probe pod ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)) carries only the first:
     a dedicated node per boot would cost more than the eviction window buys a probe that is already short-lived and retried on failure.
 
@@ -769,7 +730,7 @@ Legion marks pods that qualify for the model gateway's high priority class with 
   When the issue no longer resolves to P0, the daemon removes the label so the pod carries no label of that key.
   An issue with no record of this daemon's project — such as an operator's spawn or a key another project records — carries no label of that key.
 
-- No other pod of the daemon, such as a repository cache pod or the image probe pod, carries `legion.dev/gateway-class`.
+- The image probe pod carries no `legion.dev/gateway-class`.
   If one is labelled out of band, the daemon's boot removes the label and counter annotation in place.
 
 **Pod template alone, updated in place.**
@@ -825,18 +786,13 @@ While a provision runs, the step it is in is the one after the last step its log
 
 A new clone runs these steps, in this order:
 
-- `inputs`, the checks of the provision's flags, variables, token and tools;
-
 - `stale-locks`, the removal of the stale git locks and the `packed-refs.new` a killed process left;
 
 - `workspace-delete`, only where a stopped removal or `workspace-reset` (below) left the issue's workspace directory renamed aside to `<dir>.removing`: its delete, without following a link, before the rest of the provision;
 
 - `clone-stage`, the clone's staging directory beside it, the removal of a stale one, and its `git init`;
 
-- where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`, or no command at all where the clone holds exactly the history the `/tar` answer named as checked by the cache ([The repository cache](the-repository-cache.md#the-repository-cache), "The checked history").
-  A bucket attempt whose own check fails logs its `pack-check`, and its `history-check` where its packs passed, before `cache-transfer`;
-
-- `github-delta`, GitHub's `HEAD`, the origin's configuration and the fetch, with its retries;
+- `github-delta`, the remote `HEAD` read, the origin's configuration and the fetch, with its retries;
 
 - `ref-pruning`, the local default branches, the removal of every ref but the default branches' and the issue's, and `origin/HEAD`;
 

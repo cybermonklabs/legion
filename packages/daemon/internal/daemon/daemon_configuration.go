@@ -389,8 +389,7 @@ type plan struct {
 	// identity (adoptIdentity).
 	repository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	// launchRepository is what one read of an issue's record tells a launch of its claims
-	// (workflowRuntime.issueLaunchRepository, which prepares a recorded issue's repository the
-	// cache set does not hold): the repository it works, its default branch and what a
+	// (workflowRuntime.issueLaunchRepository): the repository it works, its default branch and what a
 	// correction of its repository left on the record, which every launch from then on is told
 	// beside the repository it works now (specs.repository); nil without a workflow, which
 	// records no repository and corrects none.
@@ -502,10 +501,6 @@ type plan struct {
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
-	// cacheRepositories is the repositories the runtime keeps a repository cache of: those of the
-	// project's live issue records and of the launches since their last read
-	// (workflowRuntime.cacheRepositories). A daemon with no workflow keeps none.
-	cacheRepositories func() []ghrepo.Repository
 	// memoryGuardKills is the memory guards' kill holder (memoryGuardKills); nil under tmux, and
 	// for a replaced runtime, where no launcher reports.
 	memoryGuardKills *memoryGuardKills
@@ -525,12 +520,6 @@ type plan struct {
 	// a pointer, so the runtime built inside openSupervision and the boot that binds it once the
 	// workflow is open hold the one holder. Nil under tmux, whose panes run in no pod.
 	launchMarks *launchMarks
-	// pauseFlag is how the Kubernetes runtime's repository cache sweep reads the project's pause
-	// (pauseFlag, prepareSandbox, sandbox.Options.Paused): a pointer, so the factory built before
-	// the workflow opens and the boot that fills it once the pause is built hold the one holder.
-	// Nil under tmux, which keeps no repository cache, and for a replaced runtime, which is handed
-	// no flag.
-	pauseFlag *pauseFlag
 	// taskConfirmed tells the workflow each agent that took its task; nil without a workflow.
 	taskConfirmed func(c supervise.Claim)
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.

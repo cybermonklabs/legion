@@ -18,9 +18,7 @@ kubectl -n legion get pvc legion-<project>-<issue key lowercased>-issue \
 `kubectl -n legion get pvc -l legion.dev/issue=<KEY>` answers nothing whatever the issue is doing, and so does any other selector over an issue's disk.
 
 Outside a kept volume, an issue's Sandbox owns no `volumeClaimTemplates` entry at all (`issuePod.disk`), so nothing an issue works on is held by an object that outlives its pod.
-Two other claims are still a Sandbox's and are untouched by this release:
-the project controller's, `issue-legion-<project>-controller` (`IssueClaimName`, from its Sandbox's one `issue` template, [Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)), and each repository cache's, `cache-<cache sandbox>` ([The repository cache](the-repository-cache.md#the-repository-cache)).
-Neither holds an issue's clone or workspace.
+The project controller's Sandbox owns `issue-legion-<project>-controller`, which holds no issue's clone or workspace ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)).
 
 Every end of an issue pod is therefore the end of that pod's disk, and the ends are these:
 
@@ -520,8 +518,7 @@ A kept volume carries all of it to the issue's next pod ([A kept volume on a mic
 What does reach it is what lives elsewhere
 — each role's session, a row in the session database ([Selecting the store](selecting-the-store.md#selecting-the-store));
 the issue's branch on GitHub, `legion/<KEY>`, which every pushed turn is in;
-the issue's record in the daemon's own Postgres; and the repository's cache, which helps fill the
-next pod's clone.
+the issue's record in the daemon's own Postgres.
 
 A pod's lifetime is not a role's, and this paragraph is the one place that says how they differ.
 A pod is created by a launch — the issue's first, one that finds no live pod (after a suspension, say, or after an update round ended the pod), or one that must replace the pod (the first end above)

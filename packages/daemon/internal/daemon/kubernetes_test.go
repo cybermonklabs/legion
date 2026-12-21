@@ -22,12 +22,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -43,18 +43,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// kubernetesConfig is testConfig under runtime: kubernetes, its client a kubeconfig whose current
-// context points at server, and every role's reservation at the loader's defaults, as a loaded
-// configuration holds them.
+// Point the kubeconfig at a test server instead of reading the operator's cluster credentials.
 func kubernetesConfig(t *testing.T, server string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
-	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+	cfg.Runtime = testKubernetesRuntime(t, server)
+	return cfg
+}
+
+func testKubernetesRuntime(t *testing.T, server string) config.Runtime {
+	t.Helper()
+	return config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
 		StorageClass: "gp2", IssueVolume: "20Gi", Kubeconfig: writeKubeconfig(t, server, "test"),
-		Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
+		Resources: config.DefaultResources(),
 	}}
-	return cfg
 }
 
 // defaultReservations are both pods' container requirements at the daemon's defaults, translated as
@@ -74,20 +77,6 @@ func defaultReservations(t *testing.T) sandbox.PodResources {
 	return sandbox.PodResources{Issue: issue, Controller: controller}
 }
 
-// defaultRepositoryCache is the repository cache at the daemon's defaults, translated as
-// sandboxOptions translates it, for a test that builds Options by hand.
-func defaultRepositoryCache(t *testing.T) sandbox.RepositoryCache {
-	t.Helper()
-	cache, err := repositoryCache(config.DefaultRepositoryCache())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cache
-}
-
-// The runtime's Dispatch project is the configuration's project, the project its issues rows are
-// recorded under, which the gateway-class mapping's read of the shown claims names; never the
-// claim project token the runtime labels its Sandboxes with.
 func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -102,9 +91,6 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 		t.Errorf("sandboxOptions gives the Dispatch project %q, want the configuration's project %q", opts.DispatchProject, cfg.Project)
 	}
 }
-
-// noRepositories is a cache set that names none, for a test whose runtime makes no cache.
-func noRepositories() []ghrepo.Repository { return nil }
 
 // writeKubeconfig is a kubeconfig of one cluster at server and one context, its current context
 // when current names it.
@@ -174,6 +160,60 @@ func TestAKubernetesDaemonRefusesAClusterWithoutAgentSandboxBeforeItsBoot(t *tes
 func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *testing.T) {
 	t.Parallel()
 	const legacy = "legion-test-legion-208-tester"
+	cfg := testConfig(t)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Runtime = testKubernetesRuntime(t, clusterWithLegacySandbox(t, legacy, labels.Set{"legion.dev/project": project}))
+	cfg.PostgresDSN = "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err = run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen})
+	if err == nil || !strings.Contains(err.Error(), "legacy issue Sandbox "+legacy) {
+		t.Fatalf("boot = %v, want the refusal naming the legacy Sandbox %s", err, legacy)
+	}
+}
+
+func TestTheKubernetesBootCensusIgnoresARetiredCacheSandbox(t *testing.T) {
+	t.Parallel()
+	const name = "legion-legion-cache-acme-widgets"
+	for _, tc := range []struct {
+		name    string
+		retired bool
+	}{
+		{name: "without retirement label"},
+		{name: "with retirement label", retired: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := labels.Set{"legion.dev/project": "legion"}
+			if tc.retired {
+				l["legion.dev/cache"] = "true"
+			}
+			server := clusterWithLegacySandbox(t, name, l)
+			boot, err := sandboxBootOf(config.Config{SlowCommandTimeout: time.Minute}, sandboxReads{
+				client: sandboxRESTConfig(server),
+				opts:   sandbox.Options{Namespace: "legion", Project: "legion", Log: quietLogger()},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = boot.clusterCheck(testwait.Context(t))
+			if tc.retired && err != nil {
+				t.Fatalf("boot census refused a retired cache Sandbox: %v", err)
+			}
+			if !tc.retired && (err == nil || !strings.Contains(err.Error(), "legacy issue Sandbox "+name)) {
+				t.Fatalf("boot census = %v, want the refusal naming %s", err, name)
+			}
+		})
+	}
+}
+
+func clusterWithLegacySandbox(t *testing.T, name string, sandboxLabels labels.Set) string {
+	t.Helper()
+	const inventory = "/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes"
+	metadata := map[string]any{"name": name, "namespace": "legion", "labels": sandboxLabels}
 	var mu sync.Mutex
 	var requested []string
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,34 +231,40 @@ func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *
 			body = map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
 				"metadata": map[string]any{"name": "agent-sandbox-controller", "namespace": "agent-sandbox-system"},
 				"status":   map[string]any{"availableReplicas": 1}}
-		case "/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes":
-			body = map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "SandboxList", "metadata": map[string]any{},
-				"items": []any{map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox",
-					"metadata": map[string]any{"name": legacy, "namespace": "legion"},
-					"spec":     map[string]any{"podTemplate": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "worker"}}}}}}}}
+		case inventory:
+			selector, err := labels.Parse(r.URL.Query().Get("labelSelector"))
+			if err != nil {
+				t.Errorf("invalid Sandbox label selector: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			items := []any{}
+			if selector.Matches(sandboxLabels) {
+				items = append(items, map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox",
+					"metadata": metadata,
+					"spec":     map[string]any{"podTemplate": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "worker"}}}}}})
+			}
+			body = map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "SandboxList", "metadata": map[string]any{}, "items": items}
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			body = map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404}
 		}
 		_ = json.NewEncoder(w).Encode(body)
 	}))
-	defer apiServer.Close()
-	cfg := kubernetesConfig(t, apiServer.URL)
-	cfg.PostgresDSN = "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1"
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	err := run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen})
-	if err == nil || !strings.Contains(err.Error(), "legacy issue Sandbox "+legacy) {
-		t.Fatalf("boot = %v, want the refusal naming the legacy Sandbox %s", err, legacy)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, request := range requested {
-		if !strings.HasPrefix(request, "GET ") {
-			t.Errorf("the cluster check sent %s; it may only read", request)
+	t.Cleanup(func() {
+		apiServer.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(requested, "GET "+inventory) {
+			t.Errorf("the boot did not read the Sandbox inventory: %v", requested)
 		}
-	}
+		for _, request := range requested {
+			if !strings.HasPrefix(request, "GET ") {
+				t.Errorf("the cluster check sent %s; it may only read", request)
+			}
+		}
+	})
+	return apiServer.URL
 }
 
 // The store opens outside the start budget the cluster check spends, and the steps after the open
@@ -349,14 +395,8 @@ func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T)
 	}
 }
 
-// Under kubernetes the worker stream is TCP on the daemon's bind, at a port the listener resolves
-// itself, the one address the runtime hands every pod's shim, and the runtime is given the
-// workflow's App tokens, its repository of an issue, already set when the runtime is built — for
-// an issue no record names, the repository Dispatch resolves the issue to, at GitHub's default
-// branch (unrecordedRepository) — and the cache set, the repositories the project's live records
-// name, which its repository caches follow: none for a project with no record. The host's own
-// agent machinery never runs: no pane launcher is installed, no Dispatch token file is written,
-// and the workflow's boot has no worker-bin stage.
+// The runtime must receive the bound worker stream port, not the requested port zero. It also
+// needs the workflow's App tokens and the repository lookup for claims that have no issue record.
 func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
@@ -400,14 +440,8 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	awaitHealthz(t, cfg, done)
 
 	record.mu.Lock()
-	address, apps, repository, cached := record.address, record.apps, record.repository, record.cached
+	address, apps, repository := record.address, record.apps, record.repository
 	record.mu.Unlock()
-	if cached == nil {
-		t.Fatal("the runtime was handed no cache set")
-	}
-	if got := cached(); len(got) != 0 {
-		t.Errorf("the runtime's repository caches follow %v, want none: no live record of the project names a repository", got)
-	}
 	prefix := "tcp://" + cfg.Bind + ":"
 	if !strings.HasPrefix(address, prefix) || strings.HasSuffix(address, ":0") {
 		t.Fatalf("the runtime was told to have shims dial %q, want %s<bound port>", address, prefix)
@@ -725,7 +759,7 @@ func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
 	k := config.Kubernetes{
 		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
-		StorageClass: "gp2", IssueVolume: "20Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
+		StorageClass: "gp2", IssueVolume: "20Gi", Resources: config.DefaultResources(),
 	}
 	want := []string{"/bin/sh", "-c", "omp plugin install agent-skills"}
 	k.Setup = want
@@ -758,7 +792,7 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
 	k := config.Kubernetes{
 		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
-		StorageClass: "gp2", IssueVolume: "20Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
+		StorageClass: "gp2", IssueVolume: "20Gi", Resources: config.DefaultResources(),
 	}
 	k.Sandbox = config.SandboxConfig{
 		Type: config.SandboxMicroVM, CanaryIssues: []string{"TEST-7"},
@@ -799,30 +833,6 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	}
 	if opts.Sandbox.AnyMicroVM() || opts.Sandbox.MicroVM != nil {
 		t.Errorf("Options.Sandbox = %+v without runtime.kubernetes.sandbox, want every pod in gVisor", opts.Sandbox)
-	}
-}
-
-// runtime.kubernetes.repository_cache reaches the runtime's Options as its volume, its intervals and
-// its container's requirements, a settled reservation's lower memory request under its limit.
-func TestTheRepositoryCacheReachesTheSandboxRuntime(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	reservation := config.Reservation{CPU: "2", CPURequest: "2", Memory: "8Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"}
-	cfg.Runtime.Kubernetes.RepositoryCache = config.RepositoryCacheConfig{Volume: "50Gi", RefreshMinutes: 5, RetainHours: 24, Resources: reservation}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	want, err := requirements("runtime.kubernetes.repository_cache.resources", reservation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache := opts.RepositoryCache
-	if cache.Volume.Cmp(resource.MustParse("50Gi")) != 0 || cache.Refresh != 5*time.Minute || cache.Retain != 24*time.Hour || !reflect.DeepEqual(cache.Resources, want) {
-		t.Errorf("RepositoryCache = %+v, want 50Gi, 5m, 24h and %+v", cache, want)
-	}
-	if request, limit := cache.Resources.Requests[corev1.ResourceMemory], cache.Resources.Limits[corev1.ResourceMemory]; request.Cmp(resource.MustParse("4Gi")) != 0 || limit.Cmp(resource.MustParse("8Gi")) != 0 {
-		t.Errorf("the cache's memory is requested %s under %s, want 4Gi under 8Gi", request.String(), limit.String())
 	}
 }
 

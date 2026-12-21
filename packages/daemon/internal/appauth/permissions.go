@@ -85,8 +85,7 @@ var writePermissions = map[AppRole]map[string]string{
 // readPermissions is the read set: what a read lease asks GitHub for, each permission at read. It
 // is what a controller needs of each repository of its project, which it works none of
 // (ControllerCredential), and what the provisioning token takes of the issue's own repository,
-// which a clone, a fetch and a repository cache only read (implementTokens,
-// internal/daemon). A mint asks for what the installation is granted of this set, at read
+// which provisioning only reads. A mint asks for what the installation is granted of this set, at read
 // (exchangeGranted), and GitHub mints a token with the permissions the request names, so an
 // installation granted less gets a lease that holds less. This package alone declares the set.
 // A daemon on token_command gets the release of the role's read profile in its place

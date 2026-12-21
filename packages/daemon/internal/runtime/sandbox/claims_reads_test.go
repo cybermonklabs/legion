@@ -131,9 +131,7 @@ var longIssue = "LEGION-" + strings.Repeat("7", 70)
 
 // The pod a caller runs in answers its issue by the key its workspace-init container names, the
 // key its claims record, for a key longer than 63 characters too, whose issue label is not the key;
-// the controller's pod answers the controller and no issue, and a pod of neither kind, a
-// repository cache's, answers neither: the placement of a caller by its pod reads that issue's
-// claims.
+// the controller's pod answers the controller and no issue. The probe names no claim.
 func TestPodAtAnswersThePodsIssue(t *testing.T) {
 	t.Parallel()
 	running := func(ip string) corev1.PodStatus { return corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip} }
@@ -147,7 +145,7 @@ func TestPodAtAnswersThePodsIssue(t *testing.T) {
 		issuePod("legion-legion-long", "uid-long", "10.1.24.7", longIssue),
 		podObject("legion-legion-controller", "uid-controller", "", map[string]string{labelProject: testProject,
 			labelRole: string(claim.RoleController)}, running("10.1.24.8")),
-		podObject("legion-cache-acme-widgets", "uid-cache", "", map[string]string{labelProject: testProject}, running("10.1.24.9")),
+		podObject("legion-image-probe", "uid-probe", "", map[string]string{labelProject: testProject, labelProbe: "image"}, running("10.1.24.9")),
 	})
 	for _, tc := range []struct {
 		addr string
@@ -156,7 +154,7 @@ func TestPodAtAnswersThePodsIssue(t *testing.T) {
 		{addr: "10.1.24.6", want: runtime.CallerPod{UID: "uid-208", Issue: testTree}},
 		{addr: "10.1.24.7", want: runtime.CallerPod{UID: "uid-long", Issue: longIssue}},
 		{addr: "10.1.24.8", want: runtime.CallerPod{UID: "uid-controller", Controller: true}},
-		{addr: "10.1.24.9", want: runtime.CallerPod{UID: "uid-cache"}},
+		{addr: "10.1.24.9", want: runtime.CallerPod{UID: "uid-probe"}},
 	} {
 		if got, ok := g.r.PodAt(netip.MustParseAddr(tc.addr)); !ok || got != tc.want {
 			t.Errorf("PodAt(%s) = %+v, %v; want %+v", tc.addr, got, ok, tc.want)

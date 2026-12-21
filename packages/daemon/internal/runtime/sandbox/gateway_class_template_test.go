@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -21,8 +20,8 @@ import (
 // and only on these pods: the project controller's pod always (in gVisor, in a microVM, and in the
 // roles-dir form), and an issue pod whose store record resolves to P0. Every issue pod carries the
 // counter annotation gatewayClassSeqAnnotation with the counter read (0 for no record), and the
-// controller's pod carries the running boot's id; repository-cache pods and image-probe pods carry
-// neither. No Sandbox's own labels or annotations, no Secret (secretMeta or cacheSecretMeta), and
+// controller's pod carries the running boot's id; the image probe carries neither. No Sandbox's
+// own labels or annotations, no Secret, and
 // no volume claim template carries either key. A controller launch with no boot id set, and an
 // issue launch whose store read fails, each fail their try rather than writing a guessed mark or
 // counter 0.
@@ -137,21 +136,6 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 		r.gatewayClassBoot.Store(bootID)
 		l := launchOf(t, r, controllerSpec(t))
 		checkManifest(t, r, l, true, bootID)
-	})
-
-	t.Run("repository-cache pod", func(t *testing.T) {
-		r := sandboxRuntime(t, SandboxConfig{})
-		r.gatewayClassBoot.Store(99)
-		repo := ghrepo.MustParse("sjawhar/legion-smoke")
-		s := r.cacheManifest(repo)
-		checkTemplate(t, "cachePodTemplate", s.Spec.PodTemplate, false, nil)
-		checkCleanMeta(t, "cache Sandbox metadata", s.Labels, s.Annotations)
-		for i, vct := range s.Spec.VolumeClaimTemplates {
-			checkCleanMeta(t, "cache VolumeClaimTemplate["+strconv.Itoa(i)+"]", vct.Metadata.Labels, nil)
-		}
-		s.UID = "uid-cache-check"
-		sec := r.cacheSecretMeta(&s, repo)
-		checkCleanMeta(t, "cacheSecretMeta", sec.Labels, sec.Annotations)
 	})
 
 	t.Run("image probe pod", func(t *testing.T) {

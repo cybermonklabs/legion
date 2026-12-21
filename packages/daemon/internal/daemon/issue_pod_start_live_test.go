@@ -1,20 +1,5 @@
 //go:build e2e
 
-// The issue-pod start live proof's driver (scripts/e2e/issue-pod-start-kind.sh, which builds it
-// with `-tags e2e`, owns each arm's throwaway kind cluster, and reads the second pod's
-// workspace-init log, workspace and clone with kubectl). Its legion.yaml is read by the daemon's
-// own loader, and the Agent Sandbox runtime the daemon's own sandboxOptions builds launches two
-// issues' roots, one after the other, on the public repository the script names, through Agent
-// Sandbox's controller and the gvisor runtime class, as the shared clone proof launches its two
-// (TestAnIssuePodGetsOneRepositoryLive; burstable_kind_test.go builds the runtime,
-// issue_pod_start_kind_test.go holds the file's parts). The first pod's launch makes the repository
-// cache. Once that cache is Ready the driver ends the first pod through the runtime's own release
-// (ReleaseIssue), since the typed clients cannot delete a Sandbox, so the second pod's
-// workspace-init, the start the proof measures, runs with the first pod gone and the cache idle.
-// What the proof stands in for lies outside the start, as the shared clone proof's does: the agent
-// is a sleep stub, the store answers as the daemon's does for an issue's first launch, and the
-// roles' gh files hold a placeholder token.
-
 package daemon
 
 import (
@@ -38,35 +23,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// issuePodStartLiveWait bounds each of the proof's waits on the cluster: each pod's launch, whose
-// Spawn returns once the pod's workspace-init has ended and its launcher has connected, and the
-// repository cache's Ready.
 const issuePodStartLiveWait = 30 * time.Minute
 
 const issuePodStartLiveTipWait = 10 * time.Minute
 
-// issuePodStartLiveBound is the driver's whole run: the first launch, the cache, the tip and the
-// second launch, each at its bound, and five minutes for the release and the reads between them.
-// The script runs the test binary with a -test.timeout above it.
-const issuePodStartLiveBound = 3*issuePodStartLiveWait + issuePodStartLiveTipWait + 5*time.Minute
+const issuePodStartLiveBound = 2*issuePodStartLiveWait + issuePodStartLiveTipWait + 5*time.Minute
 
-// issuePodStartLiveInit is the issue pod's one init container, whose run the proof measures
-// (internal/runtime/sandbox's initContainer).
 const issuePodStartLiveInit = "workspace-init"
 
-// TestTwoIssuePodsStartLive writes the proof's legion.yaml and launches two issues' roots on the
-// repository LEGION_E2E_REPOSITORY names, whose default branch is LEGION_E2E_DEFAULT_BRANCH: the
-// first, whose launch makes the repository cache, then, once that cache is Ready, it reads the
-// volume the first pod's claim is bound to, ends the first pod through the runtime
-// (ReleaseIssue), writes that pod's name to LEGION_E2E_FIRST_ENDED, waits for the script to write
-// GitHub's tip of the default branch to LEGION_E2E_TIP_BEFORE, and launches the second. A container
-// that the kernel killed for memory (OOMKilled) fails the proof, naming it. It writes, one
-// `<key> <value>` line each, to LEGION_E2E_RESULT: both pods (`<namespace>/<pod>`), their claims and
-// the volumes those are bound to, the cache's Sandbox, the second pod's issue, whose bookmark its
-// clone holds, and, read from the second pod as the API server holds it, the run of its
-// workspace-init (`run`, its finishedAt less its startedAt) and the time from its creation to its
-// roles container's start (`create-to-roles`), in whole seconds, the precision of a container's
-// state.
+// Release the first pod before the script samples GitHub's tip for the second, so only
+// the second pod is running during the measured start.
 func TestTwoIssuePodsStartLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -123,9 +89,6 @@ func TestTwoIssuePodsStartLive(t *testing.T) {
 
 	firstIssue, secondIssue := issuePodStartLiveIssues[0], issuePodStartLiveIssues[1]
 	first := launched(firstIssue)
-	waited := time.Now()
-	cache := roots.awaitCache(issuePodStartLiveWait)
-	fmt.Printf("ok the repository cache %s of %s is Ready at %s after %s\n", cache.Sandbox, repo, cache.Address, time.Since(waited).Round(time.Second))
 	firstClaim, firstVolume := issuePodVolume(roots, first)
 	fmt.Printf("ok pod %s's claim %s is bound to volume %s\n", first.Name, firstClaim, firstVolume)
 	refuseOutOfMemory(ctx, roots)
@@ -166,8 +129,8 @@ func TestTwoIssuePodsStartLive(t *testing.T) {
 		ended.StartedAt.UTC().Format(time.RFC3339), ended.FinishedAt.UTC().Format(time.RFC3339), run, ended.ExitCode,
 		second.CreationTimestamp.UTC().Format(time.RFC3339), roles.State.Running.StartedAt.UTC().Format(time.RFC3339), createToRoles)
 
-	result := fmt.Sprintf("first-pod %s/%s\nfirst-claim %s\nfirst-volume %s\ncache %s\nsecond-pod %s/%s\nsecond-issue %s\nsecond-claim %s\nsecond-volume %s\nrun %d\ncreate-to-roles %d\n",
-		first.Namespace, first.Name, firstClaim, firstVolume, cache.Sandbox, second.Namespace, second.Name, secondIssue, secondClaim, secondVolume,
+	result := fmt.Sprintf("first-pod %s/%s\nfirst-claim %s\nfirst-volume %s\nsecond-pod %s/%s\nsecond-issue %s\nsecond-claim %s\nsecond-volume %s\nrun %d\ncreate-to-roles %d\n",
+		first.Namespace, first.Name, firstClaim, firstVolume, second.Namespace, second.Name, secondIssue, secondClaim, secondVolume,
 		int64(run/time.Second), int64(createToRoles/time.Second))
 	if err := os.WriteFile(env["LEGION_E2E_RESULT"], []byte(result), 0o600); err != nil {
 		t.Fatal(err)

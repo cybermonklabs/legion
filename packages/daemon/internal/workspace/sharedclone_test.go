@@ -199,8 +199,7 @@ var packWindows = [][2]string{
 // pod's clone directly, a git in the issue's workspace under such an environment (the fixtures': no
 // GIT_CONFIG variable, GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null) reads each of them from
 // the local scope, the clone's own file. A value a role changed there is set back at the next
-// provision. The repository cache holds none of them: Fetch rebuilds a cache whose configuration
-// does (cacheConfigKeys).
+// provision.
 func TestTheSharedCloneMapsPacksInSmallWindows(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)

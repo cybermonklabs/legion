@@ -1,11 +1,7 @@
 # shared-clone-kind.sh
 
-- `shared-clone-kind.sh`
-
-  on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, run as a GitHub-hosted proof
-  at a branch's head alone, two issue pods Legion's own loader, `sandboxOptions` and Sandbox runtime
-  build hold one clone of `tmux/tmux`, with no legacy repository directory or mount, narrow refs,
-  no tags and a default-branch-only repository cache
+Two issue pods on a throwaway kind cluster under gVisor each provision one blobless clone of `tmux/tmux`.
+Each clone starts with narrow refs, no tags and no legacy repository directory or mount.
 
 ```sh
 bash scripts/e2e/shared-clone-kind.sh     # → "shared clone kind e2e: PASS in <n>s", exit 0
@@ -22,30 +18,23 @@ pod's `workspace-init`:
 `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives
 `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of `worker-image.yaml`
 on the branch publishes, and which e2e.yaml's `head-worker-image` job builds before the proof starts; the run fails naming the tag when the registry has none.
-The driver's `legion.yaml` reserves little for the pods (`sharedCloneLiveResources`,
-`internal/daemon/shared_clone_kind_test.go`), so two issue pods and the repository cache fit on one
-node of a hosted runner.
+`sharedCloneLiveResources` lets both issue pods fit on one hosted runner.
 
-|check|what it holds|
-|:---|:---|
-|`binaries`|a static test binary of `TestAnIssuePodGetsOneRepositoryLive` (`internal/daemon/shared_clone_live_test.go`, `-tags e2e`)|
-|`cluster`, `agent-sandbox`, `gvisor`|as `burstable-kind.sh`'s, through the lib|
-|`images`|the worker image, pulled into the node's containerd|
-|`launch`|the driver writes the `legion.yaml` and launches two issue roots on `tmux/tmux` through the runtime's `Spawn` under `runtimeClassName: gvisor`; the first creates the repository cache and the second starts once it is Ready|
-|`provision`|each pod has one `workspace-init=0` init-container status|
-|`no-feed`|each pod lacks `/legion/feed`, and no container mounts that path|
-|`refs`|outside `refs/jj/`, each pod's clone has its issue's `refs/heads/legion/CLONE-<n>`, `refs/heads/master`, `refs/remotes/origin/HEAD` and `refs/remotes/origin/master` alone, so no tag|
-|`clone-config`|the clone has narrow default-and-issue refspecs, `--no-tags`, `gc.auto=0`, `maintenance.auto=false` and jj's `remotes.origin.fetch-tags=~*`|
-|`gvisor-kernel`|the `roles` container's kernel is gVisor's|
-|`fsck`|`git fsck --connectivity-only --no-dangling` of the clone passes|
-|`keep-refs-packed`|in the first pod, no ref under the clone's `refs/jj` is loose after the launcher's first pass, whose `launcher: packed the refs under refs/jj` line the log holds (a loose ref is a regular file whose name neither begins with a dot nor ends in `.lock`, as the launcher counts them, so the `refs/jj/keep/.keep` it writes before each pack is not one); 500 refs written loose under `refs/jj/check-e2e/` (as uid 1000, the launcher's and the roles' uid) are fewer than 64 loose within 150 s, with a new such line, and `for-each-ref` lists them at their commit; three timed `git for-each-ref --format='%(refname)'` runs and the `/legion` mount are noted, then the refs are deleted|
-|`logs`|`git log -1 refs/remotes/origin/master` and `jj log -r master@origin`, run as the launched architect's agent, name the same commit|
-|`plain-fetch`|plain `git fetch` and `jj git fetch`, run as the launched architect, exit 0 and retain the narrow refs|
-|`named-fetch`|`jj git fetch --branch <another tmux/tmux branch>` adds that branch's `@origin` row|
-|`cache-second-pod`|the second pod's `workspace-init` logs a cache tar and a GitHub delta under 1 MiB|
-|`cache-default-only`|the cache's `/healthz` says `defaultBranchOnly: true`, its refs hold `master` alone, and every pack-index object is reachable from `master`|
+| Check | What it proves |
+| --- | --- |
+| `launch` | The daemon's runtime starts both issue pods under gVisor using the same repository. |
+| `provision` | Both pods have one init container, `workspace-init`, which exits 0. |
+| `gvisor-kernel` | The `roles` container sees the gVisor kernel. |
+| `no-feed` | Neither pod has the old `/legion/feed` directory or a mount there. |
+| `refs` | Each clone holds the default branch, its own issue ref and the expected origin refs, without tags. |
+| `blobless` | Both clones store the `blob:none` filter, name `origin` as the promisor remote, and leave objects from the default branch's history absent locally. |
+| `clone-config` | The refspecs, no-tags settings and disabled automatic maintenance apply to the clone. |
+| `fsck` | `git fsck --connectivity-only --no-dangling` passes on both clones. |
+| `keep-refs-packed` | The launcher packs the initial refs and all 500 planted refs within 150 seconds without changing their targets. |
+| `logs` | Git and Jujutsu agree on `origin/master` when the architect reads it. |
+| `plain-fetch` | Plain Git and Jujutsu fetches keep the narrow refs. |
+| `named-fetch` | Jujutsu can fetch a branch by name and find its `@origin` bookmark. |
 
-What the proof stands in for lies outside the clone, as `burstable-kind.sh`'s does:
-the agent is a sleep stub, the store answers for an issue's first launch, the repository is public, and the roles' gh files hold a placeholder token.
-The loader, the runtime, Agent Sandbox's pod, the repository cache, the init containers, git, jj and gVisor are the real ones.
+The agent is a sleep stub, the store answers for the issue's first launch, and the credentials are placeholders for a public repository.
+The daemon's loader and runtime, Agent Sandbox pods, Git and Jujutsu run as they do in a deployment.
 `SHARED_CLONE_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, the `legion.yaml` and both issue pods' manifests.

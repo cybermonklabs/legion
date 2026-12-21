@@ -2092,20 +2092,13 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-			if want := demoCheckConfigOK + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+			if want := demoCheckConfigOK + tc.want + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}
 		})
 	}
 }
 
-// `legion config check` names the ServiceAccount the controller's pod runs as when the file names
-// runtime.kubernetes.pod.controller_service_account, beside the one every other pod runs as — the
-// namespace's default where service_account is unset — and, while the repository cache's bucket is
-// set, the one a repository cache's pod runs as, just before the repository cache's line, and exits
-// 0. A file that names no controller account prints no such line
-// (TestConfigCheckReportsTheConfigurationsCapabilityGaps): its controller runs as
-// runtime.kubernetes.pod.service_account.
 func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -2116,8 +2109,6 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 			"controller service account: the controller's pod runs as legion-controller (runtime.kubernetes.pod.controller_service_account); every other pod runs as legion-worker (runtime.kubernetes.pod.service_account)\n"},
 		{"beside no pods' account", "    pod: {controller_service_account: legion-controller}\ncontroller: daemon\n",
 			"controller service account: the controller's pod runs as legion-controller (runtime.kubernetes.pod.controller_service_account); every other pod runs as the namespace's default (runtime.kubernetes.pod.service_account is unset)\n"},
-		{"beside the pods' own account and the cache's", "    pod: {service_account: legion-worker, controller_service_account: legion-controller}\n    repository_cache: {bucket: example-legion-packs, service_account: legion-cache}\ncontroller: daemon\n",
-			"controller service account: the controller's pod runs as legion-controller (runtime.kubernetes.pod.controller_service_account); every other pod but a repository cache's runs as legion-worker (runtime.kubernetes.pod.service_account); a repository cache's pod runs as legion-cache (runtime.kubernetes.repository_cache.service_account)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := kubernetesCheckConfig(t, tc.extra)
@@ -2125,7 +2116,7 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-			if want := demoCheckConfigOK + secretsGap + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+			if want := demoCheckConfigOK + secretsGap + tc.want + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}
 		})
@@ -2147,7 +2138,7 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
 	const transition = broker + "dispatch_token_transition_file: ./transition-token\n"
-	passes := func(string) (int, string, string) { return 0, demoCheckConfigOK + defaultCacheLine + pluginsGap, "" }
+	passes := func(string) (int, string, string) { return 0, demoCheckConfigOK + pluginsGap, "" }
 	for _, tc := range []struct {
 		name, credential string
 		token            bool
@@ -2267,7 +2258,7 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 				// The role's model is the one model the file lists.
 				ok = strings.TrimSuffix(ok, modelsNoneLine) + "models: checker-model\n"
 			}
-			want := ok + strings.ReplaceAll(tc.roles, "<dir>", dir) + secretsGap + defaultCacheLine + tc.want
+			want := ok + strings.ReplaceAll(tc.roles, "<dir>", dir) + secretsGap + tc.want
 			if code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}
@@ -2304,7 +2295,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 		}
 		var out, errb bytes.Buffer
 		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		if want := demoCheckConfigOK + secretsGap + budgetLine + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+		if want := demoCheckConfigOK + secretsGap + budgetLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
@@ -2313,7 +2304,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 		config := kubernetesCheckConfig(t, "")
 		var out, errb bytes.Buffer
 		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+		if want := demoCheckConfigOK + secretsGap + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
@@ -2326,27 +2317,6 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
-}
-
-// defaultCacheLine is the line `legion config check` prints under kubernetes for the repository cache at
-// its defaults, before the plugins line.
-const defaultCacheLine = "repository cache: a 20Gi volume for each repository a live record names, fetched from GitHub every 10 minutes, kept 168 hours after no live record names it; its container reserves cpu 1, memory 4Gi, ephemeral storage 1Gi under 2Gi\n"
-
-// `legion config check` names the repository cache each repository a live record names gets, as
-// the file settles it: the defaults, or the file's own members over them, a raised limit alone
-// requested in full and a lower request named under its limit, as a role's.
-func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
-	legionState(t)
-	secretsGap := "" // the fixture's broker, which dispatch_url needs, closes the secrets row
-	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
-	config := kubernetesCheckConfig(t, "    repository_cache: {volume: 50Gi, refresh_minutes: 5, retain_hours: 24, resources: {cpu: \"2\", memory: 8Gi, memory_request: 4Gi}}\n")
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-	cache := "repository cache: a 50Gi volume for each repository a live record names, fetched from GitHub every 5 minutes, kept 24 hours after no live record names it; its container reserves cpu 2, memory 4Gi under 8Gi, ephemeral storage 1Gi under 2Gi\n"
-	if want := demoCheckConfigOK + secretsGap + cache + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
-	}
 }
 
 // `legion config check` prints, right after its OK line, the warning boot logs of an operator pod
@@ -2364,13 +2334,13 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
 	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
-	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
 	errb.Reset()
 	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
-	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := demoCheckConfigOK + secretsGap + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume no agent can collide with: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
@@ -2381,14 +2351,11 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	}
 }
 
-// A decision may name only a capability the daemon measures from the deployment: anything else is
-// refused as an unknown key naming the four, and a blank reason records nothing, so it is refused
-// too — each with exit 1 and no Config OK.
 func TestConfigCheckRefusesAnUnknownCapabilityDecision(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	for _, tc := range []struct{ name, extra, want string }{
-		{"a name that is no deployment capability", "capabilities: {decided: {nonsense: \"because\"}}\n", "legion config check: unknown key capabilities.decided.nonsense: a decision may name secrets, model-fallback, resource-limits, pool-capacity or repository-cache-room\n"},
+		{"a name that is no deployment capability", "capabilities: {decided: {nonsense: \"because\"}}\n", "legion config check: unknown key capabilities.decided.nonsense: a decision may name secrets, model-fallback, resource-limits or pool-capacity\n"},
 		{"a blank reason", "capabilities: {decided: {secrets: \"\"}}\n", "legion config check: capabilities.decided.secrets must not be empty\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

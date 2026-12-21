@@ -164,29 +164,15 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 	}
 }
 
-// launchBound is the sum of a replacing try's waits and of its relaunchCalls calls at apiTimeout:
-// three boot timeouts, the repository cache's waits (cacheWaits: five boot timeouts and one other
-// ensure's calls), the launcher backstop (launcherBackstop: the start bound, the boot timeout,
-// ProvisionBound and two recheck intervals), the termination grace, then the calls. At the
-// daemon's production defaults — worker_boot_timeout_seconds 120 and worker_stop_timeout_seconds
-// 10 (config), and ProvisionBound's 295 minutes (workspace.FetchBudget, whose terms hold the
-// fetch's 15-minute attempt on the repository cache's bucket, workspace.BucketFetchTimeout, +
-// workspace.CloneTimeout + workspace.CheckoutTimeout) — the start bound is the boot timeout, and
-// the sum is 6 h 15 min 11 s with relaunchCalls at 105: well past the 295-minute floor a
-// provisioning pod's rightful wait sets, and never under the boot timeout, ProvisionBound and the
-// grace together. With keep_volume on, the start bound is the kept-volume bound of 7 minutes
-// (keptVolumeAttachWait), and the sum is 5 minutes more, 6 h 20 min 11 s. The rig's runtime
-// answers the same arithmetic over its own options.
 func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	t.Parallel()
-	boot, provision, grace := 120*time.Second, 295*time.Minute, 10*time.Second
-	if relaunchCalls(len(claim.Roles)) != 105 || cacheEnsureCalls != 15 {
-		t.Fatalf("relaunchCalls = %d, want 105: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
+	boot, provision, grace := 120*time.Second, 120*time.Minute, 10*time.Second
+	if got := relaunchCalls(len(claim.Roles)); got != 90 {
+		t.Fatalf("relaunchCalls = %d, want 90 (36 pod calls plus 9 calls for each of six roles)", got)
 	}
-	cache := 5*boot + 15*apiTimeout
-	waits := 3*boot + cache + (boot + boot + provision + 2*recheckInterval) + grace
-	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+105*apiTimeout; got != want || want != 6*time.Hour+15*time.Minute+11*time.Second {
-		t.Fatalf("launchBound = %s, want %s (6h15m11s)", got, want)
+	waits := 3*boot + (boot + boot + provision + 2*recheckInterval) + grace
+	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+90*apiTimeout; got != want || want != 2*time.Hour+55*time.Minute+11*time.Second {
+		t.Fatalf("launchBound = %s, want %s (2h55m11s)", got, want)
 	}
 	production := testOptions()
 	production.BootTimeout, production.TerminationGrace = boot, grace
@@ -194,16 +180,16 @@ func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := r.LaunchBound(); got != launchBound(boot, boot, provision, grace, len(claim.Roles)) || got < boot+r.ProvisionBound()+grace || got <= 295*time.Minute {
-		t.Fatalf("LaunchBound at the production defaults = %s, want %s, at least %s and past 295m", got, launchBound(boot, boot, provision, grace, len(claim.Roles)), boot+r.ProvisionBound()+grace)
+	if got := r.LaunchBound(); got != launchBound(boot, boot, provision, grace, len(claim.Roles)) || got < boot+r.ProvisionBound()+grace {
+		t.Fatalf("LaunchBound at the production defaults = %s, want %s and at least %s", got, launchBound(boot, boot, provision, grace, len(claim.Roles)), boot+r.ProvisionBound()+grace)
 	}
 	kept := production
 	kept.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}
 	if r, err = configure(kept); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+20*time.Minute+11*time.Second {
-		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h20m11s)", got, want)
+	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 3*time.Hour+11*time.Second {
+		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (3h0m11s)", got, want)
 	}
 	g := newRig(t, nil)
 	if got, want := g.r.LaunchBound(), launchBound(g.opts.BootTimeout, g.opts.BootTimeout, g.r.ProvisionBound(), g.opts.TerminationGrace, len(claim.Roles)); got != want {
@@ -277,8 +263,8 @@ func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 	// One credential per App role of the pod, not per claim role: a bundle is the App role and
 	// the repository and nothing else, so the launch builds one for each of its two Apps and
 	// hands it to the roles that run as it (appauth.Bundles, gitHubBundles).
-	if frames != 1 || mints.Load() != 2 || renders.Load() != int32(len(appauth.Roles)) {
-		t.Fatalf("the replacing try sent %d launcher frames, minted %d tokens and rendered %d credentials, want one Start, two mints (the provisioning token and the repository cache's) and one credential per App role",
+	if frames != 1 || mints.Load() != 1 || renders.Load() != int32(len(appauth.Roles)) {
+		t.Fatalf("the replacing try sent %d launcher frames, minted %d tokens and rendered %d credentials, want one Start, one provisioning token mint and one credential per App role",
 			frames, mints.Load(), renders.Load())
 	}
 }

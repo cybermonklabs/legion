@@ -175,12 +175,6 @@
       "source": "boot"
     },
     {
-      "name": "repository-cache-room",
-      "status": "present",
-      "detail": "no repository cache is running",
-      "source": "caches"
-    },
-    {
       "name": "network",
       "status": "withheld",
       "detail": "dispatch://LEGION-5: reaches beyond the pod's own network: the pod is the boundary, except a workload a role starts where its deployment's cluster admits it, carrying the pod label that deployment's declaration names for a workload asking to be reachable, and the Service fronting that workload"
@@ -198,8 +192,7 @@
   ],
   "repositories": {
     "live": [],
-    "withoutWebhookApp": [],
-    "caches": []
+    "withoutWebhookApp": []
   },
   "settings": {
     "project": "LEGION",
@@ -269,19 +262,6 @@
         ],
         "test_postgres": true,
         "test_postgres_disk": "8Gi",
-        "repository_cache": {
-          "volume": "40Gi",
-          "refresh_minutes": 15,
-          "retain_hours": 48,
-          "resources": {
-            "cpu": "500m",
-            "cpu_request": "500m",
-            "memory": "1Gi",
-            "memory_request": "1Gi",
-            "ephemeral_storage": "2Gi",
-            "ephemeral_storage_request": "1Gi"
-          }
-        },
         "idle_release": {
           "idle_minutes": 10,
           "backstop_minutes": 60

@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/repocache"
 )
 
 type gitConfigCall struct {
@@ -34,40 +32,27 @@ func gitConfigCalls(t *testing.T, log string) []gitConfigCall {
 	return calls
 }
 
-// Every git a cache-backed provision starts, itself or through jj, reads the runner's pins last,
-// after every other GIT_CONFIG_* pair it was handed (R4: workspace-init "keeps them for each git
-// and jj that it adds"): no hook runs and no git starts its automatic maintenance. fakeGit records
-// each invocation's pairs; jj starts the git the runner resolved, which is fakeGit, so the gits jj
-// starts are recorded too. A pin dropped from pinnedGitConfig, or a git started past the runner,
-// fails here.
+// The one-shot helper adds its own config pairs, so the runner's pins must come after them.
 func TestWorkspaceInitPinsEveryGitItStarts(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
-	cache, _ := v.narrowedCacheTarServer(t)
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/legion/LEGION-42", "issue.txt", "issue\n")
 	log := filepath.Join(t.TempDir(), "git-config.log")
 	v.env["WINIT_GIT_CONFIG_LOG"] = log
 	v.provisionEnv()
-	v.env[cacheURLEnv] = cache
-	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
 
 	code, stdout, stderr := v.run(v.args("LEGION-42"))
 	if code != 0 {
 		t.Fatalf("exit %d:\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 	calls := gitConfigCalls(t, log)
-	// The clone's git init, its history check, the GitHub delta's ls-remote and fetch, and the
-	// clone's configuration each start a git of their own.
-	const fewest = 5
-	if len(calls) < fewest {
-		t.Fatalf("provision started %d gits, want at least %d (the clone's init, its history check, the GitHub delta, its configuration):\n%+v", len(calls), fewest, calls)
+	if !slices.ContainsFunc(calls, func(call gitConfigCall) bool { return strings.HasSuffix(call.argv, " --stdin -- origin") }) {
+		t.Fatalf("the fetch of checkout blobs did not reach the volume's git:\n%+v", calls)
 	}
 	if !slices.ContainsFunc(calls, func(call gitConfigCall) bool { return call.starter == "jj" }) {
 		t.Fatalf("no git jj started reached the volume's git, so jj's gits went unchecked:\n%+v", calls)
 	}
 	pins := []string{"core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false"}
-	// The GitHub delta's ls-remote and fetch carry the one-shot credential helper's pairs, which
-	// the pins must follow.
 	if !slices.ContainsFunc(calls, func(call gitConfigCall) bool { return len(call.pairs) > len(pins) }) {
 		t.Fatalf("no git carried a GIT_CONFIG_* pair of its own for the pins to follow:\n%+v", calls)
 	}

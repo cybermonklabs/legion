@@ -2224,7 +2224,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The indirect reads are a port, PID, repository name or required input; BASH_REMATCH reads a jj version or the cache-summary suffix.",
+        why: "The indirect reads are a port, PID, repository name or required input; BASH_REMATCH reads a jj version.",
         refused: [
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
@@ -2232,7 +2232,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/rig.sh:202: "${!_pid_var}": an expansion whose variable this reader cannot name',
           'scripts/e2e/multi-repo-acceptance.sh:145: "${!name:-}": an expansion whose variable this reader cannot name',
           'scripts/e2e/nats-callout-sessions.sh:478: "${!required:-}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/repository-cache-burst-probe.sh:1103: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
         ],
       },
       {
@@ -2349,7 +2348,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/multi-repo-acceptance.sh:263: trap "rm -f $quoted_tmp; cleanup; exit 130": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:265: trap "rm -f $quoted_tmp; cleanup; exit 143": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:554: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
-          "scripts/e2e/repository-cache-burst-probe.sh:518: trap \"rm -rf '$dir'\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/share-volumes-kind.sh:190: sh "mkdir -p /tmp/share-check && mount -t nfs $server:/team /tmp/share-check && cat /tmp/share-check/seed.txt; umount /tmp/share-check": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/share-volumes-kind.sh:240: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
           "scripts/e2e/share-volumes-kind.sh:264: sh \"printf '%s\\n' '$token' >/mnt/scratch/from-issue-pod && ls -ln /mnt/scratch/from-issue-pod\": a command string that is not literal text, which this reader does not read",
@@ -2357,12 +2355,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/shared-clone-kind.sh:341: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/shared-clone-kind.sh:350: sh "cd $clone && jj log --ignore-working-copy --no-graph --color=never -r \'master@origin\' -T \'commit_id ++ \\" \\" ++ description.first_line() ++ \\"\\\\n\\"\'": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/shared-clone-kind.sh:359: sh "cd \\"$clone\\" && jj git fetch": a command string that is not literal text, which this reader does not read',
-          ...[408, 412].map(
-            (line) =>
-              "scripts/e2e/shared-clone-kind.sh:" +
-              line +
-              ': trap "rm -f \\"$tmp\\"": a command string that is not literal text, which this reader does not read'
-          ),
           'scripts/e2e/tar-pin.sh:134: sh "$dpkg_answer": a command string that is not literal text, which this reader does not read',
         ],
       },
@@ -2397,11 +2389,10 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:389, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:908); none of that input is a setting.",
+        why: "xargs reads NUL-separated file names for sha256sum or /proc environ-file paths for grep. None of that input is a setting.",
         refused: [
           "scripts/e2e/envoy-session-delivery.sh:389: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/lib/process-tree.sh:908: xargs: xargs makes its input into arguments, which this reader does not read",
-          "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
         ],
       },
       {
@@ -2479,7 +2470,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "leftovers.sh:84-85 and :123-124 capture a numeric process owner from a run directory; the reader carries it into owner, stat and start. repository-cache-burst-probe.sh:1028-1029 captures the numeric streams count, used as streams_now and streams_max (:1209).",
+        why: "leftovers.sh:84-85 and :123-124 capture a numeric process owner from a run directory; the reader carries it into owner, stat and start.",
         refused: [
           ...[130, 67].map(
             (line) =>
@@ -2491,8 +2482,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/leftovers.sh:26: "${stat_fields[0]}": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/leftovers.sh:34: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/leftovers.sh:35: "$start": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
-          'scripts/e2e/repository-cache-burst-probe.sh:1209: "$streams_max": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
-          'scripts/e2e/repository-cache-burst-probe.sh:1209: "$streams_now": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
         ],
       },
       {
@@ -2650,7 +2639,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run, repository-cache-burst-run or review-clone-refs-run) and its value.",
+        why: "kubectl's selector and map_yaml's KEY=VALUE assign a pod or Job label, not a credential setting.",
         refused: [
           ...[407, 413].map(
             (line) =>
@@ -2659,13 +2648,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
           ),
           'scripts/e2e/pack-memory-job.sh:438: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
-          ...[450, 456].map(
-            (line) =>
-              "scripts/e2e/repository-cache-burst-job.sh:" +
-              line +
-              ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
-          ),
-          'scripts/e2e/repository-cache-burst-job.sh:620: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
           'scripts/e2e/review-clone-refs-job.sh:501: map_yaml "$run_label_key=$run": a setting whose name is a variable, known only at run time',
           ...[628, 633].map(
             (line) =>

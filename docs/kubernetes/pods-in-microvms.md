@@ -139,7 +139,7 @@ It is the label a NetworkPolicy selects the microVM pods by: `podSelector: {matc
 It is on the pod template alone, so on the pod, and never on the Sandbox or its Secrets, which carry the labels they carry in gVisor.
 A Sandbox is kept across its pods, and each of them can run in either sandbox, while the daemon builds the template again for each pod.
 Under gVisor and in a microVM alike, each project controller pod and each issue pod whose record resolves to P0 also carries the pod-template label `legion.dev/gateway-class: high` beside its fencing counter annotation `legion.dev/gateway-class-seq` (`labelGatewayClass`, `gatewayClassSeqAnnotation`, `names.go`).
-Both sit on `spec.podTemplate.metadata` alone — never on the Sandbox, its Secrets or any volume claim template — and no repository cache or image probe pod carries the label ([The gateway-class mark](anatomy-of-a-sandbox-pod.md#the-gateway-class-mark)).
+Both sit on the pod template alone, never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](anatomy-of-a-sandbox-pod.md#the-gateway-class-mark)).
 
 **The disk.**
 A microVM issue pod's workspace volume, its generic ephemeral volume, is of `microvm.storage_class`, else of `storage_class`, at `issue_volume` (`claimSpec`, `manifest.go`).
@@ -150,8 +150,7 @@ That disk is the claim template the controller's Sandbox owns, and `spec.volumeC
 So a microVM controller pod mounts a disk of `storage_class` on a node of `microvm.compute_class`, and the nodes of that ComputeClass must attach disks of `storage_class` (dispatch://INFRA-3728).
 
 **What stays in gVisor.**
-Each repository cache pod and the image probe's pod run under gVisor whatever the block says, with the operator's `scheduling` as the file writes it (`probe.go`, `repocache.go`).
-So the boot's image probe runs the image under gVisor, and never in a microVM.
+The image probe always runs under gVisor with the operator's `scheduling` (`probe.go`).
 
 **The roles' namespaces.**
 A microVM pod's launcher tells each role-init, each cache trimmer sweep's deleter, its workspace read and each init of its git lock sweep's pack it starts `--microvm`.

@@ -415,16 +415,8 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 	}
 }
 
-// The next pod after a rename works the new name. An issue's idle
-// release reads its workspace while its record names the pair's `from`, finds nothing origin does
-// not hold, and the end of that release's pod (outbox.releaseIssue, after its teardown) writes the
-// pair's `to` over it. The read of the live records the pass wakes (wakeLive,
-// refreshCacheRepositories) then caches the `to`, and the issue's next launch's spec
-// (specs.repository, workflowRuntime.issueLaunchRepository) names the `to` at the record's default
-// branch, which is where the next pod's workspace is made from: the release took the pod only
-// because no working copy or bookmark of its workspace held a commit origin does not hold, so no
-// such work is left to carry across the rename. Control: with the pass at that hook deleted (releaseIssue's endPods), the next launch's
-// spec names the `from`.
+// The rename waits until release proves the old workspace has no unpushed work. The next
+// launch must then use the new name on the record's default branch.
 func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -467,11 +459,11 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	// The refresher's read of the live records, which that wake runs (refreshLive), over the
 	// workflow's own records.
 	rig.w.records = rig.issues
-	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error { return rig.w.refreshCacheRepositories(ctx, tx) }); err != nil {
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error { return rig.w.readLiveRepositories(ctx, tx) }); err != nil {
 		t.Fatalf("read the live records again: %v", err)
 	}
-	if cached := repositoryNames(rig.w.cacheRepositories()); !slices.Equal(cached, []string{renameTo}) {
-		t.Errorf("the cache set after the read of the live records = %v, want [%s]", cached, renameTo)
+	if got := rig.w.repositories.liveNames(); len(got) != 1 || !rig.w.repositories.isLive(ghrepo.MustParse(renameTo)) {
+		t.Errorf("live repositories after refresh = %v, want [%s]", got, renameTo)
 	}
 
 	composer, err := prompts.New(t.TempDir())

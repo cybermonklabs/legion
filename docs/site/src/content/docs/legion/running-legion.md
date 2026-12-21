@@ -77,24 +77,15 @@ read, that launch is refused too, naming the cause. The daemon stays up in each 
 The daemon boots for any project: one with no repository, one with no default repository, and
 one with no record. The boot proves each role App's key with GitHub's read of that App's
 installations: a refusal of that read stops the boot and names the App, and an App installed on no
-account boots, with one log line that says so. The key proof under the App's JWT mints no token
-for an owner; every other step of the boot that reads GitHub or writes a cache's credential mints
-the token that step needs.
-One such step fills a record that lacks its repository columns: one read per such record, bounded
-at 15 seconds, and a read that fails leaves the record for the daemon to fill later. The one-time
-rename pass of `repository_renames` (below) reads GitHub for a pair only while a stored row still
-names the pair's `from`: then it reads both role Apps' installations on each of the pair's names
-that the daemon holds no answer for (at boot, both) and, where the daemon holds no spelling of the
-`to`, GitHub's spelling of it; once no row names a pair's `from`, the pass reads nothing of GitHub
-for that pair. A boot of a project whose live
-records name no repository, a fresh install's, logs one line at info: `workflow: no live record
-of the project names a repository, so the daemon serves no repository until an issue names one`.
-Once the API serves, the daemon prepares each repository its records name, beside the boot. It
-also prepares a repository when the first issue on it is admitted, and when a launch works a
-repository that no live record names. To prepare a
-repository is to read both role Apps' installations on it, its name and default branch as GitHub
-has them, and Dispatch's webhook App on it, and then to hear its GitHub events and, under
-`runtime: kubernetes`, to keep its cache.
+account boots with one log line that says so.
+Proving the key does not mint an installation token.
+At boot the daemon also fills records missing repository columns.
+It bounds each read at 15 seconds and leaves failed reads for the refresher.
+The `repository_renames` pass checks GitHub only for pairs with a stored row that names `from`.
+The daemon reports when none of a project's live records name a repository and serves anyway.
+Once the API serves, the daemon prepares each repository its live records name.
+It also prepares a repository when it admits the first issue on it or launches work on it with no live record.
+To prepare it, the daemon reads both role Apps' installations, the repository's name and default branch, and whether Dispatch's webhook App is installed.
 
 A repository that either App is missing from, or that GitHub does not have, changes no record:
 `legion state` prints a `repository <owner/name>: <why>` line for it, `legion state --json` shows
@@ -717,8 +708,6 @@ Dispatch read them, delete the files, then install every App from
   - `sandboxes`: create, get, list, watch, patch, delete; `sandboxes/status`: get;
   - `secrets`: create, delete, update, get (never list);
   - `pods`: get, list, watch; `pods/log`: get;
-  - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
-    own before an issue pod is told its address;
   - `events`: list;
   - and a cluster-scoped get on the CRD `sandboxes.agents.x-k8s.io` and a get on the Deployment
     `agent-sandbox-controller` in `agent-sandbox-system`.
@@ -2552,13 +2541,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   its `repo`, as the records keep it; `servedAs`, the other name of its `repository_renames` pair
   where the daemon calls GitHub under that one; `apps` — `{"implement": bool, "review": bool}`,
   each role App's installation on it, once GitHub answered both reads; `readError`, why GitHub's
-  last read did not name it; and `cache`, its repository cache under the Kubernetes runtime, each
-  left out while it holds nothing — `withoutWebhookApp`, `{repo, reason}` for each of those
-  repositories Dispatch's GitHub App is not known to be installed on, in `live`'s order and in
-  contract 152's shape, the block's one report of the webhook App, which `legion state` reads its
-  `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
-  the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
-  of an earlier contract is served the block in the shape it reads),
+  last read did not name it; and `withoutWebhookApp`, `{repo, reason}` for each of those
+  repositories Dispatch's GitHub App is not known to be installed on, in `live`'s order.
+  `legion state` reads its `webhook App missing` lines from that report),
   `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, both null when nothing
   waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and

@@ -1,15 +1,12 @@
 # The deployment's capability report
 
-`packages/daemon/internal/capabilities` is the one list of what a Legion worker can do (every
-worker is a full agent), 22 rows, each checked at one site.
-The image rows (`eval-js`, `eval-python`, `browser`, `lsp`, `codegraph`, `skills`, `toolchain`, `claude-code`) are `legion probe-image`'s ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), `present` once the probe passed;
-the live rows (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) are measured by each claimed session while it runs, inside its own Oh My Pi, and reported on a `claims/ready` of its own, and the daemon renders each from what its live sessions reported (LEGION-663, INFRA-927;
-the paragraphs after the deployment rows);
-the withheld rows carry the decision that keeps them from every worker (`network`:
-dispatch://LEGION-5, the pod is the boundary, except a workload a role starts where its deployment's cluster admits it and the Service fronting it ([Running a workload in the cluster from a role](running-a-workload-in-the-cluster-from-a-role.md#running-a-workload-in-the-cluster-from-a-role));
-`operator-setup`: dispatch://LEGION-200, Legion owns its dependencies;
-`production-identities`: dispatch://LEGION-551 and dispatch://LEGION-205);
-and the five deployment rows are the daemon's to measure, from its own configuration, its own boot and its repository caches' health, since neither the image probe nor a session's own check can show them:
+`packages/daemon/internal/capabilities` lists 21 worker capabilities, each checked at one site.
+`legion probe-image` checks the image rows: `eval-js`, `eval-python`, `browser`, `lsp`, `codegraph`, `skills`, `toolchain` and `claude-code` ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)).
+Each claimed session checks the live rows inside Oh My Pi: `subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools` and `github`.
+It sends its result on `claims/ready`, and the daemon renders the report from the live sessions' results.
+The withheld rows are `network`, `operator-setup` and `production-identities`.
+The pod is the network boundary, except for [workloads a role starts in the cluster](running-a-workload-in-the-cluster-from-a-role.md#running-a-workload-in-the-cluster-from-a-role).
+The daemon measures four deployment rows from its configuration and boot:
 
 - `secrets`: `runtime.kubernetes.agent_secrets` is configured and the daemon's broker token login is `issued`.
   Under tmux it is open unless decided: no process is enrolled with the broker.
@@ -39,23 +36,9 @@ and the five deployment rows are the daemon's to measure, from its own configura
   The daemon measures it from the probe's own run (`bootprobe.ImageReport.CapacityWaits`), so `legion config check` never prints it.
   Under tmux it is present: no probe pod runs.
 
-- `repository-cache-room`: no repository cache reports a failure for lack of space on its volume.
-  The daemon measures it from each cache's last `/healthz` answer ([The repository cache](the-repository-cache.md#the-repository-cache)), which the daemon reads every minute, so the row's `source` is `caches` and `legion config check` never prints it.
-  The row is open while the last answer of a cache carries `fetchOutOfSpaceAt` or `repackOutOfSpaceAt`, unless `capabilities.decided.repository-cache-room` names a reason.
-  The open detail names each such cache: its repository, its volume's size, its claim, the bytes available, its clone's bytes, and each step that failed with the time of that failure.
-  Then it gives the remedy, for example `1 of 3 repository caches ran out of room: acme/widgets on a 20.0 GiB volume (claim cache-legion-acme-cache-acme-widgets-1234abcd) with 0.1 GiB available, its clone 19.4 GiB; its repack failed for lack of space at 2026-11-19T02:15:33Z. Room comes from growing the cache's claim in place and raising runtime.kubernetes.repository_cache.volume`.
-  Sizes are in GiB with one decimal, and times are in RFC 3339 UTC.
-  Where the cache could not read its volume, the detail says `on a volume (claim <claim>) whose room it could not read (<error>)` in place of the figures.
-  The present detail counts the caches, for example `no repository cache reports a failure for lack of space (3 caches read, 1 sends no room figures, 1 unread)`.
-  A cache on an older worker image sends no room figures, and a cache that is not Ready or whose read failed is unread.
-  Neither of the two opens the row.
-  A cache of a repository the cache set no longer names counts like any other cache until the daemon deletes it.
-  Under tmux the row is present (`the tmux runtime runs no repository cache`), and so is a Kubernetes deployment that runs no cache (`no repository cache is running`).
-  "Room on the cache's volume" in [The repository cache](the-repository-cache.md#the-repository-cache) gives the remedy and the standard signals.
-
 A deployment row is `present` when the deployment satisfies it, `decided` when `legion.yaml`'s `capabilities.decided.<name>: "<reason>"` records a decision on it (the report shows the reason in the gap's place;
 a decision on a satisfied row is moot and the row reads present), and `open` otherwise, carrying the line that records one.
-A name that is not one of the five is refused at load naming them; a blank reason too.
+The loader refuses names outside these four rows and refuses a blank reason.
 
 A live row is measured by each claimed session while it runs.
 The Legion extension measures the six inside Oh My Pi (`packages/pi-legion/src/capability-report.ts`) on a 5 s interval of its own, beside the session's activity interval (`CAPABILITY_TICK_MS`), under the rule in `packages/pi-legion/src/capability-schedule.ts`: at a tick at which it is idle and no measurement of its own is running, first at the sixth tick for the architect and one tick later for each following role of `LEGION_ROLES` (the merger's is the eleventh, 55 s), and at the twelfth (60 s) for a role of the deployment, which is outside `LEGION_ROLES`, so the six roles of `LEGION_ROLES` in one pod start their attempts on different ticks and the roles of the deployment in it share their first tick;
@@ -109,7 +92,7 @@ Each row's check, and the fact a passing one reports:
     A record of the leak guard's own gh read can follow a call or a push that succeeded, since that read goes on to `curl` after either event; it is written once the call is over, so the guard's curl and `ls-remote` reads wait for no probe.
     A role's command's standard error stays in the role's transcript, where the agent that ran the command reads it, and does not reach Cloud Logging, which holds a roles container's launcher and worker shim lines alone; the launcher's own records, those of its token exchanges, are among them.
 
-  - The HTTP clients that write the line: `agent-secrets`' calls to the broker, trades, sign-in and machine identity exchanges, and its read of Google's userinfo endpoint for `--owner me`; the daemon's GitHub REST client and its agent-secrets login; the trades at the secrets broker that the daemon and `legion controller start` make, with their machine identity's exchanges; the launcher's and the session proxy's token exchanges; workspace-init's downloads from the repository cache's bucket; the CLI's reads of the daemon's API; and the Claude bridge's turn reports.
+  - The HTTP clients that write the line: `agent-secrets` (broker calls, token trades, machine identity exchanges and Google's userinfo endpoint for `--owner me`), the daemon's GitHub REST client, the launcher and session proxy token exchanges, the Legion command-line client when it reads the daemon API, and the Claude bridge when it reports a turn.
 
 The daemon renders a live row from its live sessions' reports.
 A live session is a claim that is ready, working or idle whose report came from its current process (the report's `incarnation` is the claim's locator's), so a claim relaunched, suspended or retired since its session reported keeps no row open until the new process reports.
@@ -131,8 +114,7 @@ capabilities.decided.<name>: "<reason>"` on a deployment row and `capability <na
 <sandbox>/<container> (<role>, <issue>): <fact>` — the row's rendered detail — on a live one.
 `legion state --json`: under `capabilities` every row as `{name, status, detail, decision?,
 configLine?, source?}`, `status` one of `present`, `unchecked`, `withheld`, `decided` or `open` (daemon API contract 16 added the list, contract 21 dropped `live` from it and contract 25 dropped `installed`, which nothing has emitted since LEGION-629;
-the image rows are `present` once the probe passed and `unchecked` before it or under tmux), `source` (`configuration` or `boot`, contract
-25, and `caches`, contract 213) on a deployment row alone — what legion.yaml alone decides, what boot measured, or what the repository caches' last health reads said of their room
+the image rows are `present` once the probe passed and `unchecked` before it or under tmux), `source` (`configuration` or `boot`) on a deployment row alone
 — never on a live row, and under each claim's `capabilities` (`issues.<KEY>.architect` and `issues.<KEY>.workers.<role>.claim`) that claim's latest report
 — `measuredAt`, `incarnation`, `ok` (the names its checks passed) and `open[{name, detail}]` — whatever process sent it;
 compare its `incarnation` with the claim's `locator.incarnation` to tell the running process's report from a predecessor's.

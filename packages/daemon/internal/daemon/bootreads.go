@@ -255,8 +255,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, log)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
-		// The git origin's CA bundle is the launch secret's bytes, read once (launchSecrets), so a
-		// pod's workspace-init, a repository cache and every role trust the one bundle boot read.
+		// Workspace initialization and every role must trust the same CA bundle.
 		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
 			r.sandbox.opts.GitCA = []byte(ca)
 		}

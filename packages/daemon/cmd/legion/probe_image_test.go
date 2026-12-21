@@ -328,14 +328,9 @@ func TestProbeImageHoldsThePluginToTheContractItIsAskedFor(t *testing.T) {
 	}
 }
 
-// lastContractWithoutDefaultBranch is the last daemon API contract whose pod `workspace-init
-// provision` took no `--default-branch`: the `legion` of an image built at it exits 2 on the flag
-// every issue pod's init container now passes.
+// At contract 25, the init container's CLI does not accept --default-branch.
 const lastContractWithoutDefaultBranch = 25
 
-// An image built before the init container named the repository's default branch carries a
-// pi-legion declaring that older contract, so the daemon's probe Sandbox, asking for this binary's
-// own, refuses it by both numbers before any issue pod runs that image's `workspace-init`.
 func TestProbeImageRefusesAnImageWhoseWorkspaceInitTakesNoDefaultBranch(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	if api.DaemonAPIVersion() <= lastContractWithoutDefaultBranch {
@@ -350,16 +345,9 @@ func TestProbeImageRefusesAnImageWhoseWorkspaceInitTakesNoDefaultBranch(t *testi
 	}
 }
 
-// lastContractWithoutGhBundles is the last daemon API contract whose image carries no `gh`
-// wrapper at /opt/legion/bin/gh and whose `legion` has no `gh` or `git-credential` command: 29,
-// main's contract when this work took the number above it (pi-legion v10.5.0 declares it). A
-// role of an image built at it runs the real gh on one owner's files, and its clone's
-// `legion git-credential` helper exits 2.
+// At contract 29, the image's CLI cannot service the clone's `legion git-credential` helper.
 const lastContractWithoutGhBundles = 29
 
-// An image built before per-owner gh bundles carries a pi-legion declaring that older contract, so
-// the daemon's probe Sandbox, asking for this binary's own, refuses it by both numbers before any
-// issue pod runs that image's git.
 func TestProbeImageRefusesAnImageWithoutTheGhWrapper(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	if api.DaemonAPIVersion() <= lastContractWithoutGhBundles {
@@ -367,27 +355,6 @@ func TestProbeImageRefusesAnImageWithoutTheGhWrapper(t *testing.T) {
 			api.DaemonAPIVersion(), lastContractWithoutGhBundles)
 	}
 	old := strconv.Itoa(lastContractWithoutGhBundles)
-	img := inImage(t, old, imageOmp(t))
-	code, stdout, stderr := probeImage(img.flags("--daemon-api-version", thisBinarysContract)...)
-	if want := "speaks daemon API contract " + old + "; this daemon requires " + thisBinarysContract; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
-		t.Fatalf("probe-image --daemon-api-version %s over an image at %s = %d %q %q, want exit 1 with %q and no OK line", thisBinarysContract, old, code, stdout, stderr, want)
-	}
-}
-
-// lastContractWithoutRepositoryCache is the last daemon API contract whose image's `legion` has no
-// `workspace-init cache`, which every repository cache pod runs: 31, the issue repository's.
-const lastContractWithoutRepositoryCache = 31
-
-// An image built before the repository cache carries a pi-legion declaring that older contract, so
-// the daemon's probe Sandbox, asking for this binary's own, refuses it by both numbers before any
-// cache pod runs that image's `legion workspace-init cache` and exits 2 on the unknown subcommand.
-func TestProbeImageRefusesAnImageWithoutTheRepositoryCache(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-	if api.DaemonAPIVersion() <= lastContractWithoutRepositoryCache {
-		t.Fatalf("DaemonAPIVersion is %d: the cache pod's workspace-init cache needs a contract above %d, or an image without it passes the probe",
-			api.DaemonAPIVersion(), lastContractWithoutRepositoryCache)
-	}
-	old := strconv.Itoa(lastContractWithoutRepositoryCache)
 	img := inImage(t, old, imageOmp(t))
 	code, stdout, stderr := probeImage(img.flags("--daemon-api-version", thisBinarysContract)...)
 	if want := "speaks daemon API contract " + old + "; this daemon requires " + thisBinarysContract; code != 1 || stdout != "" || !strings.Contains(stderr, want) {

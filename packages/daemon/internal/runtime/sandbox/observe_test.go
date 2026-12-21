@@ -257,18 +257,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			detail:     []string{"pod " + name, "init container workspace-init terminated (Error, exit code 1)", "last lines of workspace-init:"},
 		},
 		{
-			row: "5 workspace-init failed, its repository's cache failing",
-			objects: append(withPod(modeRunning, nil, recorded, sandboxUID, failed(terminated(initContainer, 1, "Error")), func(p *corev1.Pod) {
-				p.Spec.InitContainers = []corev1.Container{{Name: initContainer, Command: []string{"/opt/legion/bin/legion", "workspace-init", "provision", "--repo", "acme/widgets"}}}
-			}), cacheObject(t, cacheRepo, "uid-cache", modeRunning, ""), crashLooping(cachePod(cacheRepo, "uid-cache-pod", "uid-cache", testImage, corev1.PodRunning))),
-			want:       runtime.Gone,
-			initFailed: true,
-			detail: []string{
-				"init container workspace-init terminated (Error, exit code 1)",
-				"; the repository cache of acme/widgets, which workspace-init fills the clone from, is failing: container cache CrashLoopBackOff: back-off 5m0s restarting failed container (restarted 4 times)",
-			},
-		},
-		{
 			row:       "5 an init container the daemon's own delete killed is no failed init, so its roles are displaced",
 			objects:   displacing(withPod(modeSuspended, nil, recorded, sandboxUID, killedInit, deleting), recorded),
 			want:      runtime.Gone,

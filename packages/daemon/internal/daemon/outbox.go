@@ -6756,18 +6756,8 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	if r.tokens == nil {
 		return errors.New("supervise executor has no GitHub App token manager")
 	}
-	// The token is minted when the provision opens GitHub, under the repository's store lock
-	// (paneActs.Provision) and the context the act hands it, never here: a provision may wait on
-	// that lock behind its repository's whole queue, longer than a cached token has left to live.
-	// Its owner is the one GitHub holds the repository under now (serving), since a configured
-	// rename's transfer moved the repository onto that owner's installation; the address below
-	// stays the repository the record names. GitHub's own documentation of a transfer says "All
-	// links to the previous repository location are automatically redirected to the new
-	// location. When you use `git clone`, `git fetch`, or `git push` on a transferred repository,
-	// these commands will redirect to the new repository location or URL", so the clone this
-	// provisions reaches the repository under either name — and the name it keeps is what this
-	// issue's workspace, its shared clone and, under the Sandbox runtime, its pod's feed and
-	// repository cache are keyed by, which a rename must not move.
+	// Mint under the repository lock: time in its queue can outlast the token. A transfer
+	// changes the owner that mints the token, not the recorded name that locates the clone.
 	served := r.repositories.serving(repo)
 	mint := func(ctx context.Context) (string, error) {
 		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner())

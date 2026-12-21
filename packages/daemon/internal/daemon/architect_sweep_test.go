@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -278,7 +277,7 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 	}
 	view := &source{
 		store: st, records: records, project: quietStallProject, projectToken: project, runtime: "tmux", admissionCap: 1,
-		startedAt: time.Now(), deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
+		startedAt: time.Now(), deployment: func() capabilities.Deployment { return capabilities.Deployment{} },
 		reports:         func() map[claim.Token]capabilities.Report { return nil },
 		architectStalls: admission,
 	}

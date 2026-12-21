@@ -208,14 +208,11 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // have, a name that is no <owner>/<name> — is the refusal the change waits for, and the record is
 // moved onto the name and default branch GitHub answered the fact's own preparation
 // (intake.DispatchIssue.RepositoryRead), never at a read the daemon kept from an earlier one; a
-// fact whose preparation made no such read writes nothing. A record a correction moves onto a
-// repository has GitHub intake hear it and the runtime keep a repository cache of it from the
-// correction's commit (Config.HearRepository), as a record that first names it at its recording
-// does: without it the issue's own GitHub events on the repository it works now would reach no
-// one until the next read of the records. A record a correction brings back to a repository it
-// worked on before sets open again, and reads, each of its pull requests there whose close or
-// merge was written on the row alone while it worked elsewhere (reopenEndsWhileLeft), so the end
-// applies in full.
+// fact whose preparation made no such read writes nothing. GitHub intake hears the new
+// repository after the correction commits (Config.HearRepository); without that, its events
+// would reach no one until the next read of the records. If a record returns to a repository
+// it worked on before, the correction reopens and reads pull requests that ended while it
+// worked elsewhere so their end applies in full (reopenEndsWhileLeft).
 //
 // The record follows Dispatch as far as Legion can take it. A repository Legion cannot work is
 // not written onto the record: the record keeps the repository it has, the issue is told once

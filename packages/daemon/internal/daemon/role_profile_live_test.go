@@ -1033,7 +1033,7 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {
 			return nil, err
@@ -1692,8 +1692,6 @@ func (l *roleProfileLeg) operator(c *roleProfileCheck, w *roleProfileClaim, op s
 	return true
 }
 
-// stop stops the daemon before deleting the leg's remaining Kubernetes Sandboxes, including its
-// controller and repository cache. Under tmux it ends the project's private server as before.
 func (l *roleProfileLeg) stop() {
 	r := l.run
 	if l.d != nil {

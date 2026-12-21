@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Daemon API entry `20261221082246_remove-repository-cache` removes `repositories.caches`, each
+  repository's `cache`, the `repository-cache-room` capability and `settings.runtime.kubernetes.repository_cache`.
+  Update plugins that require `repositories.caches` to contract 193 or later before deploying this daemon.
+time: 2026-12-21T08:27:30Z
+custom:
+  Issue: INFRA-9378

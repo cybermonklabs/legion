@@ -123,10 +123,7 @@ func testOptions() Options {
 		BusyBackoff:           time.Millisecond,
 		TerminationGrace:      200 * time.Millisecond,
 		ProbeInterval:         time.Hour,
-		// The rig's runtime never runs its own gh refresher tick, about 292 years: the tests that
-		// exercise the refresher drive its ticks themselves (refreshTick, readCacheHealth) and count
-		// what each does, and a tick of the runtime's own a run reached would add its reads and
-		// writes to theirs. A test that wants the runtime's ticks sets a short interval.
+		// The tests drive the GitHub refresher so its background tick cannot add reads or writes.
 		GitHubRefreshInterval: time.Duration(math.MaxInt64),
 		SlowCommandTimeout:    testSlowCommandTimeout,
 		Tokens:                staticTokens{},
@@ -134,14 +131,9 @@ func testOptions() Options {
 		ControllerCredential:  staticControllerCredential,
 		GitHubDirs:            func(ghrepo.Repository, []appauth.AppRole) []string { return staticDirs },
 		Conns:                 fake.NewConns(),
-		RepositoryCache: RepositoryCache{
-			Volume: resource.MustParse("20Gi"), Refresh: 10 * time.Minute, Retain: 168 * time.Hour,
-			Resources: reservations().Controller,
-		},
-		CacheRepositories: func() []ghrepo.Repository { return nil },
-		LeakCheckSetting:  testLeakCheck,
-		Contracts:         testContracts,
-		Log:               slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		LeakCheckSetting:      testLeakCheck,
+		Contracts:             testContracts,
+		Log:                   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}
 }
 
@@ -317,18 +309,19 @@ func sourceOf(tokens appauth.Tokens, installs appauth.OwnerInstallations) appaut
 // servesOneOf is the `served` predicate of a daemon serving repos, which it hands its gh bundles,
 // its directory set and its provisioning tokens (daemon's servesRepository): whether GitHub
 // answered both role Apps installed on a repository, which here is whether it is one of repos,
-// compared as GitHub names a repository, regardless of case (sameRepository).
+// compared as GitHub names a repository, regardless of case.
 func servesOneOf(repos func() []ghrepo.Repository) func(ghrepo.Repository) bool {
 	return func(repo ghrepo.Repository) bool {
-		return slices.ContainsFunc(repos(), func(held ghrepo.Repository) bool { return sameRepository(held, repo) })
+		return slices.ContainsFunc(repos(), func(held ghrepo.Repository) bool {
+			return strings.EqualFold(held.String(), repo.String())
+		})
 	}
 }
 
 // servingRenamed is a daemon serving repos with the smoke pair configured, whose live records
 // name repos, built as the daemon builds its own answers (daemon's sandboxRuntime): the
 // directories it serves, the gh bundles it renders and the provisioning tokens it mints read one
-// served predicate (servesOneOf), each asked one repository at a time, and the cache set its
-// sweep reads is repos, so the four are one view of those repositories.
+// served predicate (servesOneOf), each asked one repository at a time.
 func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 	return func(o *Options) {
 		listed := func() []ghrepo.Repository { return repos }
@@ -339,7 +332,6 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		// last bundle read installed, and what the mints found GitHub refuses.
 		installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
-		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
 		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, nil)
 		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
@@ -847,9 +839,6 @@ type rig struct {
 	// heldStops, when set, holds every fake launcher's answer to a stop until it is closed
 	// (withHeldStops), as a launcher whose child takes its grace to exit holds it.
 	heldStops <-chan struct{}
-	// cacheDial, when set, is the runtime's cacheDial, installed before the runtime starts
-	// (withCacheDial).
-	cacheDial func(ctx context.Context, network, address string) (net.Conn, error)
 	// marks is the transport of the runtime's mark client (markClient), and of its holds
 	// (holdMarkWrite).
 	marks *markTransport
@@ -896,15 +885,28 @@ func withWaitsToTheDeadline() rigOption {
 // withoutController runs no controller stand-in: the objects stay as the test wrote them.
 func withoutController() rigOption { return func(g *rig, _ *Options) { g.noController = true } }
 
-// withCacheDial has the runtime open its cache health reads through dial, installed before the
-// runtime starts. start runs the gh refresher on a goroutine of its own, and each of its ticks
-// (r.gitHubRefresh: a minute in the daemon; out of reach in this rig unless a test sets it) reads
-// the caches' health through r.cacheDial; start's go statement orders a dial installed before it
-// ahead of every such read. A test that set the field once newRig had returned was ordered ahead
-// of a tick's read only by the store locks the tick happens to take before it, which no test
-// should rely on.
-func withCacheDial(dial func(ctx context.Context, network, address string) (net.Conn, error)) rigOption {
-	return func(g *rig, _ *Options) { g.cacheDial = dial }
+type logBuffer = lockedLog
+
+func withLog(buffer *logBuffer) rigOption {
+	return withOptions(func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(buffer, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	})
+}
+
+func configuredRuntime(t *testing.T, edit func(*Options)) *Runtime {
+	t.Helper()
+	opts := testOptions()
+	edit(&opts)
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *Runtime) suspend(ctx context.Context, s *sandbox) (*sandbox, error) {
+	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
+	return r.sendSuspended(ctx, s)
 }
 
 // withHeld starts the controller stand-in with its hold on (setHold), so it makes no pod from its
@@ -1282,9 +1284,6 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 			t.Fatal(err)
 		}
 		r.gatewayClassBoot.Store(testGatewayClassBoot)
-		if g.cacheDial != nil {
-			r.cacheDial = g.cacheDial
-		}
 		if err := r.start(ctx, g.clients); err != nil {
 			t.Fatal(err)
 		}
@@ -1298,7 +1297,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 }
 
 // informerResources are the resources every runtime's informers watch (startInformers).
-var informerResources = []string{"sandboxes", "pods", "services"}
+var informerResources = []string{"sandboxes", "pods"}
 
 // countWatches has each of fakes count every watch it opens, under the resource the watch is of
 // (openedWatches). The fake tracker opens a watch at the present and replays nothing an informer's
@@ -1563,17 +1562,11 @@ func (g *rig) clearActions() {
 	g.actions = nil
 }
 
-// control is the controller stand-in, reconciling every Sandbox every few milliseconds: its pod,
-// and the headless Service of a Sandbox that asks for one, which it makes as the controller does
-// (cacheService) when no Service of the name exists and removes once its Sandbox is gone, as the
-// garbage collector would. Its own requests go through the tracker directly, so they never appear
-// among the runtime's. Each pass reads hold once, before it lists the Sandboxes, and decides on
-// that reading (setHold).
+// The stand-in uses the tracker directly so its writes are not counted as runtime writes.
 func (g *rig) control() {
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	terminating := map[types.UID]time.Time{}
-	services := map[string]types.UID{}
 	for {
 		select {
 		case <-g.ctx.Done():
@@ -1581,13 +1574,13 @@ func (g *rig) control() {
 		case <-tick.C:
 		}
 		pass := g.started.Add(1)
-		g.reconcile(g.hold.Load(), terminating, services)
+		g.reconcile(g.hold.Load(), terminating)
 		g.passed.Store(pass)
 	}
 }
 
 // reconcile is one pass of the controller stand-in (control), creating no pod when hold is set.
-func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) {
+func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time) {
 	list, err := g.dyn.Tracker().List(sandboxGVR, sandboxGVR.GroupVersion().WithKind("Sandbox"), testNamespace)
 	if err != nil {
 		return
@@ -1596,19 +1589,10 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 	if items == nil {
 		return
 	}
-	live := map[types.UID]bool{}
 	for i := range items.Items {
 		s, err := decodeSandbox(&items.Items[i])
 		if err != nil || s.DeletionTimestamp != nil {
 			continue
-		}
-		live[s.UID] = true
-		if s.Spec.Service != nil && *s.Spec.Service {
-			if _, err := g.kube.Tracker().Get(servicesGVR, testNamespace, s.Name); err != nil {
-				if g.kube.Tracker().Add(cacheService(s.Name, s.UID)) == nil {
-					services[s.Name] = s.UID
-				}
-			}
 		}
 		pod := g.pod(s.Name)
 		owned := ownedBy(pod, s.UID)
@@ -1642,12 +1626,6 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 				}
 			}
 			g.createPod(s)
-		}
-	}
-	for name, uid := range services {
-		if !live[uid] {
-			_ = g.kube.Tracker().Delete(servicesGVR, testNamespace, name)
-			delete(services, name)
 		}
 	}
 }
@@ -1732,8 +1710,6 @@ func (g *rig) setHold(on bool) {
 		return g.passed.Load() >= after
 	})
 }
-
-var servicesGVR = corev1.SchemeGroupVersion.WithResource("services")
 
 var podsGVR = corev1.SchemeGroupVersion.WithResource("pods")
 

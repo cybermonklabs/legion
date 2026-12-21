@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -48,8 +47,7 @@ type Kubernetes struct {
 	// Sandbox is `runtime.kubernetes.sandbox`, settled: the sandbox each issue pod and the
 	// controller's pod run in (gVisor unless the file says otherwise), the issues whose pods run in
 	// the other one, and where a microVM pod runs. It places the issue pods and the controller's pod
-	// alone, the controller's by Type and never by CanaryIssues: the repository cache pods and the
-	// image probe run in gVisor whatever it says.
+	// alone, the controller's by Type and never by CanaryIssues: the image probe runs in gVisor.
 	Sandbox SandboxConfig
 	// Resources are the reservations of the two pods the daemon builds: every issue pod's, whose
 	// one container runs Legion's six workflow roles and each role of the deployment
@@ -104,9 +102,6 @@ type Kubernetes struct {
 	// of its Oh My Pi, after a stale-plugin relaunch's install and with the environment and working
 	// directory Oh My Pi gets; Oh My Pi starts only once it exits 0. Nil when the file sets none.
 	Setup []string
-	// RepositoryCache is `runtime.kubernetes.repository_cache`, settled: the file's members where it
-	// sets them and the defaults (DefaultRepositoryCache) for the rest, field by field.
-	RepositoryCache RepositoryCacheConfig
 	// TestPostgres is `runtime.kubernetes.test_postgres`: every issue pod serves its own
 	// PostgreSQL for tests, started by the roles container's launcher and named to every role of
 	// the pod as LEGION_TEST_PG_DSN, so no agent points a test at the deployment's own databases.
@@ -150,44 +145,6 @@ type Kubernetes struct {
 	// (sandbox.Options.VolumeTrim nil), on which its trimmer reads and deletes nothing.
 	VolumeTrim VolumeTrimConfig
 }
-
-// RepositoryCacheConfig is `runtime.kubernetes.repository_cache`: the volume each repository's
-// cache owns (a Kubernetes quantity), how many minutes between its fetches from GitHub, how many
-// hours the cache of a repository no live record names is kept before the orphan sweep
-// deletes it with its volume, and its one container's reservation, in a role's shape and settled as
-// a role's: cpu and memory limits, each requested in full unless a lower request is set, and its
-// ephemeral storage a limit over a request.
-type RepositoryCacheConfig struct {
-	Volume         string
-	RefreshMinutes int
-	RetainHours    int
-	Resources      Reservation
-	// Bucket is `bucket`: the Cloud Storage bucket each cache keeps the packs it serves in, which
-	// an issue pod's provision downloads through the short-lived signed addresses its cache gives it.
-	// ServiceAccount is `service_account`: the Kubernetes ServiceAccount the cache pods alone run
-	// as, the one the bucket's grant goes to. The two are set together or not at all, and "" for
-	// both, the default, is off: each cache pod then runs as runtime.kubernetes.pod.service_account,
-	// as every issue pod does, and the controller's pod too where controller_service_account is
-	// unset, and serves /tar alone. ServiceAccount is never the account every issue pod runs as nor
-	// the controller's own (readCacheBucket), so no issue pod and no controller pod holds the
-	// bucket's grant.
-	Bucket         string
-	ServiceAccount string
-}
-
-// defaultRepositoryCache is the cache when the file sets none of it: a 20Gi volume, enough for one
-// repository's bare clone and sized on its own rather than against an issue's volume, fetched
-// every ten minutes, kept a week after no live record names its repository; one CPU and 4Gi,
-// each requested in full, for a process whose daily `git repack -a -d` of a large repository wants
-// the memory, and the roles' 1Gi request over a 2Gi limit on the node's disk, since the clone lives
-// on the volume.
-var defaultRepositoryCache = RepositoryCacheConfig{
-	Volume: "20Gi", RefreshMinutes: 10, RetainHours: 168,
-	Resources: Reservation{CPU: "1", CPURequest: "1", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"},
-}
-
-// DefaultRepositoryCache is the repository cache's settled configuration when the file sets none.
-func DefaultRepositoryCache() RepositoryCacheConfig { return defaultRepositoryCache }
 
 // IdleReleaseConfig is `runtime.kubernetes.idle_release`: the idle period an issue pod must pass
 // with no turn in progress and no turn due before the daemon suspends each live claim with the
@@ -432,10 +389,8 @@ type PodResources struct {
 // every container of the pod carries (CPU, Memory) and its cpu and memory requests (CPURequest,
 // MemoryRequest, each at most its limit and equal to it unless the file sets a lower one), and the
 // ephemeral storage it carries as a limit (EphemeralStorage) and as a request
-// (EphemeralStorageRequest, at most the limit). The repository cache's one container carries one
-// too (RepositoryCacheConfig.Resources). "" is unset only while the file is read; the settled block
-// holds every field (DefaultResources fills what the file leaves out, and a request the file leaves
-// out takes the file's limit where it set one, else the default's request: settledRequest).
+// (EphemeralStorageRequest, at most the limit). "" is unset only while the file is read.
+// The settled block fills each field from its configured value or defaults.
 type Reservation struct {
 	CPU, CPURequest, Memory, MemoryRequest, EphemeralStorage, EphemeralStorageRequest string
 }
@@ -916,9 +871,6 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.TestPostgresDisk, err = readTestPostgresDisk(fields["test_postgres_disk"], block.TestPostgres); err != nil {
 		return nil, err
 	}
-	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
-		return nil, err
-	}
 	if block.IdleRelease, err = readIdleRelease(fields["idle_release"]); err != nil {
 		return nil, err
 	}
@@ -999,131 +951,6 @@ func readSetup(value *yaml.Node) ([]string, error) {
 		return nil, fmt.Errorf("%s must name a command: leave it out to run none", key)
 	}
 	return argv, nil
-}
-
-// readRepositoryCache reads `runtime.kubernetes.repository_cache`, settled: each member the file
-// sets, the default (DefaultRepositoryCache) for each it leaves out, its reservation field by field
-// as a role's is (settledRequest: a raised limit alone is requested in full). A zero volume, refresh
-// or retention is refused with the negatives, as no size and no interval, and a request past its
-// limit is refused naming both, as the API server would refuse the pod. The bucket and the cache's
-// own account are read as one pair (readCacheBucket) against pod, the file's
-// runtime.kubernetes.pod, whose accounts are "" where it sets none.
-func readRepositoryCache(value *yaml.Node, pod PodConfig) (RepositoryCacheConfig, error) {
-	const key = kubernetesKey + ".repository_cache"
-	settled := defaultRepositoryCache
-	if value == nil || value.Tag == "!!null" {
-		return settled, nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return RepositoryCacheConfig{}, fmt.Errorf("%s must be a mapping", key)
-	}
-	fields, err := describedMembers(value, key, kubernetesKey+".repository_cache")
-	if err != nil {
-		return RepositoryCacheConfig{}, err
-	}
-	volume, err := readQuantity(fields["volume"], key+".volume")
-	if err != nil {
-		return RepositoryCacheConfig{}, err
-	}
-	settled.Volume = cmp.Or(volume, settled.Volume)
-	for _, minutes := range []struct {
-		field string
-		into  *int
-	}{{"refresh_minutes", &settled.RefreshMinutes}, {"retain_hours", &settled.RetainHours}} {
-		read, err := readPositiveInteger(fields[minutes.field], key+"."+minutes.field, 0)
-		if err != nil {
-			return RepositoryCacheConfig{}, err
-		}
-		if read != nil {
-			*minutes.into = *read
-		}
-	}
-	if resources := fields["resources"]; resources != nil {
-		field := key + ".resources"
-		if resources.Kind != yaml.MappingNode {
-			return RepositoryCacheConfig{}, fmt.Errorf("%s must be a mapping of cpu, memory and ephemeral storage", field)
-		}
-		parts, err := describedMembers(resources, field, kubernetesKey+".repository_cache.resources")
-		if err != nil {
-			return RepositoryCacheConfig{}, err
-		}
-		set, err := readReservation(parts, field)
-		if err != nil {
-			return RepositoryCacheConfig{}, err
-		}
-		settled.Resources = settleResources(set, settled.Resources)
-	}
-	if err := requestsUnderLimits(key+".resources", settled.Resources); err != nil {
-		return RepositoryCacheConfig{}, err
-	}
-	if settled.Bucket, settled.ServiceAccount, err = readCacheBucket(fields, key, pod); err != nil {
-		return RepositoryCacheConfig{}, err
-	}
-	return settled, nil
-}
-
-// defaultServiceAccount is the ServiceAccount Kubernetes runs a pod as when its spec names none:
-// the namespace's own `default`, which the issue pods and the image probe's pod run as while
-// runtime.kubernetes.pod.service_account is unset. The Sandbox runtime reads an unset account the
-// same way (serviceAccountOr, internal/runtime/sandbox), whose own constant this package cannot
-// import, since that package's imports reach this one.
-const defaultServiceAccount = "default"
-
-// readCacheBucket reads repository_cache's `bucket` and `service_account`, under key, from fields:
-// the Cloud Storage bucket each cache keeps its packs in and the ServiceAccount the cache pods alone
-// run as, both "" when the file sets neither, which is off. The pair is set whole or not at all,
-// so one alone is refused naming the other: the cache pods run as an account of their own only to
-// write the bucket, and they write it as no other. A blank value is refused, as optionalString
-// refuses one, and so is one still holding a `${…}` placeholder (unfilledPlaceholder) and an
-// account that is no ServiceAccount's name (serviceAccountName). The bucket must have the shape
-// workspace.ValidBucketName holds it to, the one rule a provision holds a /packs manifest's bucket
-// to as well; one it refuses is named as written only where it has a key's shape (wordNamed). The
-// account must not be the one the issue pods run as: pod.ServiceAccount, the file's
-// runtime.kubernetes.pod.service_account, or defaultServiceAccount where the file sets none, since
-// the bucket's grant to that account would reach every issue pod of the deployment. Nor may it be
-// pod.ControllerServiceAccount, the controller's own account where the file names one, since the
-// grant would then reach the controller's pod. An account such a refusal names is quoted only
-// where it holds no token's run (tokenShaped): a ServiceAccount's name is lower-case, and a
-// lower-case token, such as a hex key, fits it.
-func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (bucket, account string, err error) {
-	podAccount := pod.ServiceAccount
-	if bucket, err = optionalString(fields["bucket"], key+".bucket"); err != nil {
-		return "", "", err
-	}
-	if account, err = optionalString(fields["service_account"], key+".service_account"); err != nil {
-		return "", "", err
-	}
-	if err := unfilledPlaceholder(key+".bucket", bucket, "the Cloud Storage bucket's name"); err != nil {
-		return "", "", err
-	}
-	if err := unfilledPlaceholder(key+".service_account", account, "the ServiceAccount the cache pods run as"); err != nil {
-		return "", "", err
-	}
-	if err := serviceAccountName(key+".service_account", account); err != nil {
-		return "", "", err
-	}
-	named := " " + strconv.Quote(account)
-	if tokenShaped(account) {
-		named = ""
-	}
-	switch {
-	case bucket == "" && account == "":
-		return "", "", nil
-	case account == "":
-		return "", "", fmt.Errorf("%s.bucket needs %s.service_account: the cache pods alone write the bucket, and they run as a ServiceAccount no other pod runs as to hold its grant alone", key, key)
-	case bucket == "":
-		return "", "", fmt.Errorf("%s.service_account needs %s.bucket: the cache pods run as a ServiceAccount of their own only to write the bucket", key, key)
-	case !workspace.ValidBucketName(bucket):
-		return "", "", fmt.Errorf("%s must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots", wordNamed(key+".bucket", bucket))
-	case podAccount != "" && account == podAccount:
-		return "", "", fmt.Errorf("%s.service_account%s must differ from %s.service_account, the account the issue pods run as: the bucket's grant to it would reach every issue pod", key, named, podKey)
-	case podAccount == "" && account == defaultServiceAccount:
-		return "", "", fmt.Errorf("%s.service_account %q must differ from the account the issue pods run as, the namespace's %s while %s.service_account is unset: the bucket's grant to it would reach every issue pod",
-			key, account, defaultServiceAccount, podKey)
-	case pod.ControllerServiceAccount != "" && account == pod.ControllerServiceAccount:
-		return "", "", fmt.Errorf("%s.service_account%s must differ from %s.controller_service_account, the account the controller's pod runs as: the bucket's grant to it would reach the controller's pod", key, named, podKey)
-	}
-	return bucket, account, nil
 }
 
 // readIdleRelease reads `runtime.kubernetes.idle_release`, settled: each member the file sets and

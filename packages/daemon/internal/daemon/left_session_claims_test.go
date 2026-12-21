@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -423,7 +422,7 @@ func newLeftRig(t *testing.T) *leftRig {
 		Handlers: handlers, Log: quietLogger(),
 		State: &source{store: st, records: records, project: "LEGION", projectToken: "legion", runtime: "tmux", admissionCap: 4,
 			startedAt:  time.Now(),
-			deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
+			deployment: func() capabilities.Deployment { return capabilities.Deployment{} },
 			reports:    func() map[claim.Token]capabilities.Report { return nil }},
 		StateTransactions: pool,
 	}).Handler

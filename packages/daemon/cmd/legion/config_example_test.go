@@ -628,7 +628,6 @@ current-context: legion-daemon
 // example, the same under either session store the example shows.
 var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec\n" +
 	productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS") + modelsNoneLine +
-	defaultCacheLine +
 	"plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 
 // checkShippedExample runs `legion config check` on the shipped example as edit leaves

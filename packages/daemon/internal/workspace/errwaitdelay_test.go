@@ -265,7 +265,7 @@ func (r timesOut) Timeout() time.Duration { return time.Minute }
 
 func (r timesOut) Run(_ context.Context, command Command) (Result, error) {
 	switch {
-	case commandWith(command.Argv, r.argv...):
+	case commandWith(command.Argv, r.argv...) || len(r.argv) == 1 && slices.Contains(command.Argv, r.argv[0]):
 		return Result{ExitCode: -1, TimedOut: true}, nil
 	case slices.Contains(command.Argv, "ls-remote"):
 		return Result{Stdout: "ref: refs/heads/main\tHEAD\n"}, nil
@@ -273,9 +273,7 @@ func (r timesOut) Run(_ context.Context, command Command) (Result, error) {
 	return Result{}, nil
 }
 
-// A read whose budget ended answered nothing, so its -1 exit is no answer: the credential read was
-// read as a stale key, which rewrote the clone's helpers, and the repository cache's read of its
-// HEAD as a HEAD that names nothing, which rewrote HEAD. Each is now refused as the timeout it is.
+// An unanswered read cannot tell provisioning to rewrite the clone's helpers or its HEAD.
 func TestAReadItsBudgetEndedIsRefusedNotReadAsAnAnswer(t *testing.T) {
 	t.Parallel()
 	t.Run("the shared clone's credential read", func(t *testing.T) {
@@ -285,17 +283,11 @@ func TestAReadItsBudgetEndedIsRefusedNotReadAsAnAnswer(t *testing.T) {
 			t.Errorf("ConfigureRepositoryCredential with its read timed out = %t, %v; want no rewrite and the timeout refused", rewrote, err)
 		}
 	})
-	t.Run("the repository cache's read of its HEAD", func(t *testing.T) {
-		gitDir := t.TempDir()
-		credential, err := newProvisioningCredential(t.TempDir(), testInstallationToken)
-		if err != nil {
-			t.Fatal(err)
-		}
-		held := &fetchCredential{remote: credential, env: credential.env, read: staticToken(testInstallationToken), held: []string{testInstallationToken}}
-		run := timesOut{argv: []string{"git", "--git-dir=" + gitDir, "symbolic-ref", "--quiet"}}
-		err = followHead(context.Background(), run, fetchRequest(t), gitDir, map[string]string{"refs/heads/main": strings.Repeat("a", 40)}, held, time.Now().Add(time.Minute))
-		if err == nil || !strings.HasPrefix(err.Error(), "command timed out: "+strings.Join(isolatedGit, " ")+" --git-dir="+gitDir+" symbolic-ref --quiet HEAD") {
-			t.Errorf("followHead with its symbolic-ref timed out = %v, want the timeout refused", err)
+	t.Run("the issue pod's remote HEAD", func(t *testing.T) {
+		run := timesOut{argv: []string{"ls-remote"}}
+		_, err := transferIssueRefs(t, t.Context(), run, staticToken(testInstallationToken), newTestClock(), func(string) {})
+		if err == nil || !strings.Contains(err.Error(), "command timed out: ") {
+			t.Errorf("reading remote HEAD with its read timed out = %v", err)
 		}
 	})
 }
@@ -313,7 +305,7 @@ func (r killsOne) Timeout() time.Duration { return time.Minute }
 
 func (r killsOne) Run(_ context.Context, command Command) (Result, error) {
 	switch {
-	case commandWith(command.Argv, r.argv...):
+	case commandWith(command.Argv, r.argv...) || len(r.argv) == 1 && slices.Contains(command.Argv, r.argv[0]):
 		return Result{ExitCode: -1, Stderr: r.said}, r.end
 	case slices.Contains(command.Argv, "ls-remote"):
 		return Result{Stdout: "ref: refs/heads/main\tHEAD\n"}, nil
@@ -321,10 +313,7 @@ func (r killsOne) Run(_ context.Context, command Command) (Result, error) {
 	return Result{}, nil
 }
 
-// A read a signal ended is refused naming its command, the signal and what it printed, as
-// checkedResult's runs are (runFailure), where these two wrapped the bare signal: the shared clone's
-// credential read, and the repository cache's read of its HEAD before it follows GitHub's
-// (followHead), which was `signal: killed` alone.
+// A signaled read must retain its command, signal and stderr.
 func TestAReadASignalEndedNamesItsCommandAndWhatItPrinted(t *testing.T) {
 	t.Parallel()
 	killed := exec.Command("sh", "-c", "kill -KILL $$").Run()
@@ -336,17 +325,11 @@ func TestAReadASignalEndedNamesItsCommandAndWhatItPrinted(t *testing.T) {
 			t.Errorf("ConfigureRepositoryCredential = %v, want %q", err, want)
 		}
 	})
-	t.Run("the repository cache's read of its HEAD", func(t *testing.T) {
-		gitDir := t.TempDir()
-		credential, err := newProvisioningCredential(t.TempDir(), testInstallationToken)
-		if err != nil {
-			t.Fatal(err)
-		}
-		held := &fetchCredential{remote: credential, env: credential.env, read: staticToken(testInstallationToken), held: []string{testInstallationToken}}
-		run := killsOne{argv: []string{"git", "--git-dir=" + gitDir, "symbolic-ref"}, said: said, end: killed}
-		err = followHead(context.Background(), run, fetchRequest(t), gitDir, map[string]string{"refs/heads/main": strings.Repeat("a", 40)}, held, time.Now().Add(time.Minute))
-		if want := "run " + strings.Join(isolatedGit, " ") + " --git-dir=" + gitDir + " symbolic-ref --quiet HEAD: signal: killed\n" + said; err == nil || err.Error() != want {
-			t.Errorf("followHead = %v, want %q", err, want)
+	t.Run("the issue pod's remote HEAD", func(t *testing.T) {
+		run := killsOne{argv: []string{"ls-remote"}, said: said, end: killed}
+		_, err := transferIssueRefs(t, t.Context(), run, staticToken(testInstallationToken), newTestClock(), func(string) {})
+		if err == nil || !strings.Contains(err.Error(), "signal: killed\n"+said) {
+			t.Errorf("reading remote HEAD with its read signaled = %v", err)
 		}
 	})
 }

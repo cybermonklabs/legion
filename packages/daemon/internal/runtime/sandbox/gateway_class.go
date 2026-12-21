@@ -106,7 +106,7 @@ const (
 	// the record gives.
 	markByRecord markRule = iota + 1
 	// markByNoRecord is rule (b): an issue key with no record of this project, an issue Sandbox
-	// that maps to no key, a repository cache's Sandbox or the image probe's. It wants no label.
+	// that maps to no key, or the image probe's Sandbox. It wants no label.
 	markByNoRecord
 	// markByController is rule (c): the project controller's Sandbox, high at the running boot's
 	// id, with no record.
@@ -678,10 +678,8 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 	}
 }
 
-// markGone is why the Sandbox read as s (found false where the API server holds none) is not the
-// one a write that names uid is for, or "" where it is: none, one being deleted, one of another uid
-// than uid names (none named takes any), or one of another project, which is not this daemon's to
-// write.
+// A queued mark can outlive the inventory entry that produced it. Refuse a write when the
+// target is gone, has another owner, or belongs to an excluded workload.
 func (r *Runtime) markGone(s *sandbox, found bool, uid string) string {
 	switch {
 	case !found:
@@ -692,6 +690,8 @@ func (r *Runtime) markGone(s *sandbox, found bool, uid string) string {
 		return "another uid, " + string(s.UID)
 	case s.Labels[labelProject] != r.project:
 		return fmt.Sprintf("a Sandbox of another project (%s=%q)", labelProject, s.Labels[labelProject])
+	case retiredSandbox(s.Labels):
+		return "a retired Sandbox outside the daemon's inventory"
 	}
 	return ""
 }
@@ -704,15 +704,15 @@ func unmoved(before, now *sandbox) bool {
 }
 
 // markWantOf is what target wants of its Sandbox s, read after s: rule (c) for the controller,
-// and for the controller's Sandbox named by its name; rule (b) for a repository cache's or the
-// image probe's Sandbox, and for a Sandbox that maps to no key or to one with no record of this
-// project; rule (a), with the record, for a key with one.
+// and for the controller's Sandbox named by its name; rule (b) for the image probe's Sandbox
+// and for a Sandbox that maps to no key or to one with no record of this project; rule (a) for a
+// key with a record.
 func (r *Runtime) markWantOf(ctx context.Context, target runtime.GatewayClassTarget, s *sandbox) (markWant, error) {
 	key := target.Issue
 	switch {
 	case target.Controller || s.Name == r.controllerSandboxName():
 		return r.controllerWant()
-	case key == "" && (s.Labels[labelProbe] != "" || s.Labels[labelCache] != ""):
+	case key == "" && s.Labels[labelProbe] != "":
 		return markWant{rule: markByNoRecord}, nil
 	case key == "":
 		mapped, err := r.sandboxIssueKey(ctx, s, &issueKeys{})
@@ -857,7 +857,7 @@ func (r *Runtime) SetGatewayClassBoot(bootID int64) error {
 //     label differs from the record's class or its counter is above the record's, which a way back
 //     and a roll forward that kept the templates' counters leave, and which the row's raise of the
 //     record mends (markDecision);
-//   - a repository cache's or the image probe's Sandbox, an issue Sandbox that maps to no key, and
+//   - the image probe's Sandbox, an issue Sandbox that maps to no key, and
 //     one that maps to a key with no record of this project, where its template carries the label:
 //     by its key where it has one, else by its name.
 //
@@ -872,7 +872,7 @@ func (r *Runtime) GatewayClassDifferences(ctx context.Context) ([]runtime.Gatewa
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: %w", err)
 	}
-	project := metav1.ListOptions{LabelSelector: labelProject + "=" + r.project}
+	project := metav1.ListOptions{LabelSelector: projectWorkloadSelector(r.project)}
 	listed, err := r.sandboxClient().List(ctx, project)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: list the project's Sandboxes for their gateway-class marks: %w", err)
@@ -929,7 +929,7 @@ func (r *Runtime) markDifference(ctx context.Context, s *sandbox, known *issueKe
 	switch {
 	case s.Name == r.controllerSandboxName():
 		return runtime.GatewayClassTarget{Controller: true}, !m.high() || m.seq < bootID, nil
-	case s.Labels[labelProbe] != "" || s.Labels[labelCache] != "" || s.Labels[labelIssue] == "":
+	case s.Labels[labelProbe] != "" || s.Labels[labelIssue] == "":
 		return byName, m.labelled, nil
 	}
 	key, err := r.sandboxIssueKey(ctx, s, known)

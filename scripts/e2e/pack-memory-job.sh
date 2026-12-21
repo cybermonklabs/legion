@@ -3,7 +3,7 @@
 # c-handoff-head-read-memory, c-shim-adoption-memory and c-budget-under-gvisor, and the Job's
 # halves of c-pack-window-config and c-release-source. One Kubernetes Job, on the worker image the
 # caller names by digest, under gVisor, makes a large repository's clone and jj workspace with
-# the image's own code (`legion workspace-init cache` and `provision`) on a disk volume, as an
+# the image's `legion workspace-init provision` on a disk volume, as an
 # issue pod's are made, and measures the memory of git and jj there: each git row with the role's
 # own git settings and with git's defaults forced, its fetch from GitHub of the newer commits of
 # the default branch into a clone that lacks them, each jj row of R3 to R5 with the image's jj and

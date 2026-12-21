@@ -73,10 +73,7 @@ type renamePass struct {
 	// each spelling of the old name its rows hold and the pair's own (workspace.Location keeps
 	// the case it is handed).
 	keep renameKeep
-	// written is the hook each write that wrote or deleted a row registers on its commit
-	// (pg.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
-	// the heard set name the new names. A write whose reply is lost and that the store says
-	// committed still wakes it, and its retry, which finds no row on the `from`, wakes nothing.
+	// Refresh after commit so an unsuccessful rename cannot change the live repository set.
 	written func()
 	log     *slog.Logger
 }
@@ -432,12 +429,8 @@ func stillInstalledOn(apps appInstallations, from string) string {
 	return appauth.AppsAre(installed, "still installed on "+from)
 }
 
-// renameAtBoot runs the rename pass over every issue of the project at boot, under rt's live-pod
-// rule (bootKeep): after supervision opened and the worker image passed its probe, so the runtime
-// answers for the pods it holds, and before the consumers open, so no fact and no launch reads a
-// record while the pass writes it. Each write that wrote a row asks the refresher to read the
-// live records again at its commit (renamePass.written), so the cache set and the heard set name
-// the new names.
+// Boot runs the rename after it can read running pods, but before any consumer or launch can
+// read the records being renamed.
 func (w *workflowRuntime) renameAtBoot(ctx context.Context, rt runtime.Runtime) {
 	w.renamePass(bootKeep(rt, w.stateDir)).run(ctx, nil)
 }

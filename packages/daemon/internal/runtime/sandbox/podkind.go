@@ -167,8 +167,7 @@ func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
 // disk (disk), in one container whose PID 1 is one `legion launcher` holding a connection of each
 // role's own (launcherContainer). The disk is the pod's own generic ephemeral volume, created with
 // the pod and deleted with it, or, where the pod keeps its volume (keptVolume), a claim that the
-// issue's Sandbox owns, which outlives the pod. Its one init container provisions that workspace
-// directly from the repository cache and GitHub.
+// issue's Sandbox owns, which outlives the pod.
 type issuePod struct{}
 
 func (issuePod) roles(issue []claim.Role) []claim.Role { return issue }
@@ -224,9 +223,6 @@ func guaranteedReservation(resources corev1.ResourceRequirements) bool {
 	return true
 }
 
-// serviceAccount is the operator's runtime.kubernetes.pod.service_account, the account every pod
-// runs as but the controller's where controller_service_account names one, and a repository
-// cache's while its bucket is on (cachePodAccount).
 func (issuePod) serviceAccount(r *Runtime) string { return r.pod.ServiceAccount }
 
 // claimToken is the claim of the agent slot is named for: an issue pod's slot runs the one agent
@@ -427,7 +423,7 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 			"--default-branch", l.spec.DefaultBranch, "--root", TreeRoot,
 			"--credential-helper", workspace.GitHubCredentialHelper,
 		},
-		Env:        r.initEnvironment(l),
+		Env:        r.initEnvironment(),
 		WorkingDir: TreeRoot,
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
@@ -453,21 +449,12 @@ func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 	}
 }
 
-// provisionItems are the items of a provisioning Secret's volume, an issue pod's (initVolumes) and
-// a repository cache's (cachePodTemplate): the provisioning token, the repository cache's bearer
-// token and, where one is configured, the git origin's CA bundle (gitOriginItems), each at its
-// key's name.
 func (r *Runtime) provisionItems() []corev1.KeyToPath {
-	return append([]corev1.KeyToPath{
-		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
-	}, r.gitOriginItems()...)
-}
-
-// provisionData is the data of a provisioning Secret, an issue pod's (issuePod.provision) and a
-// repository cache's (writeCacheSecret): token, the repository cache's bearer token and, where one
-// is configured, the git origin's CA bundle (withGitOriginCA).
-func (r *Runtime) provisionData(token, bearer string) map[string][]byte {
-	return r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)})
+	token := corev1.KeyToPath{Key: provisionTokenKey, Path: provisionTokenKey}
+	if len(r.gitCA) == 0 {
+		return []corev1.KeyToPath{token}
+	}
+	return []corev1.KeyToPath{token, {Key: gitOriginCAKey, Path: gitOriginCAKey}}
 }
 
 // launcherContainer is an issue pod's one container, `roles`: `legion launcher` in its roles-dir
@@ -745,19 +732,8 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 	}
 }
 
-// provision is what a new issue pod needs before it starts: it mints the provisioning token for
-// the repository, makes sure the repository has its cache (EnsureRepositoryCache: one a sweep has
-// not made yet is made now), waits until the cache's Service is its own (awaitCacheService), and
-// writes the token to the pod's init-only provisioning Secret with the cache's bearer token.
-// Workspace-init waits for the cache to be ready itself and fills the clone from it. Provision
-// waits on no other pod, the cache included, and the issue's clone lives on the pod's own disk,
-// which no other pod mounts. A cache that cannot be made, or whose Service is not its own by the
-// boot timeout, fails the launch, with nothing written: workspace-init cannot use the cache
-// safely.
-//
-// The repository the token is minted for is the one the launch names, and the token source is what
-// reads a configured rename off it (ProvisionTokens): every address below — the cache, its Service
-// and workspace-init's `--repo` — stays this recorded repository.
+// The lease is minted for the recorded repository. The token source resolves configured renames;
+// workspace-init still receives the recorded name.
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
 	minting, cancel := call(ctx)
 	token, err := r.tokens.Token(minting, l.spec.Repository)
@@ -765,21 +741,14 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 	if err != nil {
 		return fmt.Errorf("mint the provisioning token for %s: %w", l.spec.Repository, err)
 	}
-	cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)
-	if err != nil {
-		return err
-	}
-	if err := r.awaitCacheService(ctx, l.spec.Repository, cache); err != nil {
-		return err
-	}
-	bearer := r.cacheBearer(cache.Name)
-	if bearer == "" {
-		return fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, l.spec.Repository)
+	data := map[string][]byte{provisionTokenKey: []byte(token)}
+	if len(r.gitCA) > 0 {
+		data[gitOriginCAKey] = r.gitCA
 	}
 	if err := r.upsertSecret(ctx, corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
 		Type:       corev1.SecretTypeOpaque,
-		Data:       r.provisionData(token, bearer),
+		Data:       data,
 	}); err != nil {
 		return fmt.Errorf("write its provisioning secret: %w", err)
 	}

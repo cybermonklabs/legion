@@ -128,16 +128,11 @@ func launchBurstableLiveRoot(ctx context.Context, t *testing.T, cfg config.Confi
 	return launchLiveRoot(ctx, t, cfg, log, burstableLiveRepository, "master")
 }
 
-// launchLiveRoot is launchBurstableLiveRoot on the public repository repo, whose default branch is
-// defaultBranch (liveRootSpec), with repo the runtime's cache set.
 func launchLiveRoot(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string) *corev1.Pod {
 	t.Helper()
 	return startLiveRoots(ctx, t, cfg, log, repo, defaultBranch).launch(cfg.Project + "-1")
 }
 
-// liveRoots is the Agent Sandbox runtime a kind proof builds from its legion.yaml
-// (burstableLiveRuntime), with the public repository it launches on as its cache set, on a worker
-// stream at the file's bind that admits the boot token of each root it launches.
 type liveRoots struct {
 	ctx           context.Context
 	t             *testing.T
@@ -150,7 +145,6 @@ type liveRoots struct {
 	restConfig    *rest.Config
 	listener      *stream.Listener
 	leakCheckAPI  string
-	stopRuntime   context.CancelFunc
 	prompt        string
 	mu            sync.Mutex
 	boots         map[string]claim.Token
@@ -197,7 +191,8 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		}
 	}()
 	l.listener, l.leakCheckAPI = listener, serveLiveLeakCheck(t)
-	if err := l.startRuntime(cfg, log, options...); err != nil {
+	l.rt, _, err = burstableLiveRuntime(ctx, cfg, rc, listener, l.leakCheckAPI, log, repo, options...)
+	if err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)
 	}
 	l.prompt = filepath.Join(t.TempDir(), "role.md")
@@ -205,22 +200,6 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		t.Fatal(err)
 	}
 	return l
-}
-
-// startRuntime replaces the runtime without closing the worker stream or its boot-token resolver.
-func (l *liveRoots) startRuntime(cfg config.Config, log *slog.Logger, options ...burstableLiveRuntimeOption) error {
-	if l.stopRuntime != nil {
-		l.stopRuntime()
-	}
-	ctx, cancel := context.WithCancel(l.ctx)
-	l.stopRuntime = cancel
-	rt, _, err := burstableLiveRuntime(ctx, cfg, l.restConfig, l.listener, l.leakCheckAPI, log, l.repo, options...)
-	if err != nil {
-		cancel()
-		return err
-	}
-	l.rt = rt
-	return nil
 }
 
 // launch launches the root architect of issue through the runtime's Spawn and returns the issue
@@ -285,27 +264,6 @@ func putLiveProvidersSecret(ctx context.Context, t *testing.T, cfg config.Config
 		t.Fatalf("put the providers Secret %s/%s: %v", secret.Namespace, secret.Name, err)
 	}
 	fmt.Printf("   providers Secret %s/%s %s: keys %v, each a placeholder\n", secret.Namespace, secret.Name, verb, slices.Sorted(maps.Keys(secret.Data)))
-}
-
-// awaitCache waits, within limit, for the repository cache of the proof's repository to be Ready
-// as the runtime's stores show it, and answers it.
-func (l *liveRoots) awaitCache(limit time.Duration) sandbox.CacheStatus {
-	l.t.Helper()
-	deadline := time.Now().Add(limit)
-	for {
-		status, found := l.rt.RepositoryCache(l.repo)
-		if found && status.Ready {
-			return status
-		}
-		if time.Now().After(deadline) {
-			l.t.Fatalf("the repository cache of %s is not Ready after %s: %+v (found %t)", l.repo, limit, status, found)
-		}
-		select {
-		case <-l.ctx.Done():
-			l.t.Fatalf("waiting for the repository cache of %s: %v", l.repo, l.ctx.Err())
-		case <-time.After(5 * time.Second):
-		}
-	}
 }
 
 func liveContainer(t *testing.T, pod *corev1.Pod, name string) corev1.Container {

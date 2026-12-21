@@ -96,7 +96,6 @@ type Runtime interface {
 	// processes only by the locators it is given, then ends nothing at all. The sandbox deletes no
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
-	// Repository caches are maintained separately by RepositoryCacheSweeper.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
 	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
 	// issue's own) the git identity its commits are authored with, in the place the working copy
@@ -201,15 +200,6 @@ type Runtime interface {
 	// claim of the tree has retired and the tree's cleanup is reserved (store.CleanupReservedTree);
 	// nil once nothing of it remains. A runtime that holds nothing per tree returns nil at once.
 	CleanupTree(ctx context.Context, tree string) error
-}
-
-// RepositoryCacheSweeper is implemented by runtimes that keep repository caches.
-// The daemon runs a pass after boot reconciliation and after each periodic orphan
-// reconciliation. A pass logs individual cache failures for retry at the next pass
-// and returns the context's error if it is cut short. Each launch still ensures
-// its own repository's cache.
-type RepositoryCacheSweeper interface {
-	SweepRepositoryCaches(ctx context.Context) error
 }
 
 // ErrSessionFileMissing is a Resume whose session, named by spec.ResumeSessionFile or by the id
@@ -502,7 +492,7 @@ type MemoryKillReportWaiter interface {
 // (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
 // issue's exact key, read from the pod's own provisioning command, not from its issue label,
 // which past 63 characters is shortened and hashed; the controller's pod is the controller's; a
-// pod of neither kind, such as a repository cache, names no claim.
+// pod of neither kind names no claim.
 type CallerPod struct {
 	UID        string
 	Issue      string
@@ -866,7 +856,7 @@ type GatewayClassWriter interface {
 // GatewayClassTarget is the Sandbox one write of the gateway-class mark is for: exactly one of an
 // issue key (the Sandbox its claims share, of this project's issue or of another project's, an
 // operator's spawn), the project controller's Sandbox, or a Sandbox named by its name (an issue
-// Sandbox that maps to no key, or a repository cache's or the image probe's). SandboxUID, where
+// Sandbox that maps to no key, or the image probe's). SandboxUID, where
 // set, is the uid of the Sandbox the target's writer read: a write finds a Sandbox of another uid
 // under the name gone, so a write prepared from one Sandbox never lands on its replacement.
 type GatewayClassTarget struct {

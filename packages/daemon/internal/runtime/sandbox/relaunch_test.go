@@ -1177,9 +1177,7 @@ func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *tes
 
 // The Secrets hold a launch's credentials when the issue Sandbox is set Running, so no launcher
 // starts on a missing Secret, and the one-generation boot token travels only in the launcher's
-// start command, never in a Secret. A later generation of the role in the same pod sets nothing
-// Running again (decision 6). The repository cache the first launch makes is set Running too, by
-// its own lifecycle (repocache_test.go); only the issue Sandbox's patches are counted here.
+// start command, never in a Secret. A later generation in the same pod sets nothing Running again.
 func TestTheSecretsHoldTheLaunchsCredentialsWhenRunningIsPatched(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -1194,7 +1192,7 @@ func TestTheSecretsHoldTheLaunchsCredentialsWhenRunningIsPatched(t *testing.T) {
 			switch {
 			case provision == nil || role == nil:
 				atRunning = append(atRunning, "missing secret")
-			case len(provision.Data[provisionTokenKey]) == 0 || len(provision.Data[cacheTokenKey]) == 0 || len(role.Data[LauncherTokenFile]) == 0:
+			case len(provision.Data[provisionTokenKey]) == 0 || len(provision.Data) != 1 || len(role.Data[LauncherTokenFile]) == 0:
 				atRunning = append(atRunning, "incomplete secrets")
 			default:
 				atRunning = append(atRunning, "ok")
@@ -1281,20 +1279,11 @@ func TestAPodOfATreeLaunchesWhileAnotherIsStillInitializing(t *testing.T) {
 	}
 }
 
-// ProvisionBound is the three provisioning phases' bounds together: workspace.FetchBudget (205m:
-// the wait for the repository cache, which covers the cache's own first clone, then one bound for
-// the attempt on the cache's bucket, then one for the verification of what the cache's /tar
-// streamed when that attempt failed, then one of its own for the delta from GitHub),
-// workspace.CloneTimeout (30m) for the fill's jj steps, and workspace.CheckoutTimeout (60m) for
-// the issue's checkout, and nothing more. Workspace-init runs all three on the pod's own disk, so
-// no lock wait is added. The cache's stream holds the low-speed bound and no clock, so a stream that
-// keeps receiving runs on into the slack this bound holds over what its fill actually waited and
-// checked. Pinned to a literal, 295 minutes, since no test can wait the real bound out.
-func TestProvisionBoundIsTheFillsWholeBudgetTheJjStepsBoundAndTheCheckouts(t *testing.T) {
+func TestProvisionBoundIncludesFetchCloneAndCheckout(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	if got, want := g.r.ProvisionBound(), workspace.CacheWaitTimeout+workspace.BucketFetchTimeout+2*workspace.FetchTimeout+workspace.CloneTimeout+workspace.CheckoutTimeout; got != 295*time.Minute || got != want {
-		t.Fatalf("ProvisionBound = %s, want %s: the cache wait, the bucket attempt's bound, the verification's, the delta's own, the jj steps' and the checkout's", got, want)
+	if got, want := g.r.ProvisionBound(), workspace.FetchTimeout+workspace.CloneTimeout+workspace.CheckoutTimeout; got != 120*time.Minute || got != want {
+		t.Fatalf("ProvisionBound = %s, want %s: the Git fetch, shared clone setup, and checkout bounds", got, want)
 	}
 }
 
@@ -1374,7 +1363,7 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 // token for a claim nothing supervises. The launch's waits run on the rig's fake clock, moved past
 // the boot timeout only once the wait for the new pod is armed, so the failure is that wait's: on
 // the real clock a loaded runner could run out an earlier wait of the launch first, the wait for
-// its previous pod or for the repository cache, within the same 300ms.
+// its previous pod, within the same 300ms.
 func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	t.Parallel()
 	fc := clocktest.New(rigNow)
@@ -1505,15 +1494,14 @@ func (d *deadlineTokens) Token(ctx context.Context, repo ghrepo.Repository) (str
 }
 
 // The provisioning token is minted under the pod's launch turn, so its mint is bounded like any
-// other API call: a stalled GitHub connection must not hold the pod's turn for good. So is the
-// repository cache's, which the issue's first launch makes.
+// other API call: a stalled GitHub connection must not hold the pod's turn for good.
 func TestTheProvisioningTokenMintIsBounded(t *testing.T) {
 	t.Parallel()
 	tokens := &deadlineTokens{}
 	g := newRig(t, nil, withOptions(func(o *Options) { o.Tokens = tokens }))
 	g.spawn(workerSpec(t))
-	if len(tokens.bounded) != 2 || slices.Contains(tokens.bounded, false) {
-		t.Fatalf("mints bounded: %v, want the provisioning token's and the cache's, each with a deadline", tokens.bounded)
+	if !slices.Equal(tokens.bounded, []bool{true}) {
+		t.Fatalf("mints bounded: %v, want one provisioning token mint with a deadline", tokens.bounded)
 	}
 }
 
@@ -2409,8 +2397,7 @@ func (s *supervisedSandboxStore) ReadClaim(_ context.Context, token claim.Token)
 }
 
 // A Running patch the server applied but whose answer never arrived (a client timeout) is as
-// ambiguous as a pod that never came: the launch sets its Sandbox Suspended before returning. The
-// repository cache the launch makes first is answered as usual.
+// ambiguous as a pod that never came: the launch sets its Sandbox Suspended before returning.
 func TestALaunchWhoseRunningPatchTimesOutAfterApplyingLeavesItsSandboxSuspended(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

@@ -268,8 +268,7 @@ type KubernetesSettings struct {
 	// none and the cluster stays on the pod's emptyDir. It is no credential, and a role reads it to
 	// know whether a test database it fills counts against its pod's disk limit, so every pod may
 	// read it.
-	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
-	RepositoryCache  RepositoryCacheSettings `json:"repository_cache"`
+	TestPostgresDisk string `json:"test_postgres_disk,omitempty"`
 	// IdleRelease is the settled `runtime.kubernetes.idle_release`: how long an issue pod must
 	// have had no turn in progress and no turn due before the daemon releases it, and how long
 	// after a release the backstop wakes a phase worker whose phase is still open. Neither is a
@@ -391,16 +390,6 @@ type ReservationSettings struct {
 	MemoryRequest           string `json:"memory_request"`
 	EphemeralStorage        string `json:"ephemeral_storage"`
 	EphemeralStorageRequest string `json:"ephemeral_storage_request"`
-}
-
-// RepositoryCacheSettings is the settled `runtime.kubernetes.repository_cache`: each repository
-// cache's volume, its fetch period, how long the cache of a repository no live record names is
-// kept, and its one container's reservation in a pod's shape.
-type RepositoryCacheSettings struct {
-	Volume         string              `json:"volume"`
-	RefreshMinutes int                 `json:"refresh_minutes"`
-	RetainHours    int                 `json:"retain_hours"`
-	Resources      ReservationSettings `json:"resources"`
 }
 
 // AgentSecretsSettings is `runtime.kubernetes.agent_secrets` without `token_file`, the path of the
@@ -804,12 +793,6 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 		Setup:            stringsOf(block.Setup),
 		TestPostgres:     block.TestPostgres,
 		TestPostgresDisk: block.TestPostgresDisk,
-		RepositoryCache: RepositoryCacheSettings{
-			Volume:         block.RepositoryCache.Volume,
-			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
-			RetainHours:    block.RepositoryCache.RetainHours,
-			Resources:      reservationSettingsOf(block.RepositoryCache.Resources),
-		},
 		IdleRelease: IdleReleaseSettings{
 			IdleMinutes:     block.IdleRelease.IdleMinutes,
 			BackstopMinutes: block.IdleRelease.BackstopMinutes,

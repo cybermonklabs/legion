@@ -38,19 +38,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// podUpdateRunIssue is pod-update's issue key in the run whose project is project, seeded by that
-// project and this check's own name (runIssue), so it is neither cache-b's key
-// (cacheRunIssue) nor another run's. Both workers of the issue push its branch, legion/<issue>,
-// onto the run's repository, which every Stage 4a run shares, so each run only ever creates and
-// deletes its own; the key keeps cache-b's `legion/S4A-<digits>` shape, so a branch a killed run
-// left is swept by cache-lost-volume's own sweep (staleRunBranches).
+// The seed keeps this proof's branch separate from the other proofs on the shared repository.
 func podUpdateRunIssue(project string) string { return runIssue(project + " pod-update") }
 
-// podUpdateFleetRunIssue is pod-update-fleet's second issue key in the run whose project is
-// project, seeded as podUpdateRunIssue's is but by this check's own name, so the two issues the
-// one template change drifts at once are two issues, each pushing a branch of its own onto the
-// repository every Stage 4a run shares. It keeps the same `legion/S4A-<digits>` shape, so a
-// branch a killed run left is swept by cache-lost-volume's own sweep (staleRunBranches).
+// The fleet proof uses another seed because its workers push their own issue branch.
 func podUpdateFleetRunIssue(project string) string { return runIssue(project + " pod-update-fleet") }
 
 // liveTurn is one worker's turn over the update round, as the observation record numbers its

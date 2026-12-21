@@ -16,21 +16,9 @@
 # the driver's legion.yaml, and its sandboxOptions builds the Agent Sandbox runtime that launches
 # each issue's root (internal/daemon's issue_pod_start_live_test.go). The issue pod's CPU limit is
 # 4 and its memory 12Gi in both arms (issue_pod_start_kind_test.go's issuePodStartLiveResources).
-# The driver launches the first issue, whose launch makes the repository cache, waits for the
-# cache's Ready, reads the volume the first pod's claim is bound to, ends the first pod through the
-# runtime's release, and launches the second once this script has read GitHub's tip of the default
-# branch (T0). The script reads the tip again once the driver returns (T1), then reads the second
-# pod: its init containers, the run of its workspace-init and the time from its creation to its
-# roles container's start (from the typed Pod the driver read), its workspace-init log (at the head,
-# a duration on every step line and the steps within 10 s of the run; at the base, its summary
-# line's two durations), its workspace as the launched architect sees it (`jj sparse list`, `jj
-# diff`, `git status`, and the counts of `git ls-files`, `git ls-tree` and `find`), its start commit
-# against T0 and T1, its clone's refs and the two pods' volumes. A container the kernel killed for
-# memory (OOMKilled) fails the run, naming it. Each check prints `== <name>`, what it observed and
-# `ok <name> (<s>s)`; the first that fails ends the run non-zero, naming it. The last check, the
-# verdict, prints `ARM <base|head> commit=<sha> image=<image by digest> run=<s>s
-# create-to-roles=<s>s` and the second pod's workspace-init log for each arm, then the ratio of the
-# two runs.
+# The driver releases the first pod after recording its volume. It starts the second pod after
+# this script reads GitHub's default branch tip (T0). The script reads it again once the driver
+# returns (T1), then checks the second pod's starting commit against T0 and T1.
 #
 # `--small` is issue-pod-start-small-kind.sh's run: the same proof on tmux/tmux, whose verdict is
 # that the head's run is at most the base's plus 10 s, the before-merge reading of "a pod of a small
@@ -43,8 +31,8 @@
 # installs kind v0.33.0 by sha256 and makes each cluster on that release's node image as
 # .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
 # unless LEGION_E2E_KIND names a kind binary, which then makes them on that kind's own default. Its
-# busybox is the copy that file makes too. The node's local-path volumes, three copies of the
-# repository's history and two of its tree, go to a host directory with at least 30 GB free:
+# busybox is the copy that file makes too. The node's local-path volumes go to a host directory
+# with at least 30 GB free for the clones and checkouts:
 # /mnt/legion-e2e, made with sudo, on a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted),
 # and a directory of the run's work directory elsewhere. The run reads that directory's free space
 # before each arm and ends void, exit 2, naming the bytes it needs and has, below 30 GB; after each
@@ -87,8 +75,7 @@ transcript_to "$evidence/transcript.log"
 
 run_id=legion-issue-pod-start-$$
 work=$(mktemp -d "/tmp/legion-e2e-issue-pod-start.$$.XXXXXXXX")
-# The free space each arm needs on the volumes' host directory: the repository cache's clone and
-# each issue pod's clone and checkout (about 8 GB each for rust-lang/crates.io-index), with room.
+# The large proof needs room for each issue pod's clone and checkout without reusing its volume.
 volume_bytes=30000000000
 check=setup
 started=$SECONDS
@@ -277,12 +264,6 @@ run_arm() {
     awk -v run="$run" -v sum="$sum" 'BEGIN { d = run - sum; if (d < 0) d = -d; exit !(d <= 10) }' ||
       fail "the step durations add up to ${sum}s, and pod $pod's workspace-init ran ${run}s: more than 10 s apart"
     note "$(wc -l <<<"$steps") step lines, each with a duration, adding up to ${sum}s (steps took ${total}s) against a run of ${run}s"
-  else
-    local summary
-    summary=$(grep -E '^workspace-init: [0-9,]+ bytes from the repository cache .+ in [^ ]+, its history verified in [^;]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$' <<<"$log" | tail -n 1) ||
-      fail "pod $pod's workspace-init log has no summary line of the repository cache: $(tail -n 3 <<<"$log")"
-    note "the summary line's durations: the transfer $(sed -E 's/.* in ([^ ]+), its history verified in .*/\1/' <<<"$summary"), the history check $(sed -E 's/.*, its history verified in ([^;]+);.*/\1/' <<<"$summary")"
-    note "$summary"
   fi
   note "the workspace: $workspace"
   pass

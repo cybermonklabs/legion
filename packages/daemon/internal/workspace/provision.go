@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
@@ -17,19 +18,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Provision updates an existing working copy, obtains the shared clone through a temporary
-// sibling, protects unreachable worker commits before every fetch, resolves a bookmark before
-// adding, and leaves pane credentials on the clone. The clone and fetch reach the repository
-// through request.Source: GitHub for tmux, and the cache-plus-GitHub issue-pod source for
-// Kubernetes. An issue with no branch starts at request.DefaultBranch, which the request must name.
-// Every command on the shared clone runs under request.StoreLock. The checkout (`jj sparse
-// reset`), which writes the issue's own working copy and nothing of the clone, runs with the lock
-// let go, holding one of request.CheckoutSlot's places instead. The delete of a workspace
-// directory renamed aside (removingPath), which touches nothing of the clone's either, runs
-// outside the lock and holds no place. It begins its steps on request.Steps where each starts —
-// workspace-delete, update-stale, checkout-check, workspace-reset, workspace-registration,
-// configuration, workspace-delete again and checkout — and hands the step clock to the issue pod's
-// fill, which begins the fill's.
+// Clone and fetch use the runtime's source under the store lock. Checkout writes the issue's
+// own tree after releasing that lock so sibling workspaces need not wait for its files.
 //
 // A workspace that is there and holds no sparse pattern has not finished a checkout. Where it
 // carries checkoutMarkerFile, the provision that added it stopped somewhere from its `jj workspace
@@ -114,8 +104,11 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
 		return Workspace{}, err
 	}
-	if err := source.remove(); err != nil {
-		return Workspace{}, err
+	retainedIssueClone := source.issue != nil && !source.issue.fetched
+	if !retainedIssueClone {
+		if err := source.remove(); err != nil {
+			return Workspace{}, err
+		}
 	}
 
 	checkout, marked, err := prepareCheckoutMarker(ctx, run, workspace, exists, steps)
@@ -135,6 +128,21 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		// add` has registered it with no file, so a provision stopped anywhere from there to the
 		// checkout's end leaves it marked.
 		if err := createWorkspace(ctx, run, workspace, request.Log); err != nil {
+			return Workspace{}, err
+		}
+	}
+	checkoutContext := ctx
+	if retainedIssueClone {
+		if checkout {
+			bound := request.checkoutBound()
+			var cancel context.CancelFunc
+			checkoutContext, cancel = context.WithTimeout(ctx, bound)
+			defer cancel()
+			if err := prefetchRetainedCheckout(checkoutContext, run, workspace, source, bound); err != nil {
+				return Workspace{}, err
+			}
+		}
+		if err := source.remove(); err != nil {
 			return Workspace{}, err
 		}
 	}
@@ -201,11 +209,40 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	}
 	if checkout {
 		steps.Begin("checkout")
-		if err := finishCheckout(ctx, run, workspace, request.checkoutBound(), request.checkoutPlace); err != nil {
+		if err := finishCheckout(checkoutContext, run, workspace, request.checkoutBound(), request.checkoutPlace); err != nil {
 			return Workspace{}, err
 		}
 	}
 	return workspace, nil
+}
+
+func prefetchRetainedCheckout(ctx context.Context, run Runner, workspace Workspace, source remote, bound time.Duration) error {
+	gitDir := filepath.Join(workspace.Clone, ".git")
+	argv := []string{"git", "--git-dir=" + gitDir, "config", "--local", "--type=bool", "--get", "remote.origin.promisor"}
+	result, err := runCommand(ctx, run, argv, isolatedGitConfig, workspace.Clone)
+	if err := answered(argv, result, err); err != nil {
+		return err
+	}
+	if result.ExitCode == 1 {
+		return nil // A kept full clone needs no prefetch.
+	}
+	if _, err := checkedResult(argv, result, nil); err != nil {
+		return err
+	}
+	if strings.TrimSpace(result.Stdout) != "true" {
+		return nil
+	}
+	// The retained workspace can be on local work, not the just-fetched default or issue tip.
+	current, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "log", "--ignore-working-copy",
+		"--color=never", "--no-graph", "-r", "@", "-T", "commit_id"})
+	if err != nil {
+		return err
+	}
+	issue := source.issue
+	request := githubFetch{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: bound}
+	credential := newFetchCredential(source, issue.token)
+	return fetchCheckoutBlobs(ctx, run, request, gitDir, credential, issue.clock.Now().Add(bound),
+		[]string{strings.TrimSpace(current.Stdout) + "^{tree}"})
 }
 
 // CheckedOut is whether workspace's checkout finished: it holds at least one sparse pattern — the

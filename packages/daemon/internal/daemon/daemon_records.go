@@ -74,16 +74,8 @@ import (
 // PutStandingNotingGatewayClass, which answers the row's key), only when the write actually queued
 // a row, so no other issue write wakes a lane.
 //
-// And it is where the refresher learns that the live records may have changed: each write that can
-// add a record to the live set or take one out of it — PutStanding, which writes an issue's status
-// and its phase copy; and ReleaseSlot, ReleaseSlotForWait and
-// ReleaseTreeSlots, which take slots away, the tree's close and its root's re-admission among
-// them — and each correction that moves a record onto another repository
-// (CorrectIssueRepository, where it wrote the row), which changes the
-// repository a live record names, asks for one read of the live records once its transaction
-// commits (live, the workflow's wakeLive, which holds one request at most), so the repository
-// caches and legion state follow the records without a timer. live is nil where no refresher
-// runs.
+// The refresher must read live repositories after the writes that add or remove work, or it
+// can continue reading GitHub for a repository with no live issue.
 //
 // With publishGates, PutStanding also queues the issue's design-gate publication with its tree's
 // evaluated gate (record.QueueGatePublication) when the record is new, moves to another tree or
@@ -173,11 +165,8 @@ func (s projectRecords) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue
 	return nil
 }
 
-// CorrectIssueRepository asks for the read only where it moved the record: the read is what takes
-// the repository the issue left out of the cache set and the live set once no other live record
-// names it. The follow after a boot moves records with this write alone, so without this the
-// repository left would stay cached, and read again by the refresher, until some other write
-// asked.
+// Without this refresh, the daemon continues reading GitHub for the old repository after its
+// last live issue moves away.
 func (s projectRecords) CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string, at time.Time) (bool, error) {
 	corrected, err := s.Store.CorrectIssueRepository(ctx, tx, key, repo, defaultBranch, githubRepo, at)
 	if err != nil || !corrected {

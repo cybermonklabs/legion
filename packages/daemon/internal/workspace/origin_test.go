@@ -28,7 +28,7 @@ import (
 
 // The base URL is held to https with a host and nothing that would ride every clone's
 // configuration or split git's `-c` key, and a bundle with no base is refused, wherever the origin
-// is read from the environment (workspace-init, the repository cache, a role's leak guard).
+// is read from the environment (workspace-init and a role's leak guard).
 func TestAGitOriginIsAnHTTPSBaseAndItsBundleNeedsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

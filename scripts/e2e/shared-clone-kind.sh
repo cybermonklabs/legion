@@ -1,49 +1,7 @@
 #!/usr/bin/env bash
-# The issue-clone live proof on a throwaway kind cluster. An issue pod that the daemon's own code
-# launches under gVisor holds one repository at `/legion/repos/github.com/<owner>/<repo>`, with no
-# `/legion/feed`. The pod's one `workspace-init` container receives the provisioning token, unpacks
-# the repository cache's tar into the clone's `.git`, verifies that history, fetches the default
-# branch and its own issue branches from GitHub, then creates the colocated jj workspace. The clone
-# has no tags and exposes only its default and issue branches through its refspecs.
-#
-# The pods are built by Legion's own code: the daemon's loader reads the legion.yaml, and its
-# sandboxOptions builds the Agent Sandbox runtime that launches each issue's root through Agent
-# Sandbox v1.0.3's controller (internal/daemon's shared_clone_live_test.go), as the share-volumes
-# proof's driver launches its pod, on a public repository of some tens of megabytes. Two pods run:
-# the first creates the repository cache, and the second starts once that cache is Ready. The
-# checks read each pod as its roles container sees it. They prove one init container, the absence
-# of the legacy repository path and mount, the narrow refs and clone configuration, the launcher's
-# pack of the loose refs under the clone's refs/jj (none loose after its first pass, and 500 written
-# loose packed at their commit by a clock pass within 150 s), plain and named fetches as a launched
-# role, a cache-backed second provision with a small GitHub delta, and a cache whose tar has only
-# the default branch's objects. They also retain the gVisor, fsck and git/jj log checks. Each check
-# prints `== <name>`, what it observed and `ok <name> (<s>s)`; the first that fails ends the run
-# non-zero, naming it.
+# The worker image's own workspace-init provisions both pods, so the image must match the checkout.
 
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release, kind's binary and
-# the static binaries it builds are amd64 only — as
-#   bash scripts/e2e/shared-clone-kind.sh
-# with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd installed. It installs
-# kind v0.33.0 by sha256 and makes the cluster on that release's node image as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
-# unless LEGION_E2E_KIND names a kind binary, which then makes it on that kind's own default. Its
-# busybox is the copy that file makes too. The pods run the worker image of the checkout's own
-# commit: LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
-# `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
-# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
-# makes it before the proof starts), and fails naming the tag when the registry has none. The
-# image's own `legion` runs the pods' workspace-init, so the image must be built from the commit
-# under proof. That is why
-# .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
-# `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
-# branch's head, and never on the nightly's main, whose image release.yaml builds only for a push
-# whose paths call it, so the nightly cannot rely on its tag existing yet. The cluster is
-# lib/kind-sandbox.sh's, the run's own, and every kubectl call
-# names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
-# deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and
-# printed) keeps the transcript, the legion.yaml and both issue pods' manifests as the API server
-# holds them.
+# See docs/shared-clone-kind.md for the cluster, worker image and evidence requirements.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -69,7 +27,6 @@ begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
-# lines_in prints the count of the non-empty lines of its argument.
 lines_in() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
 
 # cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
@@ -145,13 +102,15 @@ kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work" -e LEGION_E2E_RESULT="$result" -- \
   sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=45m -test.v -test.run "^TestAnIssuePodGetsOneRepositoryLive\$"' "$work/shared-clone.test" ||
   fail "the launch driver failed"
-{ read -r pod repo && read -r second _ cache_sandbox; } < "$result" || true
-[ -n "${pod:-}" ] && [ -n "${repo:-}" ] && [ -n "${second:-}" ] && [ -n "${cache_sandbox:-}" ] || fail "the launch driver recorded no two pods: $(cat "$result" 2>/dev/null)"
+{ read -r pod repo && read -r second second_repo; } < "$result" ||
+  fail "the launch driver did not record two pods"
+[ -n "$pod" ] && [ -n "$second" ] && [ -n "$repo" ] && [ "$repo" = "$second_repo" ] ||
+  fail "the launch driver did not record two pods on one repository: $(cat "$result")"
 pod=${pod#*/} second=${second#*/}
 cp "$work/shared-clone/legion.yaml" "$evidence/legion.yaml"
 kind_k -n legion get pod "$pod" -o yaml >"$evidence/pod.yaml"
 kind_k -n legion get pod "$second" -o yaml >"$evidence/second-pod.yaml"
-note "pod $pod on $repo; pod $second on it once its repository cache $cache_sandbox was Ready"
+note "pods $pod and $second on $repo"
 pass
 
 container=roles
@@ -207,6 +166,24 @@ for proof_pod in "$pod" "$second"; do
   want=$(expected_refs "$proof_pod")
   [ "$refs" = "$want" ] || fail "pod $proof_pod's clone refs are $(printf %q "$refs"), want $(printf %q "$want")"
   note "pod $proof_pod git -C $clone for-each-ref outside refs/jj/: $(tr '\n' ' ' <<<"$refs")"
+done
+pass
+
+begin blobless
+for proof_pod in "$pod" "$second"; do
+  promisor=$(kind_k -n legion exec "$proof_pod" -c "$container" -- git -C "$clone" config --local --bool --get remote.origin.promisor) ||
+    fail "pod $proof_pod has no promisor setting for origin"
+  filter=$(kind_k -n legion exec "$proof_pod" -c "$container" -- git -C "$clone" config --local --get remote.origin.partialclonefilter) ||
+    fail "pod $proof_pod has no partial clone filter for origin"
+  [ "$promisor" = true ] && [ "$filter" = blob:none ] ||
+    fail "pod $proof_pod origin has promisor=$promisor and filter=$filter, want true and blob:none"
+  # A server can ignore filtering while Git still records the requested filter.
+  missing=$(kind_k -n legion exec "$proof_pod" -c "$container" -- env GIT_NO_LAZY_FETCH=1 \
+    git -C "$clone" rev-list --quiet --objects --missing=print refs/remotes/origin/master |
+    awk '/^\?/ { n++ } END { print n+0 }') ||
+    fail "pod $proof_pod could not read the clone's object graph"
+  [[ $missing =~ ^[1-9][0-9]*$ ]] || fail "pod $proof_pod has no omitted history objects"
+  note "pod $proof_pod origin: promisor=$promisor filter=$filter, $missing history objects omitted"
 done
 pass
 
@@ -377,43 +354,5 @@ other_row=$(role_exec jj -R "$clone" --ignore-working-copy log --no-graph --colo
   fail "jj has no $other_branch@origin after its named fetch: $other_row"
 note "jj git fetch --branch $other_branch: $(tr '\n' ' ' <<<"$named_fetch")"
 note "jj log -r $other_branch@origin: $(tr '\n' ' ' <<<"$other_row")"
-pass
-
-begin cache-second-pod
-fetched=$(kind_k -n legion logs "$second" -c workspace-init |
-  grep -E "^workspace-init: [0-9,]+ bytes from the repository cache http://$cache_sandbox\.legion\.svc:[0-9]+ in .+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$" |
-  tail -1) ||
-  fail "pod $second's workspace-init log names no stream from repository cache $cache_sandbox: $(kind_k -n legion logs "$second" -c workspace-init | tail -5)"
-delta=$(sed -E 's/.*; ([0-9,]+) bytes from GitHub for the delta.*/\1/' <<<"$fetched" | tr -d ,)
-[[ $delta =~ ^[0-9]+$ ]] && [ "$delta" -lt 1048576 ] || fail "pod $second fetched $delta bytes from GitHub beside the cache's tar, want under 1 MiB: $fetched"
-note "workspace-init: $fetched"
-pass
-
-begin cache-default-only
-cache_clone=/legion/cache/$repo.git
-health=$(kind_k -n legion exec "$cache_sandbox" -c cache -- sh -c "curl -s -w '\n%{http_code}' localhost:8418/healthz") ||
-  fail "read cache $cache_sandbox health: $health"
-health_code=${health##*$'\n'}
-health_json=${health%$'\n'*}
-[ "$health_code" = 200 ] || fail "cache $cache_sandbox /healthz returned $health_code: $health_json"
-default_branch_only=$(jq -r '.defaultBranchOnly // false' <<<"$health_json") ||
-  fail "cache $cache_sandbox /healthz is not JSON: $health_json"
-[ "$default_branch_only" = true ] || fail "cache $cache_sandbox /healthz defaultBranchOnly is $default_branch_only, want true"
-cache_refs=$(kind_k -n legion exec "$cache_sandbox" -c cache -- git --git-dir="$cache_clone" for-each-ref --format='%(refname)') ||
-  fail "list cache refs: $cache_refs"
-[ "$cache_refs" = refs/heads/master ] || fail "cache refs are $(printf %q "$cache_refs"), want refs/heads/master alone"
-# shellcheck disable=SC2016 # expanded by the cache pod's shell
-# `git show-index` runs inside the cache's repository (--git-dir), which names the object format:
-# the image's git segfaults (exit 139) reading an index outside any repository.
-index_objects=$(kind_k -n legion exec "$cache_sandbox" -c cache -- sh -c 'tmp=$(mktemp) || exit; trap "rm -f \"$tmp\"" EXIT; for index in "$1"/objects/pack/*.idx; do [ -e "$index" ] || continue; git --git-dir="$1" show-index < "$index" > "$tmp" || exit; cut -d" " -f2 < "$tmp" || exit; done' sh "$cache_clone") ||
-  fail "list cache pack indexes: $index_objects"
-[ -n "$index_objects" ] || fail "cache $cache_sandbox has no pack index under $cache_clone/objects/pack"
-# shellcheck disable=SC2016 # expanded by the cache pod's shell
-master_objects=$(kind_k -n legion exec "$cache_sandbox" -c cache -- sh -c 'tmp=$(mktemp) || exit; trap "rm -f \"$tmp\"" EXIT; git --git-dir="$1" rev-list --objects master > "$tmp" || exit; cut -d" " -f1 < "$tmp"' sh "$cache_clone") ||
-  fail "list cache master objects: $master_objects"
-missing=$(comm -23 <(printf '%s\n' "$index_objects" | sort -u) <(printf '%s\n' "$master_objects" | sort -u))
-[ -z "$missing" ] || fail "cache indexes name objects outside master: $(tr '\n' ' ' <<<"$missing")"
-note "cache /healthz defaultBranchOnly=$default_branch_only; refs: $cache_refs"
-note "cache indexes: $(lines_in "$index_objects") objects, all in master"
 pass
 run_end

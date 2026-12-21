@@ -386,10 +386,6 @@ type stopped struct{}
 
 func (stopped) Stop() bool { return true }
 
-// built is what the daemon handed the runtime it built: the connection directory, the address
-// every pane's shim dials, the workflow's App tokens, the boot's reader of a claim's App, the
-// workflow's repository rule, the store it reads, and the cache set, the repositories the Sandbox
-// runtime keeps a repository cache of.
 type built struct {
 	mu         sync.Mutex
 	conns      runtime.Conns
@@ -398,7 +394,6 @@ type built struct {
 	roleApps   appauth.RoleApps
 	repository func(context.Context, string) (ghrepo.Repository, string, error)
 	store      *store.Store
-	cached     func() []ghrepo.Repository
 }
 
 // connected is whether the daemon's connection directory holds a connection of token's claim.
@@ -415,10 +410,10 @@ func (b *built) connected(token claim.Token) bool {
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
 		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
-			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
+			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store = listener, address, apps, roleApps, repository, st
 			return rt, nil
 		},
 		clock:  stillClock{},
@@ -488,9 +483,9 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	build := o.runtime
 	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store) (runtime.Runtime, error) {
 		cancel()
-		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped)
+		return build(buildCtx, listener, address, apps, roleApps, repository, st)
 	}
 	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 }

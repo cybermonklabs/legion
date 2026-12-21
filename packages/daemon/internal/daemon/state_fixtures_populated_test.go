@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -867,22 +866,7 @@ func populatedDeployment(s *seeding) composition {
 		// pool had no room for, a gap the deployment's file decides
 		// (capabilities.decided.pool-capacity).
 		secretsIssued: true, probed: true,
-		image: bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: "0/3 nodes are available: 3 Insufficient cpu."},
-		// acme/widgets' cache is Ready and read, and last answered its health with a repack that
-		// failed for lack of space; zeta/tools' is failing; acme/legacy's, which no live record
-		// names any more, keeps its cache until its retention ends.
-		caches: []sandbox.CacheStatus{
-			{Repo: ghrepo.MustParse("acme/widgets"), Sandbox: "legion-legion-cache-acme-widgets-d782c874", State: "ready", Ready: true,
-				Address: "http://legion-legion-cache-acme-widgets-d782c874.legion.svc:8418", Claim: "cache-legion-legion-cache-acme-widgets-d782c874",
-				Health: &repocache.Health{Ready: true, Repo: "acme/widgets", Head: "34a7ac80e9c3389ffbc1bbeece371ccacc043992",
-					LastFetchAt: at(22, 9, 2, 30), Bytes: 6612345678, VolumeBytes: new(uint64(20 << 30)), AvailableBytes: new(uint64(107374182)),
-					RepackOutOfSpaceAt: time.Date(2126, 9, 16, 2, 15, 33, 0, time.UTC)}},
-			{Repo: ghrepo.MustParse("zeta/tools"), Sandbox: "legion-legion-cache-zeta-tools-1b2c3d4e", State: "failing",
-				Reason: "container cache CrashLoopBackOff: back-off 5m0s restarting failed container (restarted 4 times)",
-				Claim:  "cache-legion-legion-cache-zeta-tools-1b2c3d4e"},
-			{Repo: ghrepo.MustParse("acme/legacy"), Sandbox: "legion-legion-cache-acme-legacy-0a1b2c3d", State: "starting",
-				RetainedUntil: time.Date(2126, 9, 29, 9, 0, 0, 0, time.UTC), Claim: "cache-legion-legion-cache-acme-legacy-0a1b2c3d"},
-		},
+		image:        bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: "0/3 nodes are available: 3 Insufficient cpu."},
 		repositories: repos,
 		// The three durable consumers the daemon opens, in the order Lag answers them
 		// (intake.Consumers.Lag): the Dispatch consumer is caught up; the GitHub consumer has 412

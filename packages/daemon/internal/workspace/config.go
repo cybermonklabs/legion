@@ -24,38 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// CommandTimeout is the slow-command budget both runtimes' provisioning gives every command it
-// runs — a fetch, a jj operation, or a git configuration edit — each bounded independently. The
-// exceptions are the fetch's checks of what the repository cache streamed and its transfers from
-// GitHub, under FetchTimeout (the repository cache's own first fill under CacheFetchTimeout
-// instead), the stream from the repository cache, under the low-speed bound and no clock at all
-// (CacheStreamLowSpeedBytes), the shared clone's own clone, under CloneTimeout, the issue's
-// checkout, under CheckoutTimeout (all below), and the cache's repack (repocache.repackTimeout, through CacheGitWithin).
+// The shared clone, issue fetch and working-tree checkout have their own bounds because
+// their duration follows the repository's size.
 const CommandTimeout = 5 * time.Minute
 
-// FetchTimeout bounds each clocked size-following transfer stage. For an issue-pod fill,
-// StreamCache verifies its cache tar within one FetchTimeout and the subsequent GitHub delta gets
-// another. The repository cache's refresh uses one; its first fill uses CacheFetchTimeout. The
-// cache tar itself is held by its low-speed rule, not a clock.
+// Ref discovery, the issue's ref fetch and its initial checkout blob fetch share this bound.
 const FetchTimeout = 30 * time.Minute
 
-// CacheStreamLowSpeedBytes and CacheStreamLowSpeedTime bound the repository-cache tar stream into
-// an issue clone. The stream ends once a whole CacheStreamLowSpeedTime has passed in which fewer
-// than CacheStreamLowSpeedBytes arrived, and one that keeps receiving more runs for as long as the
-// repository needs (countingReader.watchStall). The rule is git's own for transfers it makes,
-// http.lowSpeedLimit over http.lowSpeedTime, here 1 MiB in 5 minutes: about 3.5 KiB/s, far under
-// the share of a cache's sending rate a pod gets even when every stream the cache allows at once
-// is running (repocache.maxStreams), so only a transfer that has stopped falls below it.
-const (
-	CacheStreamLowSpeedBytes = 1 << 20
-	CacheStreamLowSpeedTime  = 5 * time.Minute
-)
-
-// CloneTimeout is the one bound ensureRepoClone gives the shared clone's size-following steps
-// (cloneSteps): on the tmux runtime its whole `jj git clone` from GitHub; in a Kubernetes issue pod
-// its `git init`, and then afresh, once the fill's transfers are done, the Jujutsu setup after
-// them: `jj git init --colocate`, the sparse clear and abandon, and default bookmark tracking.
-// FetchBudget separately bounds the cache wait and data transfers between those steps.
 const CloneTimeout = 30 * time.Minute
 
 // CheckoutTimeout is the bound of a command that writes a whole working copy — every file of the
@@ -68,14 +43,7 @@ const CloneTimeout = 30 * time.Minute
 // minutes).
 const CheckoutTimeout = time.Hour
 
-// Command is one process the provisioner runs, each bounded independently of every other: most
-// hold the runner's own slow-command budget (RunChecked), each of the fetch's transfers and checks
-// holds what remains of its request's bound instead (Fetch, FetchRequest.Bound), a command run with
-// CacheGitWithin holds the timeout it is given, each size-following step of the shared
-// clone's clone holds what remains of CloneTimeout (ensureRepoClone), and the issue's checkout
-// holds CheckoutTimeout (Provision, Request.CheckoutBound) — never a budget shared
-// across the whole provisioning sequence. Stdin is the whole of what the process reads on its
-// standard input (CacheGitStdin); "" leaves it the null device's empty input.
+// Command carries the budget of one child process, not of the entire provisioning sequence.
 type Command struct {
 	Argv    []string
 	Env     []string
@@ -986,19 +954,19 @@ func runCommand(ctx context.Context, run Runner, argv []string, env []string, di
 	return runCommandTimeout(ctx, run, argv, env, dir, run.Timeout())
 }
 
-// runCommandTimeout is runCommand, but for timeout instead of the runner's own slow-command
-// budget: runCommand itself calls it with run.Timeout(); Fetch calls it with what remains of its
-// request's bound (FetchRequest.Bound, FetchTimeout by default) for each of its transfers and
-// checks; CacheGitWithin with the timeout its caller gives it (the repository cache's repack); and
-// ensureRepoClone with CloneTimeout.
+// Clone and fetch steps pass their remaining budget rather than the default command timeout.
 func runCommandTimeout(ctx context.Context, run Runner, argv []string, env []string, dir string, timeout time.Duration) (Result, error) {
+	return runBoundedCommand(ctx, run, Command{Argv: argv, Env: env, Dir: dir, Timeout: timeout})
+}
+
+func runBoundedCommand(ctx context.Context, run Runner, command Command) (Result, error) {
 	if run == nil {
 		return Result{}, errors.New("workspace runner is required")
 	}
-	if timeout <= 0 {
+	if command.Timeout <= 0 {
 		return Result{}, errors.New("workspace runner timeout must be positive")
 	}
-	return run.Run(ctx, Command{Argv: argv, Env: env, Dir: dir, Timeout: timeout})
+	return run.Run(ctx, command)
 }
 
 // RunChecked runs argv with the runner's budget, env over the process environment, in dir: a
@@ -1261,14 +1229,7 @@ func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, cr
 	return nil
 }
 
-// configureCloneReads sets core.warnAmbiguousRefs to false in the shared clone's own
-// configuration, which every workspace of the clone reads too (a git worktree reads its clone's
-// config). With the warning on, git looks up each revision argument as a ref name, to warn when a
-// ref of the same name exists. A leak check's `git rev-list` with about 4,970 `^<sha>` arguments
-// spent 13 s of a measured 78 s on those lookups. The setting turns only the warning off: git
-// resolves every revision the same way. The repository cache does not take it: Fetch checks the
-// cache configuration key by key (cacheConfigKeys), so an extra key makes the cache foreign and
-// triggers its replacement.
+// Avoid probing for a same-named ref for every object ID in a large leak check's exclusion list.
 func configureCloneReads(ctx context.Context, run Runner, cloneDir string) error {
 	argv := []string{"git", "--git-dir=" + cloneDir + "/.git", "config", "core.warnAmbiguousRefs", "false"}
 	_, err := RunChecked(ctx, run, argv, nil, cloneDir)
@@ -1320,36 +1281,10 @@ func unsetCloneConfig(ctx context.Context, run Runner, cloneDir, key string) err
 	return nil
 }
 
-// packWindowConfig is the git configuration that bounds how much of a repository's packs one git
-// process holds in memory: pack data mapped 32 MiB at a time (core.packedGitWindowSize) and 256 MiB
-// at most at once (core.packedGitLimit), 64 MiB for the delta search window of pack-objects
-// (pack.windowMemory) and 64 MiB of cached delta bases (core.deltaBaseCacheLimit). git 2.47's
-// defaults on a 64-bit machine map 1 GiB windows up to 32 TiB, and gVisor, which runs every issue
-// pod and repository cache, counts the whole of each window a process has touched as the pod's
-// memory. On one pack of 5.94 GB or 12.3 GB, `git log`, `git status`, a push and a fetch in an issue
-// pod reached 5.2 GiB to 8.8 GB with the defaults, and two pods were killed at their 8 GiB limit
-// (2026-11-16 and 2026-11-18); with these four, that push peaked at 760 MB. In a gVisor Job of
-// 2026-11-19, `git log --first-parent -- <file>` on firefox's one 5.86 GB pack peaked at
-// 6,778,128 KiB with the defaults and at 1,283,352 KiB with these. The first two settings do not
-// bound the pack-objects a push runs, which is why the last two are here. A pack's .idx is mapped
-// whole whatever these say.
-//
-// Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from five
-// places, each for gits the others miss: the role environment's GIT_CONFIG pairs (sandbox's
-// gitConfigPairs, through PackWindowConfig), for every role's git and the git jj runs for a push or
-// a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
-// provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
-// own configuration (configurePackWindows), for the shared public leak check's git; the
-// isolatedGit command prefix and the verified review reader; neither reads the system file.
-// The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
-// --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
-// this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads
-// them out of the Dockerfile and requires each, in order, to equal this list. The pack-memory
-// measurement Job (scripts/e2e/pack-memory-job.sh) measures the built image itself: its
-// `c-pack-window-config system <key>` rows hold the image's `git config --system` to the probe's
-// copy of the four values, and its `c-git-rows role scope <key>` rows hold the pairs rolegitconfig
-// prints from this list to that same copy. A value changed here is changed in the Dockerfile, which
-// that test requires, and in that probe too.
+// gVisor charges a mapped window in full when any part of it is touched. Small windows
+// limit that cost; the separate delta bounds limit the heap cost of pushes and reads.
+// A pack index is mapped whole regardless of these settings.
+// Keep the worker Dockerfile and the pack-memory probe on the same values.
 var packWindowConfig = [][2]string{
 	{"core.packedGitWindowSize", "32m"},
 	{"core.packedGitLimit", "256m"},
@@ -1370,7 +1305,7 @@ func PackWindowConfig() [][2]string { return slices.Clone(packWindowConfig) }
 // runtime too (the daemon's Provision with FromGitHub), where they only bound git's pack windows; a
 // clone made before the setting existed, or one whose file a role changed, takes it at its next
 // provision. --replace-all leaves one line of each key whatever the file held, a key a role set
-// twice included. The repository cache does not take them, for the reason configureCloneReads gives.
+// twice included.
 func configurePackWindows(ctx context.Context, run Runner, cloneDir string) error {
 	return replaceCloneConfig(ctx, run, cloneDir, packWindowConfig)
 }
@@ -1393,8 +1328,7 @@ func configurePackWindows(ctx context.Context, run Runner, cloneDir string) erro
 // (--local), so a line of the global or system configuration cannot stop the write. Its exit is
 // the answer once the read answered (answered): exit 0, a gh-resolved line the clone holds, writes
 // nothing; exit 1, which git gives, printing nothing, where no key matches, writes the marker; and
-// any other answer fails the provision. The repository cache does not take the line, for the reason
-// configureCloneReads gives.
+// any other answer fails the provision.
 func configureCloneDefaultRepository(ctx context.Context, run Runner, cloneDir string) error {
 	gitDir := cloneDir + "/.git"
 	read := []string{"git", "--git-dir=" + gitDir, "config", "--local", "--get-regexp", `^remote\..*\.gh-resolved$`}

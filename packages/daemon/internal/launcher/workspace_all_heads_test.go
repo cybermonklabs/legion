@@ -442,6 +442,49 @@ func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNam
 	}
 }
 
+func TestTheLauncherCountsUnpushedWorkWithoutItsPromisedBlob(t *testing.T) {
+	t.Parallel()
+	d := newAllHeadsDisk(t)
+	if got := d.read(); got.Count != 0 || got.Changed {
+		t.Fatalf("clean disk = %+v, want no work", got)
+	}
+	origin, seed := filepath.Join(d.root, "origin"), filepath.Join(d.root, "seed")
+	d.run.Run(origin, "git", "config", "uploadpack.allowFilter", "true")
+	d.run.Run(origin, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
+	const content = "work the launcher must not fetch to count"
+	if err := os.WriteFile(filepath.Join(seed, "cold.txt"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.run.Run(seed, "git", "add", "cold.txt")
+	d.run.Run(seed, "git", "commit", "--quiet", "--allow-empty-message", "-m", "")
+	d.run.Run(seed, "git", "push", "--quiet", origin, "HEAD:refs/heads/cold")
+	const ref = "refs/archive/cold"
+	d.run.Run(d.clone, "git", "fetch", "--quiet", "--no-tags", "--filter=blob:none", "--refmap=", "origin", "refs/heads/cold:"+ref)
+	work, blob := d.rev(ref), d.rev(ref+":cold.txt")
+	requireMissing := func(when string) {
+		t.Helper()
+		offline := d.run.With("GIT_NO_LAZY_FETCH=1")
+		if _, err := offline.Try(d.clone, "git", "cat-file", "-e", blob); err == nil {
+			t.Fatalf("%s: clone already holds promised blob %s", when, blob)
+		}
+	}
+	requireMissing("before the all-head read")
+	if got := d.read(); got.Changed || got.Count != 1 || !slices.Equal(got.Commits, []string{work}) {
+		t.Fatalf("all-head read of the blobless clone = %+v, want only %s", got, work)
+	}
+	requireMissing("after the all-head read")
+	d.run.Run(d.clone, "git", "update-ref", "refs/heads/cold-work", work)
+	reply := d.launcher.roleConn.answer(shimwire.WorkspaceWork{ID: "ordinary", Issue: "LEGION-208", TimeoutMs: 120_000})
+	got, ok := reply.(shimwire.WorkspaceWorkResult)
+	if !ok || !got.OK || got.AllHeads || got.Changed || got.Count != 1 || !slices.Equal(got.Commits, []string{work}) {
+		t.Fatalf("ordinary read of the blobless clone = %#v, want only %s", reply, work)
+	}
+	requireMissing("after the ordinary read")
+	if got := d.run.Run(d.clone, "git", "cat-file", "blob", blob); got != content {
+		t.Fatalf("reading the blob with the promisor enabled = %q, want %q", got, content)
+	}
+}
+
 // Four things in a clone's .git, each a role's to write, change which parents Git reads a commit
 // as having: a ref under refs/replace, which puts another commit in the commit's place; an entry
 // of info/grafts; an entry of shallow, which cuts the commit's parents; and the commit-graph file,

@@ -620,12 +620,12 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 		return slices.Compact(got)
 	}
 	clients := []*k8stesting.Fake{&informerDyn.Fake, &informerKube.Fake, &requestDyn.Fake, &requestKube.Fake}
-	testwait.Eventually(t, "the informers' watches of sandboxes, pods and services", func() bool {
+	testwait.Eventually(t, "the informers' watches of sandboxes and pods", func() bool {
 		var sent []string
 		for _, client := range clients {
 			sent = append(sent, verbs(client)...)
 		}
-		return slices.Contains(sent, "watch sandboxes") && slices.Contains(sent, "watch pods") && slices.Contains(sent, "watch services")
+		return slices.Contains(sent, "watch sandboxes") && slices.Contains(sent, "watch pods")
 	})
 	for _, c := range []struct {
 		name   string
@@ -633,7 +633,7 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 		want   []string
 	}{
 		{"the informers' dynamic client", &informerDyn.Fake, []string{"list sandboxes", "watch sandboxes"}},
-		{"the informers' typed client", &informerKube.Fake, []string{"list pods", "list services", "watch pods", "watch services"}},
+		{"the informers' typed client", &informerKube.Fake, []string{"list pods", "watch pods"}},
 		{"the requests' dynamic client", &requestDyn.Fake, []string{"create sandboxes", "get sandboxes"}},
 		{"the requests' typed client", &requestKube.Fake, nil},
 	} {

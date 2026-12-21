@@ -269,15 +269,8 @@ func (w *workflowRuntime) loadLinksAtBoot(ctx context.Context) error {
 	return nil
 }
 
-// linksTaken is workflow.Config.LinksTaken: the whole of an issue's links as the transaction that
-// replaced them wrote them, each of the issue's own repository in the issue's spelling, the
-// spelling the boot loads them in (loadLinksAtBoot). Once that transaction has committed
-// (pg.OnCommit, as hearRecorded's is) the decoder's index takes them
-// (intake.Consumers.ReplaceLinks) and GitHub intake hears the repository of each, with the
-// repository cache and the live set a recorded issue's repository joins (decision 17): a new link
-// of a pull request in another repository is heard in the same pass, with no restart. A write
-// outside any commit scope changes nothing here; the boot's own set covers it (loadLinksAtBoot,
-// heardRepositories).
+// The decoder must see new cross-repository links after commit so it can route their events
+// before the next boot. An uncommitted link must change neither the index nor subscriptions.
 func (w *workflowRuntime) linksTaken(ctx context.Context, issue string, links []record.PullRequestLink) {
 	if !pg.CommitScoped(ctx) {
 		return
@@ -297,7 +290,6 @@ func (w *workflowRuntime) linksTaken(ctx context.Context, issue string, links []
 				continue
 			}
 			w.repositories.addLive(repo)
-			w.cacheRepository(repo)
 			w.hearOrPend(ctx, repo)
 		}
 	})

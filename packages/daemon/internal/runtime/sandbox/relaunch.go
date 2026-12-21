@@ -738,7 +738,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// The start bound and whether the disk is a kept volume are read from the Sandbox the launch
 	// ends on: after a replacement of another disk shape (replaceSupersededSandbox), the new Sandbox
 	// whose volume the pod mounts.
-	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s), ownsKeptVolume(s))
+	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s))
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
@@ -1309,7 +1309,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // (meanToEndPodOf), once a try at most, since the relabel leaves the Sandbox Suspended and the
 // patch of a Sandbox already Suspended records nothing (1); awaitPodGone's confirming Get, which
 // may begin just before its deadline (1); provision's token mint and its Secret upsert's Get,
-// Delete and Create (4), and its repository cache's ensure (cacheEnsureCalls); the writes of the
+// Delete and Create (4); the writes of the
 // pod template and the mark: step 1's Get of the Sandbox, its read of the record, a raise of the
 // record and its template patch (4), step 2's pass that writes, with the same four, and its pass
 // that finds nothing to write, its Get and its read (6), and step 3's Running patch and, after that
@@ -1317,7 +1317,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // its Get and the write-back where that write-back failed its test because the Sandbox moved under
 // it (2, launchWriteBackTries); awaitNewPod's confirming Get, which may begin just before its
 // deadline too (1); the stop of an earlier generation (1); the address record patch (1); the Start
-// frame (1) — 34, the cache's ensure apart.
+// frame (1) — 34.
 // A try that replaces its Sandbox for another disk shape or a reset of its kept volume
 // (replaceSupersededSandbox) still spends two calls more, and so sets the count at 36: its
 // deleteStoredSandbox Get; deleteSandbox's Get of the pod before its delete (meanToEndPodOf),
@@ -1332,7 +1332,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // Only a try that does not replace its Sandbox sends it, because the Sandbox that a replacement
 // creates carries no record. And only a try whose Sandbox ensureSandbox found standing sends it,
 // for the same reason, so that try never spends the 4 calls of the wait for a Sandbox being
-// deleted. It thus spends 31 calls at the most, the cache's ensure apart, under the 36.
+// deleted. It thus spends at most 31 calls.
 // Per launcher role of the pod (relaunchRoleCalls, times roles, the runtime's configured issue
 // roles: Legion's six and each role the deployment defines): launcherBound's Secret Get (1);
 // writeLauncherSecrets' credential mint and its upsert's Get, Delete and Create (4);
@@ -1343,16 +1343,8 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (
-	relaunchPodCalls  = 36 + cacheEnsureCalls
+	relaunchPodCalls  = 36
 	relaunchRoleCalls = 9
-	// cacheEnsureCalls is one ensure of a repository's cache (ensureRepositoryCache) at its most:
-	// ensureCacheSandbox's Get and Create, the Get after a Create that found the name taken, and
-	// for a Sandbox being deleted the wait's last Get and the Get and Create after it (6);
-	// writeCacheSecret's token mint, its Secret's Get, and its upsert's Get, Delete and Create (5);
-	// reconcileCachePod's suspension patch, the Get of the pod the store does not yet hold that
-	// suspend's record of the daemon's end makes before it (meanToEndPodOf), awaitPodGone's
-	// confirming Get and the Running patch (4).
-	cacheEnsureCalls = 15
 	// launchWriteBackTries is how many write-backs of the mark step 3 of a launch sends in all
 	// (setLaunchRunning) where each fails its test because the Sandbox moved under it.
 	launchWriteBackTries = 2
@@ -1363,11 +1355,11 @@ const (
 // runtime's boot timeout, the longest start bound any of its pods gets (startBound),
 // ProvisionBound and termination grace (LaunchBound): the sum of a replacing try's waits —
 // ensureSandbox's wait for a Sandbox being deleted, awaitPodGone and awaitNewPod, the boot timeout
-// each; provision's waits on its repository's cache (cacheWaits); awaitRoleLauncher's backstop;
+// each; awaitRoleLauncher's backstop;
 // the termination grace the start frame has past the launcher deadline — and of its relaunchCalls
 // calls, for a pod of roles roles, at apiTimeout each.
 func launchBound(bootTimeout, startBound, provisionBound, terminationGrace time.Duration, roles int) time.Duration {
-	waits := 3*bootTimeout + cacheWaits(bootTimeout) + launcherBackstop(startBound, bootTimeout, provisionBound) + terminationGrace
+	waits := 3*bootTimeout + launcherBackstop(startBound, bootTimeout, provisionBound) + terminationGrace
 	return waits + time.Duration(relaunchCalls(roles))*apiTimeout
 }
 
@@ -1384,16 +1376,6 @@ func (r *Runtime) tryBound(l launch) time.Duration {
 		}
 	}
 	return r.launchBound + time.Duration(relaunchRoleCalls*extra)*apiTimeout
-}
-
-// cacheWaits is the most a launch try's provision waits on its repository's cache: the cache's
-// turn (lockPod on its Sandbox), which at most one other ensure holds ahead of it in the worst case
-// — a launch of another of the repository's issues, or the sweep — with that ensure's two waits and
-// its cacheEnsureCalls calls, since an ensure after it finds the cache made; then this try's own
-// ensure's two waits, ensureCacheSandbox's for a cache Sandbox being deleted and
-// reconcileCachePod's awaitPodGone; then awaitCacheService. Each wait is the boot timeout.
-func cacheWaits(bootTimeout time.Duration) time.Duration {
-	return 2*bootTimeout + time.Duration(cacheEnsureCalls)*apiTimeout + 2*bootTimeout + bootTimeout
 }
 
 // launcherBackstop is await's own budget for a role launcher's wait (awaitRoleLauncher), given the
@@ -1427,40 +1409,20 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 
 // awaitRoleLauncher waits until loc's role launcher has connected, reporting false, or loc's pod
 // has ended, reporting true, and returns the deadline the wait stood at when it stopped. The
-// launcher starts only once workspace-init has finished (the controller's pod has none). The steps
-// whose duration follows the repository's size run in workspace-init: the fill's stream from the
-// repository cache, which no clock ends while it keeps receiving
-// (workspace.CacheStreamLowSpeedBytes), its transfers with their retries, the restarts the grace
-// covers (initRestartGrace), the fill's jj steps and the issue's checkout. They may take up to
-// ProvisionBound from workspace-init's start, a sum that counts no term for the commands which keep
-// CommandTimeout (ProvisionBound, manifest.go). So until the wait first sees the pod provisioning
+// launcher starts only once workspace-init has finished (the controller's pod has none). Git
+// transfers, the shared clone setup, and checkout can stretch beyond the startup bound. Until
+// the wait first sees the pod provisioning
 // (workspace-init running, or between those restarts: provisioning) it gives the pod start, the
 // pod's start bound (startBound), which covers the image pull and, for a kept volume, the volume's
 // move; from then on, the boot timeout from the last moment it saw the pod provisioning, never past
 // the boot timeout plus ProvisionBound from the first (launcherDeadline). A pod that never
 // provisions waits its start bound alone, and the failure names that bound.
-//
-// Provisioning extends the deadline only while the repository cache the pod's fill reads can still
-// serve it (cacheWontServe). workspace-init waits for that cache to be ready before it fills
-// anything (workspace.CacheWaitTimeout), and the kubelet restarts it into the same wait
-// (initRestartGrace), so a pod whose cache will not serve — one that crash-loops on a repository
-// whose objects it cannot fetch, say, or whose pod is never scheduled — was otherwise waited on for
-// the whole ProvisionBound at each try of the claim, the launch holding the machine that runs it and
-// the pod's launch turn all the while. The rule reads only an attempt that can be waiting for
-// nothing but the cache (fillWaitOf): one whose cache has not been ready at any moment since before
-// it began, on a disk that is not a kept volume (keptVolume), which may hold an earlier pod's clone
-// that workspace-init uses without the cache. The wait then gives up at the boot timeout after the
-// last moment it saw the pod provisioning while the cache could still serve, or at the start bound
-// from its own start where it never saw that, and says why.
-func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration, keptVolume bool) (bool, time.Time, error) {
+func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration) (bool, time.Time, error) {
 	what := "role launcher " + string(loc.Claim)
 	began := r.clock.Now()
 	deadline := began.Add(start)
 	var first time.Time
 	ended := false
-	// unserved is why the cache will not serve the pod's fill (cacheWontServe), "" while the wait has
-	// seen no such cache.
-	unserved := ""
 	// await's own budget is only a backstop (launcherBackstop). The check below runs at every
 	// informer event and recheckInterval after each check began (await), and it ends the wait
 	// before it extends the deadline, so the pod is first seen provisioning within the start bound
@@ -1488,53 +1450,17 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 		}
 		now := r.clock.Now()
 		if !now.Before(deadline) {
-			fetching := r.stillFetching(view.pod)
-			if fetching != "" && unserved != "" {
-				fetching += "; the wait gave the pod no more time once that cache " + unserved
-			}
-			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)
+			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, stillFetching(view.pod))
 		}
 		if provisioning(view.pod) {
 			if first.IsZero() {
 				first = now
 			}
-			if !keptVolume {
-				// The cache's moments are the API server's, so they are read against the wall clock
-				// (r.now), as neverStarted reads a pod's.
-				unserved = r.cacheWontServe(r.fillWaitOf(view.pod), r.now(), unserved)
-			}
-			if unserved == "" {
-				deadline = launcherDeadline(first, now, r.bootTimeout, r.ProvisionBound())
-			}
+			deadline = launcherDeadline(first, now, r.bootTimeout, r.ProvisionBound())
 		}
 		return false, nil
 	})
 	return ended, deadline, err
-}
-
-// cacheSeenFailing is cacheWontServe's answer for a cache seen failing.
-const cacheSeenFailing = "was seen failing"
-
-// cacheWontServe is why the repository cache a fill's attempt can only be waiting for (fill) will
-// not serve it, given what the wait read before (held), or "" where it may still: cacheSeenFailing
-// for a cache whose container the kubelet reports failing or whose pod failed (cacheFailing), held
-// through the moments a crash-looping container runs between its back-offs, which read cloning; and
-// that the cache had been starting for r.cacheStartBound (workspace.CacheStartTimeout, the share
-// of CacheWaitTimeout its pod has to be scheduled and its volume bound) once it has. A cache that
-// clones after starting, one ready since the attempt began, and an attempt no longer only waiting
-// for the cache (fill.waiting false) clear it.
-func (r *Runtime) cacheWontServe(fill fillWait, now time.Time, held string) string {
-	switch {
-	case !fill.waiting:
-		return ""
-	case fill.state == cacheFailing:
-		return cacheSeenFailing
-	case fill.state == cacheStarting && now.Sub(fill.since) >= r.cacheStartBound:
-		return fmt.Sprintf("had been starting for %s, its pod not scheduled or its volume not bound", r.cacheStartBound)
-	case fill.state == cacheCloning && held == cacheSeenFailing:
-		return held
-	}
-	return ""
 }
 
 // launcherDeadline is when a wait for a role launcher gives up, having first seen its pod
@@ -1548,11 +1474,7 @@ func launcherDeadline(first, last time.Time, boot, bound time.Duration) time.Tim
 	return deadline
 }
 
-// stillFetching is what a launch that gives up on pod says of it while workspace-init is still
-// running, or coming back from one of the restarts the grace covers (initRestartGrace): with the
-// state of the repository cache that fills the clone (fetchCacheState), since workspace-init's own
-// failure, which names why it ran so long, has not come. Nothing for a pod past workspace-init.
-func (r *Runtime) stillFetching(pod *corev1.Pod) string {
+func stillFetching(pod *corev1.Pod) string {
 	status := initContainerStatus(pod, initContainer)
 	if status == nil {
 		return ""
@@ -1566,7 +1488,7 @@ func (r *Runtime) stillFetching(pod *corev1.Pod) string {
 	default:
 		return ""
 	}
-	return "; its " + initContainer + doing + r.fetchCacheState(pod)
+	return "; its " + initContainer + doing
 }
 
 // suspendFailedLaunch sets the Sandbox of a launch that failed once it wrote its pod template

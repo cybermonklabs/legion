@@ -1,7 +1,11 @@
 # The deployment's git server
 
 By default Legion names `https://github.com/<owner>/<name>` for clones and fetches, and Git trusts the system's certificate authorities.
-In Kubernetes, an operator can supply Git routing and trust settings in the container's numbered Git environment without changing that stored origin.
+For Kubernetes pods, the operator can supply Git's numbered configuration environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`).
+An `include.path` pair can load the operator's routing file without changing the stored origin.
+Mount the file where the Git process reads it.
+The operator owns the route and any trust settings it needs.
+
 Two keys of `legion.yaml` move the repositories' git transport to a server of the deployment's own:
 
 ```yaml
@@ -20,9 +24,9 @@ Neither key moves GitHub's REST or GraphQL APIs, which the daemon, `gh` and the 
 
 **Where the origin reaches.**
 The daemon's own clones and fetches use it under `runtime: tmux`: the shared clone and its fetch (`workspace.Request.Origin` in `packages/daemon/internal/workspace/config.go`, a `workspace.GitOrigin` of `origin.go`), and the fetch of a reviewer's recorded commits into the issue's object store (`ensureReviewObjects`, `packages/daemon/internal/daemon/outbox.go`).
-So does an issue pod's `workspace-init` and each repository cache's pod.
-The daemon tells both `LEGION_GIT_BASE_URL`.
-Where a bundle is configured, it adds the bundle to their provisioning Secret and tells them its path in `LEGION_GIT_ORIGIN_CA_FILE` (`gitOriginEnvironment`, `packages/daemon/internal/runtime/sandbox/gitorigin.go`).
+The issue pod's `workspace-init` also uses that base as its origin.
+The daemon sets `LEGION_GIT_BASE_URL` and, if configured, includes the bundle in the provisioning Secret.
+`LEGION_GIT_ORIGIN_CA_FILE` points to the mounted bundle (`gitOriginEnvironment`, `packages/daemon/internal/runtime/sandbox/gitorigin.go`).
 Where `git_base_url` is configured, every launch carries it as `LEGION_GIT_BASE_URL`.
 Where `git_ca_file` is configured, every launch carries the bundle as the launch secret `LEGION_GIT_ORIGIN_CA`.
 Each runtime writes that bundle as a file behind `LEGION_GIT_ORIGIN_CA_FILE`.
@@ -50,6 +54,3 @@ A clone records the base it was last set for in `.git/legion-origin`.
 At its next provision a clone set for another base, or for none, loses that base's `http.<base>/.sslCAInfo` key and the copy of the bundle, and nothing else of its configuration.
 Where the setting is gone, its `origin` points at GitHub again, and the `github` remote the setting added is removed, recorded as the setting's own in `.git/legion-origin-github`.
 An issue pod's `workspace-init` runs once, when the pod starts, so a pod built before the setting changed keeps the clone configuration it was built with; the next pod of the issue provisions under the new setting.
-A repository cache's pod is made again on the same Sandbox and volume when the base is set, changed or removed, or a bundle is added or removed, once it sends no tar (`templateReoriginated`, `packages/daemon/internal/runtime/sandbox/gitorigin.go`).
-A renewed bundle's bytes alone reach the cache pod through its Secret, which the daemon updates as it updates the token, and the pod is kept.
-While the cache pod waits to be made again, its Secret keeps a removed bundle its pod template still names, so the pod and any pod made again from that template can mount it.

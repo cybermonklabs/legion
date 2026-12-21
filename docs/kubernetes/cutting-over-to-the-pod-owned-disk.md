@@ -79,15 +79,12 @@ The cutover, in this order:
    Step 6's list names them.
 
 9. **Audit the namespace.**
-   The cutover is done when every claim in the namespace is a pod's own or one of four exceptions.
-   Legion sets no label on a generic ephemeral issue disk's claim.
-   Legion's labelled claims are exceptions, including kept volumes.
-   So no label selector answers the audit: read every claim and judge it by its owner.
+   Check the namespace for issue volume claims that still use the old layout.
+   The generic ephemeral claims carry no Legion label, so read each claim's owner instead of filtering by label.
 
    ```sh
    kubectl -n legion get pvc -o json | jq -r --arg controller 'issue-legion-<project>-controller' --arg state '<the daemon state claim>' '
      .items[]
-     | select(.metadata.name | startswith("cache-legion-") | not)
      | select(.metadata.name != $controller and .metadata.name != $state)
      | [.metadata.name,
         ((.metadata.ownerReferences // [] | map(select(.controller == true)) | first | .kind + "/" + .name) // "none")]
@@ -95,17 +92,7 @@ The cutover, in this order:
      awk -F'\t' '$2 !~ /^Pod\// { print }'
    ```
 
-   The script prints nothing when the cutover is complete and no issue keeps its volume under `keep_volume`.
-   With `keep_volume`, it also prints each kept-volume claim, which is right as it is.
-   Every printed line names a claim no pod owns.
-   It is an old-shape issue volume (step 8), a valid kept-volume claim, or something that is not Legion's.
-   The three names it passes over are exceptions, each owned by a Sandbox or by nothing and each right as it is:
-   every repository cache's claim, `cache-legion-<project>-cache-<owner>-<repo>-<hash>` ([The repository cache](the-repository-cache.md#the-repository-cache));
-   the project controller's, `issue-legion-<project>-controller` ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)), which is there only under `controller: daemon`;
-   and the claim the daemon's own Deployment mounts for its `state_dir`, whose name is the deployment's own.
-   Under `keep_volume`, `issue-legion-<project>-<issue>` is the fourth valid exception.
-   The script prints it because its issue's Sandbox owns it, not a Pod.
-   It carries `legion.dev/volume=kept` ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-   That label distinguishes a valid kept-volume claim from an old-shape issue volume with the same name and owner.
-   Name no other exception.
-   A claim outside these four kinds that has no Pod owner is the finding this audit exists for.
+   The query omits Pod-owned claims, the daemon Deployment's state claim and the controller Sandbox's claim.
+   It still prints kept issue volumes: identify them by `legion.dev/volume=kept` and the issue Sandbox that owns them ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+   Check the owner of any other claim the query prints.
+   Old-shape issue volume claims are findings for this audit; leave other claims alone.

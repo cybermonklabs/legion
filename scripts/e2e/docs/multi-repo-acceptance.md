@@ -26,7 +26,6 @@ bash scripts/e2e/multi-repo-acceptance.sh branch-base <T child KEY>
 bash scripts/e2e/multi-repo-acceptance.sh pin "$LEGION_E2E_REPO_C" <T merge sha>
 bash scripts/e2e/multi-repo-acceptance.sh done <KEY>...
 bash scripts/e2e/multi-repo-acceptance.sh second-owner <O child KEY> <pod> [role]
-bash scripts/e2e/multi-repo-acceptance.sh cache <issue KEY> <pod> [container]
 bash scripts/e2e/multi-repo-acceptance.sh negative pr-in-x before <T child KEY>        # before the operator opens the pull request in X
 bash scripts/e2e/multi-repo-acceptance.sh negative pr-in-x after <run id> <T child KEY>   # after it closes
 bash scripts/e2e/multi-repo-acceptance.sh negative no-repo <KEY>
@@ -115,12 +114,6 @@ Each item below names an observation, then what it judges; an item that names no
   The agent runs with `--append-system-prompt <the path of its prompt file>`, and an agent of an older daemon ran with the composed prompt itself as that argument, so its cmdline appears only as `argv0`, `argc` and a sha256 of the whole `/proc/<pid>/cmdline`.
   The check trusts the root-owned image (`/opt/legion/bin`, the CA store, `python3` on the exec's `PATH`);
   it does not defend against an agent that can kill its own shim or ptrace the prober, which no check run beside it in the same container can.
-
-- `cache <issue> <pod> [container]`
-
-  the named pod's `legion.dev/issue` label matches the issue (refusing an unrelated pod outright),
-  its `workspace-init` log carries the producer's exact, anchored cache-stream-with-delta success
-  line, and `.repositories.live[] | select(.repo==<repo>) | .cache.ready` is `true`
 
 - `negative pr-in-x before|after <run id>? <T child>`
 

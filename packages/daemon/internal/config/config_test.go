@@ -2981,9 +2981,23 @@ func TestLoadReadsCapabilityDecisions(t *testing.T) {
 			}
 		}
 	})
+	t.Run("the retired repository cache decision", func(t *testing.T) {
+		const name = "repository-cache-room"
+		_, err := Load(writeConfigFile(t, minimalFile+`capabilities: {decided: {`+name+`: "because"}}`+"\n"), noEnv)
+		if err == nil {
+			t.Fatalf("Load accepted the retired capability %q", name)
+		}
+		got := err.Error()
+		const choices = ": a decision may name secrets, model-fallback, resource-limits or pool-capacity"
+		if !strings.HasPrefix(got, "unknown key at line ") ||
+			!strings.Contains(got, " under capabilities.decided, whose name has no key's shape") ||
+			!strings.HasSuffix(got, choices) || strings.Contains(got, name) {
+			t.Fatalf("Load error = %q; want a line-based capability refusal without the supplied name and with %q", got, choices)
+		}
+	})
 	for _, tc := range []struct{ name, line, want string }{
-		{"a name that is no deployment capability", `capabilities: {decided: {nonsense: "because"}}`, "unknown key capabilities.decided.nonsense: a decision may name secrets, model-fallback, resource-limits, pool-capacity or repository-cache-room"},
-		{"an image row, which no decision covers", `capabilities: {decided: {browser: "no Chromium"}}`, "unknown key capabilities.decided.browser: a decision may name secrets, model-fallback, resource-limits, pool-capacity or repository-cache-room"},
+		{"a name that is no deployment capability", `capabilities: {decided: {nonsense: "because"}}`, "unknown key capabilities.decided.nonsense: a decision may name secrets, model-fallback, resource-limits or pool-capacity"},
+		{"an image row, which no decision covers", `capabilities: {decided: {browser: "no Chromium"}}`, "unknown key capabilities.decided.browser: a decision may name secrets, model-fallback, resource-limits or pool-capacity"},
 		{"a blank reason", `capabilities: {decided: {secrets: "  "}}`, "capabilities.decided.secrets must not be empty"},
 		{"a null reason", `capabilities: {decided: {secrets: }}`, "capabilities.decided.secrets must not be empty"},
 		{"a reason that is not a string", `capabilities: {decided: {secrets: [a, b]}}`, "capabilities.decided.secrets must be a string"},

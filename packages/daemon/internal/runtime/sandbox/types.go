@@ -45,8 +45,7 @@ type SandboxType string
 
 const (
 	// SandboxGVisor is gVisor: the sandbox of every issue pod the configuration names no other
-	// for, of the controller's pod where the project's type is not microvm, and of every other pod
-	// the runtime builds, the repository cache pods and the image probe's, whatever it says.
+	// for, of the controller's pod where the project's type is not microvm, and of the image probe.
 	SandboxGVisor SandboxType = "gvisor"
 	// SandboxMicroVM is a GKE Sandbox microVM, on a node of the ComputeClass MicroVM names.
 	SandboxMicroVM SandboxType = "microvm"
@@ -55,8 +54,7 @@ const (
 // SandboxConfig is runtime.kubernetes.sandbox, settled, as the daemon hands it over member for
 // member (config.SandboxConfig): the sandbox of the project's issue pods and of its controller's
 // pod, the issues whose pods run in the other one, and where a microVM pod runs. It places the
-// issue pods (Of) and the controller's pod (Controller) alone: the repository cache pods and the
-// image probe run in gVisor whatever it says. The zero value runs every pod in gVisor.
+// issue pods (Of) and the controller's pod (Controller) alone: the image probe always runs in gVisor.
 type SandboxConfig struct {
 	// Type is the sandbox of the project's issue pods and of its controller's pod. Any value but
 	// SandboxMicroVM, the zero value's included, reads as gVisor.
@@ -146,12 +144,8 @@ type Tools struct{ GH, Git, JJ, Legion, AgentSecrets string }
 // (runtime.kubernetes.pod): variables and volume mounts for the agent's container (the worker's,
 // or the probe's), never an init container, the volumes those mounts name, beside Legion's own, and
 // the ServiceAccount the pods run as, the namespace's default when unset. ControllerServiceAccount
-// is the one the project controller's pod runs as in its place when set (controllerPod's
-// serviceAccount); unset, that pod runs as ServiceAccount like every issue pod, and a repository
-// cache's pod runs as ServiceAccount too while the cache's bucket is off (RepositoryCache). A
-// variable's value reaches the process as written: the kubelet's `$(NAME)` expansion does not apply
-// (kubeletLiteral). CheckPod refuses a name or path of Legion's own or the worker image's. Its
-// fields are config.PodConfig's, one for one, since the daemon converts the one into the other.
+// is the one the project controller's pod runs as in its place when set. The kubelet's `$(NAME)`
+// expansion does not apply to operator variables (kubeletLiteral).
 type Pod struct {
 	Env                      map[string]string
 	Volumes                  []corev1.Volume
@@ -510,39 +504,15 @@ type Options struct {
 	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
 	// AdoptWorkingCopy, go through it.
 	Conns runtime.Conns
-	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
-	// .repository_cache, whose defaults the daemon's configuration supplies): required for
-	// supervision, which sweeps and refreshes caches.
-	RepositoryCache RepositoryCache
-	// CacheRepositories is the cache set: the repositories the project works now, read at every
-	// orphan sweep, which are those of the project's live issue records and those a launch
-	// worked since the daemon last read the records, a set the daemon holds and answers without
-	// I/O (daemon's cacheRepositories). An issue may name any repository both role Apps are
-	// installed on, so a repository gets its cache — one volume and one pod — from the moment a
-	// record or a launch names it. The sweep makes or repairs each member's cache
-	// (EnsureRepositoryCache), and retires the cache of a repository the set no longer holds,
-	// which is one no live record and no launch since the last read names, once that cache's
-	// retention passes. Required for supervision.
-	CacheRepositories func() []ghrepo.Repository
 	// RepositoryRenames is the deployment's repository equivalence (`repository_renames`): a
 	// configured pair's two names are one repository, so a launch keeps a pod still in
 	// workspace-init that fills the other name of its own repository (relaunch). The zero value
 	// compares names without case alone.
 	RepositoryRenames ghrepo.Renames
-	// Paused is the project's pause flag: the id of the open pause and true while the project is
-	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
-	// supervise.Deps.Paused is). While it reads paused the sweep keeps no repository cache: it makes
-	// none and deletes every cache it made without waiting for the retention, once no issue pod
-	// still sets up from the cache and the cache sends no tar (retirePausedCache), since a paused
-	// project launches no issue pod, the one kind of pod that reads a cache. The first sweep after
-	// the resume makes the cache set's caches again. nil is a daemon whose project is never paused.
-	Paused func() (int64, bool)
 	// GitBaseURL is the deployment's git base URL (`git_base_url`, workspace.GitOrigin's Base), ""
 	// for GitHub, and GitCA the CA bundle git trusts for that base alone (`git_ca_file`, as boot
-	// read it), nil for none. An issue pod's workspace-init and a repository cache's pod are told
-	// the base as workspace.GitBaseURLVariable and read the bundle from their provision Secret,
-	// behind workspace.GitOriginCAFileVariable; with neither, their pods hold exactly what they held
-	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
+	// read it), nil for none. Workspace-init reads the base from its environment and the bundle
+	// from its provisioning Secret. Roles receive both through their launch.
 	GitBaseURL string
 	GitCA      []byte
 	// OriginTips reads what origin holds of a repository now, every commit its branches and tags
@@ -755,9 +725,6 @@ type sandboxSpec struct {
 	PodTemplate          podTemplate           `json:"podTemplate"`
 	VolumeClaimTemplates []volumeClaimTemplate `json:"volumeClaimTemplates,omitempty"`
 	OperatingMode        string                `json:"operatingMode,omitempty"`
-	// Service has the Agent Sandbox controller make a headless Service of the Sandbox's name, whose
-	// DNS name resolves to the pod while it is Ready: what a repository cache sets.
-	Service *bool `json:"service,omitempty"`
 }
 
 // podTemplate is upstream's PodTemplate: labels and annotations, and a core PodSpec.

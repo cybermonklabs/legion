@@ -1,11 +1,12 @@
 # stage1-skeleton.sh
 
-- `stage1-skeleton.sh`
-
-  `legion start` boots against a local Postgres, serves `/healthz` and `GET /legion/v1/state`, answers `GET /readyz` 200 once it serves, read after `/healthz` at the first boot and again after the restart, since the readiness latch is one-way and the booting process's own, so a daemon that answers `/healthz` while it never latches is what each of the two reads catches;
-  answers `legion state` with the 22-row capability report on it (`resource-limits` open under tmux, carrying the `capabilities.decided` line to write;
-  `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves;
-  a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold
+`legion start` boots against local PostgreSQL and serves `/healthz`, `/readyz` and the state API.
+The proof reads `/readyz` after `/healthz` at first boot and after a restart because each process has its own readiness latch.
+`legion state` reports 21 capabilities, including `resource-limits` open and `pool-capacity` present under tmux, both with `source: configuration`.
+The daemon registers itself and preserves its first boot time across a restart.
+It refuses a wrong database password without printing it.
+When a proxy resets its first two database connections, it retries after 1 second and then after 2 seconds, opens its store and serves.
+A second daemon for the same project waits for the first to release its database lock before serving.
 
 ```sh
 bash scripts/e2e/stage1-skeleton.sh     # → "stage 1 e2e: PASS", exit 0

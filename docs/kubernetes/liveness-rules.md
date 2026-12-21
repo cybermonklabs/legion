@@ -14,11 +14,9 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 
 - `Pending` with `workspace-init` **running** → **alive**, whatever the pod's age:
   the pod is provisioning its working copy.
-  `workspace-init` waits for a repository cache that is ready and `defaultBranchOnly`, fills its
-  clone's history from the cache's bucket under `workspace.BucketFetchTimeout` or else from its
-  tar, whose verification has one `workspace.FetchTimeout`, fetches the GitHub delta under another,
-  all within `workspace.FetchBudget`, builds the colocated clone and jj workspace under
-  `workspace.CloneTimeout`, and checks out the issue's workspace under `workspace.CheckoutTimeout`.
+  The remote fetch, including the initial checkout's blob transfer, uses `workspace.FetchTimeout`.
+  Shared clone setup uses `workspace.CloneTimeout`.
+  The issue checkout uses `workspace.CheckoutTimeout`.
   Its log (`kubectl -n legion logs <pod> -c workspace-init`) has one line for each step as the
   step ends, `workspace-init: step <name> took <seconds>s`, so a pod long in `Pending` is in the
   step after the last one named there, in the order
@@ -29,32 +27,14 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   container has finished.
   Until it first sees the init container running it waits `worker_boot_timeout_seconds`, the image
   pull's bound; from then it waits `worker_boot_timeout_seconds` after its last running sighting,
-  capped at that boot timeout plus `sandbox.Runtime.ProvisionBound` (295 min) from the first
+  capped at that boot timeout plus `sandbox.Runtime.ProvisionBound` (120 min) from the first
   sighting.
   A pod that provisions for twenty minutes is one launch, not a launch failure per boot timeout,
   and a launcher that has not connected after provisioning ended still fails the launch.
-  A running sighting extends nothing while the repository cache cannot serve the pod's fill
-  (`cacheWontServe`, `internal/runtime/sandbox/relaunch.go`).
-  That reading applies only to a pod whose disk is new, not a kept volume, which may hold an
-  earlier pod's clone that `workspace-init` uses without the cache.
-  It also applies only while the cache's pod has not been ready at any moment since the running
-  `workspace-init` attempt began (for an attempt the kubelet restarted, since the pod started, as a
-  restart keeps a clone an earlier attempt filled), so that attempt can still be doing nothing but
-  asking the cache.
-  The cache cannot serve once the wait has seen it `failing` (its pod failed, or its container
-  waits on `CrashLoopBackOff` or another failure reason of the kubelet's), and stays so through the
-  moments a crash-looping container runs, until the cache is ready.
-  It also cannot serve once it has stayed `starting` (its pod not scheduled, or its volume not
-  bound) for `workspace.CacheStartTimeout`, 10 minutes.
-  The launch then fails `worker_boot_timeout_seconds` after its last running sighting with a cache
-  that could still serve, or at its start bound when it saw none, and names the cache.
-  The claim's three tries then fail within about three boot timeouts (30 minutes at a 600 s boot
-  timeout), and the claim fails.
   A launch that finds the issue's pod still before its launchers and filling a clone of another
   repository than the launch's replaces that pod.
   No launcher of that pod has run since its init containers began, so no role's process runs in
   it.
-  The pod in its place fills the issue's repository from that repository's cache.
   The two names of a configured rename count as one repository.
 
 - An operator's or the controller's stop of a claim whose start is in flight cancels that start
@@ -75,19 +55,14 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   During a GitHub outage the provision fails when its transfer fails; the kubelet then retries
   `workspace-init` up to its three-restart grace, and each relaunch holds the issue's lifecycle
   lane as long again.
-  A repository cache that is slow to become ready and a transfer that keeps making progress can
-  hold the launch for the provision's whole bound: the fill's 205 minutes (`workspace.FetchBudget`),
-  the jj steps' 30 more and the checkout's 60 after that.
-  Each launch try is bounded inside the runtime (`sandbox.Runtime.LaunchBound`, `internal/runtime/sandbox/relaunch.go`) at the sum of the try's waits and bounded calls
-  — three boot timeouts; the repository cache's waits, five more boot timeouts and the calls of one other ensure of the cache that may hold its turn ahead of the try;
-  the launcher wait's backstop of twice the boot timeout plus `sandbox.Runtime.ProvisionBound`;
-  the termination grace; and the try's client calls at their 30 s timeout
-  — about 6 h 15 min at the defaults for a pod of its roles alone, with one more slot's calls at their 30 s timeout (`tryBound`) for each slot the pod has beyond its roles; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
+  `sandbox.Runtime.LaunchBound` covers each launch try's waits and bounded calls, including the launcher backstop and termination grace.
+  The runtime charges a try that reaches that bound as a launch failure but does not charge a try ended by the daemon's own stop.
   Once the launch returns, the boot watchdog re-arms on the claim, bounded by its registration deadline (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, default 360 s, 6 min):
   under Kubernetes, the deadline carries an added bound of `sandbox.Runtime.ProvisionBound` until the shim's first hello, and from there the daemon re-arms the base deadline alone, the same one a tmux pane runs under throughout.
-  A pod that never says hello is retired at the launch's return plus the base deadline plus the bound, armed as one (301 min at the defaults);
-  one that says hello and never registers is retired at hello plus the base deadline alone (6 min from the hello);
-  and one whose agent registers and never says it is ready is retired at its registration plus the base deadline alone (6 min from the registration, again from a daemon restart that finds it registered), then resumed as the same session one generation later and counted as a launch failure.
+  A pod that never says hello is retired at the launch's return plus the base deadline plus the provisioning bound.
+  If it says hello but never registers, the base deadline runs from hello.
+  If it registers but never reports ready, that deadline runs from registration or from a daemon restart that finds it registered.
+  In each case the timeout charges one launch failure and resumes the same session one generation later.
   A tmux pane carries no bound to begin with, since it starts the agent at once with no init phase.
   Nothing serializes the pods of one tree against each other:
   each issue pod is created as its launch comes, and only the relaunches, suspension, release and orphan deletion of one pod take turns, keyed by its Sandbox's name (`lockPod`);

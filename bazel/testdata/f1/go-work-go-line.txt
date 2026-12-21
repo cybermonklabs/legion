@@ -72,8 +72,6 @@
 # expect: //packages/daemon/internal/record:record_test
 # expect: //packages/daemon/internal/redact:redact_test
 # expect: //packages/daemon/internal/registry:registry_test
-# expect: //packages/daemon/internal/repocache/fakegcs:fakegcs_test
-# expect: //packages/daemon/internal/repocache:repocache_test
 # expect: //packages/daemon/internal/reviewround:reviewround_test
 # expect: //packages/daemon/internal/rolefile:rolefile_test
 # expect: //packages/daemon/internal/runtime/sandbox:sandbox_test
@@ -612,12 +610,6 @@
 //packages/daemon/internal/redact:redact_test
 //packages/daemon/internal/registry:registry
 //packages/daemon/internal/registry:registry_test
-//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:fakegcs
-//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:fakegcs_lib
-//packages/daemon/internal/repocache/fakegcs:fakegcs
-//packages/daemon/internal/repocache/fakegcs:fakegcs_test
-//packages/daemon/internal/repocache:repocache
-//packages/daemon/internal/repocache:repocache_test
 //packages/daemon/internal/reviewround:reviewround
 //packages/daemon/internal/reviewround:reviewround_test
 //packages/daemon/internal/rolefile:rolefile

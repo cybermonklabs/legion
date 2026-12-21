@@ -29,22 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// root-ready: the root claim spawns, provisions its workspace, and registers at generation 1. The
-// root is the run's first issue pod, so its launch is also where the run's repository gets its
-// cache: there is none before (its Sandbox recorded for the teardown first), the launch makes it,
-// and workspace-init fills the root's clone from that cache, asking GitHub only for the delta.
 func (r *liveRig) checkRootReady() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
 	}
-	cache := CacheSandboxName(r.env.project, r.env.repo)
-	if _, found := r.rt.RepositoryCache(r.env.repo); found {
-		return fmt.Errorf("the repository cache %s exists before the run's first issue pod launched", cache)
-	}
-	if err := r.recordSandbox(cache); err != nil {
-		return err
-	}
-	r.cacheRepository(r.env.repo)
 	root := r.claim("root")
 	since := time.Now()
 	loc, err := r.spawn(root, true)
@@ -79,13 +67,6 @@ func (r *liveRig) checkRootReady() error {
 		return fmt.Errorf("registered at generation %d with token hash %s, want generation 1 with %s", reg.gen, short(reg.hash), short(tokenHash(root.bootToken)))
 	}
 	note("harness", "hello registered %s at generation 1, token sha256 %s… (the generation-1 token's)", root.token, reg.hash[:12])
-	if _, found := r.rt.RepositoryCache(r.env.repo); !found {
-		return fmt.Errorf("the root's launch made no repository cache of %s", r.env.repo)
-	}
-	if err := r.assertCacheFed(root); err != nil {
-		return err
-	}
-	note("runtime", "the root's launch made the repository cache %s, and workspace-init filled the root's clone from it", cache)
 	return nil
 }
 
@@ -1307,19 +1288,10 @@ func (r *liveRig) checkIndependentProvision() error {
 // environment, the `legion gh` wrapper reads LEGION_E2E_REPO from that owner's directory, while
 // the real gh with the issue owner's directory cannot (404, the negative control). Git, through
 // the clone's `legion git-credential` helper, lists LEGION_E2E_REPO's refs; GitHub also serves
-// the helper's token the receive-pack advertisement (200), showing write access. The run's cache
-// set holds both repositories, so this proves reach across owners.
-// The advertisement is the request a `git push` opens with and writes nothing, where a real push
-// would leave a branch on a repository every run shares and nothing here would delete it. That
-// repository's cache is its own: the issue's launch makes it (its Sandbox is recorded for teardown
-// first), and workspace-init fills the issue's clone from it.
+// the helper's token the receive-pack advertisement (200), showing write access without creating a
+// branch in the shared test repository.
 func (r *liveRig) checkSecondOwner() error {
 	c := r.claim("second-owner")
-	cache := CacheSandboxName(r.env.project, c.repo)
-	if err := r.recordSandbox(cache); err != nil {
-		return err
-	}
-	r.cacheRepository(c.repo)
 	since := time.Now()
 	if _, err := r.spawn(c, true); err != nil {
 		return err
@@ -1336,9 +1308,6 @@ func (r *liveRig) checkSecondOwner() error {
 		return fmt.Errorf("%s's init log lacks %q: %s", c.name, strings.TrimSpace(want), strings.TrimSpace(log))
 	}
 	note("runtime", "%s on %s: init log names %s from %s", c.name, c.repo, dir.Bookmark, r.secondDefaultBranch)
-	if err := r.assertCacheFed(c); err != nil {
-		return err
-	}
 	agent, err := r.agentEnviron(c)
 	if err != nil {
 		return err

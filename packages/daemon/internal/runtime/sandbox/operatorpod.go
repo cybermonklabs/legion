@@ -208,7 +208,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // launch sets would reach the agent's container twice, and one that places Oh My Pi's sessions
 // would move them off the store Legion resumes them from; a volume name would be in the pod twice;
 // a persistent_volume_claim naming one of Legion's own claims (legionClaim) would hand every pod an
-// issue's workspace, an issue pod's test cluster or a repository cache;
+// issue's workspace or test database;
 // a mount at, under, or above a path Legion mounts, the image owns (imageOwnedPaths), or a tool
 // runs from hides it or is hidden by it; and a mount at, under, or above xdgStateHome
 // (/home/legion/.local/state), the path Legion reserves in the image's home directory: no role's
@@ -277,7 +277,7 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in every pod", i, volume.Name)
 		}
 		if claim := volume.PersistentVolumeClaim; claim != nil && legionClaim(claim.ClaimName) {
-			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].persistent_volume_claim.name %s is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own", i, claim.ClaimName)
+			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].persistent_volume_claim.name %s is a claim Legion makes for an issue or tree: name a claim of your own", i, claim.ClaimName)
 		}
 	}
 	imageOwned := append(imageOwnedPaths(), tools.GH, tools.Git, tools.JJ, tools.Legion)
@@ -409,16 +409,11 @@ func throughImageLinks(mount, guarded string, related func(mount, guarded string
 // and its volume (`legion-…-issue`, issuePod.disk); the disk of its own an issue pod keeps its
 // test database on where runtime.kubernetes.test_postgres_disk sizes one, named the same way for
 // the testPGVolume volume (`legion-…-testpg`); the controller's, which its Sandbox still owns
-// (IssueClaimName, `issue-legion-…`); a repository cache's (cacheClaimName, `cache-legion-…`); or a
-// tree's from the earlier layout legion-v10.0.0 kept (`tree-legion-…`, every clone, workspace and
-// session file of a tree). Every pod mounting such a claim would read and write that workspace,
-// that test cluster or that cache, so an operator volume naming one is refused; a test cluster
-// mounted into every issue pod is one pod's, whose `postgresql.auto.conf` that pod's launcher
-// loads outside every role's namespace. The pod's own disks are named the other way round from
-// the Sandbox-owned claims — the volume's name is the suffix, not the prefix — so they need a rule
-// of their own rather than more prefixes.
+// (IssueClaimName, `issue-legion-…`); or a tree's shared volume (`tree-legion-…`).
+// An operator volume reaches every issue pod, so it cannot name one pod's working data.
+// The pod-owned disks use the volume name as a suffix, not a prefix.
 func legionClaim(claim string) bool {
-	for _, prefix := range []string{issueVolume + "-legion-", cacheVolume + "-legion-", "tree-legion-"} {
+	for _, prefix := range []string{issueVolume + "-legion-", "tree-legion-"} {
 		if strings.HasPrefix(claim, prefix) {
 			return true
 		}

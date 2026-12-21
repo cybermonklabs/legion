@@ -14,8 +14,8 @@ Once this release has booted it has applied migrations 0033 to 0054 (`internal/s
 **Nothing of an issue's disk survives the rollback; push first.**
 An issue's disk is its pod's own and goes when the pod ends ([The disk dies with its pod](../../kubernetes.md#the-disk-dies-with-its-pod)), a kept volume goes with its Sandbox ([A kept volume on a microVM pod](../../kubernetes.md#a-kept-volume-on-a-microvm-pod)), and the earlier release ends every one of them:
 the dump was taken after the drain, so every claim in it is retired, and at boot the earlier release sweeps orphans with a grace of 0 (`reconcileBootOrphans` in `internal/daemon/daemon.go` at `legion-v10.0.0`), deleting every Sandbox labelled `legion.dev/project=<project>`, but the image probe's, whose name is not that of a claim it has not retired (`ReconcileOrphans` in `internal/runtime/sandbox/sandbox.go` at `legion-v10.0.0`).
-That is every Sandbox this release made:
-each issue's `legion-<project>-<issue key lowercased>`, the controller's and each repository cache's, each pod with it, each issue pod's disk with that pod and each kept volume with its Sandbox.
+The orphan sweep includes the controller Sandbox and each issue Sandbox, `legion-<project>-<issue key lowercased>`.
+It deletes each issue pod's disk with the pod and each kept volume with its Sandbox.
 No step keeps a disk the earlier release can use: deleting a Sandbox with `--cascade=orphan`, which kept a Sandbox-owned volume before the pod-owned disk, keeps no ephemeral disk, since that disk belongs to the pod and not to the Sandbox;
 and the earlier release could not use one anyway, since it never mounts a claim of this release's (below).
 This release does the same if it boots once on the restored database, which holds no issue record and only retired claims:
@@ -92,7 +92,7 @@ Do these steps in this order:
      runtime.kubernetes.resources.controller.cpu`, the same `members`);
 
    - every other key of the `runtime.kubernetes` block this release added, each refused by name the same way:
-     `session_database`, `plugins`, `repository_cache`, `setup`, `agent_secrets.token_file`, a pod volume of kind `persistent_volume_claim` or `nfs`, and a `secret` or `config_map` volume's `default_mode`;
+     `session_database`, `plugins`, `setup`, `agent_secrets.token_file`, a pod volume of kind `persistent_volume_claim` or `nfs`, and a `secret` or `config_map` volume's `default_mode`;
 
    - a database session store: the file puts `session_store` back to `pvc`, or leaves it unset, and removes `session_dsn_secret` with it.
      The earlier release refuses `postgres` (`runtime.kubernetes.session_store postgres is not supported until Stage 6: a pod's session
@@ -111,6 +111,5 @@ every session this release's agents had, which stay as rows in the session table
 Dispatch keeps the statuses this release wrote, and each issue's branch on GitHub keeps what was pushed.
 Hand each tree back to the earlier release as new work, its root `todo` with the `legion` label, once its branch holds what you kept.
 
-The earlier release never mounts a claim of this release's in any case:
-it names its claims `tree-legion-<project>-<root issue>-architect` (`TreeClaimName` in `names.go` at `legion-v10.0.0`), where this release gives an issue pod a disk of its own named `<pod>-issue`, and the controller's Sandbox and the repository caches' are left to the earlier release's sweep, which deletes them with their volumes:
-the controller's working root and the caches' clones, which hold no issue's work.
+The earlier release does not mount the newer claim layout: it expects `tree-legion-<project>-<root issue>-architect` (`TreeClaimName` at `legion-v10.0.0`), not `<pod>-issue`.
+Its orphan sweep removes Sandbox-owned volumes with their Sandboxes.

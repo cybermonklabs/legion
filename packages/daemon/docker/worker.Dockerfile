@@ -2195,15 +2195,9 @@ COPY --chmod=555 packages/daemon/docker/legion-testpg /usr/local/bin/legion-test
 # test database reads an empty file there. The final step refuses an image where it is anything
 # else.
 RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
-# /etc/gitconfig holds the four pack settings of every git in an issue pod or a repository cache
-# (packWindowConfig, packages/daemon/internal/workspace/config.go): pack data mapped 32 MiB at a
-# time up to 256 MiB, and 64 MiB each of pack-objects' window memory and of cached delta bases.
-# git's defaults map 1 GiB windows, and gVisor counts every window a process touched whole as the
-# pod's memory. This file is for provisioning's git in the init container: its runner removes the
-# role environment's GIT_CONFIG pairs, which carry the same four to every role's git, and the
-# shared clone's own configuration, which provisioning writes them into, does not hold them yet
-# when that git first clones it. A Dockerfile cannot read the Go list, so the values are written
-# out here, and the final step fails the build when the file holds any others.
+# gVisor charges the full size of any mapped window a Git process touches.
+# The init container needs these limits before the clone has its own configuration.
+# Keep the values equal to packWindowConfig in internal/workspace/config.go.
 RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system core.packedGitLimit 256m \
     && /usr/bin/git config --system pack.windowMemory 64m \

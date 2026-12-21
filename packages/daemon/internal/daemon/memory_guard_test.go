@@ -291,7 +291,7 @@ func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			k := config.Kubernetes{
 				Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
-				StorageClass: "gp2", IssueVolume: "20Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
+				StorageClass: "gp2", IssueVolume: "20Gi", Resources: config.DefaultResources(),
 				MemoryGuard: tc.guard,
 			}
 			opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())

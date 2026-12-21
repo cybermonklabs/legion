@@ -146,7 +146,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			o := overrides{listen: heldListen, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{}, githubAPI: admissionIssuesGitHub(t),
 				outboxSweep: time.Second,
 				runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-					_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+					_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store,
 				) (legionruntime.Runtime, error) {
 					opts := issueSandboxOptions(t, st, log)
 					opts.Project, opts.Conns, opts.StreamURL = proof.project, listener, address

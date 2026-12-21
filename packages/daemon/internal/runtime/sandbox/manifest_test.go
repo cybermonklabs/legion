@@ -759,15 +759,13 @@ func TestIssuePodHasOneWorkspaceInitAndNoFeedMount(t *testing.T) {
 				t.Errorf("workspace-init argv = %q, want %q", init.Command, wantCommand)
 			}
 			wantEnvironment := map[string]string{
-				"PATH":                               imagePath,
-				"TMPDIR":                             initTempDir,
-				"LEGION_PROVISION_TOKEN_FILE":        ProvisionDir + "/" + provisionTokenKey,
-				"LEGION_REPOSITORY_CACHE_URL":        l.cacheURL,
-				"LEGION_REPOSITORY_CACHE_TOKEN_FILE": ProvisionDir + "/" + cacheTokenKey,
-				"XDG_CONFIG_HOME":                    xdgConfigHome,
-				"XDG_CACHE_HOME":                     xdgCacheHome,
-				"XDG_DATA_HOME":                      xdgDataHome,
-				"XDG_STATE_HOME":                     xdgStateHome,
+				"PATH":                        imagePath,
+				"TMPDIR":                      initTempDir,
+				"LEGION_PROVISION_TOKEN_FILE": ProvisionDir + "/" + provisionTokenKey,
+				"XDG_CONFIG_HOME":             xdgConfigHome,
+				"XDG_CACHE_HOME":              xdgCacheHome,
+				"XDG_DATA_HOME":               xdgDataHome,
+				"XDG_STATE_HOME":              xdgStateHome,
 			}
 			if got := envOf(init); !maps.Equal(got, wantEnvironment) {
 				t.Errorf("workspace-init environment = %v, want %v", got, wantEnvironment)
@@ -1312,40 +1310,8 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		"no tokens":                 {func(o *Options) { o.Tokens = nil }, "no provisioning token source"},
 		"no gh bundles":             {func(o *Options) { o.GitHubBundles = nil }, "no github bundle source"},
 		"no gh dirs":                {func(o *Options) { o.GitHubDirs = nil }, "no github directories function"},
-		"no repository set":         {func(o *Options) { o.CacheRepositories = nil }, "no repository set for the repository caches"},
-		"no cache volume":           {func(o *Options) { o.RepositoryCache.Volume = resource.Quantity{} }, "repository cache volume 0 is not a positive quantity"},
-		"no cache retention":        {func(o *Options) { o.RepositoryCache.Retain = 0 }, "repository cache retention 0s is not positive"},
-		"an unreserved cache":       {func(o *Options) { o.RepositoryCache.Resources = corev1.ResourceRequirements{} }, "the repository cache reserves no cpu"},
 		"the issue pod unreserved":  {func(o *Options) { o.Resources.Issue = corev1.ResourceRequirements{} }, "the issue pod reserves no cpu"},
 		"the controller unreserved": {func(o *Options) { o.Resources.Controller = corev1.ResourceRequirements{} }, "the controller's pod reserves no cpu"},
-		"a cache bucket with no account": {
-			func(o *Options) { o.RepositoryCache.Bucket = "example-legion-packs" },
-			`repository cache bucket "example-legion-packs" and ServiceAccount "" are set together or not at all`,
-		},
-		"a cache account with no bucket": {
-			func(o *Options) { o.RepositoryCache.ServiceAccount = "legion-cache" },
-			`repository cache bucket "" and ServiceAccount "legion-cache" are set together or not at all`,
-		},
-		"a cache account the pods run as": {
-			func(o *Options) {
-				o.Pod.ServiceAccount = "legion-worker"
-				o.RepositoryCache.Bucket, o.RepositoryCache.ServiceAccount = "example-legion-packs", "legion-worker"
-			},
-			"repository cache ServiceAccount legion-worker is the one the issue pods run as",
-		},
-		"a cache account of default, which the pods run as when they name none": {
-			func(o *Options) {
-				o.RepositoryCache.Bucket, o.RepositoryCache.ServiceAccount = "example-legion-packs", "default"
-			},
-			"repository cache ServiceAccount default is the one the issue pods run as",
-		},
-		"a cache account the controller's pod runs as": {
-			func(o *Options) {
-				o.Pod.ServiceAccount, o.Pod.ControllerServiceAccount = "legion-worker", "legion-controller"
-				o.RepositoryCache.Bucket, o.RepositoryCache.ServiceAccount = "example-legion-packs", "legion-controller"
-			},
-			"repository cache ServiceAccount legion-controller is the one the controller's pod runs as",
-		},
 		"the file session store": {
 			func(o *Options) { o.SessionStore = ompsessions.Store{Kind: ompsessions.StoreVolume} },
 			"no session store that keeps sessions in a database",
@@ -1963,11 +1929,10 @@ func TestTheControllersPodAloneRunsAsTheControllersServiceAccount(t *testing.T) 
 				}
 			}
 			others := map[string]corev1.PodSpec{
-				"root":             podOf(t, r, rootSpec(t)),
-				"worker":           podOf(t, r, workerSpec(t)),
-				"implementer":      podOf(t, r, childSpec(t)),
-				"image probe":      r.probeManifest(probeSandboxName, ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec,
-				"repository cache": r.cachePodTemplate(CacheSandboxName(testProject, cacheRepo), cacheRepo).Spec,
+				"root":        podOf(t, r, rootSpec(t)),
+				"worker":      podOf(t, r, workerSpec(t)),
+				"implementer": podOf(t, r, childSpec(t)),
+				"image probe": r.probeManifest(probeSandboxName, ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec,
 			}
 			for pod, spec := range others {
 				if spec.ServiceAccountName != tc.pods {
@@ -2280,11 +2245,9 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 				"a fresh issue pod":                         {podOf(t, gVisor, rootSpec(t)), ""},
 				"a resumed issue pod":                       {podOf(t, gVisor, resume), ""},
 				"the controller's pod of a gVisor project":  {podOf(t, gVisor, controllerSpec(t)), ""},
-				"a repository cache pod":                    {gVisor.cacheManifest(cacheRepo).Spec.PodTemplate.Spec, ""},
 				"the image probe pod":                       {probe(gVisor), ""},
 				"a microVM issue pod":                       {podOf(t, microVM, rootSpec(t)), block.ComputeClass},
 				"the controller's pod of a microVM project": {podOf(t, microVM, controllerSpec(t)), block.ComputeClass},
-				"a microVM project's repository cache pod":  {microVM.cacheManifest(cacheRepo).Spec.PodTemplate.Spec, ""},
 				"a microVM project's image probe pod":       {probe(microVM), ""},
 			} {
 				t.Run(what, func(t *testing.T) {
@@ -2898,7 +2861,6 @@ func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 				"the root's microVM issue pod":  {r.podTemplate(launchOf(t, r, rootSpec(t))), tc.want, true},
 				"the controller's microVM pod":  {r.podTemplate(launchOf(t, r, controllerSpec(t))), tc.want, true},
 				"the canary's gVisor issue pod": {r.podTemplate(launchOf(t, r, childSpec(t))), gvisor, false},
-				"a repository cache pod":        {r.cacheManifest(cacheRepo).Spec.PodTemplate, gvisor, false},
 				"the image probe pod":           {probe, gvisor, false},
 			} {
 				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
@@ -2950,7 +2912,6 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 				"the root's issue pod":   {r.podTemplate(launchOf(t, r, rootSpec(t))), tc.memory, tc.class},
 				"the controller's pod":   {r.podTemplate(launchOf(t, r, controllerSpec(t))), tc.memory, tc.class},
 				"LEGION-209's issue pod": {r.podTemplate(launchOf(t, r, childSpec(t))), "", gvisor},
-				"a repository cache pod": {r.cacheManifest(cacheRepo).Spec.PodTemplate, "", gvisor},
 				"the image probe pod":    {probe, "", gvisor},
 			} {
 				memory, carried := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]
@@ -3097,7 +3058,6 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 			}{
 				{"controller", controller},
 				{"issue", r.podTemplate(launchOf(t, r, issue))},
-				{"cache", r.cacheManifest(cacheRepo).Spec.PodTemplate},
 				{"probe", r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate},
 			}
 			for _, pod := range pods {

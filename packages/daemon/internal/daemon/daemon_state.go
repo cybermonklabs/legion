@@ -154,9 +154,7 @@ type source struct {
 	// (dispatchTokensOf), and the state then carries no such key.
 	dispatchSession string
 	dispatchTokens  func() sandbox.DispatchTokens
-	// deployment is the deployment's capabilities as this boot knows them with the repository
-	// caches it is handed (supervision.deploymentWith), whose report the state carries.
-	deployment func([]sandbox.CacheStatus) capabilities.Deployment
+	deployment      func() capabilities.Deployment
 	// reports is each claim's latest capability report (supervision.capabilityReports), which the
 	// projection shows on the claim's view whatever process reported it.
 	reports func() map[claim.Token]capabilities.Report
@@ -167,11 +165,6 @@ type source struct {
 	// repositories is the repository state the workflow fills, empty for a daemon with no
 	// workflow, whose state serves no repository.
 	repositories *repositories
-	// caches is the Kubernetes runtime's repository caches with their last health reads
-	// (supervision.cacheStatuses, sandbox.Runtime.RepositoryCaches); nil under a runtime that keeps
-	// none. State reads it once and hands that read to deployment and to the repositories' view
-	// alike, so the capability row and `repositories` describe one read.
-	caches func() []sandbox.CacheStatus
 	// gatedSteps are the design-gate steps the deployment gates (config.Gates.Steps). Every root
 	// of the state answers the steps its tree is gated on, which these steps and the root's gate
 	// rows make (record.TreeSteps); the empty list gates none.
@@ -212,8 +205,8 @@ type architectStallReader interface {
 // stateSource is the state route's source of this daemon (api.Options.State), as serve builds it
 // over st and the records the route reads (records, the workflow's own where it runs one): the
 // configuration's project, runtime, cap, gated steps, experiments and settings; the boot's
-// start, clock and broker login (p); the supervision's deployment, capability reports, waiting
-// wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
+// start, clock and broker login (p); the supervision's deployment, capability reports and waiting
+// wakes (s); p's repository state; the session the daemon's own Dispatch
 // calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
 // alone (dispatchTokensOf); architectStalls, nil without a workflow; catchUps, the workflow's
 // place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps); and
@@ -237,12 +230,11 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		startedAt:    startedAt,
 		now:          p.clock.Now,
 		secretsLogin: p.secretsLogin,
-		deployment:   s.deploymentWith,
+		deployment:   s.deployment,
 		reports:      s.capabilityReports,
 		wakes:        s.waitingWakes,
 		catchUps:     catchUps,
 		repositories: p.repositories,
-		caches:       s.cacheStatuses,
 		gatedSteps:   cfg.Gates.Steps(),
 		experiments:  cfg.ExperimentsDeclared(),
 		settings:     api.SettingsOf(cfg),
@@ -438,11 +430,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		}
 		state.DispatchCredential = credential
 	}
-	var caches []sandbox.CacheStatus
-	if s.caches != nil {
-		caches = s.caches()
-	}
-	state.Capabilities = api.CapabilityStatesOf(s.deployment(caches).Report())
+	state.Capabilities = api.CapabilityStatesOf(s.deployment().Report())
 	if s.repositories != nil {
 		// The repositories the block lists are those of the live records this same transaction
 		// reads, so the list and the issues the body shows agree by construction rather than
@@ -455,7 +443,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		if err != nil {
 			return api.State{}, nil, err
 		}
-		state.Repositories = s.repositories.view(live, caches)
+		state.Repositories = s.repositories.view(live)
 	}
 	return state, claims, nil
 }
@@ -677,19 +665,9 @@ func (s *source) daemonInfo(version, boots int, firstBootAt time.Time, published
 	}
 }
 
-// repositoryCachesOf is rt's repository caches when rt is the Sandbox runtime, the one runtime that
-// keeps them, and nil under any other.
-func repositoryCachesOf(rt runtime.Runtime) func() []sandbox.CacheStatus {
-	if keeper, ok := rt.(*sandbox.Runtime); ok {
-		return keeper.RepositoryCaches
-	}
-	return nil
-}
-
 // dispatchTokensOf is rt's counts of the Dispatch tokens its launches hand out
 // (sandbox.Runtime.DispatchTokens) when the deployment runs under dispatch_token_broker and rt is
-// the Sandbox runtime, the one runtime the loader takes that setting under, and nil otherwise, as
-// repositoryCachesOf is: a deployment without the setting serves no `dispatchCredential`.
+// the Sandbox runtime. A deployment without the setting serves no `dispatchCredential`.
 func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.DispatchTokens {
 	if counter, ok := rt.(*sandbox.Runtime); ok && cfg.DispatchTokenBroker {
 		return counter.DispatchTokens

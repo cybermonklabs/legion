@@ -30,18 +30,13 @@ const STORAGE_HOST = "storage.googleapis.com";
 const METADATA_HOST = "metadata.google.internal";
 const METADATA_TOKEN_PATH = "/computeMetadata/v1/instance/service-accounts/default/token";
 /**
- * The two variables that put those hosts elsewhere, each the name Google's own clients read and
- * the rest of this repository with them: packages/cipher-client's metadata-identity.ts for the
- * metadata server, and packages/daemon's internal/repocache for a Cloud Storage double. They are
- * a host, or a host and a port, with no scheme, and the storage one is read over http.
+ * Google's clients accept these variables as stand-in addresses without a scheme.
  */
 const METADATA_HOST_VAR = "GCE_METADATA_HOST";
 const STORAGE_HOST_VAR = "STORAGE_EMULATOR_HOST";
 /**
  * All STORAGE_EMULATOR_HOST may name: a loopback host and a port, an address of 127.0.0.0/8 or
- * ::1, or localhost. Each request to the bucket carries this pod's own access token, so a value
- * that names anywhere else is refused before a request is made, as internal/repocache refuses
- * one.
+ * ::1, or localhost. Every request to the bucket carries the pod's access token.
  */
 const LOOPBACK_HOST = /^(?:127(?:\.\d{1,3}){3}|\[::1\]|localhost):\d{1,5}$/;
 /** The most one request to the bucket or to the metadata server may take, whole, unless

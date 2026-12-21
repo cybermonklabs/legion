@@ -15,11 +15,9 @@
 #      the release this checkout's worker.Dockerfile names (ARG JJ_TOOL, which the harness passes
 #      as PACK_MEMORY_JJ_TOOL_VERSION). R10's released jj is the image's own: the binary its jj
 #      wrapper runs, /usr/local/bin/jj, so a later pin needs no change here.
-#   3. `legion workspace-init cache` in the background, then `workspace-init provision` from it
-#      with the repository cache URL and token. Provisioning looks jj up on PATH once
-#      (cmd/legion/workspace_init.go, workspaceProcess.tools) and so runs every jj command of its
-#      own through the measuring jj this
-#      probe puts first on PATH: one RESULT line each, with its argv, peak and wall time.
+#   3. `legion workspace-init provision`, with a measuring jj first on PATH. Fetch all objects
+#      reachable from the provisioned default branch outside the measured rows: the history
+#      controls need a large local pack and the push receiver needs a complete object graph.
 #   4. Under the role's own GIT_CONFIG block, which the harness put on this container, the four
 #      pack settings at command scope, with the clone's local value beside each.
 #   5. The git rows, each once with the role's settings and once with git's defaults forced (the
@@ -202,7 +200,6 @@ r10_control_prints="jj 0.46.0-sami.20261008-234600-28c47103ae4e0ea8f8ab770de1422
 released_jj=/usr/local/bin/jj
 
 issue=PACKMEM-1               # the issue key provisioning names the workspace after
-cache_listen=127.0.0.1:8418
 daemon_port=9418
 jj_timestamp=2026-11-19T00:00:00+00:00
 adopter_name='Pack Memory Adopter'
@@ -252,9 +249,8 @@ done
 expected+=(
   "c-release-source image jj version"
   "setup git daemon"
-  "setup cache ready"
-  "setup cache-backed provision"
   "setup provision"
+  "setup full history"
   "setup walk file"
   "setup image workspace's git common dir"
 )
@@ -733,19 +729,14 @@ PY
   fi
 }
 
-cache_pid=""
 daemon_pid=""
 # The sampler's option that samples the git daemon's tree beside a row the daemon serves, set once
 # the daemon answers.
 daemon_tree=()
 stop_background() {
-  local pid
-  for pid in "$cache_pid" "$daemon_pid"; do
-    [ -n "$pid" ] || continue
-    kill -TERM -- "-$pid" 2> /dev/null || kill -TERM "$pid" 2> /dev/null
-    wait "$pid" 2> /dev/null
-  done
-  cache_pid=""
+  [ -n "$daemon_pid" ] || return 0
+  kill -TERM -- "-$daemon_pid" 2> /dev/null || kill -TERM "$daemon_pid" 2> /dev/null
+  wait "$daemon_pid" 2> /dev/null
   daemon_pid=""
 }
 
@@ -925,56 +916,15 @@ root=$scratch/legion
 clone=$root/repos/github.com/$owner/$name
 source_repo=$clone/.git
 ws=$root/workspaces/$owner/$name/${issue,,}
-default_branch=""
 if going; then
-  echo
-  say "== legion workspace-init cache --repo $repo"
+  head_refs=$(setup_git ls-remote --symref "$github_url" HEAD) || stop "cannot read HEAD from $github_url"
+  default_branch=$(awk '$1 == "ref:" && $3 == "HEAD" && sub(/^refs\/heads\//, "", $2) { print $2 }' <<< "$head_refs")
+  [ -n "$default_branch" ] || stop "HEAD from $github_url names no default branch"
   secrets=$scratch/secrets
-  mkdir -p "$secrets" "$scratch/cache"
-  chmod 0700 "$secrets"
-  # The provisioning token is a throwaway: a public repository's clone and fetch never send it.
-  # The bearer the cache checks on /tar is a random one provisioning presents.
-  od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$secrets/provision-token"
-  od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$secrets/cache-token"
-  chmod 0600 "$secrets/provision-token" "$secrets/cache-token"
-  started=$SECONDS
-  # --refresh is a day so no refresh of its own runs while the provision below reads the cache; it
-  # stays up until that provision finishes.
-  LEGION_PROVISION_TOKEN_FILE=$secrets/provision-token LEGION_REPOSITORY_CACHE_TOKEN_FILE=$secrets/cache-token \
-    setsid legion workspace-init cache --repo "$repo" --root "$scratch/cache" --listen "$cache_listen" --refresh 24h \
-    > "$scratch/logs/cache.log" 2>&1 < /dev/null &
-  cache_pid=$!
-  health=""
-  while :; do
-    if health=$(curl -fsS --max-time 10 "http://$cache_listen/healthz" 2> /dev/null) &&
-      [ "$(jq -r .ready <<< "$health" 2> /dev/null)" = true ] && [ "$(jq -r '.defaultBranchOnly // false' <<< "$health" 2> /dev/null)" = true ]; then
-      break
-    fi
-    health=""
-    if ! kill -0 "$cache_pid" 2> /dev/null; then
-      echo "the cache's process ended before it answered ready"
-      break
-    fi
-    if [ $((SECONDS - started)) -ge "$row_timeout" ]; then
-      echo "the cache did not answer ready in $row_timeout s"
-      break
-    fi
-    sleep 5
-  done
-  tail -n 20 "$scratch/logs/cache.log"
-  if [ -n "$health" ]; then
-    if default_branch=$(setup_git --git-dir="$scratch/cache/$owner/$name.git" symbolic-ref --short HEAD 2>&1); then
-      verdict "setup cache ready" pass "ready after $((SECONDS - started)) s: $health" "/healthz answers ready and defaultBranchOnly"
-    else
-      verdict "setup cache ready" fail "default branch: $default_branch" "/healthz answers ready and defaultBranchOnly"
-      stop "the repository cache named no default branch"
-    fi
-  else
-    verdict "setup cache ready" fail "no ready answer" "/healthz answers ready and defaultBranchOnly"
-    stop "the repository cache never answered ready"
-  fi
+  mkdir -m 0700 -p "$secrets"
+  # Provisioning requires a nonempty token file even for a public repository.
+  (umask 077; printf 'public-repository\n' > "$secrets/provision-token")
 fi
-
 
 if going; then
   echo
@@ -1021,22 +971,13 @@ SH
   chmod 0755 "$here/bin/jj"
   before=$(wc -l < "$results")
   started=$SECONDS
-  (cd "$root" && PATH=$here/bin:$PATH TMPDIR=/tmp LEGION_PROVISION_TOKEN_FILE=$secrets/provision-token \
-    LEGION_REPOSITORY_CACHE_URL="http://$cache_listen" LEGION_REPOSITORY_CACHE_TOKEN_FILE=$secrets/cache-token \
+  (unset GIT_CONFIG_COUNT; cd "$root" && PATH="$here/bin:$PATH" TMPDIR=/tmp LEGION_PROVISION_TOKEN_FILE="$secrets/provision-token" \
     legion workspace-init provision --issue "$issue" --repo "$repo" --default-branch "$default_branch" \
     --root "$root" --credential-helper '!legion git-credential') \
     > "$scratch/logs/provision.log" 2>&1 < /dev/null
   status=$?
   cat "$scratch/logs/provision.log"
   echo "exit $status in $((SECONDS - started)) s"
-  cache_success_re="^workspace-init: [1-9][0-9,]* bytes from the repository cache http://${cache_listen//./\\.} in [0-9a-zµ.]+, its history verified in [0-9a-zµ.]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$"
-  from_cache=$(grep -cE "$cache_success_re" "$scratch/logs/provision.log")
-  if [ "$status" -eq 0 ] && [ "$from_cache" -gt 0 ]; then
-    verdict "setup cache-backed provision" pass "exit 0, filled the clone from the repository cache" "exit 0, filled the clone from the repository cache"
-  else
-    verdict "setup cache-backed provision" fail "exit $status, $from_cache cache-stream success lines" "exit 0, filled the clone from the repository cache"
-    stop "workspace-init provision did not fill the clone from the cache"
-  fi
   tail -n +"$((before + 1))" "$results" | sed 's/^/RESULT /'
   provisioned=$(wc -l < "$results")
   if [ "$status" -eq 0 ] && [ -d "$ws" ] && [ "$provisioned" -gt "$before" ]; then
@@ -1048,9 +989,17 @@ SH
 fi
 
 if going; then
-  # Provisioning has read the cache. The later rows use its clone's own object store, not a second
-  # repository on the Job volume.
-  stop_background
+  if tip=$(setup_git --git-dir="$source_repo" rev-parse --verify "refs/remotes/origin/$default_branch^{commit}") &&
+    setup_git --git-dir="$source_repo" fetch --refetch --no-filter --no-tags --no-write-fetch-head "$github_url" "$tip" &&
+    GIT_NO_LAZY_FETCH=1 setup_git --git-dir="$source_repo" rev-list --objects --missing=error "$tip" > /dev/null; then
+    verdict "setup full history" pass "all objects reachable from $tip are local" "complete local history"
+  else
+    verdict "setup full history" fail "could not read all objects reachable from the default branch tip" "complete local history"
+    stop "the memory controls require a complete local object graph"
+  fi
+fi
+
+if going; then
   echo
   say "== the git daemon, outside every measured tree, serving a bare copy of the clone to the push rows"
   daemon_ok=0
@@ -1692,8 +1641,8 @@ fresh_path() {
 # r10_provision <copy>: a fresh root, a `git clone --no-checkout` of the provisioned clone whose
 # packs are hardlinked, then the original provision's jj commands as the measuring jj recorded
 # them, each with this copy's jj and budget, in its order, in its working directory and with its
-# argv, both rewritten to the fresh root. Each runs as provisioning runs it: without the role's
-# GIT_CONFIG block, which provisioning strips. Its origin is the provisioned clone itself. A step
+# argv, both rewritten to the fresh root. Leave the Job's role settings out, as no role runs
+# during provisioning. The replay fetches from the provisioned clone itself. A step
 # that fails ends the replay, since every later step rests on it, and the root is removed once its
 # rows are read.
 r10_provision() {

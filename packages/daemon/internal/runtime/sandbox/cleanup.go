@@ -56,7 +56,7 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 // treeSandboxes lists tree's issue Sandboxes from the API, the image probe's left out.
 func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructured.Unstructured, error) {
 	list, err := r.sandboxClient().List(ctx, metav1.ListOptions{
-		LabelSelector: labelProject + "=" + r.project + "," + labelTree + "=" + labelValue(tree),
+		LabelSelector: projectWorkloadSelector(r.project) + "," + labelTree + "=" + labelValue(tree),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("cleanup tree %s: list its Sandboxes: %w", tree, err)

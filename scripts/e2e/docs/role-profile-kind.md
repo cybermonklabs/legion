@@ -28,7 +28,7 @@ It waits for that issue's pods to disappear before the next issue starts.
 An unread or absent claim listing, or a suspension timeout, leaves cleanup until the leg ends.
 In that case, the next issue can start beside the earlier pod.
 The root architect and planner share an issue Sandbox, retained until both captures finish.
-The controller and repository cache use separate pods.
+The controller has a separate pod.
 After the daemon stops, leg cleanup deletes all remaining Sandboxes labelled with that leg's nonce project.
 It waits for their pods to disappear before the next leg boots.
 Cleanup lasts at most three minutes, limited further to five seconds before the test deadline.

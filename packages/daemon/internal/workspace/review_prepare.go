@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// The reviewer's launch variables: the recorded pull request head, its base tip, and the compiled
-// Git that prepared them, which the optional `legion review-read` helper also uses.
 const (
 	ReviewHeadEnv    = "LEGION_REVIEW_HEAD"
 	ReviewBaseEnv    = "LEGION_REVIEW_BASE"
@@ -24,7 +22,6 @@ const (
 
 var errIncompleteReviewSnapshot = errors.New("incomplete review snapshot")
 
-// ReviewOrigin holds the forge URL and the read credential used to fill missing review objects.
 type ReviewOrigin struct {
 	URL        string
 	credential func() (remote, error)
@@ -50,7 +47,6 @@ func (o ReviewOrigin) Trusting(origin GitOrigin) ReviewOrigin {
 	}}
 }
 
-// OriginWithToken obtains a read lease only when a fetch needs it.
 func OriginWithToken(url string, token func() (string, error), credentialDir string) ReviewOrigin {
 	return ReviewOrigin{URL: url, credential: func() (remote, error) {
 		value, err := token()
@@ -77,9 +73,6 @@ func OriginWithHelper(url string) ReviewOrigin {
 	}}
 }
 
-// PrepareReviewObjects fills missing launch commits in the existing object store. Every Git
-// command it starts, the fetch's among them, runs through run. The fetch owns all of its other Git
-// metadata and never updates a shared ref.
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
 	store, err := openReviewObjectStore(ctx, run, dir)
 	if err != nil {
@@ -89,12 +82,7 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 	return store.prepare(ctx, base, head, origin)
 }
 
-// PreparePodReviewObjects uses the pod's existing GitHub helper for the repository in the
-// workspace layout, never a URL from the workspace config. Every Git command it starts runs through
-// run. gitBase is the git base URL the daemon tells the reviewer (GitBaseURLVariable), "" for
-// GitHub: under a base the fetch reaches the repository there (GitOrigin.URL) and trusts the copy
-// of the origin's CA bundle the shared clone keeps (keptOriginCA), where it keeps one. A base
-// ParseGitBaseURL refuses is refused, naming the variable.
+// The launch and layout select the origin; workspace Git configuration cannot redirect it.
 func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
 	var origin GitOrigin
 	if gitBase != "" {
@@ -219,6 +207,7 @@ func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base,
 	if result.ExitCode == 0 {
 		return nil
 	}
+	// Collect all incomplete tips for one depth-one refetch.
 	var missing []string
 	for _, id := range tips {
 		result, err := store.checkReviewSnapshots(ctx, []string{id}, CloneTimeout)
@@ -296,17 +285,12 @@ type reviewFetch struct {
 	refetch bool
 }
 
-// reviewNegotiatedFetchError is a negotiated Git fetch that exited unsuccessfully, rather than
-// a credential failure or a command that timed out or could not return an exit status.
 type reviewNegotiatedFetchError struct{ err error }
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
 func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
 
-// fetchCommits fetches ids from origin into the shared object store, through the reader's own Git
-// command line and environment (reviewGit, env) and the read credential's variables, reaching
-// origin by its URL's protocol alone. GIT_CONFIG is no part of that environment: Git reads it in
-// `git config` alone.
+// The fetch uses the given credential and its own Git configuration, never the workspace's.
 func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewOrigin, fetch reviewFetch) error {
 	if origin.IsZero() {
 		return fmt.Errorf("review commits %s are missing and no fetch is configured", strings.Join(fetch.ids, ", "))

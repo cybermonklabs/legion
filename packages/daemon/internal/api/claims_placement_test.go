@@ -84,10 +84,9 @@ func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state s
 // A caller that states no contract is placed by its pod, read from that pod's own claims alone:
 // in an issue pod, the claims of the issue its pod names (Supervisor.IssueClaims by that key, a
 // key longer than 63 characters included), in any state, so a retired claim that keeps a locator
-// naming the pod counts, as on main; in the controller's pod, the controller's claim
-// (Supervisor.ReadClaim by its token); and in a repository cache's pod, no claim, so it is served
-// the daemon's own body. Over the fixture's 10,000 retired claims of other issues and trees, each
-// case makes the one read it names, and its pod's lowest and highest contracts are its own
+// naming the pod counts; in the controller's pod, the controller's claim; and in a pod that
+// names no claim, no placement. With many other claims present, each case makes the one read
+// it names, and its pod's lowest and highest contracts are its own
 // claims', not those of another issue's claim recorded in the same pod.
 func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	h := newHarness(t)
@@ -113,7 +112,7 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	pods := map[string]runtime.CallerPod{
 		"10.1.24.7": {UID: longPod, Issue: long},
 		"10.1.24.8": {UID: controllerPod, Controller: true},
-		"10.1.24.9": {UID: "uid-cache"},
+		"10.1.24.9": {UID: "uid-unclaimed"},
 	}
 	var logs strings.Builder
 	s := &server{log: slog.New(slog.NewTextHandler(&logs, nil)), stopping: context.Background(), supervisor: h.supervisor,
@@ -130,7 +129,7 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 			lowest: 103, highest: processReadContract},
 		{name: "the controller's pod", addr: "10.1.24.8", reads: []string{"ReadClaim(" + string(controller) + ")"},
 			lowest: processReadContract, highest: processReadContract},
-		{name: "a repository cache's pod", addr: "10.1.24.9"},
+		{name: "a pod that names no claim", addr: "10.1.24.9"},
 	} {
 		request := httptest.NewRequest(http.MethodGet, "/legion/v1/issues/LEGION-208/record", nil)
 		request.RemoteAddr = tc.addr + ":41000"

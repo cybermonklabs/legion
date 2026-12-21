@@ -9,9 +9,6 @@ It needs:
 
 - `pods`: get, list, watch, which the incarnation fence's pod informer reads; `pods/log`: get;
 
-- `services`: list, watch, which the Service informer reads, so a launch hands an issue pod its repository cache's address only once the Service of that name is the cache's own ([The repository cache](the-repository-cache.md#the-repository-cache));
-  without them the daemon refuses at boot, naming the refused list;
-
 - `events`: list;
 
 - a cluster-scoped get on `customresourcedefinitions` named `sandboxes.agents.x-k8s.io`, and a get on the `agent-sandbox-controller` Deployment in `agent-sandbox-system`, for the boot refusal when either is missing.

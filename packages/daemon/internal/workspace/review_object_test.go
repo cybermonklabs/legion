@@ -1420,3 +1420,98 @@ func TestReviewPreparationRestoresHistoricalBlob(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewPreparationFillsOnlyThePinnedSnapshotsOfABloblessClone(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	older := f.commit("older", map[string]string{"notes.txt": "unrelated older notes\n"})
+	ancestor := f.commit("fork", map[string]string{"notes.txt": "fork notes\n", "doc/guide.txt": "fork guide\n"})
+	base := f.commit("base", map[string]string{"notes.txt": "base notes\n", "doc/guide.txt": "base guide\n"})
+	f.fixture.Run(f.ws.Clone, f.git, "switch", "--quiet", "-c", "review", ancestor)
+	previous := f.commit("previous review", map[string]string{"notes.txt": "previous notes\n", "doc/guide.txt": "previous guide\n"})
+	head := f.commit("head", map[string]string{"notes.txt": "review notes\n", "doc/guide.txt": "review guide\n"})
+	f.fixture.Run(f.ws.Clone, f.git, "switch", "--quiet", "main")
+	f.fixture.Run(f.ws.Clone, f.git, "config", "uploadpack.allowFilter", "true")
+	f.fixture.Run(f.ws.Clone, f.git, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+	ws, err := Location(t.TempDir(), f.ws.Repo, "LEGION-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(ws.Clone), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.fixture.Run(f.root, f.git, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "file://"+f.ws.Clone, ws.Clone)
+	f.fixture.Run(ws.Clone, f.git, "worktree", "add", "--detach", ws.Dir, base)
+	revision := func(rev string) string {
+		t.Helper()
+		return f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "--verify", rev)
+	}
+	offline := f.fixture.With("GIT_NO_LAZY_FETCH=1")
+	requireMissing := func(id, when string) {
+		t.Helper()
+		if _, err := offline.Try(ws.Clone, f.git, "cat-file", "-e", id); err == nil {
+			t.Fatalf("%s: the partial clone unexpectedly has blob %s", when, id)
+		}
+	}
+	oldBlob := revision(older + ":notes.txt")
+	requireMissing(oldBlob, "before preparation")
+	for _, commit := range []string{ancestor, head} {
+		offline.Run(ws.Clone, f.git, "cat-file", "-e", commit+"^{tree}")
+		requireMissing(revision(commit+":notes.txt"), "before preparation")
+		requireMissing(revision(commit+":doc/guide.txt"), "before preparation")
+	}
+	if paths, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, ws.Dir, head); err != nil || string(paths) != "doc/guide.txt\nnotes.txt\n" {
+		t.Fatalf("list review paths before preparation = %q, %v", paths, err)
+	}
+	if _, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, ws.Dir, head, "notes.txt"); !errors.Is(err, errReviewObjectMissing) {
+		t.Fatalf("read the cold review file before preparation = %v, want a missing blob", err)
+	}
+
+	refs := f.fixture.Out(ws.Clone, f.git, "for-each-ref")
+	trace := filepath.Join(t.TempDir(), "review-fetch.log")
+	run := NewRunnerIn(procgroup.NoReaper, append(slices.Clone(f.fixture.Env), "GIT_TRACE_PACKET="+trace), CommandTimeout, map[string]string{"git": f.git})
+	origin := ReviewOrigin{URL: f.ws.Clone, credential: func() (remote, error) { return remote{}, nil }}
+	if err := PrepareReviewObjects(t.Context(), run, ws.Dir, base, head, origin); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(wire, []byte("> command=fetch\n")); n != 1 {
+		t.Fatalf("review preparation sent %d fetch requests, want one:\n%s", n, wire)
+	}
+	requireMissing(oldBlob, "after preparation")
+	previousBlob := revision(previous + ":notes.txt")
+	requireMissing(previousBlob, "after preparation")
+	for _, read := range []struct{ commit, want string }{{base, "base notes\n"}, {head, "review notes\n"}} {
+		if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, ws.Dir, read.commit, "notes.txt"); err != nil || string(data) != read.want {
+			t.Fatalf("read prepared file at %s = %q, %v; want %q", read.commit, data, err, read.want)
+		}
+	}
+	diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, ws.Dir, base, head, "")
+	if err != nil || diff.From != ancestor || !bytes.Contains(diff.Patch, []byte("\n-fork notes\n+review notes\n")) ||
+		!bytes.Contains(diff.Patch, []byte("\n-fork guide\n+review guide\n")) {
+		t.Fatalf("diff prepared snapshots = %+v, %v; want the patch from %s", diff, err, ancestor)
+	}
+	incremental, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, ws.Dir, base, head, previous)
+	if err != nil || incremental.From != ancestor || !strings.Contains(incremental.Full, "missing from the workspace") ||
+		!bytes.Equal(incremental.Patch, diff.Patch) {
+		t.Fatalf("diff with a cold previous review = %+v, %v; want the full patch from %s", incremental, err, ancestor)
+	}
+	requireMissing(previousBlob, "after the offline diff")
+	loose := filepath.Join(ws.Clone, ".git", "objects", previousBlob[:2], previousBlob[2:])
+	if err := os.MkdirAll(filepath.Dir(loose), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(loose, []byte("not a Git object\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, ws.Dir, base, head, previous); err == nil || !strings.Contains(err.Error(), "unreadable") {
+		t.Fatalf("diff with corrupt previous file = %v, want an unreadable object error", err)
+	}
+	if f.fixture.Out(ws.Clone, f.git, "for-each-ref") != refs || f.fixture.Run(ws.Dir, f.git, "rev-parse", "HEAD") != base {
+		t.Fatal("the review fetch changed refs or the working copy")
+	}
+}

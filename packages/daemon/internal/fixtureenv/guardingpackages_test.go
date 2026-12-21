@@ -39,7 +39,6 @@ var guardingPackages = []string{
 	"internal/githubtest",
 	"internal/launcher",
 	"internal/leakguard",
-	"internal/repocache",
 	"internal/runtime/sandbox",
 	"internal/shim",
 	"internal/workspace",

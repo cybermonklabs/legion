@@ -1894,18 +1894,14 @@ const legionDispatchCredentialView = z.object({
  * `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) is `present` or `open` from the
  * sessions' reports (`legionCapabilityReportView`), and carries no `configLine`; `live` is no
  * status since contract 21. `source` is, on a deployment row, `configuration` (what legion.yaml
- * alone decides) or `boot` (what boot measured), absent on every other row (contract 25), or, on
- * `repository-cache-room`, `caches`: what the repository caches' last health reads said of their
- * room (contract 213). A caller below 213 is served that row without `source`, since the enum it
- * was built with names two words: a value follows the contract the caller states, else its pod's
- * lowest recorded contract. A gap is reported here, never refused (contract 16). */
+ * alone decides) or `boot` (what boot measured); other rows have no source. */
 const legionCapabilityState = z.object({
   name: nonEmptyString.optional(),
   status: z.enum(["present", "unchecked", "withheld", "decided", "open"]).optional(),
   detail: nonEmptyString.optional(),
   decision: nonEmptyString.optional(),
   configLine: nonEmptyString.optional(),
-  source: z.enum(["configuration", "boot", "caches"]).optional(),
+  source: z.enum(["configuration", "boot"]).optional(),
 });
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
@@ -1916,26 +1912,6 @@ const legionCapabilityState = z.object({
  * and holds no cap on them. */
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
-});
-
-/** `api.CacheView` — a repository cache as the Kubernetes runtime shows it: its repository and
- * Sandbox, its `state` (`failing` with the kubelet's `reason`, `refused` with its Service's),
- * whether its pod is Ready behind its own Service and its address then, from its last health read
- * the default branch's `head`, `lastFetchAt` and the `bytes` it serves or the read's
- * `healthError`, and, for a repository no live record names any more, `retainedUntil` (contract
- * 32). */
-const legionCacheView = z.object({
-  repo: nonEmptyString.optional(),
-  sandbox: nonEmptyString.optional(),
-  state: z.enum(["starting", "cloning", "ready", "failing", "refused"]).optional(),
-  reason: nonEmptyString.optional(),
-  ready: z.boolean().optional(),
-  address: nonEmptyString.optional(),
-  head: nonEmptyString.optional(),
-  lastFetchAt: timestamp.optional(),
-  bytes: z.number().int().positive().optional(),
-  healthError: nonEmptyString.optional(),
-  retainedUntil: timestamp.optional(),
 });
 
 /** `api.AppInstallationsView` — each role App's installation on one repository (contract 152):
@@ -1953,19 +1929,13 @@ const legionAppInstallations = z.object({
  * (`repository_renames`) where the rename rule serves it under that one; and, from what GitHub last
  * answered for the name it is served under, `apps`, each role App's installation on it once GitHub
  * answered both reads; `readError`, why GitHub's last read did not name it (a refusal such as a
- * 404, or a read that did not answer); and `cache`, its repository cache under the Kubernetes
- * runtime. The daemon writes `repo` on every entry and each other key only once it holds
- * something. What Dispatch answered of its webhook App is in the block's `withoutWebhookApp`
- * alone. The controller's `read_state` summary reads `repo`, `servedAs`, `apps` and `readError`
- * to print `legion state`'s line for each repository whose last read failed or that a role App is
- * not installed on (`LEGION_ANSWER_READS`), and every key stays optional, since the summary
- * leaves out what an entry does not carry. */
+ * 404, or a read that did not answer). The controller reads these fields to report failed reads or
+ * missing role App installations; the webhook App gaps are reported separately. */
 const legionLiveRepository = z.object({
   repo: nonEmptyString.optional(),
   servedAs: nonEmptyString.optional(),
   apps: legionAppInstallations.optional(),
   readError: nonEmptyString.optional(),
-  cache: legionCacheView.optional(),
 });
 
 /** `api.WebhookAppGapView` — an entry of `withoutWebhookApp` (contract 43, kept in contract 152's
@@ -1978,30 +1948,11 @@ const legionWebhookAppGap = z.object({
   reason: nonEmptyString.optional(),
 });
 
-/** `api.RepositoriesView` — the repositories the daemon works in (contract 202): `live`, one entry
- * for each repository the project's live records name, read in the state's own snapshot and sorted
- * by its lowercased `<owner>/<name>`; `withoutWebhookApp`, each of those that Dispatch's GitHub App
- * is not known to be installed on, in `live`'s order; and `caches`, the repository caches of
- * repositories no live record names, each kept until its `retainedUntil` (contract 32). The daemon
- * writes all three on every body, never null; the controller's `read_state` summary reads `live`
- * and no plugin code reads the other two (`LEGION_ANSWER_READS`), so each is optional here. A
- * repository is served once GitHub answered that both role Apps are installed on it, whatever
- * names it.
- *
- * `withoutWebhookApp` is the block's one report of Dispatch's webhook App, and no `live` entry
- * carries a copy of it. It keeps contract 152's shape for every caller: the operator's `legion
- * state` states no contract and asks from no pod, so the daemon serves it this block, and a
- * `legion state` of 152 reads its webhook App lines from that list. A plugin of an earlier
- * contract up to 189 reads the block with that contract's own schema, which also requires
- * `owners`, `mapped` and `refused`, and one from 193 on reads every key of the block as optional
- * (main's #3659). The route serves every caller below 202 that older block all the same, written
- * from the same entries: the contract its plugin states, else the highest its pod's claims record
- * (`api.stateFor`, `withoutRepositoriesLive`). That body is never served to a plugin of this
- * contract, so this schema reads only this block. */
+/** The repository list and the webhook App gaps come from the same state snapshot.
+ * The lists are optional for readers that also receive state narrowed to older contracts. */
 const legionRepositories = z.object({
   live: z.array(legionLiveRepository).optional(),
   withoutWebhookApp: z.array(legionWebhookAppGap).optional(),
-  caches: z.array(legionCacheView).optional(),
 });
 
 /** `api.ConsumerLagView` — one durable consumer's lag, read from NATS after the state's
@@ -2159,9 +2110,8 @@ const legionPaused = z.object({
  * claim nothing will wake, by issue and then role, never null (contract 23); `heldOutboxRows` is
  * every due lifecycle outbox row held behind its issue's running one, by when it came due and then
  * id, never null (contract 28); `repositories` is the repositories the project's live records
- * name, the ones of them Dispatch's webhook App is not known to be installed on, and the caches of
- * the rest (contracts 31, 43, 202); `settings` is the daemon's resolved
- * legion.yaml with no credential, credential source or credential file path, required, and loose
+ * name and the ones Dispatch's webhook App is not known to be installed on; `settings` is the
+ * daemon's resolved legion.yaml with no credential, credential source or credential file path, required, and loose
  * like `payload` above, so a legion.yaml key added later is no contract change (contract 35);
  * being `z.looseObject` it keeps
  * the keys it does not name, where the shapes around it drop theirs; `consumers` is the lag
