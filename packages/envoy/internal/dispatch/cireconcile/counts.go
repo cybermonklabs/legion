@@ -4,8 +4,9 @@ import "time"
 
 // counts is what one pass did, as its one log line reports it.
 type counts struct {
-	// paced says the requests of this count are paced (Reconciler.pace): a pass's are, and the
-	// verify loop's, which answers a listener waiting on it, are not.
+	// paced says the requests of this count are paced by the pass's pause (Reconciler.pace): a
+	// pass's are; the verify loop's, which answers a listener waiting on it, are not, and wait for
+	// the loop's own starts instead, which every answer it runs at once shares (paceVerify).
 	paced bool
 	// marks says the pass runs beside a listener that marks records (besideMarks), as the marks
 	// this process has read of the bucket stood once the pass's own read of them ended (readMarks),

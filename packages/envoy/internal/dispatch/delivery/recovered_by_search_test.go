@@ -127,20 +127,20 @@ func TestTheDeployRunListingLogsWhatNoDeliveryBrought(t *testing.T) {
 		return []DeliveryRunJob{{Repo: "acme/widgets", RunID: int64(id), Name: "build", StartedAt: new(created), CompletedAt: new(ended(id)), Conclusion: new(DeliveryJobConclusionSuccess)}}
 	}
 	for _, seed := range []struct {
-		run      DeliveryRun
-		jobs     []DeliveryRunJob
-		complete bool
+		run     DeliveryRun
+		jobs    []DeliveryRunJob
+		listing JobsListing
 	}{
-		{stored(961, 1, false), nil, false},
-		{stored(962, 1, true), finished(962), true},
-		{stored(963, 1, true), []DeliveryRunJob{{Repo: "acme/widgets", RunID: 963, Name: "build", StartedAt: new(created)}}, false},
-		{stored(964, 1, true), finished(964), true},
+		{stored(961, 1, false), nil, ListedWhileRunning()},
+		{stored(962, 1, true), finished(962), ListedAfterEnd(new(1))},
+		{stored(963, 1, true), []DeliveryRunJob{{Repo: "acme/widgets", RunID: 963, Name: "build", StartedAt: new(created)}}, ListedWhileRunning()},
+		{stored(964, 1, true), finished(964), ListedAfterEnd(new(1))},
 	} {
 		if err := UpsertRun(ctx, pool, seed.run); err != nil {
 			t.Fatalf("store run %d: %v", seed.run.RunID, err)
 		}
 		if seed.jobs != nil {
-			if err := UpsertRunJobs(ctx, pool, "acme/widgets", seed.run.RunID, seed.run.RunAttempt, seed.jobs, seed.complete); err != nil {
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", seed.run.RunID, seed.run.RunAttempt, seed.jobs, seed.listing); err != nil {
 				t.Fatalf("store run %d's jobs: %v", seed.run.RunID, err)
 			}
 		}

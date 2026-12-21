@@ -40,13 +40,18 @@ const redeliveryPace = time.Second
 // counted is the process's one count of its calls to GitHub, which the sweep's client counts on
 // (nil counts none): the server passes it, and it counts every call of the sweep under the App,
 // since each is the App's JWT's, and under the caller kind webhook_redelivery its pass tags it
-// with (githubreads.Begin); the operator command passes nil.
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter) (*redeliver.Sweeper, error) {
+// with (githubreads.Begin); the operator command passes nil. conditional is the process's one
+// store of the answers its GitHub clients keep for their conditional reads
+// (githubapp.ConditionalReads), which the sweep's client keeps its answers in beside every other
+// App client of the process; nil gives the client a store of its own, as the operator command, a
+// process with one client, passes.
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
+	conditional *githubapp.ConditionalReads) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateCounter(counted)}
+	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional)}
 	var scope string
 	if appID > 0 {
 		options, scope = append(options, githubapp.WithAppIDScope(appID)), githubapp.AppIDScope(appID)
@@ -180,7 +185,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
