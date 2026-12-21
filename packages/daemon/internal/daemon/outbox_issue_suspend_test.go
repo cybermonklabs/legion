@@ -47,10 +47,12 @@ func (issueProvisionTokens) Token(context.Context, ghrepo.Repository) (string, e
 }
 
 // A close whose role stop is still pending acts on nothing, and the same close, resumed after the
-// daemon and its runtime restart, suspends the issue's Sandbox and deletes it: neither the runtime
-// nor the outbox keeps the pending effect in memory, and the database owns it. The stopped role's
-// session is the store's and outlives the Sandbox, which owned no part of it. The tree stays live
-// until its linger closes, and its cleanup then finds the issue's Sandbox already gone.
+// daemon and its runtime restart, deletes the issue's Sandbox: neither the runtime nor the outbox
+// keeps the pending effect in memory, and the database owns it. The root's close closes its tree at
+// once (R41), which reserves the tree's cleanup, so the issue's own suspension finishes without
+// acting (store.IssueSuspension) and the cleanup deletes the Sandbox once the stored role's stop
+// has retired its claim. The stopped role's session is the store's and outlives the Sandbox, which
+// owned no part of it.
 func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -128,8 +130,9 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	stopRuntime()
 	restarted, _ := newSupervisorRuntime()
 	runner = newRunner(restarted)
-	// The stored role's orderly stop completes independently of the runtime watch population.
-	stored.State = supervise.StateSuspended
+	// The stored role's orderly stop completes independently of the runtime watch population: the
+	// tree's close retires its claim, as the restarted daemon's boot and its retried close row do.
+	stored.State = supervise.StateRetired
 	if err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
@@ -137,35 +140,19 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := api.mode(name); got != "deleted" {
-		t.Fatalf("Sandbox after issue close = %s, want it suspended and then deleted", got)
+	clock = clock.Add(time.Minute)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if options, deleted := api.deleted(name); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
-		t.Fatalf("Sandbox delete = %+v (requested %t), want foreground propagation", options, deleted)
+	if got := api.mode(name); got != "deleted" {
+		t.Fatalf("Sandbox after issue close = %s, want it deleted by the tree's cleanup", got)
 	}
 	claims, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil || len(claims) != 1 || claims[0].Session != "saved-planner" || claims[0].SessionFile != "/legion/sessions/planner.jsonl" {
 		t.Fatalf("close lost retained session: %+v, %v", claims, err)
 	}
-	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || !live {
-		t.Fatalf("close started tree cleanup: live=%t, err=%v", live, err)
-	}
-	stored.State = supervise.StateRetired
-	if err := st.PutClaim(ctx, stored); err != nil {
-		t.Fatal(err)
-	}
-	clock = clock.Add(2 * time.Hour)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := api.mode(name); got != "deleted" {
-		t.Fatalf("Sandbox after linger cleanup = %s, want it still gone", got)
-	}
 	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || live {
-		t.Fatalf("tree after its linger cleanup is live = %t, %v; want its cleanup confirmed", live, err)
+		t.Fatalf("tree after its close's cleanup is live = %t, %v; want its cleanup confirmed", live, err)
 	}
 }
 
@@ -651,7 +638,9 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	// The root carries the Legion label, which a member's start reads on its tree's root
+	// (workflow.StoppedAncestor).
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}
 	parent := root.Key
 	rootSandbox := "legion-legion-" + strings.ToLower(root.Key)
 	sandboxes := []map[string]any{issueSandbox(rootSandbox, "sandbox-uid-root", root.Key, root.Key)}
@@ -1047,7 +1036,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		clock := time.Now()
-		root := record.Issue{Key: "LEGION-308", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-308", Title: "root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+		root := record.Issue{Key: "LEGION-308", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-308", Title: "root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5, HandedOver: true}
 		parent := root.Key
 		member := record.Issue{Key: "LEGION-309", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "member", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "V", LastDispatchSeq: 3}
 		for _, issue := range []record.Issue{root, member} {

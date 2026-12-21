@@ -257,6 +257,14 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	for _, blocker := range []string{linkBlocker, rootBlocker, childBlocker} {
 		seedWaitMirror(t, st, records, blocker, "in_progress", "")
 	}
+	// Dispatch serves this project no delivery-rank route, so the line moves in its own order
+	// (record.RankReasonNoRoute): a pass with no rank decision at all starts nothing from the line,
+	// and the started root's row coming back is what this test reads.
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutRankState(ctx, tx, waitProject, record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: waitNow}})
+	}); err != nil {
+		t.Fatalf("seed the rank state: %v", err)
+	}
 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: waitProject, Repositories: waitRepositories{},

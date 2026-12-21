@@ -735,7 +735,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	if at, ok := wait.UntilAt(err); !ok || !at.Equal(checkOpened.Add(checkBound+CheckLookBound)) {
 		t.Fatalf("the wait names %s (%t), want the check's bound plus the look bound", at, ok)
 	}
-	if !strings.Contains(err.Error(), "member LEGION-208's production check is open") {
+	if !strings.Contains(err.Error(), "waits for member LEGION-208's open production check") {
 		t.Fatalf("the wait says %q, want it to name the open check", err)
 	}
 	if got := superviseRequests(t, rig.pool, "tree_close"); len(got) != 0 {
@@ -1212,7 +1212,7 @@ func TestARootsCloseWaitsOnNoCheckThatARunClosed(t *testing.T) {
 			_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", TreeCloseEventID("LEGION-208", 7, 1),
 				intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			if at, ok := wait.UntilAt(err); !errors.Is(err, wait.ErrWaiting) || !ok || check.MergeSHA != tc.waits || !at.Equal(check.BoundAt.Add(CheckLookBound)) ||
-				!strings.Contains(err.Error(), "member LEGION-209's production check is open") {
+				!strings.Contains(err.Error(), "waits for member LEGION-209's open production check") {
 				t.Fatalf("the tree's close coming due = %v (until %s), want a wait on the check of %s to %s", err, at, tc.waits, check.BoundAt.Add(CheckLookBound))
 			}
 			if got := superviseRequests(t, rig.pool, "tree_close"); len(got) != 0 {

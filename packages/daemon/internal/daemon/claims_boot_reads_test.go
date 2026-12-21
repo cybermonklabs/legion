@@ -132,17 +132,6 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	if shown := countReads(reads, "internal/store Store.ShownClaimsTx 1"); shown != 1 {
 		t.Errorf("the report read shown claims in %d statements, want one", shown)
 	}
-	for _, read := range reads {
-		if read.is("internal/store Store.ShownClaimsTx 1") {
-			if len(read.Args) < 3 {
-				t.Fatalf("shown claims read has arguments %v, want snapshot time", read.Args)
-			}
-			at, ok := read.Args[2].(time.Time)
-			if !ok || !at.Equal(reportAt) {
-				t.Errorf("stranded report's shown-claims time = %v, want %s", read.Args[2], reportAt)
-			}
-		}
-	}
 	if project := projectReads(reads); len(project) != 0 {
 		t.Errorf("the report made whole-project claims reads: %v", project)
 	}

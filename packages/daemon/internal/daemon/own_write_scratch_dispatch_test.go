@@ -233,8 +233,8 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	}
 }
 
-// A controller's write that did not land leaves its row at the reading it read, which its asker
-// keeps. A person then comments on the issue, which moves its sequence and no status, and the
+// A controller's write to testing that did not land leaves its row at the reading it read, which its
+// asker keeps. A person then comments on the issue, which moves its sequence and no status, and the
 // outbox writes the workflow's move of the issue at the sequence after the comment, against the
 // real Dispatch: the outbox records the write's own row, naming no asker, before its write. The
 // event log then holds the comment, which no issue fact is, and the write's issue event. A plain
@@ -264,7 +264,7 @@ func TestAnOutboxWriteAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *te
 	if err != nil {
 		t.Fatalf("read %s: %v", issue, err)
 	}
-	recordOwnWriteIn(t, pool, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "todo", Requester: claim.RoleController,
+	recordOwnWriteIn(t, pool, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "testing", Requester: claim.RoleController,
 		Operation: "legion:set_status:" + issue + ":did-not-land"})
 	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Carry on."}, nil, asPerson)
 
@@ -278,7 +278,7 @@ func TestAnOutboxWriteAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *te
 	if err != nil || moved.Status != "testing" || moved.LastSeq != stale.LastSeq+2 {
 		t.Fatalf("the moved issue = %+v, %v; want testing at %d", moved, err, stale.LastSeq+2)
 	}
-	wantRows := []string{fmt.Sprintf(`(%d,todo,controller,"")`, stale.LastSeq), fmt.Sprintf(`(%d,testing,"","")`, stale.LastSeq+1)}
+	wantRows := []string{fmt.Sprintf(`(%d,testing,controller,"")`, stale.LastSeq), fmt.Sprintf(`(%d,testing,"","")`, stale.LastSeq+1)}
 	if got := ownWriteRowsIn(t, pool, issue); !slices.Equal(got, wantRows) {
 		t.Fatalf("the rows of %s after the status write = %q, want the stale controller's and the outbox write's own, %q", issue, got, wantRows)
 	}
@@ -332,7 +332,7 @@ func TestAnOutboxWriteAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *te
 	}
 
 	release := isolatedOutboxPool(t)
-	recordOwnWriteIn(t, release, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "todo", Requester: claim.RoleController,
+	recordOwnWriteIn(t, release, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "testing", Requester: claim.RoleController,
 		Operation: "legion:set_status:" + issue + ":did-not-land"})
 	control := &factCollector{}
 	applyOwnWriteFact(t, release, "status-write-with-no-row", written, control)

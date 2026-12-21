@@ -263,7 +263,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
 // validates those rows too. None of the answer-record migrations rewrites that check or changes
 // the seeded rows, and every row stands after the upgrade but the phase_ended one, which the
-// children holds' release (20261219223719) deletes: no daemon of this release moves a parent into
+// children holds' release (20261221061117) deletes: no daemon of this release moves a parent into
 // awaiting_children or runs that kind. The negative controls are each of the eight kinds taken out
 // of any of the eight lists, where the Migrate below then fails on that pending row.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
@@ -706,7 +706,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 // lower-numbered agent-message migration. Both upgrades must apply every missing migration once,
 // keep the pending rows and accept agent_message without recreating the dropped table. The one
 // pending row the upgrade does not keep is the phase_ended one, which the children holds' release
-// (20261219223719) deletes, as no daemon of this release runs that kind.
+// (20261221061117) deletes, as no daemon of this release runs that kind.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	for _, baseline := range []struct {

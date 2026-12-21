@@ -12,7 +12,7 @@ body: |-
   `WAITING_ON_CHILDREN`, `SIGNOFF_CHILD_IN_WORKFLOW` and `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`; the
   API still admits each value it served before (contract entry `20261219231253`). Dispatch's
   refusal of an acceptance status write while a child of another project is open stays
-  `SIGNOFF_CHILD_OPEN`. Store migration `20261219223719_children_holds` releases each task held for
+  `SIGNOFF_CHILD_OPEN`. Store migration `20261221061117_children_holds` releases each task held for
   its children, and each start an issue awaiting its children held, to run at its place again, its
   start owed to its step's agent at the next fact, keeps a stopped issue stopped, drops the
   `children_wait*` columns and `children_first_notices`, and retires the queued `phase_ended` and

@@ -229,7 +229,7 @@
 //     Resent and FromAgentWait are not read). The core decides; the engine writes no wait of its own.
 //   - ConvertLegacyMerge (NewConvertLegacyMerge): the boot's conversion of a task an earlier release
 //     held for its children at its merge, which the engine wrote running there again in the same
-//     transaction (migration 20261219223719_children_holds leaves those rows to the boot): Starting
+//     transaction (migration 20261221061117_children_holds leaves those rows to the boot): Starting
 //     names its Task and the Place of its merge on the line of the plan in force.
 //   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
 //     handler reaches the task's implementing step (workflow's pullRequestOpened and
