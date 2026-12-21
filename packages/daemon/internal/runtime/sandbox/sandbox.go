@@ -80,6 +80,9 @@ const recheckInterval = 500 * time.Millisecond
 // Runtime is the Agent Sandbox runtime. Build one with New.
 type Runtime struct {
 	namespace, project, image, storageClass string
+	// dispatchProject is Options.DispatchProject, the project the issues of project are recorded
+	// under, which the gateway-class mapping's read of the shown claims names (sandboxIssueKey).
+	dispatchProject string
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -458,6 +461,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no namespace")
 	case opts.Project == "":
 		return refuse("no project")
+	case opts.DispatchProject == "":
+		return refuse("no Dispatch project: the project the issues of project %q are recorded under", opts.Project)
 	case !strings.Contains(opts.Image, "@sha256:"):
 		return refuse("image %q is not pinned by digest (…@sha256:…)", opts.Image)
 	case opts.StorageClass == "":
@@ -588,7 +593,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		earlierMemoryGuard = &earlier
 	}
 	r := &Runtime{
-		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
+		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
@@ -1398,11 +1403,10 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork asks the shim of the claim token names to read unpushed work in the issue's
-// workspace, within SlowCommandTimeout (claimWorkspaceWork), and weighs a read that lists work
-// against what origin holds now (leaveOutOriginHeld), which reads the workspace the same way again
-// where origin holds a listed commit. A refused read is not an answer that no work exists. The
-// caller supplies merged heads to exclude. The answer names the pod the claim records
-// (runtime.WorkspaceWork.PodUID).
+// workspace. A round may give the read a longer budget than SlowCommandTimeout. A read that lists
+// work is weighed against what origin holds now (leaveOutOriginHeld), which can read the workspace
+// again. A refused read is not an answer that no work exists. The caller supplies merged heads to
+// exclude. The answer names the pod the claim records (runtime.WorkspaceWork.PodUID).
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	work, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads)
 	if err != nil {
@@ -1435,7 +1439,7 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 		return runtime.WorkspaceWork{}, err
 	}
 	pod := held.Locator.Sandbox.PodUID
-	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
+	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
@@ -1465,7 +1469,7 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 //     in any other way, is the answer. A shim that cannot read (runtime.ErrShimCannotReadWorkspace)
 //     adds a sentence to shims, and no other shim is asked. Every role of a pod runs one image, so
 //     after one shim refused the read by its frame, every other shim of the pod refuses it too,
-//     and each ask can wait up to the slow-command budget;
+//     and each ask can wait up to the read's budget;
 //   - noLauncherRead's answer for a pod with no launcher that reads a workspace, given the pod's
 //     silent launchers, shims and the claims whose shim podRoleConns could not ask: a
 //     *runtime.NoWorkspaceReaderError where it knows the pod has no reader, or an ordinary error
@@ -1489,7 +1493,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 		var conns []podRoleConn
 		conns, unasked = r.podRoleConns(claims, issue, pod, asked)
 		for _, other := range conns {
-			work, err := other.conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
+			work, err := other.conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 			if errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
 				shims = append(shims, shimCannotRead(other.token, err))
 				break

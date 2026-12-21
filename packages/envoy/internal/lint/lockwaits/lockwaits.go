@@ -47,7 +47,7 @@
 // that does nothing but take a lock that waits (LockFunctions), as store's lockPriorityMembersQuery
 // calls priority_members_lock. What reads a field is beyond it. A value that is not text, as
 // store's ownerLockExclusive is, holds its statements in fields (ownerLockLevel{statement:
-// ownersLock}) that lockOwnersAt and lockOwnerRows read, and no call carries their text: the claim
+// ownersLock}) that lockOwnersAt reads, and no call carries their text: the claim
 // of such a site rests on review and on its package's lock-wait test. A reference to a value that is
 // no call's argument, as that field is, gives the check no call to hold to a helper, and passes. A
 // helper-listed function that passes its lock in a local the rule does not fold, a variable that

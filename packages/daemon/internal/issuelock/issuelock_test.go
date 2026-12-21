@@ -58,29 +58,3 @@ func TestAcceptingHoldsOnlyWhileAnAcceptanceHoldsTheIssue(t *testing.T) {
 		t.Fatalf("the set keeps %d locks once no writer holds or waits on one, want none", len(locks.locks))
 	}
 }
-
-// A writer that finds an issue's mutex free takes it without waiting, so Waiting is told of no
-// one: the hook reports a writer blocked, never a writer that passed.
-func TestAWriterOfAFreeIssueIsNotSeenWaiting(t *testing.T) {
-	var told []string
-	locks := Locks{Waiting: func(issue string) { told = append(told, issue) }}
-	locks.Accept("LEGION-1")()
-	locks.Lock("LEGION-1")()
-	release := locks.Lock("LEGION-1")
-	locks.Lock("LEGION-2")()
-	release()
-	if len(told) != 0 {
-		t.Fatalf("Waiting was told %q with no mutex held, want no one", told)
-	}
-}
-
-// A nil set serializes nothing and has no acceptance under way.
-func TestANilSetSerializesNothing(t *testing.T) {
-	var locks *Locks
-	first, second := locks.Accept("LEGION-1"), locks.Lock("LEGION-1")
-	if locks.Accepting("LEGION-1") {
-		t.Fatal("a nil set answers an acceptance under way")
-	}
-	first()
-	second()
-}

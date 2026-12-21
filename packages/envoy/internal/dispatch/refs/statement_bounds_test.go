@@ -84,6 +84,57 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 	}
 }
 
+// The ask's count read (QueueAskBacklinkCounts) holds the live count wherever no stored count is
+// exact, so it runs under backlinkCountStatementTimeout, not the role's default, and the statement
+// a caller queues after it in the batch reads the caller's own bound. The kept-count worker counts
+// each ask by the live count's statement (keptAskCountAs) under the same bound, and its
+// transaction has its own bound again after it. The read's count is read where it runs, through
+// the test's rewrite (WithCountStatement) as above; the worker's, in its own pipeline (boundProbe).
+func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	reading := WithCountStatement(ctx, func(statement, _ string, _ []string, _ bool) string {
+		return `select (select setting from pg_settings where name = 'statement_timeout'), count(*)::int from (` + statement + `) counted`
+	})
+	bound := strconv.FormatInt(backlinkCountStatementTimeout.Milliseconds(), 10)
+
+	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
+	batch := &pgx.Batch{}
+	counts := map[string]int{}
+	if err := QueueAskBacklinkCounts(reading, batch, model.Actor{}, []string{uuid.NewString()}, counts); err != nil {
+		t.Fatalf("queue the ask's count: %v", err)
+	}
+	var later time.Duration
+	batch.Queue(`select setting::bigint from pg_settings where name = 'statement_timeout'`).QueryRow(func(row pgx.Row) error {
+		var milliseconds int64
+		err := row.Scan(&milliseconds)
+		later = time.Duration(milliseconds) * time.Millisecond
+		return err
+	})
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		t.Fatalf("send the caller's batch: %v", err)
+	}
+	if _, ok := counts[bound]; !ok || len(counts) != 1 {
+		t.Fatalf("the ask's count ran under statement_timeout %v (milliseconds), want the backlink count's bound, %s", counts, bound)
+	}
+	if later != callersStatementTimeout {
+		t.Fatalf("statement_timeout = %s for the statement after the ask's count in the caller's batch, want the caller's own %s back", later, callersStatementTimeout)
+	}
+
+	probe := &boundProbe{BatchQueryer: tx}
+	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
+	if _, err := keptAskCountAs(ctx, probe, statement, uuid.NewString(), nil); err != nil {
+		t.Fatalf("count an ask as the worker does: %v", err)
+	}
+	if !slices.Equal(probe.seen, []time.Duration{backlinkCountStatementTimeout}) {
+		t.Fatalf("the worker's count ran under statement_timeout %v, want the backlink count's bound, [%s]", probe.seen, backlinkCountStatementTimeout)
+	}
+	if after := storetest.StatementTimeoutIn(t, tx, "in the worker's transaction after the count"); after != callersStatementTimeout {
+		t.Fatalf("statement_timeout = %s in the transaction after the worker's count, want its own %s back", after, callersStatementTimeout)
+	}
+}
+
 // The edges a reference read lists (readEdgeRows, through Edges and ReferencedBy) are read under
 // edgesStatementTimeout, not the role's default, and the statements after that read - the node
 // loaders, a caller's - run under the bound in force before it. The bound is read in the read's own

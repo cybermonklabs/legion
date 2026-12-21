@@ -395,7 +395,7 @@
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261221053000_role_statement_timeout sets this default
+// (store.RoleStatementTimeout). Migration 20261221120000_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
@@ -466,7 +466,10 @@
 //   - 340 s, objectReadStatementTimeout: the object pass's reads (graphcensus/projects_backfill.go,
 //     objectRead).
 //   - 170 s, backlinkCountStatementTimeout: the backlink counts (refs/backlink_counts.go,
-//     BacklinkCounts and QueueBacklinkCounts).
+//     BacklinkCounts and QueueBacklinkCounts), and the ask's count, whose read holds the live count
+//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts) and whose
+//     worker counts each ask by the live count's statement (refs/kept_counts_worker.go,
+//     keptAskCountAs).
 //   - 150 s, windowsStatementTimeout: the block windows' write (refs/blocks.go, writeWindows).
 //   - 150 s, versionInsertStatementTimeout: a document version's insert (docs/mutation.go,
 //     versionInsert).
@@ -562,8 +565,8 @@
 // caller: a request writer, a background pass and a boot path alike. These waits use the helpers:
 //
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
-//     LockOwnersAndRead, QueueLockOwner, and the owners' rows beside an earlier build), and so
-//     docs' lockArtifactOwner and api's lockIssueOwners. A try (TryLockOwners) waits for nothing.
+//     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
+//     lockIssueOwners. A try (TryLockOwners) waits for nothing.
 //   - The decision step's boot lock (docs/decision_step.go), a room's append lock
 //     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
 //     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),

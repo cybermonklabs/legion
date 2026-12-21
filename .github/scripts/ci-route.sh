@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ci-route: the one validator of a run of .github/workflows/ci.yaml. The first step of its
-# `targets` job runs it, before any other work. It reads the event, the ref, the actor who started
-# the run and the dispatch's inputs; it prints the run's route and refuses the runs no route
-# admits. It decides nothing any other job reads: every job of ci.yaml reads the same event fields
-# directly in its `if:`, and every work job needs `targets`, so a refusal here, which fails the step and
-# with it `targets`, starts no work job whatever those conditions say. ci-route.test.sh holds the
-# two in agreement: one case per route and per refusal, each run through this script and through
-# every job's `if:` with .github/scripts/workflow_expressions.py.
+# `targets` job runs it, before any other work. It reads the event, the ref, who started the run,
+# who started this attempt of it and the dispatch's inputs; it prints the run's route and refuses
+# the runs no route admits. It decides nothing any other job reads: every job of ci.yaml reads the
+# same event fields directly in its `if:`, and every work job needs `targets`, so a refusal here,
+# which fails the step and with it `targets`, starts no work job whatever those conditions say.
+# ci-route.test.sh holds the two in agreement: one case per route and per refusal, each run through
+# this script and through every job's `if:` with .github/scripts/workflow_expressions.py.
 #
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base whose
@@ -16,12 +16,13 @@
 #                 where the gate decided check. The merge group or the train runs the rest.
 #   group         a merge_group event; a push of a refs/heads/automation/merge-bot/ branch, the
 #                 merge bot's staging, which ci.yaml's push trigger admits alone; or a
-#                 workflow_dispatch of a refs/heads/force-march/ ref that sjawhar or
-#                 sjawhar-agent[bot] started (the train); first attempt or re-run: every required
-#                 test, without the targets tagged merge-group-excluded; Bazel's test
-#                 cache answers the tests the change did not touch (root R6). Every job starts. A
-#                 merge group's re-run attempt starts them too, as GitHub's retry; the bot's staging
-#                 re-run starts them, and ci-ok fails it: the bot reads attempt 1 alone.
+#                 workflow_dispatch of a refs/heads/force-march/ ref whose actor, who started the
+#                 run and stays its actor on each re-run, is sjawhar or sjawhar-agent[bot] (the
+#                 train); first attempt or re-run: every required test, without the
+#                 targets tagged merge-group-excluded; Bazel's test cache answers the tests the
+#                 change did not touch (root R6). Every job starts. A merge group's re-run attempt
+#                 starts them too, as GitHub's retry; the bot's staging re-run starts them, and ci-ok
+#                 fails it: the bot reads attempt 1 alone.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
 #                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
 #                 Every job starts.
@@ -36,14 +37,19 @@
 #   * two-builds-previous beside a job, on main, or on a train dispatch;
 #   * a job on a train dispatch, which starts every job, so the job would select nothing;
 #   * a refs/heads/force-march/ dispatch by any other actor that names no job;
+#   * an attempt of the train that any other actor started, as a re-run: a re-run of failed jobs
+#     runs no `targets`, so ci-ok refuses that one;
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
-# The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
-# refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
-# as main or as the train. Such a run starts nothing, since every work job needs `targets`.
+# The ref and the actors are compared exactly, where GitHub's expressions ignore case: a dispatch of
+# refs/heads/Main, or of refs/heads/Force-March/x, that names neither a job nor two-builds-previous
+# is refused here although a job's `if:` reads it as main or as the train. Such a run starts nothing,
+# since every work job needs `targets`. A named dispatch or a release comparison of such a ref takes
+# the named or the release route; the main and train terms of ci.yaml's jobs need an empty `job` and
+# an empty `two-builds-previous`, so it starts only that route's jobs.
 #
 # Inputs, from the runner and from the step's env:
-#   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
+#   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
 #   CI_JOB                 the dispatch's `job` input, empty or unset elsewhere;
 #   TWO_BUILDS_PREVIOUS    the dispatch's `two-builds-previous` input, empty or unset elsewhere.
 # Stdout holds the route and nothing else; the line that says why goes to stderr.
@@ -53,14 +59,16 @@ set -euo pipefail
 
 # The jobs of ci.yaml a dispatch may name: the test jobs.
 WORK_JOBS=(test-arm64 test-x86_64 test-browser)
-# The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
+# The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route), and who
+# alone start its attempts.
 TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
 TRAIN_PREFIX=refs/heads/force-march/
 MERGE_BOT_PREFIX=refs/heads/automation/merge-bot/
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 ref=${GITHUB_REF:?GITHUB_REF must name the ref the run is of}
-actor=${GITHUB_TRIGGERING_ACTOR:-}
+actor=${GITHUB_ACTOR:-}
+triggering=${GITHUB_TRIGGERING_ACTOR:-}
 job=${CI_JOB:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 
@@ -91,9 +99,13 @@ train=
 forced=
 if [[ $ref == "$TRAIN_PREFIX"* ]]; then
   forced=true
+  driven=
   for allowed in "${TRAIN_ACTORS[@]}"; do
     if [ "$actor" = "$allowed" ]; then train=true; fi
+    if [ "$triggering" = "$allowed" ]; then driven=true; fi
   done
+  [ -z "$train" ] || [ -n "$driven" ] ||
+    refuse "this attempt of $actor's train, $ref, was started by '$triggering', who does not drive the train"
 fi
 
 if [ -n "$job" ]; then
