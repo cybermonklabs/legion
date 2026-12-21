@@ -1008,7 +1008,8 @@ The report counts missing and malformed accept timings, inconsistent order, and 
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
 Current reports require all five delivery parts and every named press's server parts for
 both cohorts, even when the count is zero.
-Current reports use `Timing report format: 5.` in the same Markdown table.
+Current reports use `Timing report format: 6.` and include `Server GET /api/v1/comments/{id}`
+for Inbox opens. The checker still accepts formats 3–5 without that row.
 
 Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
 Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
