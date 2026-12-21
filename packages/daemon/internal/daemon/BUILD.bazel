@@ -90,6 +90,7 @@ go_library(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/githubrate",
