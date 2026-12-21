@@ -66,7 +66,14 @@ Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--deadline` sets the Job deadline in seconds (default `7200`).
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
 The slack defaults to 3600 seconds.
-`--cpu` and `--memory` set requests and limits (defaults `8` and `32Gi`).
+`--cpu`, `--memory` and `--disk` set the test container's requests and limits.
+The defaults are `8`, `14Gi` (`31Gi` with `--race`) and `20Gi`.
+`--disk` is the container's ephemeral storage, in whole GiB; the `/scratch` volume gets it less 2 GiB.
+Each memory and disk default is the largest use sampled from the runs that took it, 2026-12-14 to 2026-12-20, plus a tenth: 12.5 GiB of memory without `--race`, 27.8 GiB with it, and 17.6 GiB of disk.
+The runs without `--race` had 2 to 8 CPUs; a larger `--cpu` runs more tests at once, so pass a larger `--memory` with it.
+Some runs need more: from 2026-12-11 to 2026-12-13, whole packages under `--race` used all 32 GiB of their limit, and a long store test wrote 33.9 GiB.
+A Job that runs out of memory fails with exit code 137, and one that runs out of disk is evicted.
+Pass a larger `--memory` or `--disk` for such runs.
 `--session` and `--session-title` identify the session on the Job.
 The session defaults to `OMP_SESSION_ID`, and the title defaults to the session title reported by Envoy.
 When Envoy cannot report the title, the Job uses `Daemon Go test Job`.

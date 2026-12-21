@@ -1532,6 +1532,94 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(secondConfig.run).not.toBe(config.run);
 });
 
+// Each default is the largest memory or disk use sampled from the runs that took it, 2026-12-14 to
+// 2026-12-20, plus a tenth, with its own memory under --race (daemon-go-job.sh's header); a caller
+// that needs more passes its own.
+test("dry-run requests the measured defaults, a larger memory under --race, and --cpu, --memory and --disk replace them", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  const settings = validSettings(dir);
+  type Manifest = {
+    spec: {
+      template: {
+        spec: {
+          volumes: { name: string; emptyDir?: { sizeLimit?: string } }[];
+          containers: {
+            name: string;
+            resources: { requests: Record<string, string>; limits: Record<string, string> };
+          }[];
+        };
+      };
+    };
+  };
+  const render = (name: string, extra: string[]) => {
+    const out = join(dir, name);
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/admit:TestFirst",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--dry-run",
+        ...extra,
+        "--out",
+        out,
+      ],
+      { LEGION_BUILD_JOB_SETTINGS: settings, PATH: `${bin}:${process.env.PATH}` }
+    );
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    const pod = (Bun.YAML.parse(readFileSync(join(out, "job.yaml"), "utf8")) as Manifest).spec
+      .template.spec;
+    const test = pod.containers.find((container) => container.name === "test");
+    return {
+      requests: test?.resources.requests,
+      limits: test?.resources.limits,
+      scratch: pod.volumes.find((volume) => volume.name === "scratch")?.emptyDir?.sizeLimit,
+    };
+  };
+  const shape = (cpu: string, memory: string, disk: string, scratch: string) => {
+    const amounts = { cpu, memory, "ephemeral-storage": disk };
+    return { requests: amounts, limits: amounts, scratch };
+  };
+  expect(render("defaults", [])).toEqual(shape("8", "14Gi", "20Gi", "18Gi"));
+  expect(render("race", ["--race"])).toEqual(shape("8", "31Gi", "20Gi", "18Gi"));
+  // --memory wins over the --race default whichever flag comes first.
+  expect(render("race-memory", ["--memory", "24Gi", "--race"])).toEqual(
+    shape("8", "24Gi", "20Gi", "18Gi")
+  );
+  expect(render("larger", ["--cpu", "16", "--memory", "40Gi", "--disk", "50Gi"])).toEqual(
+    shape("16", "40Gi", "50Gi", "48Gi")
+  );
+});
+
+test("the client refuses a --disk that is not a whole number of GiB of at least 3", () => {
+  for (const disk of ["30G", "31.5Gi", "031Gi", "2Gi", "0Gi", "Gi"]) {
+    const result = run(
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestFirst",
+      "--disk",
+      disk,
+      "--out",
+      "/nonexistent"
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain("--disk must be whole GiB");
+  }
+});
+
 /**
  * Writes a ci-tools manifest beside `dir` whose nats-server rows name release tarballs of `server`,
  * at the github.com addresses of the real rows, which the CI_TOOLS_GITHUB_BASE seam set to

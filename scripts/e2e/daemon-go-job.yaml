@@ -51,7 +51,8 @@ spec:
         fsGroup: 1000
       volumes:
         - name: scratch
-          emptyDir: {sizeLimit: 58Gi}
+          emptyDir:
+            sizeLimit: ${SCRATCH}
         # The worker image's /var/run/legion/private is a root-owned, empty mount point that an
         # issue pod binds each role's own private directory over (packages/daemon/docker's
         # worker.Dockerfile). The leak guard of `legion gh`, of the relay and of the push step makes
@@ -134,8 +135,8 @@ spec:
             requests:
               cpu: ${CPU}
               memory: ${MEMORY}
-              ephemeral-storage: 60Gi
+              ephemeral-storage: ${DISK}
             limits:
               cpu: ${CPU}
               memory: ${MEMORY}
-              ephemeral-storage: 60Gi
+              ephemeral-storage: ${DISK}
