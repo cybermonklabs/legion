@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  The merge bot counts the assignee's acceptance of a pull request if no step from the
-  issue's Legion daemon names that pull request. Acceptance must be at the current head
-  or at an earlier head followed only by merges of the base.
+  The merge bot counts the assignee's acceptance if no Legion daemon step names the pull request.
+  Both acceptance readers count a daemon's run if Dispatch admitted its write, including a run
+  from another project's daemon. Acceptance must be at the current head or at an earlier head
+  followed only by merges of the base.
 time: 2026-12-21T02:31:28Z
 custom:
     Issue: INFRA-7964

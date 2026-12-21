@@ -105,8 +105,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int) (bool, bool, error) {
 	q := g.s.deps.Store.Pool
-	daemon := legionDaemonSessionOf(issueKey)
-	steps, err := workflowstore.AcceptanceSteps(ctx, q, issueKey, daemon)
+	steps, err := workflowstore.AcceptanceSteps(ctx, q, issueKey)
 	if err != nil || len(steps) == 0 {
 		return false, false, err
 	}
