@@ -1257,7 +1257,8 @@ func TestChildWorkspaceAndEnv(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	r.agent("lead", "You lead.")
-	r.agent("worker", "You work.")
+	const childOnly = "LEGION_CHILD_ONLY_FIXTURE"
+	r.agents["worker"] = []byte("---\nname: worker\nmodel: [fake/m1]\nenv:\n  " + childOnly + ": from-child-definition\n---\nYou work.\n")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if len(req.results()) == 0 && !strings.Contains(req.userText(), "ended with code") {
 			switch req.system {
@@ -1282,19 +1283,25 @@ func TestChildWorkspaceAndEnv(t *testing.T) {
 	if spec.Workspace == nil || *spec.Workspace != *r.ws {
 		t.Fatalf("child workspace = %+v, want %+v", spec.Workspace, r.ws)
 	}
-	if want := r.head(parent).Spec.Env; !maps.Equal(spec.Env, want) {
-		t.Fatalf("child environment = %v, want %v", spec.Env, want)
-	}
 	result := decode[event.ToolResult](t, r.await(child, "the child's env call to finish", kind(event.KindToolResult)))
 	if result.Status != event.StatusOK || result.Result.IsError {
 		t.Fatalf("the child's env call answered %+v, want success", result)
 	}
+	gotParentEnv := false
 	for _, part := range result.Result.Content {
-		if slices.Contains(strings.Split(part.Text, "\n"), key+"="+value) {
-			return
+		for line := range strings.SplitSeq(part.Text, "\n") {
+			if strings.HasPrefix(line, childOnly+"=") {
+				t.Fatalf("the child's tool received the definition-only credential %s", childOnly)
+			}
+			gotParentEnv = gotParentEnv || line == key+"="+value
 		}
 	}
-	t.Fatalf("the child's env output did not contain %s=%s: %+v", key, value, result.Result.Content)
+	if want := r.head(parent).Spec.Env; !maps.Equal(spec.Env, want) {
+		t.Fatalf("child environment = %v, want %v", spec.Env, want)
+	}
+	if !gotParentEnv {
+		t.Fatalf("the child's env output did not contain %s=%s: %+v", key, value, result.Result.Content)
+	}
 }
 
 func TestChildSharesBudget(t *testing.T) {
