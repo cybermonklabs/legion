@@ -117,7 +117,7 @@ func unreadableCount(t *testing.T, registry *metrics.Registry) int64 {
 	return 0
 }
 
-// The C5 shape: the current owner's record S at 3, then a validation record at 9 that expects 0,
+// The B9a shape: the current owner's record S at 3, then a validation record at 9 that expects 0,
 // stored over S as a deposed owner's is under the server's fault, and the reader's own validation
 // record at 11; each between them is a message of another subject.
 func raceLeader() *scriptedLeader {
