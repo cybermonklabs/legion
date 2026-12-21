@@ -520,6 +520,39 @@ func TestAStopTheLauncherRefusesEndsNoStartsWait(t *testing.T) {
 	testwait.Eventually(t, "the started child to run", func() bool { _, err := os.Stat(marker); return err == nil })
 }
 
+func TestAProjectedCredentialCheckBelongsToTheLiveChild(t *testing.T) {
+	t.Parallel()
+	root := credentialFiles(t, "ghs_implement", "implement")
+	c := newCredentialCase(t, Config{GHDir: root})
+	check := shimwire.LauncherCredentialCheck{
+		ID: "read-owner-slot", Generation: 1, HostsFile: "sjawhar/" + ghconfig.HostsFile,
+		TokenDigest: shimwire.GitHubTokenDigest("ghs_review"),
+	}
+	if got := c.m.checkCredential(check); got.OK {
+		t.Fatalf("a check without a running generation proved the slot ready: %+v", got)
+	}
+	if got := c.start(t.Context(), 1, root, nil, startMark{received: time.Now()}); !got.OK {
+		t.Fatalf("start the generation to check: %+v", got)
+	}
+	if got := c.m.checkCredential(check); got.OK || got.Error != "" {
+		t.Fatalf("the slot still holds the implement App, want not ready without a failed read: %+v", got)
+	}
+	writeHosts(t, root, "ghs_review", "review")
+	if got := c.m.checkCredential(check); !got.OK || got.ID != check.ID {
+		t.Fatalf("the same live child now reads the review App: %+v", got)
+	}
+	stale := check
+	stale.Generation = 2
+	if got := c.m.checkCredential(stale); got.OK {
+		t.Fatalf("the live child's files proved readiness for another generation: %+v", got)
+	}
+	stale = check
+	stale.HostsFile = "../hosts.yml"
+	if got := c.m.checkCredential(stale); got.OK || got.Error == "" {
+		t.Fatalf("a check outside the slot was not refused: %+v", got)
+	}
+}
+
 // credentialExpiry is the expiry every case's hosts.yml names; nothing reads it.
 var credentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 

@@ -202,6 +202,48 @@ func (f *fakeServerRuntime) spec(t *testing.T, role claim.Role) runtime.SpawnSpe
 	return spec
 }
 
+func TestOwnerSlotChecksCredentialBeforeDelivery(t *testing.T) {
+	t.Parallel()
+	f := newFakeServerRuntime(t, staticCredential, slog.New(slog.DiscardHandler))
+	loc, err := f.Spawn(t.Context(), f.spec(t, claim.RoleArchitect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.SlotHoldsCredential(t.Context(), loc, claim.RoleArchitect); got != nil {
+		t.Fatalf("the live owner can read its default App: %v", got)
+	}
+	if got := f.SlotHoldsCredential(t.Context(), loc, claim.RoleImplementer); !errors.Is(got, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the slot claimed implement readiness with its review credential: %v", got)
+	}
+	if err := f.WriteSlotCredential(t.Context(), loc, claim.RoleImplementer, nil); err != nil {
+		t.Fatalf("prepare the live owner's slot for implementation: %v", err)
+	}
+	if got := f.SlotHoldsCredential(t.Context(), loc, claim.RoleImplementer); got != nil {
+		t.Fatalf("the owner does not see the implement App after the write: %v", got)
+	}
+	stale := loc
+	stale.Incarnation = "1:1"
+	if err := f.WriteSlotCredential(t.Context(), stale, claim.RoleArchitect, nil); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("a different incarnation's request was not refused: %v", err)
+	}
+	if got := f.SlotHoldsCredential(t.Context(), loc, claim.RoleImplementer); got != nil {
+		t.Fatalf("the stale request changed the running pane's credential: %v", got)
+	}
+	if err := f.WriteSlotCredential(t.Context(), loc, claim.RoleArchitect, nil); err != nil {
+		t.Fatalf("restore the default App: %v", err)
+	}
+	if got := f.SlotHoldsCredential(t.Context(), loc, claim.RoleImplementer); !errors.Is(got, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the removed implement credential still passes the check: %v", got)
+	}
+	withdrawn := func(context.Context) (bool, error) { return false, nil }
+	if err := f.WriteSlotCredential(t.Context(), loc, claim.RoleImplementer, withdrawn); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("a withdrawn implementation changed its pane's credential: %v", err)
+	}
+	if got := f.SlotHoldsCredential(t.Context(), loc, claim.RoleArchitect); got != nil {
+		t.Fatalf("the withdrawn write displaced the review App: %v", got)
+	}
+}
+
 // pairs are the -e pairs of the one new-window the fake server answered, NAME=value.
 func (f *fakeServerRuntime) pairs(t *testing.T) []string {
 	t.Helper()

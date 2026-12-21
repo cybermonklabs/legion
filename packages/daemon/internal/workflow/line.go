@@ -218,16 +218,14 @@ func (w Walk) placeIn(p phase.Phase) (record.TaskPlace, bool) {
 	return w.Place, true
 }
 
-// endingRole is the role whose step a move of w's task out of from ends. For a run with plan rows
-// at step it is the role the step at the task's place names, as the plan's running steps read it
-// (record.StoredPlan.Running), so a step of the task is never read as another task's step at the
-// same phase, nor as the task's other step that runs as step; everywhere else it is the role that
-// works the first place of w's line that runs as from (record.PlaceRole over w's step there,
-// PlaceOf), which on a walk with no plan rows is today's step there (record.TodaysSteps): the
-// architect at admitted, which no step runs, and none where w's line holds no place of from.
+// endingRole is the claim's role at the task's current place, not the role named by another place
+// of the same phase. When the walk is not at from, the first place of from supplies the role.
+// Admitted is the architect's work outside the steps of the task.
 func (w Walk) endingRole(from phase.Phase) claim.Role {
-	if w.Stored && from == phase.Step && w.Place.Kind == record.PlaceStep && w.Place.Position >= 1 && w.Place.Position <= len(w.Steps) {
-		return claim.Role(w.Steps[w.Place.Position-1].Role)
+	if w.Stored && w.Place.Kind == record.PlaceStep {
+		if place, ok := w.placeIn(from); ok {
+			return record.PlaceRoleAt(w.Steps, place)
+		}
 	}
 	if from == phase.Admitted {
 		return claim.RoleArchitect

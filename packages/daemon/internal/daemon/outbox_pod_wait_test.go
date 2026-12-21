@@ -296,11 +296,8 @@ func retriedAfter(row record.OutboxRow, err error, at time.Time) record.OutboxRo
 	return row
 }
 
-// A legacy/injected alias start of a plan role judges the pod by its actual slot alone.
-// This fixture deliberately puts prober on the implementer's claim; a new workflow start of
-// `implementer:a prober:a` instead uses prober's own claim (record.StepRunClaim,
-// PlanStep.OfAnotherRole).
-// A missing alias slot still waits and names that slot, not the step's role.
+// A keyed start of a plan role judges the pod by the key's physical slot. The fixture's
+// implementer:a and prober:a share one slot. A missing slot waits and names that slot.
 //
 // The fault it guards: the start waits for the pod's update round, naming prober as the role of
 // its step.

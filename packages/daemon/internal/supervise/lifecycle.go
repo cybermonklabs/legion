@@ -67,12 +67,16 @@ type StartWork struct {
 	Generation uint64
 	PlanTask   string
 	Agent      plan.AgentID
+	Role       claim.Role
+	Entry      int64
 	Obligation StartObligation
 }
 
 // kept is the start as the claim keeps it, without its admission-only agent.
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
+	start.Role = ""
+	start.Entry = 0
 	return start
 }
 
@@ -88,7 +92,7 @@ var ErrStartLeft = errors.New("this start's step no longer stands: its run ended
 // (stepStands), nil where it is or names none, and the read's error where the record could not be
 // read. It runs under the machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
+	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask, Role: start.Role, Entry: start.Entry})
 	if err != nil {
 		return err
 	}
@@ -169,6 +173,12 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	c := m.stored()
 	c.Start = start.kept()
+	if start.Role != "" && c.Role != start.Role {
+		if c.SessionRun.Role == "" && c.Session != "" {
+			c.SessionRun.Role = c.Role
+		}
+		c.takeRole(start.Role)
+	}
 	// The decision that brings the claim back clears the step-suspension mark: this start readies it
 	// for its step's own agent, which holds the session from here or begins a new one, so no start
 	// that names no agent is to leave it suspended for a step again (Claim.StepSuspended).
@@ -209,6 +219,12 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	m.recorded(ctx, nil)
 	m.claim.TreeEpoch, m.claim.Start, m.claim.StepSuspended = bound.TreeEpoch, start.kept(), false
+	if m.claim.Role != c.Role {
+		m.claim.Role, m.claim.RoleEntries = c.Role, c.RoleEntries
+		m.claim.SessionRun.Role = c.SessionRun.Role
+		m.claim.GivenEntry, m.claim.ServedEntry, m.claim.Handshake = c.GivenEntry, c.ServedEntry, c.Handshake
+		m.committing = rolePhase{}
+	}
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)

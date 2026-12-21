@@ -67,21 +67,20 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 	return step, true
 }
 
-// tellOwnersAcceptance tells the owner of issue its acceptance at the start of the step's run,
-// the move into accepting or a parent's return from awaiting_children to it (start): one
-// owner-step with the run the start just counted and told(at), the whole task the agent of the
-// step would get, composed from where the work stands (standingPart), with pull, the pull request
-// of s's task as the start has it (taskPull). An issue that stands at no acceptance of the owner's
-// tells nothing.
+// tellOwnersAcceptance tells the issue owner the newly started step, including the run whose
+// identity its completion must name. The start's pull request selection supplies the task.
 func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, told func(Standing) string) error {
 	issue := s.issue
-	step, ok := ownersAcceptance(s)
-	if !ok {
+	step, ok := standingStep(s)
+	if !ok || step.place.Kind != record.PlaceStep || s.walk.endingRole(step.at) != claim.RoleArchitect {
 		return nil
 	}
-	latest, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
+	latest, found, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return err
+	}
+	if !found || latest.Mark != record.RunOpen || latest.Ref.Generation() != issue.Generation {
+		return nil
 	}
 	at, err := e.standingPart(ctx, tx, s, nil, pull)
 	if err != nil {
@@ -90,17 +89,11 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 	return e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), told(at))
 }
 
-// tellOwner queues the one notice owner-step of step, the owner's acceptance of issue, to the
-// owner (record.OwnerStepNotice): the step's role, the phase of the step (accepting), task, the
-// text the owner is told to work, as its Reason, and the run it tells, the step's place and starts,
-// the count of starts that began its run (record.Notice.OwnerStep), which the daemon's executor
-// holds the notice to, so a notice of a run that ended is never delivered. A later version of the
-// plan can change the text of the task's block while the notice waits, so the executor publishes
-// the Reason with the text the plan in force gives at the publish in its owners part (WithTaskText,
-// the daemon's deliverNotice), as the daemon's send of a held task does. It is the one writer of
-// the notice.
+// tellOwner queues the task and exact run on the issue's own architect's topic. The outbox
+// rechecks the run and reads its current task text just before it sends the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	run := step.place.Notice(starts)
+	run.Generation = issue.Generation
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at,
 		Reason: task, OwnerStep: &run})
 }

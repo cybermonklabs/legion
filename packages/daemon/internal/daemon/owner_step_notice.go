@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
-const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
+const ownerStepStaleLine = "outbox owner-step finished undelivered: its run is no longer open"
 
 // ownerStepRuns says whether the notice's stored run of the current generation remains open
 // and the issue stands unheld. An ended run or a held issue makes the notice stale.
@@ -33,6 +36,58 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
 	return runs, nil
+}
+
+// prepareOwnerStep verifies the live architect's App before the outbox tells it to work. An
+// earlier launch's check or a withdrawn run cannot authorize delivery.
+func (r *outbox) prepareOwnerStep(ctx context.Context, issue string, step record.NoticeStep, owner supervise.Claim) (bool, error) {
+	if step.Generation == 0 || r.supervisor == nil {
+		return true, nil
+	}
+	slot, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
+	if !ok {
+		return true, nil
+	}
+	var role claim.Role
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issueRow, err := r.records.Issue(ctx, tx, issue)
+		if err != nil || issueRow == nil || issueRow.Hold != nil {
+			return err
+		}
+		run, found, err := r.records.RunOfNotice(ctx, tx, issue, step)
+		if err != nil || !found || run.Mark != record.RunOpen || run.Claim != owner.Token {
+			return err
+		}
+		role = claim.Role(run.Kept.Role)
+		if role == "" || role == "acceptance" {
+			role = claim.RoleArchitect
+		}
+		return nil
+	})
+	if err != nil || role == "" {
+		return false, err
+	}
+	if owner.Locator == nil {
+		return false, fmt.Errorf("%w: %s has not started the owner slot", errNoticeWaits, owner.Token)
+	}
+	if err = slot.WriteSlotCredential(ctx, *owner.Locator, role, func(ctx context.Context) (bool, error) {
+		return r.ownerStepRuns(ctx, issue, step)
+	}); err == nil {
+		err = slot.SlotHoldsCredential(ctx, *owner.Locator, role)
+	}
+	switch {
+	case errors.Is(err, runtime.ErrAwaitsPodUpdate) && role == claim.RoleArchitect:
+		// A launcher that cannot check a live credential could not have acquired an elevated App.
+	case errors.Is(err, runtime.ErrSlotCredentialPending) || errors.Is(err, runtime.ErrAwaitsPodUpdate):
+		return false, fmt.Errorf("%w: %s's %s credential is not ready: %w", errNoticeWaits, owner.Token, role, err)
+	case err != nil:
+		return false, err
+	}
+	current := r.supervisedClaim(owner.Token).Claim
+	if current.Locator == nil || current.Locator.Incarnation != owner.Locator.Incarnation || current.Session != owner.Session {
+		return false, fmt.Errorf("%w: %s's owner slot changed before delivery", errNoticeWaits, owner.Token)
+	}
+	return r.ownerStepRuns(ctx, issue, step)
 }
 
 // ownerStepTold records on the run step names whom its owner-step reached

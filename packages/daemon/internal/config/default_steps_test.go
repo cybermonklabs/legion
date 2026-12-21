@@ -72,13 +72,11 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	if got := cfg.Projects["DEMO"].RunsByDefault(); !reflect.DeepEqual(got, todaysSteps(t)) {
 		t.Fatalf("DEMO, which names none, runs %+v, want today's line", got)
 	}
-	// A step's key names the agent that does it, so a key is taken on a role but acceptance; the
-	// key owner on a role but acceptance, and any other key on acceptance, are refused below.
-	keyed, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, reviewer:r]}")), noEnv)
+	keyed, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer:owner, reviewer:r, acceptance:owner]}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load of a key: %v", err)
 	}
-	if got, want := keyed.Projects["ACME"].DefaultSteps, []plan.Step{{Role: "implementer"}, {Role: "reviewer", Key: "r"}}; !reflect.DeepEqual(got, want) {
+	if got, want := keyed.Projects["ACME"].DefaultSteps, []plan.Step{{Role: "implementer", Key: "owner"}, {Role: "reviewer", Key: "r"}, {Role: "acceptance", Key: "owner"}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("DefaultSteps of a key = %+v, want %+v", got, want)
 	}
 
@@ -115,8 +113,6 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		{name: "a cause of each check", value: "[checker, reviewer]",
 			refusal: "projects.ACME.default_steps: task default has no step implementer and needs no task, so its steps have no work to read." + yet +
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
-		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
-			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
 		{name: "a key on acceptance but owner", value: "[implementer, acceptance:r]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the key r." + yet},
 		{name: "a word outside the grammar", value: "[implementer, Reviewer]",

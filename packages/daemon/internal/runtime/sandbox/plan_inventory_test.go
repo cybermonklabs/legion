@@ -29,15 +29,14 @@ func (s inventoryStore) PlanAgents(ctx context.Context, project, issue string) (
 	return s.plans.PlanAgents(ctx, project, issue)
 }
 
-// An existing implementer claim builds a pod with the prober's own slot before that claim starts.
-// Adding the same plan to an older pod detects that slot as drift. Both paths read real named
-// steps and role definitions; a shared stored key is not a shared effective claim slot.
-func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *testing.T) {
+// A step of another role uses the same slot even in a pod that existed before the plan.
+// Its launch must still install the new role's App in that slot.
+func TestTheProductionPlanInventoryReusesTheSlotOfASharedKey(t *testing.T) {
 	t.Parallel()
 	for _, addedLater := range []bool{false, true} {
-		name := "the existing claim builds all effective slots"
+		name := "the plan is present at the first launch"
 		if addedLater {
-			name = "the older pod lacks the newly planned slot"
+			name = "the plan is registered in an existing pod"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -73,28 +72,15 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if addedLater {
-				drift, err := g.r.PodSlotsDrift(g.ctx, testTree, before.Sandbox.PodUID)
-				if err != nil || !slices.ContainsFunc(drift, func(reason runtime.DriftReason) bool {
-					return reason.Kind == runtime.DriftRoles && strings.Contains(reason.Text, "prober")
-				}) {
-					t.Fatalf("the older pod's slot drift = %+v, %v, want missing prober", drift, err)
-				}
-				return
+			loc := before
+			if !addedLater {
+				loc = g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 			}
-			loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-			want := append(slices.Clone(claim.Roles), claim.Role("prober"))
-			if got := builtRoles(g.pod(loc.Sandbox.Name).Spec); !slices.Equal(got, want) {
-				t.Fatalf("the pod built by the implementer has slots %v, want %v", got, want)
+			if got := builtRoles(g.pod(loc.Sandbox.Name).Spec); !slices.Equal(got, claim.Roles) {
+				t.Fatalf("the pod has slots %v, want only the configured slots %v", got, claim.Roles)
 			}
-			secret := g.secret(roleSecretName(loc.Sandbox.Name, "prober"))
-			if secret == nil {
-				t.Fatal("the pod has no prober Secret")
-			}
-			owner := string(secret.Data[GitHubDefaultKey])
-			// The rig's leases are refusingOwnerTokens': a role of the type testing acts as the review App.
-			if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != "ghs_"+string(appauth.Review)+"_"+strings.ToLower(owner)+"_write" {
-				t.Fatalf("the prober's credential = %q, %v, want the review App's write lease on %s", token, err, owner)
+			if drift, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.PodUID); err != nil || len(drift) != 0 {
+				t.Fatalf("the pod's slot drift = %+v, %v, want none for a second role on the same slot", drift, err)
 			}
 			var prober claim.Token
 			if err := store.Transact(g.ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -104,19 +90,21 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 				}
 				prober, err = record.StepRunClaim(testProject, testTree, "prober", stored.Steps["a"][1], true)
 				return err
-			}); err != nil || prober != "legion-legion-legion-208-prober" {
-				t.Fatalf("StepRunClaim = %s, %v, want the prober's own claim", prober, err)
+			}); err != nil || prober != deploymentImplementer {
+				t.Fatalf("StepRunClaim = %s, %v, want the key's claim %s", prober, err, deploymentImplementer)
 			}
-			if _, lack := g.r.PodLacks(testTree, "prober", "prober"); lack.Any() {
-				t.Fatalf("the actual prober start would wait for its slot: %+v", lack)
+			if _, lack := g.r.PodLacks(testTree, "implementer", "prober"); lack.Any() {
+				t.Fatalf("the prober would wait for a new slot: %+v", lack)
 			}
 			spec := testSpec(t, prober, "prober", testTree)
 			spec.PlanRole = true
-			if started := g.spawn(spec); started.Sandbox.PodUID != loc.Sandbox.PodUID {
+			if started := g.resumeNext(loc, &spec); started.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Fatalf("the prober started in pod %s, want the existing pod %s", started.Sandbox.PodUID, loc.Sandbox.PodUID)
 			}
-			if drift, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.PodUID); err != nil || len(drift) != 0 {
-				t.Fatalf("the complete pod's slot drift = %+v, %v, want none", drift, err)
+			secret := g.secret(roleSecretName(loc.Sandbox.Name, "implementer"))
+			owner := string(secret.Data[GitHubDefaultKey])
+			if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != "ghs_"+string(appauth.Review)+"_"+strings.ToLower(owner)+"_write" {
+				t.Fatalf("the prober's slot does not hold the review App: %v", err)
 			}
 		})
 	}

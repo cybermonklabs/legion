@@ -294,13 +294,9 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 // An owner's plan is registered and replaced through the whole daemon before its gate opens.
 // Version 1 names checker:k after a's implementer; version 2, the owner's upload of plan.md over
 // version 1's token (a quote edit cannot reach a block's steps attribute), changes it to tester:k,
-// retaining the name checker. No current plan role or claim names checker. Task b's independent
-// implementer keeps working while a's tester starts on the tester's own claim and passes, and b
-// can then pass too. The runtime never launches the checker's claim.
-//
-// Control: omitting Deployment from engineConfig leaves the engine's reservation catalogue at
-// Legion's roles alone. The tester's stored start then names the checker's token, not the tester's.
-func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T) {
+// retaining the name checker. The tester's work stays on the named claim and its own role changes
+// to tester; the independent implementation of task b is not held by that change.
+func TestAKeyWithADeploymentRolesNameKeepsItsClaimWhenTheRoleChanges(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Roles = deploymentRoles(t)
@@ -384,12 +380,12 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 		}
 		return started != ""
 	})
-	if claim.Token(started) != tester {
-		t.Fatalf("k's tester step of %s started on %s, want the tester's own claim %s, never the checker's %s", r.key, started, tester, checker)
+	if claim.Token(started) != checker {
+		t.Fatalf("k's tester step of %s started on %s, want its retained claim %s", r.key, started, checker)
 	}
 	agent, step := r.nextStep("a's tester to start while b's implementer keeps working")
-	if agent.token != tester || agent.role != claim.RoleTester || step.task != "a" || step.place != 2 || step.phase != string(phase.Testing) {
-		t.Fatalf("a's tester step reached %s (%s) on %+v, want step 2 on the tester's own claim %s", agent.token, agent.role, step, tester)
+	if agent.token != checker || agent.role != claim.RoleTester || step.task != "a" || step.place != 2 || step.phase != string(phase.Testing) {
+		t.Fatalf("a's tester step reached %s (%s) on %+v, want step 2 on %s as tester", agent.token, agent.role, step, checker)
 	}
 	if sibling := r.taskRows()["b"]; sibling.state != record.TaskRunning || sibling.wait != record.StepWaitNone || !sibling.open {
 		t.Fatalf("while a's tester works, b stands %+v; want its independent step still running with no wait", sibling)
@@ -403,18 +399,18 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 	}
 	held := claimRoles()
 	b := starts["b"].agent
-	if _, ok := held[checker]; ok || held[implementer] != claim.RoleImplementer || held[tester] != claim.RoleTester ||
-		b.token == tester || b.token == implementer || held[b.token] != claim.RoleImplementer {
-		t.Fatalf("the claims of %s = %v, want distinct implementers %s/%s and tester %s, and no checker %s",
-			r.key, held, implementer, b.token, tester, checker)
+	if _, ok := held[tester]; ok || held[implementer] != claim.RoleImplementer || held[checker] != claim.RoleTester ||
+		b.token == checker || b.token == implementer || held[b.token] != claim.RoleImplementer {
+		t.Fatalf("the claims of %s = %v, want distinct implementers %s/%s and tester on %s, and no separate tester claim",
+			r.key, held, implementer, b.token, checker)
 	}
 	bStep, _ := taskStepOf(starts["b"].prompt)
 	r.workStep(b, bStep)
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "b's independent implementer to pass its task", func() bool {
 		return r.taskRows()["b"].state.StepsPassed()
 	})
-	if spawns, resumes := r.launchCount(checker, "Spawn"), r.launchCount(checker, "Resume"); spawns+resumes != 0 {
-		t.Fatalf("the runtime launched the checker's claim %s %d times, want none", checker, spawns+resumes)
+	if spawns, resumes := r.launchCount(checker, "Spawn"), r.launchCount(checker, "Resume"); spawns != 1 || resumes != 0 {
+		t.Fatalf("the runtime spawned and resumed %s %d and %d times, want one spawn", checker, spawns, resumes)
 	}
 }
 

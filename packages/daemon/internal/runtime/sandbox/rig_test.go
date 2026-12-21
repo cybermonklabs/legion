@@ -807,6 +807,7 @@ type rig struct {
 	holdStart <-chan struct{}
 	// legacyCredentialHello omits CredentialWait for a launcher built before the wait.
 	legacyCredentialHello bool
+	credentialCheck       func(shimwire.LauncherCredentialCheck) bool
 	// leakCheckTag and leakCheckInstalled are what every fake launcher's hello says of the shared
 	// public leak check: its pin, "" for none, and whether it holds that pin installed
 	// (withLeakCheckHello). refuseLeakCheck, when set, is the cause every fake launcher answers
@@ -2056,8 +2057,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		ReadsWorkspace:  g.readsWorkspace,
+		CredentialWait:  !g.legacyCredentialHello,
+		CredentialCheck: g.credentialCheck != nil,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -2122,6 +2124,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 					installed = installed || len(checks[command.ID]) == command.Count
 					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, OK: true, Installed: installed})
 				}
+			case shimwire.LauncherCredentialCheck:
+				ok := g.credentialCheck != nil && command.Generation == running && g.credentialCheck(command)
+				_ = writer.WriteFrame(shimwire.LauncherCredentialCheckResult{ID: command.ID, OK: ok})
 			case shimwire.WorkspaceWork:
 				answer := g.workspaceAnswer
 				if g.workspaceReading != nil {

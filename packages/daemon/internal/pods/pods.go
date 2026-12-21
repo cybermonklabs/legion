@@ -346,23 +346,20 @@ func StepRoleSQL(key, generation string) string {
 // its row carries the step for the one read of a merge as the retro: a parent held for its children
 // before both, which stands at its retro on every line (record.RunningOf). Role, Key, Agent and At
 // are that step's role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent and
-// Position), and OfAnotherRole whether that step is of another role than its agent's own
-// (OfAnotherRoleSQL, record.PlanStep.OfAnotherRole), each empty, zero or false where the task has
-// no such step: a retro or a merge of a task with no step of the type implementation. Lead is the
+// Position), each empty or zero for a retro or merge with no implementation step. Lead is the
 // role of the step at the task's place, the first step of a join, whose phase each step of the join
 // stands at; Role itself for a step joined to none, and empty for a retro and a merge. It holds the
 // rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
 type RunningRow struct {
-	Task          string `json:"task"`
-	Held          bool   `json:"held"`
-	Kind          string `json:"kind"`
-	Position      int    `json:"position"`
-	Role          string `json:"role"`
-	Key           string `json:"key"`
-	Agent         string `json:"agent"`
-	At            int    `json:"at"`
-	OfAnotherRole bool   `json:"of_another_role"`
-	Lead          string `json:"lead"`
+	Task     string `json:"task"`
+	Held     bool   `json:"held"`
+	Kind     string `json:"kind"`
+	Position int    `json:"position"`
+	Role     string `json:"role"`
+	Key      string `json:"key"`
+	Agent    string `json:"agent"`
+	At       int    `json:"at"`
+	Lead     string `json:"lead"`
 	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
 	// task's wait for its agent (the id of its await-agent effect), zero for a legacy wait or none.
 	AgentWaitEffect int64 `json:"agent_wait_effect"`
@@ -450,8 +447,6 @@ func AgentWaitersColumn(key, generation string) string {
 // by the place of each step. A step joins the step at the task's place where every step after that
 // place up to it runs together with the step before it (plan_steps.together), and the step of a
 // retro and of a merge is the task's last of the type implementation.
-// Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
-// reads its claim once. Join those materialized roles as a set, not a per-step subquery.
 // The parenthesized groups keep each concatenation chain short, so the claims walk reads every
 // statement that embeds this text within its depth (internal/textcheck/claimwalk's maxDepth, 64).
 func stepsColumn(key, generation, which, order string) string {
@@ -468,13 +463,11 @@ func stepsColumn(key, generation, which, order string) string {
 		(`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
 			and r.type = 'implementation' and r.position > s.position))) a on true
 			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
-			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)),
-			` + AgentRolesCTE("task_steps") + ` `) +
+			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)) `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
-			`, false)) order by ` + order + `, t.at)
-			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
+			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect)
+			order by ` + order + `, t.at) from task_steps t), '[]') end`)
 }
 
 // ClaimRolesOf lists canonical role-claim identities from the deployment, including Legion's
@@ -528,7 +521,7 @@ func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) b
 // order record.NameAgents names new agents in. AgentRolesSQL applies this expression only after
 // deduplicating the agents a read needs. A stored run's worker remains its own recorded claim,
 // independent of later plan changes.
-// The parenthesized groups here and in AgentRolesSQL, AgentRoleJoinSQL and OfAnotherRoleSQL keep
+// The parenthesized groups here and in AgentRolesSQL keep
 // each concatenation chain short, so the claims walk reads every statement that embeds them within
 // its depth (internal/textcheck/claimwalk's maxDepth, 64).
 func AgentRoleSQL(step string) string {
@@ -554,35 +547,14 @@ func AgentRolesCTE(steps string) string {
 	return `agent_roles as materialized (` + AgentRolesSQL(steps) + `)`
 }
 
-// AgentRoleJoinSQL joins the plan step alias step to its agent's row of agent_roles
-// (AgentRolesCTE) as agent_role, by issue, generation and agent. That relation holds one row for
-// each distinct named agent, so the join repeats no step; OfAnotherRoleSQL reads its role.
-func AgentRoleJoinSQL(step string) string {
-	return (`left join agent_roles agent_role on agent_role.issue = ` + step + `.issue`) +
-		(` and agent_role.generation = ` + step + `.generation and agent_role.agent = ` + step + `.agent`)
-}
-
-// OfAnotherRoleSQL compares the plan step alias step with its agent's own role, agent_role.role,
-// which AgentRoleJoinSQL joins. Owner and unnamed migrated steps have no named issue agent. After
-// a run starts, readers take the worker from that run's stored claim.
-func OfAnotherRoleSQL(step string) string {
-	return (`(` + step + `.agent <> '' and ` + step + `.agent_key <> 'owner' and `) +
-		(step + `.role <> agent_role.role)`)
-}
-
 // DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
 // for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
-func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
+func DecodeRunning(_ context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return nil, false, fmt.Errorf("decode the plan rows %s: %w", raw, err)
-	}
-	for i := range rows {
-		row := &rows[i]
-		row.OfAnotherRole = row.OfAnotherRole ||
-			ClaimNameReserved(ctx, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
 	}
 	return rows, true, nil
 }

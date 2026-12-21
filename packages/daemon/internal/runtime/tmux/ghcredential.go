@@ -1,9 +1,12 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -102,24 +105,11 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if role == "" {
 			continue
 		}
-		repo := entry.ghRepo
-		if entry.issue == "" && role != claim.RoleController {
-			recorded, err := r.claimRepository(ctx, token)
-			if err != nil {
-				refreshFailed(fmt.Errorf("the claim's repository: %w", err))
-				continue
-			}
-			repo = recorded
-		}
 		var bundle ghconfig.Bundle
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(ctx, entry.ghDefault)
 		} else {
-			issue := entry.issue
-			if issue == "" {
-				issue, _ = token.IssueKey()
-			}
-			bundle, err = bundles.Bundle(ctx, issue, role, repo)
+			bundle, err = r.treePaneBundle(ctx, bundles, entry, role)
 		}
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
 			continue
@@ -130,12 +120,6 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if err != nil {
 			refreshFailed(err)
 			continue
-		}
-		if !repo.IsZero() {
-			if routed, _, _ := ghconfig.RouteDir(bundle.Pairs, repo.Owner(), repo.Name()); bundle.Default != routed {
-				refreshFailed(fmt.Errorf("the credential's default owner %s is not the pane's own owner %s", bundle.Default, routed))
-				continue
-			}
 		}
 		root := runtime.GHConfigDir(r.stateDir, token)
 		changed, err := r.writeWatchedBundle(entry, root, bundle)
@@ -185,4 +169,147 @@ func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Rol
 		return "", fmt.Errorf("the claim's role: %w", err)
 	}
 	return role, nil
+}
+
+func (r *Runtime) treePaneBundle(ctx context.Context, bundles *appauth.Bundles, entry trackedProcess, role claim.Role) (ghconfig.Bundle, error) {
+	issue, repo := entry.issue, entry.ghRepo
+	if issue == "" {
+		var err error
+		issue, _ = entry.locator.Claim.IssueKey()
+		repo, err = r.claimRepository(ctx, entry.locator.Claim)
+		if err != nil {
+			return ghconfig.Bundle{}, fmt.Errorf("the claim's repository: %w", err)
+		}
+	}
+	bundle, err := bundles.Bundle(ctx, issue, role, repo)
+	if err != nil {
+		return ghconfig.Bundle{}, err
+	}
+	if !repo.IsZero() {
+		if routed, _, _ := ghconfig.RouteDir(bundle.Pairs, repo.Owner(), repo.Name()); bundle.Default != routed {
+			return ghconfig.Bundle{}, fmt.Errorf("the credential's default owner %s is not the pane's own owner %s", bundle.Default, routed)
+		}
+	}
+	return bundle, nil
+}
+
+func (r *Runtime) WriteSlotCredential(ctx context.Context, loc runtime.Locator, role claim.Role, stands func(context.Context) (bool, error)) error {
+	return r.withSlotCredential(ctx, loc, role, func(root, _ string, bundle ghconfig.Bundle) error {
+		if stands != nil {
+			valid, err := stands(ctx)
+			if err != nil {
+				return err
+			}
+			if !valid {
+				return runtime.ErrSlotCredentialPending
+			}
+		}
+		_, err := r.writeBundle(root, bundle, r.pane.Modes())
+		return err
+	})
+}
+
+func (r *Runtime) SlotHoldsCredential(ctx context.Context, loc runtime.Locator, role claim.Role) error {
+	return r.withSlotCredential(ctx, loc, role, func(root, owner string, bundle ghconfig.Bundle) error {
+		expected, err := ghconfig.TokenFromHosts([]byte(bundle.Dirs[owner].Hosts))
+		if err != nil {
+			return err
+		}
+		held, err := ghconfig.DirToken(ghconfig.Dir(root, owner))
+		if err != nil {
+			return err
+		}
+		if held != expected {
+			return runtime.ErrSlotCredentialPending
+		}
+		return nil
+	})
+}
+
+// withSlotCredential resolves the pane's repository before minting, and checks the pane's
+// incarnation under the launch lock before reading or changing the files it uses.
+func (r *Runtime) withSlotCredential(ctx context.Context, loc runtime.Locator, role claim.Role,
+	use func(root, owner string, bundle ghconfig.Bundle) error) error {
+	if r.newGitHubBundles == nil {
+		return nil
+	}
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return err
+	}
+	read := func() (trackedProcess, bool) {
+		r.trackedMu.Lock()
+		defer r.trackedMu.Unlock()
+		entry := r.tracked[loc.Incarnation]
+		if entry == nil || entry.locator.Claim != loc.Claim || entry.locator.Tmux == nil || entry.locator.Tmux.Pane != pane {
+			return trackedProcess{}, false
+		}
+		return *entry, true
+	}
+	entry, found := read()
+	if !found {
+		return runtime.ErrSlotCredentialPending
+	}
+	bundle, err := r.treePaneBundle(ctx, r.newGitHubBundles(), entry, role)
+	if err != nil {
+		return err
+	}
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	if _, found := read(); !found {
+		return runtime.ErrSlotCredentialPending
+	}
+	actual, err := r.verifyPane(ctx, pane, inc)
+	if err != nil {
+		return err
+	}
+	if !actual.verified() {
+		return runtime.ErrSlotCredentialPending
+	}
+	root := runtime.GHConfigDir(r.stateDir, loc.Claim)
+	owner := entry.ghDefault
+	if entry.issue == "" {
+		owner, err = r.adoptedGHOwner(inc, root)
+		if err != nil {
+			return err
+		}
+		// A pane could disappear while /proc was read. Do not treat its successor's files as proof.
+		actual, err = r.verifyPane(ctx, pane, inc)
+		if err != nil {
+			return err
+		}
+		if !actual.verified() {
+			return runtime.ErrSlotCredentialPending
+		}
+	}
+	if _, served := bundle.Dirs[owner]; !served || owner == "" {
+		return fmt.Errorf("the GitHub App has no credential for the pane's configured owner")
+	}
+	return use(root, owner, bundle)
+}
+
+func (r *Runtime) adoptedGHOwner(inc incarnation, root string) (string, error) {
+	data, err := r.readProc(fmt.Sprintf("/proc/%d/environ", inc.pid))
+	if processGone(err) {
+		return "", runtime.ErrSlotCredentialPending
+	}
+	if err != nil {
+		return "", err
+	}
+	var value []byte
+	for len(data) > 0 {
+		var entry []byte
+		entry, data, _ = bytes.Cut(data, []byte{0})
+		if dir, ok := bytes.CutPrefix(entry, []byte("GH_CONFIG_DIR=")); ok {
+			if value != nil {
+				return "", fmt.Errorf("the pane declares GH_CONFIG_DIR twice")
+			}
+			value = dir
+		}
+	}
+	owner, ok := strings.CutPrefix(string(value), root+string(filepath.Separator))
+	if !ok || !ghconfig.IsOwner(owner) {
+		return "", fmt.Errorf("the pane's GH_CONFIG_DIR is not a direct owner directory in its GitHub slot")
+	}
+	return owner, nil
 }

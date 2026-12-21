@@ -46,12 +46,9 @@ import (
 // A step has two names of the agent that works it, which PlaceAgents gives from one plan step, so
 // the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
 // keyed agent is one agent across the tasks of its key. RunsAsAgent names the pre-run claim
-// (PlaceAgents' claimAgent): an own-role step keeps its stored name unless that exact name is
-// reserved for another configured role. A cross-role step or reserved-name collision uses the
-// step role's canonical claim instead (PlanStep.OfAnotherRole). Owner and unnamed migrated steps
-// name no agent; StepRunClaim supplies their role claim. A reader that goes from
-// a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
-// the claim it runs on. Busy-agent readers check both the logical agent and the actual claim —
+// (PlaceAgents' claimAgent): a planned agent keeps one name across roles. Owner and unnamed
+// migrated steps name no agent. A started run's worker comes from the stored run, including
+// where it uses an earlier allocation. Busy-agent readers check both the logical agent and the actual claim —
 // the workflow core's busy read (core/workflow's agentBusy) and its agent waits, and the agent
 // waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
@@ -172,8 +169,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	if row.Kind == PlaceRetro && row.Role == "" {
 		return step
 	}
-	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent),
-		OfAnotherRole: row.OfAnotherRole}, row.Role != "" && row.Kind != PlaceMerge, step.Role)
+	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{AgentKey: row.Key, Agent: claim.Agent(row.Agent)}, row.Role != "" && row.Kind != PlaceMerge, step.Role)
 	return step
 }
 
@@ -189,32 +185,24 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	return claim.Agent(role)
 }
 
-// PlaceAgents returns the logical agent name and the claim name selected before a run starts.
-// Own-role steps keep the stored name, regardless of spelling. Cross-role steps and retained
-// names reserved for another configured role use the step role's own claim (PlanStep.OfAnotherRole).
-// Owner and unnamed migrated steps return two empty names; StepRunClaim supplies their role
-// claim. A place without a plan step returns the canonical role name twice.
-// Design news uses the selected claim name. After a start, readers use the stored run's claim.
+// PlaceAgents returns the logical agent name and the claim name for a new run. A key keeps its
+// stored claim across steps, independent of the role that claim runs next. An unnamed migrated
+// step falls back to the role's claim; a reader of an existing run uses its stored claim.
 func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
 	agent = PlaceAgent(step, planned, role)
-	if !planned || agent == "" || !step.OfAnotherRole {
-		return agent, agent
-	}
-	return agent, claim.RoleAgentName(claim.Role(step.Role))
+	return agent, agent
 }
 
-// StepRunClaim selects the claim for a new run: the token of the name PlaceAgents gives the claim
-// of a planned step (its claimAgent), and role's own token where that name is none (the owner's
-// step, and a planned step whose row holds no name: a release before plan_steps.agent leaves the
-// column's default, the empty string, on every row it writes, store migration
-// 20261128145833_plan_step_agent, and that release ran such a step on its role's own claim) and
-// for a place no plan step works. It is the start's rule alone: a reader of a running step's worker
-// reads the claim the step's stored run names. Existing runs keep the claim they stored, including
-// runs admitted by an earlier release.
+// StepRunClaim selects the worker before a run begins. An owner's step always uses its issue's
+// architect claim, even where the step's work is of another role. A migrated step with no stored
+// agent name uses its own role's claim. A running step keeps the claim recorded on its run.
 func StepRunClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
 	project, err := claim.ProjectToken(project)
 	if err != nil {
 		return "", err
+	}
+	if planned && step.PlanAgent().Owner() {
+		return claim.NewToken(project, issue, claim.RoleArchitect)
 	}
 	if _, agent := PlaceAgents(step, planned, role); planned && agent != "" {
 		return claim.AgentToken(project, issue, agent)
@@ -296,15 +284,15 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 // running steps (stepOfRow, RunningOf), the held tasks (HeldTasks) and the running tasks of a plan
 // (StoredPlan.Running) each read it.
 func PlaceRole(kind string, step PlanStep) claim.Role {
+	if (kind == PlaceStep || kind == PlaceRetro) && step.PlanAgent().Owner() {
+		return claim.RoleArchitect
+	}
 	switch kind {
 	case PlaceMerge:
 		return claim.RoleMerger
 	case PlaceRetro:
 		return claim.RoleImplementer
 	case PlaceStep:
-		if step.PlanAgent().Owner() {
-			return claim.RoleArchitect
-		}
 		return claim.Role(step.Role)
 	}
 	return ""

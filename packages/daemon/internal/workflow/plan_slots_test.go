@@ -165,9 +165,7 @@ func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 	}
 }
 
-// A real transition names the prober's own claim even though both steps retain key a's stored
-// name. The production inventory must include that claim before the outbox attempts its start.
-func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) {
+func TestAWorkflowStartOfASharedKeysOtherRoleUsesTheInventoriedSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -179,12 +177,10 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	reportsAtEntry(t, pool, engine, "impl-1", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 	starts := roleStartsOf(t, pool, root.Key, "prober")
-	wantClaim := claim.Token(treeRoleToken(t, root.Key, "prober"))
+	wantClaim := claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer))
 	if len(starts) != 1 || starts[0].Agent != "key:a" {
 		t.Fatalf("the workflow's prober starts = %+v, want one for key:a", starts)
 	}
-	// A start of a role's own claim names none (record.SuperviseRequest.Claim); ClaimOf is the one
-	// reading of the claim a start runs on.
 	if got, err := starts[0].ClaimOf("legion", root.Key); err != nil || got != wantClaim {
 		t.Fatalf("the workflow's prober start runs on %s, %v, want %s", got, err, wantClaim)
 	}
@@ -193,7 +189,7 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "prober": "prober"}
+	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer}
 	if got, err := st.PlanAgents(t.Context(), "legion", root.Key); err != nil || !maps.Equal(got, want) {
 		t.Fatalf("the production inventory of the workflow's plan = %v, %v, want %v", got, err, want)
 	}
@@ -230,12 +226,12 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 			deployment: plan.Deployment{PodSlots: true}},
 		{name: "tmux keeps the shared role grammar", role: "probe-",
 			deployment: plan.Deployment{GHDirBesideFiles: true}},
-		{name: "a fresh cross-role key cannot hide the reviewer directory", role: "reviewer",
-			steps:      []string{"implementer:k", "reviewer:k", "reviewer-gh"},
-			deployment: besideReviewer, refuse: true},
+		{name: "a fresh cross-role key needs no separate reviewer directory", role: "reviewer",
+			steps: []string{"implementer:k", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
+			wantNames: []claim.Agent{"implementer", "implementer", "reviewer-gh"}, wantClaim: "implementer"},
 		{name: "a noncolliding cross-role key leaves unused configured pairs alone", role: "tester",
 			steps: []string{"implementer:k", "tester:k", "reviewer-gh"}, deployment: besideReviewer,
-			wantNames: []claim.Agent{"implementer", "implementer", "reviewer-gh"}, wantClaim: "tester"},
+			wantNames: []claim.Agent{"implementer", "implementer", "reviewer-gh"}, wantClaim: "implementer"},
 		{name: "a numbered reviewer does not use the canonical reviewer slot", role: "reviewer",
 			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
 			heldName: "reviewer", heldKey: "j", keep: true,
@@ -244,25 +240,26 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
 			heldName: "tester-7", heldKey: "k", keep: true,
 			wantNames: []claim.Agent{"implementer", "tester-7", "reviewer-gh"}, wantClaim: "tester-7"},
-		{name: "a retained claim owns the name before the current first step", role: "reviewer",
+		{name: "a retained claim keeps its name after a role change", role: "reviewer",
 			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
-			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleTester, refuse: true},
+			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleTester,
+			wantNames: []claim.Agent{"implementer", "tester-7", "reviewer-gh"}, wantClaim: "tester-7"},
 		{name: "a retained claim of the current role keeps its differently spelled name", role: "reviewer",
 			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
 			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleReviewer,
 			wantNames: []claim.Agent{"implementer", "tester-7", "reviewer-gh"}, wantClaim: "tester-7"},
-		{name: "another canonical identity is reserved even when the claim holds this role", role: "reviewer",
+		{name: "the retained name can spell another role's name", role: "reviewer",
 			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
-			heldName: "tester", heldKey: "k", claimRole: claim.RoleReviewer, refuse: true},
+			heldName: "tester", heldKey: "k", claimRole: claim.RoleReviewer,
+			wantNames: []claim.Agent{"implementer", "tester", "reviewer-gh"}, wantClaim: "tester"},
 		{name: "a materialized retained name still has its volume checked", role: "reviewer",
 			steps:      []string{"implementer", "reviewer:k"},
 			deployment: plan.Deployment{Roles: roles, PodSlots: true, PodVolumes: []string{"gh-tester-7"}},
 			heldName:   "tester-7", heldKey: "k", claimRole: claim.RoleTester, refuse: true},
-		{name: "a dropped claim role materializes no retained logical slot", role: "reviewer",
+		{name: "a retained name still needs its physical slot when its old role was dropped", role: "reviewer",
 			steps:      []string{"implementer", "reviewer:k"},
 			deployment: plan.Deployment{Roles: roles, PodSlots: true, PodVolumes: []string{"gh-tester-7"}},
-			heldName:   "tester-7", heldKey: "k", claimRole: "retired",
-			wantNames: []claim.Agent{"implementer", "tester-7"}, wantClaim: "reviewer"},
+			heldName:   "tester-7", heldKey: "k", claimRole: "retired", refuse: true},
 		{name: "a materialized retained name still has its GitHub directory checked", role: "reviewer",
 			steps:      []string{"implementer", "reviewer:k"},
 			deployment: plan.Deployment{Roles: logicalRoles, GHDirBesideFiles: true},

@@ -499,6 +499,7 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		CredentialCheck: m.ghRoot(nil) != "",
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -588,6 +589,8 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			answer = m.stop(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
+		case shimwire.LauncherCredentialCheck:
+			answer = m.checkCredential(command)
 		case shimwire.WorkspaceWork:
 			// The read answers on this connection when it is done, from a goroutine of its own,
 			// so this role's starts and stops do not wait behind jj (readWorkspace).
@@ -1409,6 +1412,34 @@ func (m *manager) ghRoot(env []string) string {
 	return shimwire.EnvValue(env, "LEGION_GH_OWNERS_DIR")
 }
 
+// checkCredential reads only the live child's projection. Checking then starting a new child
+// cannot reuse the earlier child's answer, even when both children run in one pod.
+func (m *manager) checkCredential(check shimwire.LauncherCredentialCheck) shimwire.LauncherCredentialCheckResult {
+	result := shimwire.LauncherCredentialCheckResult{ID: check.ID}
+	if err := check.Validate(); err != nil {
+		result.Error = err.Error()
+		return result
+	}
+	root := m.ghRoot(nil)
+	if root == "" {
+		result.Error = "the launcher has no configured GitHub credential directory"
+		return result
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.child == nil || m.child.generation != check.Generation {
+		return result
+	}
+	result.OK = credentialMatches(root, check.HostsFile, check.TokenDigest)
+	return result
+}
+
+func credentialMatches(root, hostsFile, digest string) bool {
+	dir := filepath.Join(root, filepath.Dir(filepath.FromSlash(hostsFile)))
+	token, err := ghconfig.DirToken(dir)
+	return err == nil && shimwire.GitHubTokenDigest(token) == digest
+}
+
 // credentialPoll is how often a start's wait reads its role's gh files (awaitGitHubCredential); a
 // test shortens it.
 var credentialPoll = time.Second
@@ -1473,7 +1504,6 @@ func (m *manager) credentialEnded(generation uint64, want shimwire.LauncherGitHu
 // no child.
 func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, generation uint64, want shimwire.LauncherGitHubCredential,
 	mark startMark) error {
-	dir := filepath.Join(m.ghRoot(env), filepath.Dir(filepath.FromSlash(want.HostsFile)))
 	ended := func() error {
 		if err := m.credentialEnded(generation, want, mark); err != nil {
 			return err
@@ -1491,8 +1521,7 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 		if err := ended(); err != nil {
 			return err
 		}
-		token, err := ghconfig.DirToken(dir)
-		matched := err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+		matched := credentialMatches(m.ghRoot(env), want.HostsFile, want.TokenDigest)
 		if matched {
 			if err := ended(); err != nil {
 				return err

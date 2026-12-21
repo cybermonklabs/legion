@@ -92,10 +92,9 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 }
 
 // A plan edit before claim creation changes the role its first start will use. Once the claim
-// exists, its recorded role survives removal of that first place. Slots and starts must agree.
-// Controls: always reading the current plan fails the claim-created case; always using run
-// history fails the pre-claim case. Neither case may rewrite an earlier run's stored worker.
-func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *testing.T) {
+// exists, its recorded role survives removal of that first place until its next launch. The
+// next step keeps its claim, as does the run already recorded.
+func TestAKeyKeepsItsClaimWhenItsFirstStepIsRemoved(t *testing.T) {
 	t.Parallel()
 	for _, delivered := range []bool{false, true} {
 		t.Run(map[bool]string{false: "start awaiting delivery", true: "claim created"}[delivered], func(t *testing.T) {
@@ -176,14 +175,8 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 				if err != nil {
 					return err
 				}
-				wantWorker := token
-				if delivered {
-					if wantWorker, err = claim.NewToken("legion", key, claim.RoleTester); err != nil {
-						return err
-					}
-				}
-				if step.OfAnotherRole != delivered || worker != wantWorker {
-					t.Fatalf("the remaining step = %+v, worker %s; want %s", step, worker, wantWorker)
+				if worker != token {
+					t.Fatalf("the remaining step = %+v, worker %s; want %s", step, worker, token)
 				}
 				prior, found, err := records.LatestRun(ctx, tx, key,
 					record.StepPlace{Task: "original", Kind: record.PlaceStep, Place: 1})
@@ -198,11 +191,9 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 	}
 }
 
-// A retained canonical role name cannot become another role's claim before its first start.
-// checker is configured but absent from all current plan/claim rows: only configuration can
-// reserve its identity. Controls: ignoring reservations gives the tester implementer's canonical
-// token; using only built-in or recorded roles gives it checker in the second case.
-func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
+// A key keeps its named slot when its first active step changes roles. An unkeyed step of the
+// former role takes a distinct slot, even when no worker has ever held either claim.
+func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 	t.Parallel()
 	for _, reserved := range []claim.Role{claim.RoleImplementer, "checker"} {
 		t.Run(string(reserved), func(t *testing.T) {
@@ -287,17 +278,12 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				own, err := claim.NewToken("legion", key, claim.RoleTester)
+				kept, err := claim.NewToken("legion", key, reserved)
 				if err != nil {
 					return err
 				}
-				forbidden, err := claim.NewToken("legion", key, reserved)
-				if err != nil {
-					return err
-				}
-				if !testStep.OfAnotherRole || tester != own || tester == forbidden || tester == worker {
-					t.Fatalf("test/work claims = %s/%s, plan step %+v; want distinct roles, tester %s and never %s",
-						tester, worker, testStep, own, forbidden)
+				if tester != kept || tester == worker {
+					t.Fatalf("test/work claims = %s/%s; want the tester on retained claim %s and a separate implementer", tester, worker, kept)
 				}
 				running, err := records.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing})
 				if err != nil {
@@ -307,8 +293,8 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 					t.Fatalf("running projections = %+v; want both independent tasks", running)
 				}
 				for _, step := range running {
-					if step.Task == "test" && (step.Agent != claim.Agent(reserved) || step.RunsAsAgent != "tester") {
-						t.Fatalf("the tester's running projection = %+v; want retained logical name and tester claim", step)
+					if step.Task == "test" && (step.Agent != claim.Agent(reserved) || step.RunsAsAgent != claim.Agent(reserved)) {
+						t.Fatalf("the tester's running projection = %+v; want retained name %s for agent and claim", step, reserved)
 					}
 				}
 				return nil
@@ -316,10 +302,9 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			agents, err := st.PlanAgents(ctx, "legion", key)
-			want := map[claim.Agent]claim.Role{workName: claim.RoleImplementer}
+			want := map[claim.Agent]claim.Role{workName: claim.RoleImplementer, claim.Agent(reserved): claim.RoleTester}
 			if err != nil || !maps.Equal(agents, want) {
-				t.Fatalf("plan slots = %v (%v), want %v: the tester uses its canonical tester slot, never %s's App",
-					agents, err, want, reserved)
+				t.Fatalf("plan slots = %v (%v), want %v", agents, err, want)
 			}
 		})
 	}
@@ -430,9 +415,7 @@ func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) 
 	}
 }
 
-// A shared key keeps its logical name, but a plan-defined step of another role needs its own
-// canonical slot as well. The runtime has no configured slot for that role.
-func TestThePlanInventoryIncludesEveryEffectiveSlotOfASharedKey(t *testing.T) {
+func TestThePlanInventoryUsesOneSlotForASharedKey(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -466,14 +449,14 @@ func TestThePlanInventoryIncludesEveryEffectiveSlotOfASharedKey(t *testing.T) {
 			return err
 		}
 		prober, err := record.StepRunClaim("legion", issue.Key, "prober", stored.Steps["a"][1], true)
-		if err != nil || prober != "legion-legion-legion-208-prober" {
-			t.Fatalf("the prober's resolved step starts on %s, %v; want its canonical claim", prober, err)
+		if err != nil || prober != "legion-legion-legion-208-implementer" {
+			t.Fatalf("the prober's resolved step starts on %s, %v; want the key's implementer claim", prober, err)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "prober": "prober"}
+	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer}
 	if got, err := st.PlanAgents(ctx, "legion", issue.Key); err != nil || !maps.Equal(got, want) {
 		t.Fatalf("PlanAgents = %v, %v, want %v", got, err, want)
 	}

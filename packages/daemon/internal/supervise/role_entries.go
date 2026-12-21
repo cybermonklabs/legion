@@ -37,6 +37,15 @@ func (e RoleEntries) with(role claim.Role, entry RoleEntry) RoleEntries {
 	return next
 }
 
+// takeRole keeps the counters with the work they describe when a keyed agent changes roles.
+func (c *Claim) takeRole(role claim.Role) {
+	prior := c.RoleEntries[role]
+	c.RoleEntries = c.RoleEntries.with(c.Role, RoleEntry{Given: c.GivenEntry, Served: c.ServedEntry})
+	delete(c.RoleEntries, role)
+	c.Role, c.GivenEntry, c.ServedEntry = role, prior.Given, prior.Served
+	c.Handshake = EntryHandshake{}
+}
+
 // OwnRole says whether role is the own role of a claim of role own, the role whose entries the
 // claim's GivenEntry, ServedEntry and Handshake are: role itself, a role of "" (a request or a task
 // that names none, an operator's own among them), and every role of a claim of no role, which a

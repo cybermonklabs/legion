@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -69,7 +70,9 @@ type SessionRun struct {
 	// before a daemon restart can have an unknown profile. Registration writes this alongside
 	// Session/SessionFile; writeTry pins an older session's profile before a resumed process can
 	// emit a launch row. Only forgetting the session clears it; a finished turn keeps it.
-	Profile string `json:"profile,omitempty"`
+	Profile string          `json:"profile,omitempty"`
+	Role    claim.Role      `json:"role,omitempty"`
+	Backend runtime.Backend `json:"backend,omitempty"`
 	// Ends is how many launches of the session ended in one of the three ways counted since it
 	// last finished a turn.
 	Ends int `json:"ends,omitempty"`

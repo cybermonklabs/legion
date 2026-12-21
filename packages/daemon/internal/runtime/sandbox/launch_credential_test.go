@@ -2,10 +2,12 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -49,6 +52,57 @@ func checkCredentialStart(t *testing.T, g *rig, name string, token claim.Token, 
 	}
 	if wait := time.Duration(got.WaitMs) * time.Millisecond; wait <= 0 || wait > g.r.startBound(g.sandbox(name)) {
 		t.Errorf("credential wait = %s, want a positive wait within the launch bound", wait)
+	}
+}
+
+func TestOwnerSlotChecksCredentialBeforeDelivery(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+	}))
+	var projected atomic.Value
+	projected.Store(shimwire.GitHubTokenDigest("ghs_review_current"))
+	g.credentialCheck = func(check shimwire.LauncherCredentialCheck) bool {
+		return check.HostsFile == "sjawhar/hosts.yml" && check.TokenDigest == projected.Load().(string)
+	}
+	loc := g.spawn(rootSpec(t))
+	if err := g.r.SlotHoldsCredential(g.ctx, loc, claim.RoleArchitect); err != nil {
+		t.Fatalf("the live owner can read its default review App: %v", err)
+	}
+	const implement = "ghs_implement_current"
+	if err := g.r.WriteSlotCredential(g.ctx, loc, claim.RoleImplementer, nil); err != nil {
+		t.Fatalf("write the implement credential into the running owner's slot: %v", err)
+	}
+	if err := g.r.SlotHoldsCredential(g.ctx, loc, claim.RoleImplementer); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the Secret is updated but the projection still holds the review App: %v", err)
+	}
+	projected.Store(shimwire.GitHubTokenDigest(implement))
+	if err := g.r.SlotHoldsCredential(g.ctx, loc, claim.RoleImplementer); err != nil {
+		t.Fatalf("the live owner now reads the implement App: %v", err)
+	}
+	stale := loc
+	at := *loc.Sandbox
+	at.Generation++
+	stale.Sandbox = &at
+	if err := g.r.SlotHoldsCredential(g.ctx, stale, claim.RoleImplementer); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("an unrelated incarnation used the running child's projection: %v", err)
+	}
+	if err := g.r.WriteSlotCredential(g.ctx, loc, claim.RoleArchitect, nil); err != nil {
+		t.Fatalf("restore the owner's review App: %v", err)
+	}
+	if err := g.r.SlotHoldsCredential(g.ctx, loc, claim.RoleImplementer); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the retired implement credential still passes: %v", err)
+	}
+	projected.Store(shimwire.GitHubTokenDigest("ghs_review_current"))
+	if err := g.r.SlotHoldsCredential(g.ctx, loc, claim.RoleArchitect); err != nil {
+		t.Fatalf("the live owner can read the restored review App: %v", err)
+	}
+	withdrawn := func(context.Context) (bool, error) { return false, nil }
+	if err := g.r.WriteSlotCredential(g.ctx, loc, claim.RoleImplementer, withdrawn); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("a withdrawn act changed the live slot's Secret: %v", err)
+	}
+	if err := g.r.SlotHoldsCredential(g.ctx, loc, claim.RoleArchitect); err != nil {
+		t.Fatalf("a withdrawn implementation displaced the review App: %v", err)
 	}
 }
 

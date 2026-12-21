@@ -44,10 +44,17 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	if held.RunsNothing() {
 		return nil
 	}
-	if !((payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent)) {
+	roleChanges := work.Role != "" && work.Role != held.Role
+	if !roleChanges && !((payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent)) {
 		return nil
 	}
 	reason := fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
+	if roleChanges {
+		reason = fmt.Sprintf("its next step on %s runs as %s", issue.Key, work.Role)
+		ctx = supervise.Standing(ctx, func(ctx context.Context) (bool, error) {
+			return r.startStillStands(ctx, issue.Key, held.Token, payload)
+		})
+	}
 	suspended, err := suspendClaim(ctx, machine, supervise.RequestSuspend{Claim: held.Token, By: supervise.SuspendedByDaemon, Reason: reason, StepSuspend: true})
 	if err != nil {
 		return err
@@ -56,6 +63,25 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 		return wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
 	}
 	return nil
+}
+
+func (r *outbox) startStillStands(ctx context.Context, key string, worker claim.Token, start record.SuperviseRequest) (bool, error) {
+	var stands bool
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil || issue.Generation != start.Generation || issue.Tree != start.Tree {
+			return err
+		}
+		stands, err = outboxStartStands(ctx, tx, r.records, key, worker, start)
+		if err != nil || !stands {
+			return err
+		}
+		run, found, err := r.records.RunOfClaim(ctx, tx, key, start.Generation, worker)
+		stands = found && run.Entry.Entry == start.Entry && run.Role == start.Role &&
+			run.Ref.Task().String() == start.PlanTask
+		return err
+	})
+	return stands, err
 }
 
 // suspendClaim asks machine's claim to suspend as request names it, tolerating a suspension the

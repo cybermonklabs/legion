@@ -512,6 +512,17 @@ type CallerPod struct {
 // taskBranchWaitsForItsPod).
 var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it")
 
+// ErrSlotCredentialPending means the named live process has not proved that it reads the
+// requested App. The daemon must not send the work that requires that App yet.
+var ErrSlotCredentialPending = errors.New("the process has not confirmed its GitHub App credential")
+
+// SlotCredentials changes or proves the GitHub App a specific live process can use.
+// A successful write is not a proof that Kubernetes has projected it into the pod.
+type SlotCredentials interface {
+	WriteSlotCredential(context.Context, Locator, claim.Role, func(context.Context) (bool, error)) error
+	SlotHoldsCredential(context.Context, Locator, claim.Role) error
+}
+
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
 // the role of its step, or both): an error that is ErrAwaitsPodUpdate, and also an AwaitingPodRound

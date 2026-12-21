@@ -51,9 +51,9 @@ func joinKeyReasons(t Task, found *reasons) {
 // it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
-// names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer in a task that needs
+// stepReasons adds Supported's causes in the steps of t to found, in this order: each acceptance
+// step that names no key or a key other than owner, in step order; each role named at two steps,
+// at its first two; no implementer in a task that needs
 // no task or that has a step of the type implementation, named by its first such step; each
 // step of a role that reads a pull request before the task's implementer step, in step order, named
 // by its word as the plan writes it; each step after the implementer's whose role defs
@@ -75,8 +75,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			found.yet(acceptanceNoKey, t.ID, func() string {
 				return fmt.Sprintf("step %d of task %s names acceptance with no key, which asks for a fresh agent of the role acceptance.", at, t.ID)
 			})
-		// The key owner and the role acceptance go together: either one without the other is refused.
-		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
+		case step.Role == "acceptance" && step.Key != "owner":
 			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
 		}
 		if _, seen := firstAt[step.Role]; !seen {

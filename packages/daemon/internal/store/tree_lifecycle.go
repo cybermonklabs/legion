@@ -400,13 +400,8 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// PlanAgents is each usable named slot of the plan in force, with the own role used by its
-// starts and App (pods.AgentRoleSQL). An existing claim keeps its recorded role after plan edits;
-// before a claim exists, the first current planned step supplies the role. A retained name
-// reserved for another configured role gets no named slot: its steps use canonical role slots.
-// A plan-defined role's cross-role or unnamed step also needs its canonical slot, because the
-// runtime's configured roles do not provide one. Owner steps, absent plans and other projects
-// contribute none. Resolve each distinct named agent once before checking reserved identities.
+// PlanAgents reads each named slot's running role, or the role of the first step that will use it.
+// A legacy unnamed step of a plan-defined role uses that role's own slot.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
@@ -418,9 +413,8 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			(` select role, agent from agent_roles
 			union
 			select s.role, s.role from role_steps s
-			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
-				pods.AgentRoleJoinSQL("s")+
-				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role
+			where s.agent_key <> 'owner' and s.agent = ''`),
 			project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
@@ -432,12 +426,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			if err := rows.Scan(&role, &stored); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
-			name := claim.Agent(stored)
-			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
-			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
-				continue
-			}
-			agents[name] = claim.Role(role)
+			agents[claim.Agent(stored)] = claim.Role(role)
 		}
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)

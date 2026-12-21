@@ -285,8 +285,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			want: []Refusal{{Task: "a", Reason: "task a names the role reviewer at steps 2 and 3." + yet}}},
 		{name: "acceptance with no key", plan: oneTask("a", "implementer acceptance"),
 			want: []Refusal{{Task: "a", Reason: "step 2 of task a names acceptance with no key, which asks for a fresh agent of the role acceptance." + yet}}},
-		{name: "the key owner on a role but acceptance", plan: oneTask("a", "implementer:owner"),
-			want: []Refusal{{Task: "a", Reason: "step 1 of task a names the key owner." + yet}}},
 		{name: "a key on acceptance but owner", plan: oneTask("a", "implementer acceptance:r"),
 			want: []Refusal{{Task: "a", Reason: "step 2 of task a names the key r." + yet}}},
 		{name: "one task merges explicitly and one has no needer", plan: Plan{Tasks: []Task{
@@ -338,14 +336,13 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	}
 }
 
-// Keys identify agents across roles. Only the owner's acceptance uses the key owner.
-func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
+func TestStepKeysAndOwnerAcceptance(t *testing.T) {
 	t.Parallel()
 	if got := Supported(oneTask("t", "implementer:a tester:a reviewer"), builtin); len(got) != 0 {
 		t.Fatalf("Supported = %v, want none", got)
 	}
-	if got := Supported(oneTask("t", "implementer:owner reviewer"), builtin); len(got) != 1 || got[0].Reason != "step 1 of task t names the key owner."+yet {
-		t.Fatalf("Supported = %v, want the key owner refused", got)
+	if got := Supported(oneTask("t", "implementer:owner reviewer acceptance:owner"), builtin); len(got) != 0 {
+		t.Fatalf("Supported = %v, want owner implementation and acceptance accepted", got)
 	}
 	wantAcceptance := []Refusal{
 		{Task: "t", Reason: "step 2 of task t names the key a." + yet},

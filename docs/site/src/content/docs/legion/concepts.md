@@ -248,9 +248,8 @@ The owner keeps that rule, which Legion does not check.
 Legion stores each key's identity and reserves the name it held across plan versions.
 An agent with no key belongs to its task and step.
 An agent that needs a reserved name instead gets a numbered name such as `implementer-2`.
-A step keeps its stored name when its agent belongs to that step's role, unless another configured role reserves that name.
-Otherwise it uses the step role's own claim.
-The shared key records identity, but does not implement arbitrary cross-role session reuse.
+A key keeps one claim and session when it moves between roles or tasks.
+If the next step uses another backend, or changes roles on Claude Code, Legion starts a fresh session on the same claim and tells the owner. Claude Code keeps the first launch's system prompt when it resumes.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
 A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their

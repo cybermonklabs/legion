@@ -50,18 +50,20 @@ const (
 	// runtime that enrolls pods with the secrets broker, the pod's key thumbprint and
 	// projected token. A daemon that predates it decodes it as Raw and refuses "malformed hello";
 	// this daemon refuses the v1 hello by name (internal/stream).
-	TypeHello2                       = "hello2"
-	TypeAgentSecretsEnrollment       = "agent-secrets-enrollment"
-	TypeAgentSecretsEnrollmentResult = "agent-secrets-enrollment-result"
-	TypeAgentSecretsToken            = "agent-secrets-token"
-	TypeAgentSecretsTokenResult      = "agent-secrets-token-result"
-	TypeLauncherHello                = "launcher_hello"
-	TypeLauncherHelloAck             = "launcher_hello_ack"
-	TypeLauncherState                = "launcher_state"
-	TypeLauncherStart                = "launcher_start"
-	TypeLauncherStartResult          = "launcher_start_result"
-	TypeLauncherStop                 = "launcher_stop"
-	TypeLauncherStopResult           = "launcher_stop_result"
+	TypeHello2                        = "hello2"
+	TypeAgentSecretsEnrollment        = "agent-secrets-enrollment"
+	TypeAgentSecretsEnrollmentResult  = "agent-secrets-enrollment-result"
+	TypeAgentSecretsToken             = "agent-secrets-token"
+	TypeAgentSecretsTokenResult       = "agent-secrets-token-result"
+	TypeLauncherHello                 = "launcher_hello"
+	TypeLauncherHelloAck              = "launcher_hello_ack"
+	TypeLauncherState                 = "launcher_state"
+	TypeLauncherStart                 = "launcher_start"
+	TypeLauncherStartResult           = "launcher_start_result"
+	TypeLauncherStop                  = "launcher_stop"
+	TypeLauncherStopResult            = "launcher_stop_result"
+	TypeLauncherCredentialCheck       = "launcher_credential_check"
+	TypeLauncherCredentialCheckResult = "launcher_credential_check_result"
 	// The report an earlier launcher sends, unasked, after it restored a released pod's saved work
 	// into the pod that replaced it. This daemon saves and restores no work: it decodes the frame
 	// only so that such a launcher's connection stays open, and drops it (LauncherRestored).
@@ -221,7 +223,8 @@ type LauncherHello struct {
 	// CredentialWait says this launcher starts a child only once its role's gh files hold the
 	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
 	// that wait sends no member.
-	CredentialWait bool `json:"credentialWait,omitempty"`
+	CredentialWait  bool `json:"credentialWait,omitempty"`
+	CredentialCheck bool `json:"credentialCheck,omitempty"`
 	// ActsAfterGiveUp says this launcher's guard, in an issue pod, acts again at each further rise
 	// of 1% of the limit after it gave a rise up. A launcher of an image before those steps sends
 	// no member, and the daemon sends it an issue pod's act share for a guard that reads nothing
@@ -737,6 +740,43 @@ type LauncherGitHubCredential struct {
 	HostsFile   string `json:"hostsFile"`
 	TokenDigest string `json:"tokenDigest"`
 	WaitMs      int    `json:"waitMs"`
+}
+
+type LauncherCredentialCheck struct {
+	ID          string `json:"id"`
+	Generation  uint64 `json:"generation"`
+	HostsFile   string `json:"hostsFile"`
+	TokenDigest string `json:"tokenDigest"`
+}
+
+type LauncherCredentialCheckResult struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+func (f LauncherCredentialCheck) Validate() error {
+	if f.ID == "" || f.Generation == 0 || !credentialHostsFile(f.HostsFile) || len(f.TokenDigest) != sha256.Size*2 {
+		return fmt.Errorf("%w: launcher_credential_check needs an id, a generation, a relative hosts.yml and a SHA-256 digest", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func credentialHostsFile(name string) bool {
+	return !strings.ContainsRune(name, 0) && filepath.IsLocal(filepath.FromSlash(name)) && path.Clean(name) == name && path.Base(name) == "hosts.yml"
+}
+
+func (LauncherCredentialCheck) FrameType() string       { return TypeLauncherCredentialCheck }
+func (LauncherCredentialCheckResult) FrameType() string { return TypeLauncherCredentialCheckResult }
+
+func (f LauncherCredentialCheck) MarshalJSON() ([]byte, error) {
+	type plain LauncherCredentialCheck
+	return marshalFrame(TypeLauncherCredentialCheck, plain(f))
+}
+
+func (f LauncherCredentialCheckResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherCredentialCheckResult
+	return marshalFrame(TypeLauncherCredentialCheckResult, plain(f))
 }
 
 // GenerationDir is the directory under a launcher's private directory that holds one generation's
@@ -1770,7 +1810,7 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start gitHubCredential waitMs is %d", ErrMalformedFrame, credential.WaitMs)
 		}
 		hostsFile := credential.HostsFile
-		if !filepath.IsLocal(filepath.FromSlash(hostsFile)) || path.Clean(hostsFile) != hostsFile || path.Base(hostsFile) != "hosts.yml" {
+		if !credentialHostsFile(hostsFile) {
 			return fmt.Errorf("%w: launcher_start gitHubCredential hostsFile %q is no hosts.yml under the role's gh directory", ErrMalformedFrame, hostsFile)
 		}
 	}
@@ -1977,6 +2017,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:
 		return decodeInto[LauncherStopResult](trimmed)
+	case TypeLauncherCredentialCheck:
+		return decodeInto[LauncherCredentialCheck](trimmed)
+	case TypeLauncherCredentialCheckResult:
+		return decodeInto[LauncherCredentialCheckResult](trimmed)
 	case TypeWorkspaceWork:
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:

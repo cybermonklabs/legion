@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -158,82 +157,6 @@ func (r *adoptionRig) moveBack(fact intake.BackwardMove) *intake.Refusal {
 	}
 	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 	return result.Refusal
-}
-
-const crossRoleIssue = "LEGION-2611"
-
-// A keyed agent that works a step of another role runs that step on the role's own claim, not on
-// its own name's claim. Key a's agent, named
-// implementer by the implementer step of `implementer:a tester:a reviewer`, works the tester step
-// too; when that step is entered, its start reaches the tester's own claim `…-tester`, and never
-// key a's `…-implementer`. The control, the wide rule: a start that ran a step on its stored
-// agent's claim would reach `…-implementer`, abandoning the tester's claim for key a's.
-func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
-	t.Parallel()
-	r := newAdoptionRig(t)
-	keyA := r.token(crossRoleIssue, claim.RoleImplementer) // key a holds the name implementer
-	tester := r.token(crossRoleIssue, claim.RoleTester)
-	architect := r.token(crossRoleIssue, claim.RoleArchitect)
-	now := time.Now().UTC()
-	issue := record.Issue{Key: crossRoleIssue, Tree: crossRoleIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "cross-role", Generation: 1, Rank: "R",
-		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Testing}
-	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
-	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
-	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: crossRoleIssue, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner,
-			GivenBy: architect, GivenAt: now}
-		tasks := []record.PlanTask{{Issue: crossRoleIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build it.",
-			State: record.TaskWaiting}}
-		steps := []record.PlanStep{
-			{Issue: crossRoleIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, AgentKey: "a", Agent: "implementer"},
-			{Issue: crossRoleIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: testType, AgentKey: "a", Agent: "implementer"},
-			{Issue: crossRoleIssue, Generation: 1, Task: "a", Position: 3, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
-		}
-		return r.records.PutPlan(ctx, tx, v, tasks, steps)
-	}); err != nil {
-		t.Fatalf("seed the plan: %v", err)
-	}
-	r.put(issue)
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: crossRoleIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
-	putOutboxTold(r.t, r.pool, r.records, crossRoleIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: crossRoleIssue, Role: claim.RoleImplementer, Claim: keyA,
-			StepTask: "a", StepPlace: 1,
-			HandoffRecord: "impl-1", HandoffCommit: "c1", CompletedAt: now})
-	}); err != nil {
-		t.Fatalf("seed the phases row: %v", err)
-	}
-	r.openTree(crossRoleIssue)
-	r.admitClaims(supervise.Claim{Token: keyA, Project: "legion", Tree: crossRoleIssue, Issue: crossRoleIssue,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateReady, Session: "ses-a",
-		SessionFile: "/sessions/a.jsonl", PluginContract: r.sup.deps.PluginContract, Locator: workingPane(keyA)})
-	r.restoreClaims()
-
-	// Enter the tester's step, as the promotion of a mid-phase member does, which queues its start.
-	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fctx := r.engine.OpenFact(ctx)
-		issue := *readIssue(t, r.pool, crossRoleIssue)
-		scope, err := r.engine.PromotedScope(fctx, tx, issue, claim.RoleTester)
-		if err != nil {
-			return err
-		}
-		if _, err := r.engine.StartPromotedWorker(fctx, tx, scope, claim.RoleTester, false, nil); err != nil {
-			return err
-		}
-		return r.engine.SettleFact(fctx, tx)
-	}); err != nil {
-		t.Fatalf("start the promoted tester: %v", err)
-	}
-
-	if !outboxReaches(r.t, r.pool, crossRoleIssue, "start", tester) {
-		t.Fatalf("key a's tester step's start does not reach the tester's own claim %s: a keyed agent of another role runs on its role's own claim, not on key a's implementer claim", tester)
-	}
-	if outboxReaches(r.t, r.pool, crossRoleIssue, "start", keyA) {
-		t.Fatalf("key a's tester step's start reaches key a's implementer claim %s, want the tester's own: the wide rule", keyA)
-	}
 }
 
 const carriedIssue = "LEGION-2612"

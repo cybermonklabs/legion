@@ -249,10 +249,11 @@ func (n Notice) validateObligation(issue string) error {
 // step in its task (StepPlace) and the count of starts of that place that began the run
 // (StepRef.Starts, StepRef.Notice).
 type NoticeStep struct {
-	Task   string `json:"task"`
-	Kind   string `json:"kind"`
-	Place  int    `json:"place"`
-	Starts int64  `json:"starts"`
+	Task       string `json:"task"`
+	Kind       string `json:"kind"`
+	Place      int    `json:"place"`
+	Starts     int64  `json:"starts"`
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 // StepPlace is the place of the step the run is of.

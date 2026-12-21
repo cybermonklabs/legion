@@ -199,6 +199,7 @@ const (
 	// `--append-system-prompt-file` names, so a resume would run the other profile's roles.
 	// Nothing of the session was deleted.
 	SessionLossProfileChanged SessionLoss = "profile-changed"
+	SessionLossBackendChanged SessionLoss = "backend-changed"
 	// SessionLossResumeDirectoryUnknown: the runtime refused the Oh My Pi resume, having started
 	// nothing, because the pod it would keep cannot show that its Oh My Pi takes --resume-in-cwd
 	// (runtime.ErrResumeDirectoryUnknown): a pod an earlier release made on another image. Without
@@ -2426,6 +2427,7 @@ type Machine struct {
 	// may its keeper use this private candidate. Public answers use Claim.LaunchProfile instead.
 	// Rebuilding after a refused write keeps these facts; a new daemon knows none of them.
 	launchProfiles atomic.Pointer[launchProfileAt]
+	launchBackend  runtime.Backend
 	// reviewRaising is whether a relaunch this machine raised for a reviewer's head
 	// (raiseReviewRelaunch, ReviewHeadMoved) is still to be decided, so a send that finds the
 	// heads apart again meanwhile raises none of its own; the decision of the relaunch's event
@@ -6161,6 +6163,10 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	case m.claim.SessionFile == "" && m.claim.Session == "":
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
+	case m.claim.SessionRun.Backend != "" && m.claim.SessionRun.Backend != runtime.Of(spec.Backend):
+		return m.startFresh(ctx, token, SessionLossBackendChanged, nil)
+	case claude && m.claim.SessionRun.Role != "" && m.claim.SessionRun.Role != spec.Role:
+		return m.startFresh(ctx, token, SessionLossProfileChanged, nil)
 	case m.claim.SessionFile == "" && claude:
 		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
@@ -6281,6 +6287,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	// The profile this try runs if it starts a process, kept off the claim until it does
 	// (startedProfile): a try that starts nothing leaves the claim naming the last launch that did.
 	m.tryOn(spec.RoleProfile())
+	m.launchBackend = runtime.Of(spec.Backend)
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
@@ -6405,7 +6412,7 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 	if m.deps.SessionLost != nil {
 		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
 	}
-	if cause == SessionLossProfileChanged {
+	if cause == SessionLossProfileChanged || cause == SessionLossBackendChanged {
 		if err := m.persist(ctx); err != nil {
 			return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
 		}
@@ -6462,6 +6469,8 @@ func forgetLine(cause SessionLoss) string {
 		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossProfileChanged:
 		return "supervise: this Claude Code claim's recorded session ran another role profile than this launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the claim forgets the session and starts a fresh agent, charged nothing"
+	case SessionLossBackendChanged:
+		return "supervise: the step uses another backend, so it starts a fresh session"
 	case SessionLossResumeDirectoryUnknown:
 		return "supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, so the claim does not resume the recorded session there, forgets it and starts a fresh agent in the pod's launch directory, charged nothing"
 	}
@@ -6494,6 +6503,8 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossProfileChanged:
 		return "Legion's role instructions changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
 			fmt.Sprintf("Legion's role instructions changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
+	case SessionLossBackendChanged:
+		return "the next step uses another backend", fmt.Sprintf("the next step uses another backend and cannot resume session %s; it starts a fresh agent", session)
 	case SessionLossResumeDirectoryUnknown:
 		return fmt.Sprintf("the pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s was not resumed there: without that option it could run in the directory it was saved in rather than the workspace", session),
 			fmt.Sprintf("the pod this claim runs in, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s this claim recorded was not resumed there, since without that option it could run in the directory it was saved in rather than the workspace; the session and the workspace's files are kept, and it runs a fresh agent in the workspace that has read none of its own earlier turns", session)

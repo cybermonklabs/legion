@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Steps that share a plan key keep the same agent claim across roles. Legion resumes the session when the backend can use the new role's prompt. Otherwise, it starts a new session on the same claim and tells the owner.
+time: 2026-12-21T10:02:13Z
+custom:
+  Issue: INFRA-3570

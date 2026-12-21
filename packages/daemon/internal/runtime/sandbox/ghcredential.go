@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -675,6 +676,151 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 		TokenDigest: shimwire.GitHubTokenDigest(wrote.token),
 		WaitMs:      int(max(deadline.Sub(r.clock.Now()), time.Millisecond).Milliseconds()),
 	}, release, nil
+}
+
+// SlotHoldsCredential checks the App projected into one running incarnation, not merely the
+// Secret the Kubernetes API has accepted. A late reply from a replaced launcher cannot pass.
+func (r *Runtime) SlotHoldsCredential(ctx context.Context, loc runtime.Locator, role claim.Role) error {
+	if r.newGitHubBundles == nil {
+		return nil
+	}
+	at := loc.Sandbox
+	pod, session, slot, err := r.liveCredentialSlot(loc)
+	if err != nil {
+		return err
+	}
+	sandboxOwner := metav1.GetControllerOf(pod)
+	if sandboxOwner == nil {
+		return errSecretNotOwned
+	}
+	reading, cancel := call(ctx)
+	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, roleSecretName(pod.Name, launcherOf(slot)), metav1.GetOptions{})
+	cancel()
+	if err != nil {
+		return err
+	}
+	if !ownedBySandbox(secret.OwnerReferences, sandboxOwner.UID) {
+		return errSecretNotOwned
+	}
+	owner := string(secret.Data[GitHubDefaultKey])
+	repo, _ := fetchRepository(pod)
+	minting, cancel := call(ctx)
+	bundle, err := r.newGitHubBundles().Bundle(minting, session.issue, role, repo)
+	cancel()
+	if err != nil {
+		return err
+	}
+	want, served := servedLayout(pod, slot, repo, bundle)[owner]
+	if !served {
+		return fmt.Errorf("the credential has no directory for the slot's default owner")
+	}
+	if string(secret.Data[GitHubHostsKey(owner)]) != want.Hosts {
+		return runtime.ErrSlotCredentialPending
+	}
+	token, err := ghconfig.TokenFromHosts([]byte(want.Hosts))
+	if err != nil {
+		return err
+	}
+	check := shimwire.LauncherCredentialCheck{ID: rand.Text(), Generation: at.Generation,
+		HostsFile: owner + "/" + ghconfig.HostsFile, TokenDigest: shimwire.GitHubTokenDigest(token)}
+	asking, cancel := call(ctx)
+	answer, _, err := r.launchers.requestSession(asking, session, check, check.ID)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("%w: %w", runtime.ErrSlotCredentialPending, err)
+	}
+	result, ok := answer.(shimwire.LauncherCredentialCheckResult)
+	if !ok {
+		return fmt.Errorf("the projection check answered with %T", answer)
+	}
+	if result.Error != "" {
+		return fmt.Errorf("the launcher's projection check failed: %s", result.Error)
+	}
+	if !result.OK {
+		return runtime.ErrSlotCredentialPending
+	}
+	return nil
+}
+
+func (r *Runtime) WriteSlotCredential(ctx context.Context, loc runtime.Locator, role claim.Role, stands func(context.Context) (bool, error)) error {
+	if r.newGitHubBundles == nil {
+		return nil
+	}
+	pod, session, slot, err := r.liveCredentialSlot(loc)
+	if err != nil {
+		return err
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil {
+		return errSecretNotOwned
+	}
+	key := slotKey{sandbox: pod.Name, slot: slot}
+	r.launchedMu.Lock()
+	fence := r.slotFences[key]
+	var version uint64
+	if fence != nil {
+		version = fence.version
+	}
+	r.launchedMu.Unlock()
+	repo, _ := fetchRepository(pod)
+	_, _, err = r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, r.newGitHubBundles(), slotWrite{
+		role: func(*corev1.Secret) claim.Role { return role },
+		commit: func(update func() error) error {
+			return r.refreshUpdate(key, fence, version, func() error {
+				if !r.liveCredentialChild(session, loc) {
+					return runtime.ErrSlotCredentialPending
+				}
+				if stands != nil {
+					valid, err := stands(ctx)
+					if err != nil {
+						return err
+					}
+					if !valid {
+						return runtime.ErrSlotCredentialPending
+					}
+				}
+				return update()
+			})
+		},
+	})
+	if errors.Is(err, errSlotLaunching) {
+		return runtime.ErrSlotCredentialPending
+	}
+	return err
+}
+
+func (r *Runtime) liveCredentialSlot(loc runtime.Locator) (*corev1.Pod, *launcherSession, claim.Agent, error) {
+	at := loc.Sandbox
+	slot, valid := loc.Claim.Slot()
+	if !valid || at == nil || at.Namespace != r.namespace || at.Name != SandboxName(loc.Claim) {
+		return nil, nil, "", fmt.Errorf("the GitHub credential request needs the claim's sandbox locator")
+	}
+	pod := r.storedPod(at.Name)
+	if pod == nil || string(pod.UID) != at.PodUID {
+		return nil, nil, "", runtime.ErrSlotCredentialPending
+	}
+	r.launchers.mu.Lock()
+	session := r.launchers.sessions[loc.Claim]
+	r.launchers.mu.Unlock()
+	if session == nil || session.podUID != at.PodUID || !r.liveCredentialChild(session, loc) {
+		return nil, nil, "", runtime.ErrSlotCredentialPending
+	}
+	if !session.credentialCheck {
+		return nil, nil, "", runtime.ErrAwaitsPodUpdate
+	}
+	return pod, session, slot, nil
+}
+
+func (r *Runtime) liveCredentialChild(session *launcherSession, loc runtime.Locator) bool {
+	r.launchers.mu.Lock()
+	current := r.launchers.sessions[loc.Claim]
+	r.launchers.mu.Unlock()
+	if current != session {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return !session.closed && session.state.Child != nil && session.state.Child.Generation == loc.Sandbox.Generation
 }
 
 // controllerDefaultUnserved is whether a launch that would keep the controller's pod must replace

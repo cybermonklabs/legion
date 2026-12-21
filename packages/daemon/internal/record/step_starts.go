@@ -84,7 +84,9 @@ func (r StepRef) Place() StepPlace { return StepPlace{Task: r.task.id, Kind: r.k
 
 // Notice is the run as an owner-step notice names it (Notice.OwnerStep).
 func (r StepRef) Notice() NoticeStep {
-	return r.Place().Notice(r.starts)
+	notice := r.Place().Notice(r.starts)
+	notice.Generation = r.Generation()
+	return notice
 }
 
 // Notice is the place and start count as an owner-step notice names them, including a place whose
@@ -662,12 +664,14 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 	return run, found, nil
 }
 
-// RunOfNotice resolves an owner-step notice against the issue's current generation.
+// RunOfNotice reads the named run only while its generation is the issue's current generation.
+// Notices queued by a daemon that did not name a generation keep their current-generation lookup.
 func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
 		where issue = $1 and generation = (select generation from issues where key = $1)
-			and task = $2 and kind = $3 and place = $4 and starts = $5`,
-		issue, step.Task, step.Kind, step.Place, step.Starts))
+			and task = $2 and kind = $3 and place = $4 and starts = $5
+			and ($6::bigint = 0 or generation = $6)`,
+		issue, step.Task, step.Kind, step.Place, step.Starts, step.Generation))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the run of the owner-step of %s %s/%s/%d at attempt %d: %w",
 			issue, step.Task, step.Kind, step.Place, step.Starts, err)

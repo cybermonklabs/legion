@@ -3156,18 +3156,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
 	}
-	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
-	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
-	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
-	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
-	// tellOwner), and a later version of the plan can change the text of its task's block while the
-	// row waits, so the Reason takes the text the plan in force gives now for the run's own task
-	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published, and the
-	// publish and the copy noticeAnswered holds again carry one text. A notice records no
-	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
-	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
-	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
-	// retries the row rather than publish the text the Reason was composed with.
+	// A notice of a closed or superseded owner run cannot wake its recipient. An open run uses
+	// its task's current text, since a plan version can change that text while the notice waits.
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -3257,6 +3247,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	var told supervise.Claim
 	if payload.OwnerStep != nil {
 		told = r.supervisedClaim(architect).Claim
+		tell, err := r.prepareOwnerStep(ctx, row.Issue, *payload.OwnerStep, told)
+		if err != nil || !tell {
+			return err
+		}
 	}
 	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
 	if published == nil && payload.OwnerStep != nil {
@@ -4882,6 +4876,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The work this start brings its claim back for: the phase and run it was queued for, and
 		// the agent of its step (supervise.StartWork).
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		if agent != "" && payload.Entry > 0 && payload.Phase != "" && held.Role != "" &&
+			held.Role != claim.RoleArchitect && held.Role != payload.Role {
+			work.Role, work.Entry = payload.Role, payload.Entry
+		}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -4894,6 +4892,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// land before it brings the claim back for its own agent.
 		if found {
 			if err := r.prepareClaimForStep(ctx, machine, issue, payload, work); err != nil {
+				if errors.Is(err, supervise.ErrStepLeft) {
+					return r.owedRowDropped(ctx, issue.Key, payload)
+				}
 				return err
 			}
 		}
