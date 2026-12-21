@@ -135,6 +135,20 @@ theorem namedReturn_pos (issue : String) (t : Task) (row : Row) (h : 0 < namedRe
       fun h' => hc (by rw [h', Bool.or_true])
     simpa using h2
 
+/-- A branch of a decision, read case by case: `split` stalls on the whole term of `decideTesting`. -/
+theorem keeps_ite_snd {K : Stepping → Prop} {c : Prop} [Decidable c] {a b : Id (Bool × Stepping)}
+    (ha : c → K (Id.run a).2) (hb : ¬ c → K (Id.run b).2) : K (Id.run (if c then a else b)).2 := by
+  by_cases hc : c
+  · rw [if_pos hc]; exact ha hc
+  · rw [if_neg hc]; exact hb hc
+
+theorem keeps_run_snd {K : Stepping → Prop} {x : Id (Bool × Stepping)} (h : K x.2) : K (Id.run x).2 := h
+
+theorem keeps_pure_snd {K : Stepping → Prop} {p : Bool × Stepping} (h : K p.2) :
+    K (pure p : Id (Bool × Stepping)).2 := h
+
+theorem keeps_pair_snd {K : Stepping → Prop} {b : Bool} {x : Stepping} (h : K x) : K (b, x).2 := h
+
 section
 variable {K : Stepping → Prop} {st : Stepping} {ti : Nat} (hk : Keeps K st ti)
 include hk
@@ -208,7 +222,11 @@ elab "testing_step" : tactic => do
     | none => x.getAppFn.constName?
   let hk := mkIdent `hk
   let lemma (n : Name) : TacticM (TSyntax `tactic) := `(tactic| apply $(mkIdent n) $hk)
+  let plain (n : Name) : TacticM (TSyntax `tactic) := `(tactic| apply $(mkIdent n))
   let tac ← (match inner.isSome, head with
+    | true, some ``Id.run => plain `Workflow.TestingFrame.keeps_run_snd
+    | true, some ``Pure.pure => plain `Workflow.TestingFrame.keeps_pure_snd
+    | true, some ``Prod.mk => plain `Workflow.TestingFrame.keeps_pair_snd
     | true, some ``Workflow.decideTesting => lemma `Workflow.TestingFrame.decideTesting_keeps
     | true, some ``Workflow.emit => lemma `Workflow.TestingFrame.Keeps.emit
     | false, some ``Workflow.tellTestingBoundOnce => lemma `Workflow.TestingFrame.tellTestingBoundOnce_keeps
@@ -238,7 +256,7 @@ macro "testing_close" : tactic => `(tactic| repeat' (first
 theorem decideTesting_keeps (h : K st) (cause : String) : K (decideTesting st ti cause).2 := by
   unfold decideTesting
   simp only [Id.run_bind, Id.run_pure, ↓pairMatchT]
-  repeat' split
+  repeat' (apply keeps_ite_snd <;> intro)
   all_goals try simp only [Id.run_pure]
   all_goals testing_close
 
