@@ -2621,6 +2621,21 @@
       "test": "TestLean_SettleDetermined_oldSettled_of"
     },
     {
+      "name": "Workflow.SettleDetermined.old_refuses_copy_queue",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_refuses_copy_queue"
+    },
+    {
+      "name": "Workflow.SettleDetermined.old_refuses_copy_unread",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_refuses_copy_unread"
+    },
+    {
+      "name": "Workflow.SettleDetermined.old_refuses_copy_stall",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_refuses_copy_stall"
+    },
+    {
       "name": "Workflow.SettleDetermined.old_moves_not_determined",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_old_moves_not_determined"

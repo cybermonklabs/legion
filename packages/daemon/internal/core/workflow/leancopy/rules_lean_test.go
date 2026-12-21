@@ -1391,6 +1391,9 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.holdOut_writes",
 	"Workflow.SettleDetermined.oldMovesBody_of",
 	"Workflow.SettleDetermined.oldSettled_of",
+	"Workflow.SettleDetermined.old_refuses_copy_queue",
+	"Workflow.SettleDetermined.old_refuses_copy_unread",
+	"Workflow.SettleDetermined.old_refuses_copy_stall",
 	"Workflow.SettleDetermined.old_moves_not_determined",
 	"Workflow.SettleDetermined.old_solo_copy",
 	"Workflow.SettleDetermined.settle_moves_determines",
@@ -1557,6 +1560,18 @@ func TestLean_SettleDetermined_oldMovesBody_of(t *testing.T) {
 
 func TestLean_SettleDetermined_oldSettled_of(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.oldSettled_of")
+}
+
+func TestLean_SettleDetermined_old_refuses_copy_queue(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.old_refuses_copy_queue")
+}
+
+func TestLean_SettleDetermined_old_refuses_copy_unread(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.old_refuses_copy_unread")
+}
+
+func TestLean_SettleDetermined_old_refuses_copy_stall(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.old_refuses_copy_stall")
 }
 
 func TestLean_SettleDetermined_old_moves_not_determined(t *testing.T) {

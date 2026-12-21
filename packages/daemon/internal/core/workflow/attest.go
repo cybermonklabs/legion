@@ -1431,6 +1431,7 @@ func (st *stepping) tellGateStalled(t Task) {
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: "task-join-failed", Task: t.ID, Place: t.At, Role: Architect, Why: why}})
 }
 
+// tellGateWorkStalled names missing work from a standing read, whose compared inputs are current.
 func (st *stepping) tellGateWorkStalled(t Task) {
 	told := Told{Kind: ToldGateStalled, Key: fmt.Sprintf("%s:%d:%s:%d", st.s.Issue, st.s.Generation, t.ID, t.JoinAttempt)}
 	if slices.Contains(st.s.Told, told) {

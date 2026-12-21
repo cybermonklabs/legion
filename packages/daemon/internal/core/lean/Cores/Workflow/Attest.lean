@@ -962,6 +962,7 @@ def tellGateStalled (st : Stepping) (t : Task) : Stepping := Id.run do
   let st := { st with s.told := putTold st.s.told told }
   return (emit st { (default : Effect) with kind := EffectNotice, notice := gateStalledNotice st.s t }).2
 
+/-- The blocked-work notice reads the task's compared inputs; its caller has established that read stands. -/
 def gateWorkStalledNotice (st : State) (t : Task) : Notice :=
   let heads := (t.readCompared.filter fun «in» =>
     !("attestation:".toList.isPrefixOf «in».key.toList) &&
