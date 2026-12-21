@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// The lost worker's restarts within the hour stay below the deployment's launch_failure_limit (INFRA-6532, the copy's
+// The lost worker's restarts of one run stay below the deployment's launch_failure_limit (INFRA-6532, the copy's
 // S6Bound), only a lost worker writes the points that bound counts (S6LostFrame), and each planted fault, the bound
 // removed or cleared at a ready agent, breaks that guarantee.
 

@@ -10,9 +10,9 @@ or a delivered start (`workerLostJudge`'s comment); the copy writes the points o
 It shows that `S6Bound.restarts_bounded` reads that no other event clears them:
 
 - `fires`: under the limit 2, the tester's session of `Witness.at_ 3` ends, its owed entry is delivered, an agent is
-  ready, and the session ends again within the hour: the plant owes the entry again both times;
+  ready, and the session ends again: the plant owes the entry again both times;
 - `control`: the copy owes it again the first time and stops it the second;
-- `refutes`: the plant breaks the guarantee: two owes again within the hour, above `L - 1 = 1`, along events that meet
+- `refutes`: the plant breaks the guarantee: two owes again of the run, above `L - 1 = 1`, along events that meet
   `S6Bound.Hyps` (`hyps`).
 -/
 
@@ -32,23 +32,23 @@ def firstEnd : Event := NewWorkerLost 200 lost
 /-- The id of the owe the first end makes (its `owe_entry`, the step's first effect). -/
 def owedId : Core.EffectID := ((step (Witness.at_ 3) firstEnd).2.getD 0 default).id
 
-/-- The end, the delivery of its owed entry, a ready agent, and the end again, within the hour. -/
+/-- The end, the delivery of its owed entry, a ready agent, and the end again. -/
 def events : List Event :=
   [firstEnd, NewDelivered 201 owedId, NewAgentAvailable 202 (Witness.at_ 3).generation, NewWorkerLost 203 lost]
 
 /-- The tester's run of task `a`'s step 3, at entry 1. -/
 def testerRun : LostWorker := { claim := "t", task := "a", place := 3, entry := 1, «at» := 0, n := 0 }
 
-theorem fires : reowesWithin stepWith (Witness.at_ 3) events testerRun 203 = 2 := by decide +kernel
+theorem fires : reowes stepWith (Witness.at_ 3) events testerRun = 2 := by decide +kernel
 
-theorem control : reowesWithin step (Witness.at_ 3) events testerRun 203 = 1 := by decide +kernel
+theorem control : reowes step (Witness.at_ 3) events testerRun = 1 := by decide +kernel
 
 theorem hyps : Hyps (Witness.at_ 3) events 2 := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨?_, ?_⟩ <;> decide +kernel
 
 theorem refutes : ¬ Bounded stepWith := by
   intro h
-  have h1 := h (Witness.at_ 3) events 2 (by decide) hyps testerRun 203
+  have h1 := h (Witness.at_ 3) events 2 (by decide) hyps testerRun
   have h2 : (2 : Int64).toInt = 2 := by decide
   rw [fires, h2] at h1
   omega

@@ -10,7 +10,7 @@ w.Limit` check decides). It shows that `S6Bound.restarts_bounded` reads the boun
 
 - `fires`: under the limit 1, the tester's first lost session of `Witness.at_ 3` owes its entry again;
 - `control`: the copy stops it there, owing nothing again;
-- `refutes`: the plant breaks the guarantee: one owe again within the hour, above `L - 1 = 0`, along events that meet
+- `refutes`: the plant breaks the guarantee: one owe again of the run, above `L - 1 = 0`, along events that meet
   `S6Bound.Hyps` (`hyps`).
 -/
 
@@ -36,16 +36,16 @@ def events : List Event := [NewWorkerLost 200 lost]
 /-- The tester's run of task `a`'s step 3, at entry 1. -/
 def testerRun : LostWorker := { claim := "t", task := "a", place := 3, entry := 1, «at» := 0, n := 0 }
 
-theorem fires : reowesWithin stepWith (Witness.at_ 3) events testerRun 200 = 1 := by decide +kernel
+theorem fires : reowes stepWith (Witness.at_ 3) events testerRun = 1 := by decide +kernel
 
-theorem control : reowesWithin step (Witness.at_ 3) events testerRun 200 = 0 := by decide +kernel
+theorem control : reowes step (Witness.at_ 3) events testerRun = 0 := by decide +kernel
 
 theorem hyps : Hyps (Witness.at_ 3) events 1 := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨?_, ?_⟩ <;> decide +kernel
 
 theorem refutes : ¬ Bounded stepWith := by
   intro h
-  have h1 := h (Witness.at_ 3) events 1 (by decide) hyps testerRun 200
+  have h1 := h (Witness.at_ 3) events 1 (by decide) hyps testerRun
   have h2 : (1 : Int64).toInt = 1 := by decide
   rw [fires, h2] at h1
   omega
