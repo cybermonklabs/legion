@@ -5223,6 +5223,16 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 	}
 }
 
+// r4OutputsHeldRecipients is the write_recipients the held case's comment answer carries on B
+// (identifierWToBFixture.AnswerRecipients), built from the case's setup, never from B's answer.
+func r4OutputsHeldRecipients(creator, mentioned, delivery, comment string, event int64) expectedWriteRecipients {
+	return expectedWriteRecipients{Known: true, EventIDs: []int64{event}, Items: []expectedRecipientItem{
+		{Kind: "session", ID: mentioned, State: "attempted", Attempts: []expectedRecipientAttempt{{
+			ItemID: comment, Target: "session:" + mentioned, SessionID: &mentioned, State: "pending", Delivery: delivery, Attempt: 1,
+		}}},
+	}}
+}
+
 func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 	const (
 		leftTok  = "HELDERRAA"
@@ -5230,6 +5240,8 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		destL    = "HELDDSTAA"
 		destR    = "HELDDSTBB"
 		badDest  = contracts.AgentTopicPrefix + destL + "\r" + destR
+		sid      = "r4-d36-sess"
+		delivery = "aside"
 	)
 	type heldControl struct {
 		name       string
@@ -5254,6 +5266,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		allLines    []string
 		rows        map[string]map[string][]r4TableRow
 		setups      map[string]identifierObservedAnswer
+		recipients  map[string]expectedWriteRecipients
 		metrics     r4LogEntry
 		ids         map[string][]string
 		window      identifierTimeWindow
@@ -5278,7 +5291,6 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		// The window opens before the seeds, so every time the compared rows hold falls in it.
 		seeded := time.Now().UTC()
 
-		const sid = "r4-d36-sess"
 		if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{"capabilities": []string{"aside"}}); reg.status != http.StatusOK {
 			t.Fatalf("%s register D36 session status=%d", role, reg.status)
 		}
@@ -5327,11 +5339,12 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		// on, as the case means them to, which a window's settle and opening read as work owed, so
 		// each comment is a setup step compared alone (r4OutputsSetupAlone).
 		setups := map[string]identifierObservedAnswer{}
+		recipients := map[string]expectedWriteRecipients{}
 		for _, tc := range controls {
 			ikey := issueByCtrl[tc.name]
 			cmtBody, _ := json.Marshal(map[string]any{
 				"body":     "D36 held mention " + tc.name,
-				"delivery": "aside",
+				"delivery": delivery,
 				"mentions": []map[string]any{{"target": "session:" + sid}},
 			})
 			name := "D36 create comment " + tc.name
@@ -5347,6 +5360,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 				t.Fatalf("%s find D36 comment event %s: %v", role, tc.name, err)
 			}
 			commentEventByCtrl[tc.name] = cmtEventID
+			recipients[tc.name] = r4OutputsHeldRecipients(idRefSharedAgentSess, sid, delivery, commentByCtrl[tc.name], cmtEventID)
 			fbDest := contracts.AgentTopicPrefix + "r4-d36-fb-" + tc.name
 			if tc.destLoneCR {
 				fbDest = badDest
@@ -5426,6 +5440,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			allLines:    strings.Split(eph.Stack.Process.Output.String()[beforeLen:], "\n"),
 			rows:        rows,
 			setups:      setups,
+			recipients:  recipients,
 			metrics:     metrics,
 			ids:         ids,
 			window:      window,
@@ -5453,9 +5468,10 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 	} else {
 		hRes = driveRole(t, "H", h.Inputs.Head)
 	}
-	leftRes := wRes
+	// wRight is the right side of the W comparison, the head in production mode, which runs no B.
+	leftRes, wRight := wRes, hRes
 	if complete {
-		leftRes = bRes
+		leftRes, wRight = bRes, bRes
 	}
 
 	for _, tc := range controls {
@@ -5546,6 +5562,9 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 					return nil
 				})
 		})
+		wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
+			c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{"setup:comment": wRight.recipients[tc.name]}
+		})
 		bh.Permitted = perms
 		r4NativeAssertHead(t, raw, "r4/outputs/held/"+tc.name, wObs, bObs, hSide.obs, wb, bh)
 	}
@@ -5555,6 +5574,94 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		{FieldID: "publish_error", Left: "MXAA", Right: "MID"},
 	}
 	r4NativeAssertShown(t, raw, "r4/outputs/held", "D36", r4NativeShown{lines: leftRes.allLines}, r4NativeShown{lines: hRes.allLines}, heldTokens, nil)
+}
+
+// r4OutputsHolderRecipients is the write_recipients the outbox-holder case's comment answer carries
+// on B, built from the case's setup, never from B's answer: the issue's route is role, whose claim
+// the case seeds after the route with holder, a session with no record, so the role's forward stays
+// pending on a holder nothing dates and names that holder (roles/roles.go:274-305,
+// outbox/role.go:705-708, outbox/write_recipients.go:113-128 at B). An issue with a route takes no
+// claimant's or document author's copy of a person's comment, and the comment mentions nobody.
+func r4OutputsHolderRecipients(role, holder string, event int64) expectedWriteRecipients {
+	return expectedWriteRecipients{Known: true, EventIDs: []int64{event}, Items: []expectedRecipientItem{
+		{Kind: "role", ID: role, State: "pending", SessionID: &holder},
+	}}
+}
+
+// TestIdentifierR4OutputsSetupCommentsHoldBToTheirSetup holds WB-1's value rule (wtobContractRule),
+// built from the held and outbox-holder cases' setup recipients (r4OutputsHeldRecipients,
+// r4OutputsHolderRecipients), to the write_recipients B answered each case's comment with: B's value
+// passes, and an expected value with a recipient too few or too many, or another state, delivery,
+// attempt, holder or event, fails, naming WB-1.
+func TestIdentifierR4OutputsSetupCommentsHoldBToTheirSetup(t *testing.T) {
+	t.Parallel()
+	const (
+		comment    = "5ed4c736-e633-42ef-8f2d-96cbd2315d62"
+		heldB      = `{"known":true,"items":[{"kind":"session","id":"` + idRefSharedAgentSess + `","state":"routed"},{"kind":"session","id":"r4-d36-sess","state":"attempted","attempts":[{"item_id":"` + comment + `","target":"session:r4-d36-sess","session_id":"r4-d36-sess","state":"pending","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[13]}`
+		role       = "r4-d32-outbox-role-lone-cr"
+		holderID   = "OBXHLDAA\rOBXHLDBB"
+		holderB    = `{"known":true,"items":[{"kind":"role","id":"` + role + `","state":"pending","session_id":"OBXHLDAA\rOBXHLDBB"}],"event_ids":[4]}`
+		wComment   = `{"id":"c-w","body":"D36 held mention ordinary"}`
+		bCommentAt = `{"id":"c-w","body":"D36 held mention ordinary","write_recipients":`
+	)
+	unwrap := func(want expectedWriteRecipients, recipients string) error {
+		left, err := decodeStrictJSON([]byte(wComment))
+		if err != nil {
+			t.Fatal(err)
+		}
+		right, err := decodeStrictJSON([]byte(bCommentAt + recipients + "}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, err = wtobContractRule("WB-1", want, "", false).UnwrapBody(left, right, identifierComparisonConfig{Mode: compareWToB}, &identifierComparisonResult{})
+		return err
+	}
+	held := func(edit func(*expectedWriteRecipients)) expectedWriteRecipients {
+		want := r4OutputsHeldRecipients(idRefSharedAgentSess, "r4-d36-sess", "aside", comment, 13)
+		if edit != nil {
+			edit(&want)
+		}
+		return want
+	}
+	holder := func(edit func(*expectedWriteRecipients)) expectedWriteRecipients {
+		want := r4OutputsHolderRecipients(role, holderID, 4)
+		if edit != nil {
+			edit(&want)
+		}
+		return want
+	}
+	if err := unwrap(held(nil), heldB); err != nil {
+		t.Fatalf("held: B's write_recipients failed the setup's: %v", err)
+	}
+	if err := unwrap(holder(nil), holderB); err != nil {
+		t.Fatalf("outbox-holder: B's write_recipients failed the setup's: %v", err)
+	}
+	other := "r4-d32-other"
+	for name, c := range map[string]struct {
+		want       expectedWriteRecipients
+		recipients string
+	}{
+		"held/the-mention-alone": {held(func(w *expectedWriteRecipients) { w.Items = w.Items[1:] }), heldB},
+		"held/a-subscriber-beside-them": {held(func(w *expectedWriteRecipients) {
+			w.Items = append(w.Items, expectedRecipientItem{Kind: "session", ID: "r4-d36-sub", State: "subscribed"})
+		}), heldB},
+		"held/the-creator-subscribed": {held(func(w *expectedWriteRecipients) { w.Items[0].State = "subscribed" }), heldB},
+		"held/the-attempt-queued": {held(func(w *expectedWriteRecipients) {
+			w.Items[1].Attempts[0].State, w.Items[1].Attempts[0].Kept = "queued", true
+		}), heldB},
+		"held/another-delivery":          {held(func(w *expectedWriteRecipients) { w.Items[1].Attempts[0].Delivery = "steer" }), heldB},
+		"held/a-second-attempt":          {held(func(w *expectedWriteRecipients) { w.Items[1].Attempts[0].Attempt = 2 }), heldB},
+		"held/another-event":             {held(func(w *expectedWriteRecipients) { w.EventIDs = []int64{12} }), heldB},
+		"outbox-holder/no-holder-named":  {holder(func(w *expectedWriteRecipients) { w.Items[0].SessionID = nil }), holderB},
+		"outbox-holder/another-holder":   {holder(func(w *expectedWriteRecipients) { w.Items[0].SessionID = &other }), holderB},
+		"outbox-holder/kept-for-a-claim": {holder(func(w *expectedWriteRecipients) { w.Items[0].State = "will_keep" }), holderB},
+		"outbox-holder/nobody":           {holder(func(w *expectedWriteRecipients) { w.Items = []expectedRecipientItem{} }), holderB},
+	} {
+		err := unwrap(c.want, c.recipients)
+		if err == nil || !strings.HasPrefix(err.Error(), "WB-1 positive contract at $.write_recipients: ") {
+			t.Errorf("%s: a wrong expected value did not fail WB-1 by name: %v", name, err)
+		}
+	}
 }
 
 func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness) {
@@ -5573,6 +5680,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		lapsedLine string
 		waitsLine  string
 		allLines   []string
+		recipients expectedWriteRecipients
 	}
 
 	// The role's holder has no session record, so the outbox retries the probe's event for ever; each
@@ -5686,6 +5794,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 			lapsedLine: lapsedLine,
 			waitsLine:  waitsLine,
 			allLines:   lines,
+			recipients: r4OutputsHolderRecipients(roleName, holderID, eventID),
 		}
 	}
 
@@ -5739,6 +5848,14 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 	wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
 	r4OutputsConfigsBind(&wb, &bh, wSide, bSide, hOut.r4OutputsBackground, func(cfg *r4ComparisonConfig, left, right r4Observation) {
 		r4OutputsBackedOff(cfg, left, right, "events")
+	})
+	// The W comparison's right side is B, or the head in production mode, which runs no B.
+	wRight := hOut.recipients
+	if bSide != nil {
+		wRight = left.recipients
+	}
+	wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
+		c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{"setup:comment": wRight}
 	})
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/outbox-holder/"+form.name, wObs, bObs, hOut.obs, wb, bh)
