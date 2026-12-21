@@ -254,7 +254,7 @@ export function IssueUnit({
           </span>
         )}
         <span
-          className={`shrink-0 whitespace-nowrap ${onStrip ? "max-w-full truncate" : ""} ${pageMutedText}`}
+          className={`shrink-0 whitespace-nowrap ${onStrip ? "max-w-full truncate text-xs" : ""} ${pageMutedText}`}
           data-ask-issue-key=""
           {...{ elementtiming: elementTiming }}
         >
