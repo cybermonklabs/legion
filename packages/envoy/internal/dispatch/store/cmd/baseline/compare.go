@@ -915,7 +915,7 @@ func orAbsent(value string, ok bool) string {
 	return value
 }
 
-func checkKinds(ctx context.Context, labelled [][2]string, varying map[column][]key, found map[column]*kind) []finding {
+func checkKinds(ctx context.Context, labelled [][2]string, varying map[column][]key, found map[column]varyingKind) []finding {
 	var findings []finding
 	for _, database := range labelled {
 		for _, c := range sortedColumns(varying) {
@@ -934,7 +934,7 @@ func checkKinds(ctx context.Context, labelled [][2]string, varying map[column][]
 	return findings
 }
 
-func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, migrations []pgmigrate.Migration) (map[column][]key, map[column]*kind, []finding) {
+func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, migrations []pgmigrate.Migration) (map[column][]key, map[column]varyingKind, []finding) {
 	varying, err := varyingColumns(ctx, first, second)
 	if err != nil {
 		return nil, nil, []finding{{"varying", err.Error()}}

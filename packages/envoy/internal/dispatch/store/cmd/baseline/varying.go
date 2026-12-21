@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -23,8 +24,12 @@ type kind struct {
 	literal    string
 	assertion  string
 	// holds is the assertion as an SQL condition over cell, the cell's column of the row named
-	// row: null where the cell is null.
-	holds func(row, cell string) string
+	// row, where versions are those of the files whose statements write the column. A null cell
+	// fails it: the condition is false or null there, and checkKind reads null as false.
+	holds func(row, cell string, versions []int) string
+	// covers names the kinds whose values also meet this kind's assertion: a column whose sources
+	// call the functions of this kind and of a kind it covers takes this kind.
+	covers []*kind
 }
 
 // transactionTime is a value of the time of the transaction that wrote it. The runner records each
@@ -37,7 +42,7 @@ var transactionTime = kind{
 	expression: "now()",
 	literal:    "'2000-01-01 00:00:00+00'",
 	assertion:  "equals the applied_at of a schema_migrations row of the same database",
-	holds: func(_, cell string) string {
+	holds: func(_, cell string, _ []int) string {
 		return "exists (select from public.schema_migrations m where m.applied_at = " + cell + ")"
 	},
 }
@@ -54,21 +59,57 @@ var transactionID = kind{
 	expression: "pg_current_xact_id()",
 	literal:    "'0'",
 	assertion:  "its low 32 bits equal the row's xmin, and pg_xact_status of it is committed",
-	holds: func(row, cell string) string {
+	holds: func(row, cell string, _ []int) string {
 		return "case when " + cell + "::text::bigint % 4294967296 = " + row + ".xmin::text::bigint then pg_xact_status(" + cell + ") = 'committed' end"
 	},
 }
 
-var kinds = []*kind{&transactionTime, &transactionID}
+// clockTime is a value of a clock read inside a transaction that writes it: the transaction of a
+// file whose statement writes it, which starts at the applied_at of the row the runner records of
+// that file, or a later one, such as an update a file's trigger stamps. So it lies at or after the
+// applied_at of one of those files' rows, and no later than the check. A baseline records each
+// file it covers in its load's transaction, where its own statements compute the value again. A
+// value frozen before the writing file ran lies before that row's applied_at. A value of now()
+// that a writing file stores equals that file's applied_at, so this kind covers transactionTime.
+var clockTime = kind{
+	name:       "clock time",
+	calls:      []string{"clock_timestamp", "statement_timestamp"},
+	expression: "clock_timestamp()",
+	literal:    "'2000-01-01 00:00:00+00'",
+	assertion:  "lies at or after the applied_at of the schema_migrations row of a file that writes it, and no later than the check",
+	holds: func(_, cell string, versions []int) string {
+		listed := make([]string, len(versions))
+		for i, version := range versions {
+			listed[i] = strconv.Itoa(version)
+		}
+		return "exists (select from public.schema_migrations m where m.version = any (array[" + strings.Join(listed, ", ") + "]::bigint[]) and m.applied_at <= " + cell + ") and " + cell + " <= clock_timestamp()"
+	},
+	covers: []*kind{&transactionTime},
+}
+
+var kinds = []*kind{&transactionTime, &transactionID, &clockTime}
+
+// varyingKind is the kind of a varying column and the versions of the files whose statements
+// write it, which clockTime's assertion reads.
+type varyingKind struct {
+	*kind
+	versions []int
+}
 
 func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
-	var found []*kind
+	var matched []*kind
 	for _, k := range kinds {
 		for _, source := range sources {
 			if slices.ContainsFunc(source.Calls, func(call string) bool { return slices.Contains(k.calls, call) }) {
-				found = append(found, k)
+				matched = append(matched, k)
 				break
 			}
+		}
+	}
+	var found []*kind
+	for _, k := range matched {
+		if !slices.ContainsFunc(matched, func(other *kind) bool { return slices.Contains(other.covers, k) }) {
+			found = append(found, k)
 		}
 	}
 	if len(found) == 1 {
@@ -97,7 +138,7 @@ func describeSources(sources []pgmigrate.ColumnSource) string {
 	return strings.Join(described, "; ")
 }
 
-func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[column]*kind, []string, []error) {
+func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[column]varyingKind, []string, []error) {
 	columns := sortedColumns(varying)
 	var listed []pgmigrate.TableColumn
 	for _, c := range columns {
@@ -109,7 +150,11 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 	if err != nil {
 		return nil, nil, []error{fmt.Errorf("read the sources of the varying columns: %w", err)}
 	}
-	found := map[column]*kind{}
+	versionOf := make(map[string]int, len(migrations))
+	for _, migration := range migrations {
+		versionOf[migration.Name] = migration.Version
+	}
+	found := map[column]varyingKind{}
 	var records []string
 	var problems []error
 	for _, c := range columns {
@@ -122,13 +167,18 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 			problems = append(problems, err)
 			continue
 		}
-		found[c] = k
+		var versions []int
+		for _, source := range written {
+			versions = append(versions, versionOf[source.File])
+		}
+		slices.Sort(versions)
+		found[c] = varyingKind{kind: k, versions: slices.Compact(versions)}
 		records = append(records, fmt.Sprintf("varying %s: of the kind %s; its assertion: %s; %d cells vary; sources: %s", c, k.name, k.assertion, len(varying[c]), describeSources(written)))
 	}
 	return found, records, problems
 }
 
-func checkKind(ctx context.Context, databaseURL, label string, c column, k *kind, keys []key) ([]finding, error) {
+func checkKind(ctx context.Context, databaseURL, label string, c column, k varyingKind, keys []key) ([]finding, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
 		return nil, err
@@ -147,7 +197,7 @@ func checkKind(ctx context.Context, databaseURL, label string, c column, k *kind
 		return nil, err
 	}
 	held := map[key]bool{}
-	rows, err := conn.Query(ctx, "select "+table.keyText()+", coalesce("+k.holds("t", "t."+cell.sql)+", false) from "+table.sql+" t where "+where)
+	rows, err := conn.Query(ctx, "select "+table.keyText()+", coalesce("+k.holds("t", "t."+cell.sql, k.versions)+", false) from "+table.sql+" t where "+where)
 	if err != nil {
 		return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
 	}

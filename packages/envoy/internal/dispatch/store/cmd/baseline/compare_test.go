@@ -183,9 +183,17 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		clocked := withBaseline.with(crafted{"20261211000000_clock.up.sql": "create table clock_t (id integer primary key, at timestamptz not null default clock_timestamp());\ninsert into clock_t (id) values (1);\n"})
 		over := copyDatabase(t, server, c0)
 		overMigrated := migrateWithTexts(t, over.url, clocked)
-		findings := upgrade(t, over, overMigrated, migrated(t, server, clocked), migrated(t, server, clocked), text, clocked)
-		if !hasFinding(findings, "kind", "clock_t.at") {
-			t.Errorf("the upgrade half finds no kind naming clock_t.at; findings:%s", findingsOf(findings))
+		clocked1, clocked2 := migrated(t, server, clocked), migrated(t, server, clocked)
+		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); len(findings) > 0 {
+			t.Errorf("the upgrade half refuses clock_t.at, which its file's clock wrote:%s", findingsOf(findings))
+		}
+		execOn(t, over.url, "update clock_t set at = (select applied_at from schema_migrations where version = 20261211000000) - interval '1 microsecond'")
+		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); !hasFinding(findings, "assertion", "clock_t.at in C") {
+			t.Errorf("the upgrade half finds no assertion naming clock_t.at in C, whose cell lies before its file ran; findings:%s", findingsOf(findings))
+		}
+		execOn(t, over.url, "update clock_t set at = clock_timestamp() + interval '1 day'")
+		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); !hasFinding(findings, "assertion", "clock_t.at in C") {
+			t.Errorf("the upgrade half finds no assertion naming clock_t.at in C, whose cell lies after the check; findings:%s", findingsOf(findings))
 		}
 	})
 

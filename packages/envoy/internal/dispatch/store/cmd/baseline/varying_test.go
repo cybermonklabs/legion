@@ -25,6 +25,7 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 		{Table: "issue_resolved_fill", Column: "migration_xid"}:          &transactionID,
 		{Table: "priority_members_fields_fill", Column: "migration_xid"}: &transactionID,
 		{Table: "priority_members_order_fill", Column: "migration_xid"}:  &transactionID,
+		{Table: "meaning_vectors_fill", Column: "progress_at"}:           &clockTime,
 	}
 	var columns []pgmigrate.TableColumn
 	for c := range want {
@@ -46,6 +47,35 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 	}
 }
 
+func TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall(t *testing.T) {
+	t.Parallel()
+	source := func(calls ...string) pgmigrate.ColumnSource {
+		return pgmigrate.ColumnSource{File: "0001_t.up.sql", Line: 1, Text: "t", Calls: calls}
+	}
+	for _, tc := range []struct {
+		name    string
+		sources []pgmigrate.ColumnSource
+		want    *kind
+	}{
+		{"a clock alone", []pgmigrate.ColumnSource{source("clock_timestamp")}, &clockTime},
+		{"a transaction time and a clock", []pgmigrate.ColumnSource{source("now"), source("statement_timestamp")}, &clockTime},
+		{"a transaction id and a clock", []pgmigrate.ColumnSource{source("pg_current_xact_id"), source("clock_timestamp")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := kindOf(column{Schema: "public", Table: "t", Column: "at"}, tc.sources)
+			switch {
+			case tc.want == nil && err == nil:
+				t.Errorf("the column takes the kind %s; want a refusal, since neither kind covers the other", got.name)
+			case tc.want != nil && err != nil:
+				t.Errorf("kindOf refuses the column: %v; want the kind %s", err, tc.want.name)
+			case tc.want != nil && got != tc.want:
+				t.Errorf("the column takes the kind %s; want %s", got.name, tc.want.name)
+			}
+		})
+	}
+}
+
 func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
@@ -53,7 +83,10 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		"0001_fill.up.sql": "create table fill_t (id integer primary key, migration_xid xid8 not null);\n" +
 			"insert into fill_t (id, migration_xid) values (1, pg_current_xact_id());\n" +
 			"create table stamped_t (id integer primary key, at timestamptz not null);\n" +
-			"insert into stamped_t (id, at) values (1, now());\n",
+			"insert into stamped_t (id, at) values (1, now());\n" +
+			"create table clocked_t (id integer primary key, at timestamptz not null default now());\n" +
+			"insert into clocked_t (id) values (1);\n" +
+			"update clocked_t set at = clock_timestamp();\n",
 	})
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
@@ -71,13 +104,15 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	keys := []key{keyOf("1")}
+	written := []int{1}
 	cells := []struct {
 		column column
-		kind   *kind
+		kind   varyingKind
 		read   string
 	}{
-		{column{Schema: "public", Table: "fill_t", Column: "migration_xid"}, &transactionID, "select migration_xid::text from fill_t where id = 1"},
-		{column{Schema: "public", Table: "stamped_t", Column: "at"}, &transactionTime, "select at::text from stamped_t where id = 1"},
+		{column{Schema: "public", Table: "fill_t", Column: "migration_xid"}, varyingKind{&transactionID, written}, "select migration_xid::text from fill_t where id = 1"},
+		{column{Schema: "public", Table: "stamped_t", Column: "at"}, varyingKind{&transactionTime, written}, "select at::text from stamped_t where id = 1"},
+		{column{Schema: "public", Table: "clocked_t", Column: "at"}, varyingKind{&clockTime, written}, "select at::text from clocked_t where id = 1"},
 	}
 	load := func(t *testing.T, text string) scratchDatabase {
 		t.Helper()

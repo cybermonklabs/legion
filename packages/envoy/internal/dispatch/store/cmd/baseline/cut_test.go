@@ -150,7 +150,7 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		name, statement string
 		want            []string
 	}{
-		{"a varying column of no kind", "create table clocked (id integer primary key, at timestamptz);\ninsert into clocked (id, at) values (1, clock_timestamp());\n", []string{"clocked.at", "0002_extra.up.sql:2", "clock_timestamp"}},
+		{"a varying column of no kind", "create table rolled (id integer primary key, n double precision);\ninsert into rolled (id, n) values (1, random());\n", []string{"rolled.n", "0002_extra.up.sql:2", "random"}},
 		{"a comment on a table", "comment on table t is 'a table';\n", []string{"comment on table t"}},
 		{"a comment on a trigger", "comment on trigger trg on t is 'a trigger';\n", []string{"comment on trigger trg on table t"}},
 		{"a grant on a table", "grant select on t to public;\n", []string{"privileges of table t"}},

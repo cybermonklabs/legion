@@ -325,7 +325,7 @@ func replay(ctx context.Context, databaseURL string, files fs.FS) error {
 // freezeVarying sets each varying cell of the database databaseURL names to its kind's fixed
 // literal, in one transaction in which no trigger fires: a trigger on such a table writes rows of
 // its own, as graph_nodes' and graph_tuples' write revision rows, which the dump would then carry.
-func freezeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]*kind) error {
+func freezeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
 		return err
@@ -356,7 +356,7 @@ func freezeVarying(ctx context.Context, databaseURL string, varying map[column][
 // recomputeVarying is the baseline's UPDATE of each varying column, read off the database
 // databaseURL names: it sets each varying cell to its kind's expression, so the load's transaction
 // computes it again, after the data section and before any trigger exists.
-func recomputeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]*kind) ([]string, error) {
+func recomputeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) ([]string, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
 		return nil, err
