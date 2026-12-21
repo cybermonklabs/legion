@@ -285,6 +285,8 @@ go_test(
         "search_index_config_test.go",
         "search_indexes_test.go",
         "search_items_document_bound_test.go",
+        "search_items_document_names_test.go",
+        "search_items_dotted_words_test.go",
         "search_items_migrations_test.go",
         "search_items_slash_words_test.go",
         "search_items_test.go",
