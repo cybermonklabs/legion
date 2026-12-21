@@ -3047,6 +3047,8 @@ const (
 //     takeBackPending). Where the prompt does run, its news was read, so the credit stands. A send
 //     whose prompt was written and never answered keeps the confirmation, in doubt (refused,
 //     doubtEventUnanswered): the turn is likely that prompt's, and the task's own result settles it.
+//     So does a send that fails before its prompt is written while an earlier prompt of the task
+//     stands unanswered (Machine.unansweredPrompt): the turn is likely that earlier prompt's.
 //   - A send in flight under another id, its answer still to come, carried another delivery's
 //     news — a retired task that a newer one replaced while its send was out — so the turn is
 //     taken for the task's (turnBySend), and credits nothing of it: told twice, never credited for

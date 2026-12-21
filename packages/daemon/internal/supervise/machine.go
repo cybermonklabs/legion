@@ -2281,13 +2281,15 @@ type Machine struct {
 	// prompt's own turn may still come. A turn that starts while it stands is taken for that task's,
 	// in doubt (turnByUnansweredPrompt, confirmInDoubt), so the claim is read on the task's own
 	// entry through that turn and the task's own result settles it. A re-send that fails before its
-	// prompt is written leaves it standing, since that says nothing of the first prompt; the
-	// agent's own answer to a re-send (busy, refused, or a refusal with no code) clears it, since
-	// the shim answers a re-send of the same id with Oh My Pi's answer to the first prompt
-	// (refused); so does the agent's late refusal of that very request (unansweredRefused), which
-	// is why the request is kept: a late refusal of an earlier send's request leaves a newer send's
-	// mark. An acknowledgement, a let-go, a turn taken for the task and the task's result clear it
-	// too (takeAck, forgetSend, beginTurn, promptResulted). It is memory only.
+	// prompt is written leaves it standing, since that says nothing of the first prompt, and keeps
+	// in doubt a confirmation that a turn took while that re-send was out (refused); the agent's own
+	// answer to a re-send (busy, refused, or a refusal with no code) clears it, since the shim
+	// answers a re-send of the same id with Oh My Pi's answer to the first prompt (refused); so does
+	// the agent's late refusal of that very request (unansweredRefused), which is why the request is
+	// kept: a late refusal of an earlier send's request leaves a newer send's mark. An
+	// acknowledgement, a let-go, a turn taken for the task and the task's result clear it too
+	// (takeAck, forgetSend, beginTurn, promptResulted), except a turn taken for a send still out
+	// (turnBySend), which leaves it for that send's outcome to read. It is memory only.
 	unansweredPrompt unansweredSend
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row another write the daemon never heard of left under

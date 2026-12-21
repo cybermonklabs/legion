@@ -30,10 +30,10 @@ func servingEntryOne(t *testing.T, h *harness) {
 // slow agent all the same, which takes the prompt after the wait and runs its turn. The sweep's
 // re-send then finds the agent in a turn the daemon has not seen start, and that turn's own start
 // names no prompt. Through that turn the claim is read on the entry ServingAt answers, which is
-// the entry the completion route weighs every completion of the turn against
-// (intake.EntryFence): read on the entry before the task's, the worker's completion of the task
-// is refused HANDOFF_STALE_ENTRY and the worker is told to wait for a task the turn's result then
-// retires.
+// the entry the completion route weighs every completion of the turn against (rule 8 of the
+// workflow core's report): read on the entry before the task's, the worker's completion of the
+// task is refused HANDOFF_STALE_ENTRY and the worker is told to wait for a task the turn's result
+// then retires.
 //
 // The control is a send that failed before its prompt was written: no prompt of the task can be
 // running, so the turn is the agent's own and the claim stays on the entry it served.
@@ -260,6 +260,97 @@ func TestAnUnansweredPromptsLateTurnAfterAKeptConfirmationIsTheTasks(t *testing.
 	}
 	if prompts := h.prompts(); len(prompts) != sent {
 		t.Fatalf("prompts after the late turn = %+v, want none past the %d before it", prompts, sent)
+	}
+}
+
+// The first prompt of a task can go out unanswered, and the sweep's re-send then starts with the
+// agent in no turn. The first prompt's late turn can start while the re-send is still adopting the
+// working copy, so the start takes the task for the re-send's own (turnBySend). A re-send that then
+// fails before its prompt is written says nothing of the first prompt, whose frame went out: the
+// turn is likely that prompt's, so the confirmation stays, in doubt, and the claim is read on the
+// task's own entry through the turn. Read on the entry before, the worker's completion of the task
+// in that turn is refused HANDOFF_STALE_ENTRY, the failure an unanswered prompt's mark exists to
+// stop.
+//
+// The controls take the confirmation back, so the claim stays on entry 1. In one, the agent
+// answers the re-send busy: the shim answers a re-send of the same id with Oh My Pi's answer to the
+// first prompt, so no prompt of the task is to run. In the other, no earlier prompt went out, and
+// the task's only send fails before its prompt is written.
+func TestAnUnansweredPromptsLateTurnDuringAReSendThatFailsBeforeItsWriteIsTheTasks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		unanswered bool
+		send       error
+		entry      int64
+	}{
+		{name: "the first prompt went out unanswered and the re-send fails before its write", unanswered: true, send: errBoom, entry: 2},
+		{name: "the first prompt went out unanswered and the agent answers the re-send busy", unanswered: true, send: busyRefusal(), entry: 1},
+		{name: "no prompt went out and the send fails before its write", send: errBoom, entry: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, gated, handle := adoptionGatedReady(t)
+
+			// Entry 1's task, through the adoption gate, served.
+			handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
+			waitFor(t, "entry 1's adoption", gated.entered)
+			gated.release <- struct{}{}
+			h.m.Wait()
+			handle(StreamTurnStart{Claim: testToken, DeliveryID: h.pending().ID})
+			handle(StreamTurnEnd{Claim: testToken})
+			h.m.Wait()
+
+			if tc.unanswered {
+				// Entry 2's first send writes its prompt, and no answer comes within its wait. The
+				// agent is in no turn, so the sweep's re-send is made.
+				h.conn.FailPrompt(unansweredFrame)
+				handle(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+				waitFor(t, "entry 2's first adoption", gated.entered)
+				gated.release <- struct{}{}
+				h.m.Wait()
+				if p := h.pending(); p.Entry != 2 || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("after the unanswered send the claim holds %+v, want entry 2's task unconfirmed", p)
+				}
+				h.conn.FailPrompt(tc.send)
+				handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+			} else {
+				h.conn.FailPrompt(tc.send)
+				handle(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+			}
+			waitFor(t, "the send's adoption", gated.entered)
+			task := h.pending()
+
+			// The turn starts while that send still adopts, and the send then fails.
+			handle(StreamTurnStart{Claim: testToken})
+			gated.release <- struct{}{}
+			h.m.Wait()
+			h.conn.FailPrompt(nil)
+			sent := len(h.prompts())
+
+			if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != tc.entry {
+				t.Fatalf("in the turn the claim serves entry %d, want %d: it is the entry a completion of the turn is weighed against", entry, tc.entry)
+			}
+			if tc.entry != 2 {
+				return
+			}
+			if lines := h.logs.lines(AwaitsResultLine, task.ID, "unanswered prompt"); len(lines) != 1 {
+				t.Fatalf("lines of the confirmation in doubt = %v, want one naming the unanswered prompt", lines)
+			}
+
+			// The turn ends and its result comes: the task is served at entry 2, with no prompt
+			// sent past the failed re-send.
+			handle(StreamTurnEnd{Claim: testToken})
+			handle(StreamPromptResult{Claim: testToken, DeliveryID: task.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+			h.m.Wait()
+			if c := h.claim(); c.Pending != nil || c.ServingEntry("") != 2 {
+				t.Fatalf("after the turn's result the claim holds %+v and serves entry %d, want the task retired at entry 2",
+					c.Pending, c.ServingEntry(""))
+			}
+			if prompts := h.prompts(); len(prompts) != sent {
+				t.Fatalf("prompts after the turn = %+v, want none past the %d before it", prompts, sent)
+			}
+		})
 	}
 }
 

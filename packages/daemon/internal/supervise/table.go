@@ -2403,7 +2403,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // completion of the task is refused as behind its entry, and the worker is told to wait for a task
 // the turn's result then retires. A turn that took the task for its own while the send was still
 // out (turnBySend), its start read before this outcome, keeps that confirmation in doubt for the
-// same reason, rather than having it taken back in the middle of the prompt's own turn.
+// same reason, rather than having it taken back in the middle of the prompt's own turn. So does a
+// send of the task that fails before its prompt is written while an earlier prompt of the task
+// stands unanswered (the mark): its failure says nothing of that prompt, whose late turn the start
+// likely was.
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(PromptRefused)
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
@@ -2416,10 +2419,15 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	m.helloDuringSend = false
 	p := m.claim.Pending
 	unanswered := p.ID == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
+	// A send that failed before its prompt was written, while an earlier prompt of the task stands
+	// unanswered, says nothing of that prompt. The agent's own answer is no such failure: the shim
+	// answers a re-send of the same id with Oh My Pi's answer to the first prompt.
+	earlier := p.ID == r.DeliveryID && !unanswered && m.unansweredPrompt.delivery == p.ID &&
+		!agentAnswered(sendOutcome(r.Err))
 	// The mark stands even where a turn took the task while the send was out and keeps that
 	// confirmation: that turn may be another input's, one that started while the send was still
 	// adopting (turnBySend), and the prompt's own turn then starts after it, naming no prompt.
-	kept := unanswered && !p.ConfirmedAt.IsZero() && !m.awaitsResult()
+	kept := (unanswered || earlier) && !p.ConfirmedAt.IsZero() && !m.awaitsResult()
 	if unanswered {
 		m.unansweredPrompt = unansweredSend{delivery: r.DeliveryID, request: r.Request}
 	}
@@ -2438,8 +2446,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
 	outcome := m.agentRefusalOutcome(ctx, sendOutcome(r.Err))
-	switch outcome {
-	case runtime.OutcomeAgentBusy, runtime.OutcomePromptRefused, runtime.OutcomeUnrecognised:
+	if agentAnswered(outcome) {
 		// The agent itself answered the task's prompt, refusing it; the shim fans its answer to an
 		// earlier prompt of the same id out to a re-send rather than writing the prompt again, so
 		// no prompt of the task is to run, and no later turn is taken for one.
@@ -2910,7 +2917,9 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // unanswered prompt of the task, takes for the task's (turnByQuestion, turnByUnansweredPrompt)
 // confirms the task on no word of Oh My Pi's about its prompt, so that confirmation waits for the
 // task's own result (confirmInDoubt). A start that names the pending delivery is that prompt's
-// turn, and is in no doubt. A turn taken for the task ends the mark of its unanswered prompt.
+// turn, and is in no doubt. A turn taken for the task ends the mark of its unanswered prompt,
+// except a turn taken for a send still out (turnBySend): that send's outcome reads the mark, and a
+// send that then fails before its prompt is written keeps the confirmation in doubt (refused).
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
 	news, basis := m.turnAnswers(ctx)
@@ -2931,7 +2940,9 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 				}
 			}
 		}
-		m.unansweredPrompt = unansweredSend{}
+		if basis != turnBySend {
+			m.unansweredPrompt = unansweredSend{}
+		}
 		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
 	}
 	// The start is dated and logged before the write, never after it: the decision this line
