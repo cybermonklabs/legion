@@ -718,17 +718,16 @@ func answeredNote(o Origin) string {
 // stored for nobody. An asker whose claim the daemon released is given the answer through Wakes
 // instead (Receive).
 //
-// A send the listener refuses for good (notify.ErrRefused: it knows no such session) is logged and
-// the message dropped, which keepForAsker answers (dropped): no later delivery of it would fare
-// better. Any other failure is an error, so the hand-off comes again.
+// If the listener or the broker refuses the send permanently, log the refusal and drop the
+// message. A later delivery cannot succeed. Return other failures for the hand-off to retry.
 func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {
 	err = l.replyEnvoy(d.Sender).Send(ctx, notify.Message{
 		Target: conv.Session, SourceSession: d.Sender, Text: d.Text, InReplyTo: h.Envelope.InReplyTo,
 		IdempotencyKey: d.Identity, LiveOnly: true,
 	})
 	switch {
-	case errors.Is(err, notify.ErrRefused):
-		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: the listener refused it",
+	case errors.Is(err, notify.ErrRefused), errors.Is(err, ErrDelegationRefused):
+		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: delivery was refused",
 			"delivery", d.Identity, "session", conv.Session, "error", err)
 		return true, nil
 	case err != nil:
