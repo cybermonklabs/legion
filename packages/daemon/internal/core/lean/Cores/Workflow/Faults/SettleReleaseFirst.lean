@@ -17,7 +17,7 @@ open Workflow SettlePasses
 
 /-- `settle` with the release before the run end. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st : Stepping := releaseVerifying { s, effects := [], «at» := at_ }
   let st := settleMergeFinishes
     (returnLacking (joinCarried (endOverRuns (releaseHeldRetro (settleAttestations st)) none)))
   (st.s, st.effects)

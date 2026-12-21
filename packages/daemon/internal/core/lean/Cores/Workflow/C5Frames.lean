@@ -166,10 +166,12 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
         ∀ r ∈ s.openRuns, ¬ (r.task = source.id ∧ r.place = source.«at» ∧ r.role = Merger ∧
           r.generation = s.generation))
 
+/-- A task that runs and waits for its attestation, or for a verifying whose end a `Settle` releases first
+(`releaseVerifying`, LEGION's ruling (a)), can move on to the place after its own. -/
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
-      target.wait = WaitAttestation ∧ place = target.«at» + 1
+      (target.wait = WaitAttestation ∨ target.wait = WaitVerifying) ∧ place = target.«at» + 1
 
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 

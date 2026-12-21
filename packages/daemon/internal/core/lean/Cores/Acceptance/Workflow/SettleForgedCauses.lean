@@ -16,7 +16,7 @@ emit the copy's effects, then a moot of owed work the copy keeps beside a forged
 
 Both met all twenty-one statements of `AccWf.Transport.AllC5` at af57033c8b83. The settle statement `SettlePassesAt`
 (`SettlePasses.lean`) refuses both: at every input with distinct task ids and every event of kind `Settle`, whatever
-its other fields, its six passes fix a step function's answer as the copy's (`SettleDetermined.settle_fixed`).
+its other fields, its seven passes fix a step function's answer as the copy's (`SettleDetermined.settle_fixed`).
 `refutes_join_running` and `refutes_owe_retro` are the refutations; `joinsRunning_withdraws` and `owesRetro_withdraws`
 are their controls: the copy keeps the work the plant withdraws, and C5's cause holds, so the settle statement is what
 tells each plant from the copy.

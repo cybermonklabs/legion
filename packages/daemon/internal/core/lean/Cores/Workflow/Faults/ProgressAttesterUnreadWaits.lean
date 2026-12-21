@@ -51,7 +51,8 @@ def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
 /-- `settle` (`Step.lean`) with its return pass `pass`; its last pass, the merges' finishes, as the copy's. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := settleMergeFinishes (pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))
+  let st := settleMergeFinishes
+    (pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none))))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean`) over `settlePass pass`. -/

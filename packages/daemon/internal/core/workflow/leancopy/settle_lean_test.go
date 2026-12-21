@@ -29,12 +29,12 @@ func TestLean_await_agent_opens_one_start(t *testing.T) {
 func TestLean_await_agent_held_changes_nothing(t *testing.T) {
 	c5Settle.Check(t, "Workflow.await_agent_held_changes_nothing")
 }
-func TestLean_good_awaitAgent(t *testing.T)      { c5Settle.Check(t, "Workflow.good_awaitAgent") }
-func TestLean_good_settle(t *testing.T)          { c5Settle.Check(t, "Workflow.good_settle") }
-func TestLean_good_settleStart(t *testing.T)     { c5Settle.Check(t, "Workflow.good_settleStart") }
-func TestLean_Ok_endOverRuns(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.endOverRuns") }
-func TestLean_Ok_releaseHeldRetro(t *testing.T)  { c5Settle.Check(t, "Workflow.Ok.releaseHeldRetro") }
-func TestLean_Ok_joinCarried(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.joinCarried") }
+func TestLean_good_awaitAgent(t *testing.T)     { c5Settle.Check(t, "Workflow.good_awaitAgent") }
+func TestLean_good_settle(t *testing.T)         { c5Settle.Check(t, "Workflow.good_settle") }
+func TestLean_good_settleStart(t *testing.T)    { c5Settle.Check(t, "Workflow.good_settleStart") }
+func TestLean_Ok_endOverRuns(t *testing.T)      { c5Settle.Check(t, "Workflow.Ok.endOverRuns") }
+func TestLean_Ok_releaseHeldRetro(t *testing.T) { c5Settle.Check(t, "Workflow.Ok.releaseHeldRetro") }
+func TestLean_Ok_joinCarried(t *testing.T)      { c5Settle.Check(t, "Workflow.Ok.joinCarried") }
 func TestLean_Ok_settleMergeFinishes(t *testing.T) {
 	c5Settle.Check(t, "Workflow.Ok.settleMergeFinishes")
 }

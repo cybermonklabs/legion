@@ -45,11 +45,14 @@ theorem joinedTask_wait (t : Task) : (joinedTask t).wait = t.wait := by
 the copy's, which leaves the task waiting for nothing. -/
 theorem skip_fails_settle_passes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ A B C D E : Stepping,
-        AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+      ∃ R A B C D E : Stepping,
+        VerifyingReleased { s, effects := [], «at» := t } R ∧
+        AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
           JoinedAgain C D ∧ MergesFinished (returnLacking D) E ∧ skipAttest s t = (E.s, E.effects) := by
   intro h
-  obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
+  obtain ⟨R, A, B, C, D, E, hR0, hA, hB, hC, hD, hE, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
+  rw [show R = releaseVerifying { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } from hR0,
+    releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
   have hid := hA.ids
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
@@ -88,7 +91,9 @@ theorem skip_fails_settle_passes :
     mergesFinished_unique hE (mergesFinished_settleMergeFinishes _)
   have hfin : (skipAttest SettleFrame.soloCase.s 300).1 = (settle SettleFrame.soloCase.s 300).1 := by
     rw [hS, hE', hDc]
-    rfl
+    show _ = (settleMergeFinishes (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
+      (settleAttestations (releaseVerifying { s := SettleFrame.soloCase.s, effects := [], «at» := 300 })) none))))).s
+    rw [releaseVerifying_of_none _ (by decide +kernel)]
   have hT := skip_differs.2.2.2.2.1
   rw [hfin, skip_differs.2.2.1] at hT
   exact absurd hT (by decide)

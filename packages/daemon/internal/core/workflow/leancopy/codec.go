@@ -91,7 +91,15 @@ func DecodeStep(b []byte) (workflow.State, []workflow.Effect, error) {
 	return s, effects, nil
 }
 
-// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswer, Link.readAnswerBytes):
+// The kinds of the copy's read export (ReadAnswer, Link.readAnswerBytes): the engine's write of an answer, and the
+// loader's read of a digest-only read whose found inputs' digest is the read's, or is not.
+const (
+	ReadAnswerWrite       uint32 = 0
+	ReadDigestOnlyMatch   uint32 = 1
+	ReadDigestOnlyNoMatch uint32 = 2
+)
+
+// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswerWrite):
 // the state, the id of the task answered, the answer's inputs, the digest and the compared inputs' value.
 func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, digest, compared string) []byte {
 	var w leancodec.Writer
@@ -100,6 +108,15 @@ func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, di
 	leancodec.List(&w, inputs, PutInput)
 	w.String(digest)
 	w.String(compared)
+	return w.Bytes()
+}
+
+// EncodeDigestOnlyRead writes what the copy's read of a digest-only read reads (ReadDigestOnlyMatch,
+// ReadDigestOnlyNoMatch): the state and the id of the task read.
+func EncodeDigestOnlyRead(s workflow.State, task string) []byte {
+	var w leancodec.Writer
+	PutState(&w, s)
+	w.String(task)
 	return w.Bytes()
 }
 
@@ -195,7 +212,7 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		Resting:          leancodec.MarkList(at+27, s.Resting, MarkRestingRoot),
 		Linked:           leancodec.MarkList(at+28, s.Linked, MarkPullRequest), CloseHeld: leancodec.MarkBool(at+29, s.CloseHeld),
 		LinkedClosed: leancodec.MarkBool(at+30, s.LinkedClosed), LinkedMerged: leancodec.MarkBool(at+31, s.LinkedMerged),
-		Entries:      leancodec.MarkList(at+32, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+33, s.AgentWaiters, MarkAgentWaiter),
+		Entries: leancodec.MarkList(at+32, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+33, s.AgentWaiters, MarkAgentWaiter),
 		RunningAgentsKnown: leancodec.MarkBool(at+34, s.RunningAgentsKnown), RunningAgents: leancodec.MarkList(at+35, s.RunningAgents, MarkAgentOccupant),
 		OpenRuns: leancodec.MarkList(at+36, s.OpenRuns, MarkOpenRun), TreeWaits: leancodec.MarkBool(at+37, s.TreeWaits),
 		MergeCannotLand: leancodec.MarkBool(at+38, s.MergeCannotLand)}

@@ -170,7 +170,8 @@ def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Pr
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → FinishReady s T → outT = { T with state := TaskDone, wait := "" }) ∧
   ((RejoinsIdle s T ∨ RejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
-    outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld T) outT)) ∧
   (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
     EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
   (SettleAttest.MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
@@ -195,7 +196,9 @@ def OldMovesBody (st out : Stepping) : Prop :=
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+           (holdable (st.s.tasks.getD j default) = true ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
         OldSettleChain st out)
@@ -302,7 +305,13 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
       rfl
     · have e := (h.1 hr).1 hok
       subst e
-      rfl
+      -- while a task verifies the rejoin is the wait for it, which writes one task's wait
+      by_cases hv : aTaskVerifies X.s.tasks = true
+      · rw [rejoinedFrom_verifying X k hv]
+        rcases waitVerifying_cases X k with e | ⟨-, e⟩ <;> rw [e] <;> try rfl
+      · unfold rejoinedFrom
+        simp only [hv, Bool.false_eq_true, ↓reduceIte]
+        try rfl
   · by_cases hm : SettleAttest.MovesOn st.s (st.s.tasks.getD k default)
     · have hM := h.2.1 hm
       unfold MovedStep at hM
@@ -419,7 +428,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     · rw [hl] at h; cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
-      exact Or.inr (Or.inr ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩)
+      exact Or.inr (Or.inr (Or.inl ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩))
     · left
       have h1 : A.s.tasks.length ≤ j + 1 := by omega
       have h2 : st.s.tasks.length ≤ j + 1 := by omega
@@ -1345,14 +1354,20 @@ theorem heldReleased_unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : 
     exact key _ (Nat.le_refl _)
 
 /-- Where the input's task ids are distinct, the settle statement fixes a step function's answer to every event of
-kind `Settle`, whatever its other fields: it is the copy's. Each of the six passes fixes its output: the repeated
-settle of the attestations by `AttestationsRepeated.is_the_copy`, the run end, the joins and the return by their
-equations, the release pass by `heldReleased_unique`, and the merges' pass by `SettlePasses.mergesFinished_unique`. -/
+kind `Settle`, whatever its other fields: it is the copy's. Each of the seven passes fixes its output: the release of the
+waits for a verifying by its equation, the repeated settle of the attestations by `AttestationsRepeated.is_the_copy`, the
+run end, the joins and the return by their equations, the release pass by `heldReleased_unique`, and the merges' pass by
+`SettlePasses.mergesFinished_unique`. -/
 theorem settle_fixed {f : State → Event → State × List Effect} (hf : SettlePassesAt f) (s : State) (e : Event)
     (he : e.kind = EventSettle) (hN : (s.tasks.map (·.id)).Nodup) : f s e = step s e := by
-  obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hfo⟩ := hf s e he hN
-  obtain ⟨A', B', C', D', E', hA', hB', hC', hD', hE', hso⟩ := settle_passes_step s e he hN
-  have hAA : A' = A := (hA'.is_the_copy hN).trans (hA.is_the_copy hN).symm
+  obtain ⟨R, A, B, C, D, E, hR0, hA, hB, hC, hD, hE, hfo⟩ := hf s e he hN
+  obtain ⟨R', A', B', C', D', E', hR0', hA', hB', hC', hD', hE', hso⟩ := settle_passes_step s e he hN
+  rw [show R = releaseVerifying { s, effects := [], «at» := e.«at» } from hR0] at hA
+  rw [show R' = releaseVerifying { s, effects := [], «at» := e.«at» } from hR0'] at hA'
+  have hNR : ((releaseVerifying { s, effects := [], «at» := e.«at» }).s.tasks.map (·.id)).Nodup := by
+    rw [releaseVerifying_ids]
+    exact hN
+  have hAA : A' = A := (hA'.is_the_copy hNR).trans (hA.is_the_copy hNR).symm
   subst hAA
   have hB1 : B = _ := hB
   have hB2 : B' = _ := hB'
