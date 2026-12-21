@@ -136,8 +136,9 @@ type githubKeyedTransport struct {
 	result *boundResult
 	call   githubKeyedCall
 	log    *slog.Logger
-	// graphql is the call's one parse of a GraphQL request (readGitHubGraphQL), whose body is the
-	// request's, already read; the zero value for every other request.
+	// graphql is the call's one parse of a GraphQL request: serveBound's for the chooser
+	// (readGitHubGraphQL), whose body is the request's, already read, or RoundTrip's own of a body
+	// no chooser read; the zero value for every other request.
 	graphql githubGraphQL
 
 	write     *githubWrite
@@ -186,11 +187,11 @@ func (t *githubKeyedTransport) times(now time.Time) store.GitHubWriteTimes {
 // (a GraphQL query, a Markdown render) as it is; a write by its key. A GraphQL request's body is
 // the one serveBound read for the chooser (t.graphql); any other body is read whole here, up to
 // keyedBodyBound, and a larger one is carried as it is, unkeyed (too-large-unkeyed). A GraphQL
-// body the chooser did not read - a call through a token of no serves - is parsed here, so its
-// query is a read and its mutation is classed whichever secret serves it.
+// body the chooser did not read - a call through a token of no serves - is parsed here, into
+// t.graphql, so its query is a read, its mutation is classed whichever secret serves it, and the
+// call's line names it from this parse (serveBound's logCarried).
 func (t *githubKeyedTransport) RoundTrip(out *http.Request) (*http.Response, error) {
-	graphql := t.graphql
-	body := graphql.body
+	body := t.graphql.body
 	if body == nil {
 		var rest io.Reader
 		var err error
@@ -202,10 +203,10 @@ func (t *githubKeyedTransport) RoundTrip(out *http.Request) (*http.Response, err
 			return t.base.RoundTrip(withBody(out, io.MultiReader(bytes.NewReader(body), rest), out.ContentLength))
 		}
 		if out.Method == http.MethodPost && out.URL.Path == githubGraphQLPath {
-			graphql = parseGitHubGraphQL(body)
+			t.graphql = parseGitHubGraphQL(body)
 		}
 	}
-	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, graphql, t.call.app)
+	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, t.graphql, t.call.app)
 	if t.write == nil {
 		return t.base.RoundTrip(withBody(out, bytes.NewReader(body), int64(len(body))))
 	}

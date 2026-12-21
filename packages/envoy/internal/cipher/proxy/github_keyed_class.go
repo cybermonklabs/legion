@@ -374,21 +374,18 @@ type graphqlWrite struct {
 // and one that names no operation it runs are an unmarked write of target "graphql". A mutation is
 // classed by its fields: one marker field whose text and subject can be read and whose answer can
 // be rebuilt is marker where app is; fields all repeat-safe are repeat_safe; any other is
-// unmarked. The request's members are read as GitHub reads them, keys byte for byte: its
+// unmarked. The parse read the request's members as GitHub reads them, keys byte for byte: its
 // operationName, and the members a marked attempt sends on as they came.
 func classifyGraphQLWrite(body []byte, graphql githubGraphQL, app bool) *githubWrite {
 	w := &githubWrite{class: writeClassUnmarked, target: "graphql", body: body}
-	var members map[string]json.RawMessage
-	if !graphql.read || json.Unmarshal(body, &members) != nil {
+	if !graphql.read {
 		return w
 	}
 	document, err := parseGraphQL(graphql)
 	if err != nil {
 		return w
 	}
-	var operationName string
-	_ = json.Unmarshal(members["operationName"], &operationName)
-	op, ok := document.operation(operationName)
+	op, ok := document.operation(graphql.operationName)
 	if !ok {
 		return w
 	}
@@ -399,7 +396,7 @@ func classifyGraphQLWrite(body []byte, graphql githubGraphQL, app bool) *githubW
 	for _, field := range op.selection.fields {
 		names = append(names, field.name)
 	}
-	g := &graphqlWrite{members: members, document: document, fields: op.selection.fields}
+	g := &graphqlWrite{members: graphql.members, document: document, fields: op.selection.fields}
 	w.graphql, w.target = g, "graphql:"+strings.Join(names, ",")
 	if op.selection.spread || len(names) == 0 {
 		return w

@@ -896,8 +896,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	// A write to GitHub's API carries a key (github_keyed.go), held in the broker's Postgres: the
 	// enrollment and the session it is sent for, the account the chooser read from the request
-	// ("" for a call no chooser ran for), the call's one GraphQL parse, and whether the secret
-	// that serves it releases an App installation's token (marksWrites), which alone marks a write.
+	// ("" for a call no chooser ran for), the GraphQL parse made for the chooser (none for a call
+	// no chooser ran for, whose body the keyed transport reads and parses itself), and whether the
+	// secret that serves it releases an App installation's token (marksWrites), which alone marks a
+	// write.
 	// The session is the one the proxy user names (proxyCaller), and the grant's where the user
 	// names none, as the call's line names it: every session of a box spends its enrollment's
 	// grant, so two sessions that each name themselves never join each other's writes, and two
@@ -1011,10 +1013,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// that panicked.
 	logCarried := func(aborted bool) {
 		// A GraphQL call that streamed unread is named by its document once it has been sent: the
-		// parse operationRefused made where it read the body, or one of the bytes the call sent.
+		// parse operationRefused made where it read the body, the keyed transport's own parse of
+		// the body it read whole, or one of the bytes the call sent.
 		if streamed != nil {
 			parsed := graphql
-			if body, whole := streamed.whole(); !parsed.read && whole {
+			if !parsed.read && keyed != nil && keyed.graphql.read {
+				parsed = keyed.graphql
+			} else if body, whole := streamed.whole(); !parsed.read && whole {
 				parsed = parseGitHubGraphQL(body)
 			}
 			info.route = githubRoute(r.Method, r.URL.Path, parsed)

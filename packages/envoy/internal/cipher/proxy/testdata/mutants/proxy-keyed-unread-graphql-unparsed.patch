@@ -5,12 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/github_keyed.go
 +++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
-@@ -202,7 +202,7 @@
+@@ -203,7 +203,7 @@
  			return t.base.RoundTrip(withBody(out, io.MultiReader(bytes.NewReader(body), rest), out.ContentLength))
  		}
  		if out.Method == http.MethodPost && out.URL.Path == githubGraphQLPath {
--			graphql = parseGitHubGraphQL(body)
+-			t.graphql = parseGitHubGraphQL(body)
 +			_ = parseGitHubGraphQL // MUTANT: the body the chooser did not read is not parsed.
  		}
  	}
- 	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, graphql, t.call.app)
+ 	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, t.graphql, t.call.app)

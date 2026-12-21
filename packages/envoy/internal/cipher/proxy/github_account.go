@@ -267,20 +267,24 @@ func githubSlotOf(routed []routedSecret, picked githubAccount) string {
 // githubGraphQL is one GraphQL request to GitHub's API host as the proxy reads it, once for every
 // reader of the call: the chooser (chooseGitHubAccount) reads the names it holds, and a write's
 // key and the call line read the mutation it makes. Its body is the request's bytes as read, which
-// readGitHubGraphQL put back on the request for the call to send, byte for byte; its document and
-// variables are the body read as GitHub reads it (parseGitHubGraphQL), and its tokens the
-// document's (graphQLTokens); operationName is the body's, which names the operation of the
+// readGitHubGraphQL put back on the request for the call to send, byte for byte; its members are
+// the body's JSON object, each member as the caller sent it, which a marked write sends on; its
+// document and variables are the body read as GitHub reads it (parseGitHubGraphQL), and its tokens
+// the document's (graphQLTokens); operationName is the body's, which names the operation of the
 // document GitHub runs (graphqlRoute). The zero value is a request that is no GraphQL POST, or
 // whose body was not read whole, and holds nothing.
 type githubGraphQL struct {
-	body      []byte
+	body []byte
+	// members is the body's members, keys byte for byte, as the caller sent them; variables is the
+	// routing's view of one of them, filtered to the variables the document names.
+	members   map[string]json.RawMessage
 	document  string
 	variables map[string]any
 	tokens    []graphQLToken
 	// operationName is the body's operationName, "" where it names none or names it as no string.
 	operationName string
-	// read says the body is a JSON object with a string query, and so that document, variables
-	// and tokens are its.
+	// read says the body is a JSON object with a string query, and so that members, document,
+	// variables and tokens are its.
 	read bool
 }
 
@@ -325,12 +329,11 @@ func readBoundedBody(r *http.Request) ([]byte, bool) {
 // names nothing GitHub acts on, and no reader of the request sees it.
 func parseGitHubGraphQL(body []byte) githubGraphQL {
 	graphql := githubGraphQL{body: body}
-	var fields map[string]json.RawMessage
-	if len(body) == 0 || json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["query"], &graphql.document) != nil {
+	if len(body) == 0 || json.Unmarshal(body, &graphql.members) != nil || json.Unmarshal(graphql.members["query"], &graphql.document) != nil {
 		return githubGraphQL{body: body}
 	}
-	_ = json.Unmarshal(fields["variables"], &graphql.variables)
-	_ = json.Unmarshal(fields["operationName"], &graphql.operationName)
+	_ = json.Unmarshal(graphql.members["variables"], &graphql.variables)
+	_ = json.Unmarshal(graphql.members["operationName"], &graphql.operationName)
 	graphql.tokens, graphql.read = graphQLTokens(graphql.document), true
 	named := map[string]bool{}
 	for i := 0; i+1 < len(graphql.tokens); i++ {
