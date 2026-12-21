@@ -287,6 +287,11 @@ const tables = [
   // scenario's sweep, and a sighting would route its removals as after the bucket was seen.
   "subscription_removal_attempts",
   "envoy_transfers_sighting",
+  // The native removal step's turn-off record (migration 20261221091602_native_removal_latch). No
+  // foreign key reaches it: a server whose DISPATCH_NATIVE_REMOVAL_STEP is off writes it only
+  // beside the turn-on record, which the shared database never holds, and a row a scenario left
+  // would read on a later scenario's /healthz as a turn-off begun.
+  "native_removal_turn_off",
 ];
 
 // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
@@ -474,6 +479,8 @@ const kept: Readonly<Record<string, string>> = {
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   native_removal_latch:
     "the native removal step's turn-on record (migration 20261221091602_native_removal_latch): the shared server runs with DISPATCH_NATIVE_REMOVAL_STEP off, so the table holds no row, and its trigger refuses a delete of one",
+  native_removal_turn_offs:
+    "each run of the native removal step's turn-off command, with the approval it acted on (migration 20261221091602_native_removal_latch): its trigger refuses a delete, and the shared server runs with DISPATCH_NATIVE_REMOVAL_STEP off and never holds the turn-on record, so no turn-off command runs there and the table holds no row",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:

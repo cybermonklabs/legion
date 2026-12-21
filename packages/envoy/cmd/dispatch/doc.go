@@ -93,6 +93,11 @@
 // commit and heartbeat at; read_failed and write_failed name a failed read or write, whose error is
 // in the log alone.
 //
+// turn_off_record is present or absent from a read of the native removal step's turn-off record
+// (api.ReadTurnOffRecord), a statement of its own on the probe's connection after the read of the
+// turn-on record, and read_failed where it failed or the schema read failed first, with the error
+// in the log alone.
+//
 // GET /livez needs no credential.
 //
 // It returns 204 with no body and reads no dependency. It checks only whether the process answers.
@@ -110,7 +115,9 @@
 // catch-up over NATS. A process whose setting is off and that finds the record logs a warning
 // naming the record's time and commit, and serves with the step on. A read of the record that fails
 // at start is logged and refuses no start: /healthz then names the failed read, and each removal
-// answers 503 from its own read. No start writes the record.
+// answers 503 from its own read. No start writes the turn-on record. A process whose setting is off
+// writes the turn-off record, where it is absent, at its start and on each minute tick, and only
+// while the turn-on record exists; the write of a new turn-on record deletes it.
 //
 // Once the registry admits it and before it serves, a process writes the start time of the record
 // of unproven session removals unless one is there, within 5 seconds; a failure is logged and the

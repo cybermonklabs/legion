@@ -32,7 +32,7 @@ The three share one module, which pins their dependency versions, and one image;
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - Once the native follow-removal step serves on, its turn-on record keeps it on in the database, whatever a process's `DISPATCH_NATIVE_REMOVAL_STEP` says (`internal/dispatch/api/native_removal_latch.go`).
-  Every removal decides its path from a read of the record, and the record's triggers refuse an update, a delete and a truncate of it, so only a person's approved hand edit turns the step off.
+  Every removal decides its path from a read of the record, and no code updates or deletes the record except the turn-off command, which a person approves and which runs only once every live process reports the value off and the turn-off record exists: the record's triggers refuse an update, a truncate and every other delete of it.
   Dispatch writes the record only once its own facts hold, among them that no live process is of a build below the step's protocol, in one transaction under the registry's lock and the step's gate; while the record exists, the database refuses every registration below that protocol, so no build before the step registers beside it.
 
 - A follow removal completes only once its legacy part succeeded, or its transfer read was `activated`, and, where the stack's native removal step is on, once catch-up's removal succeeded or catch-up answered that the session cannot be native (`internal/dispatch/api/subscription_removal.go`).

@@ -24,7 +24,8 @@
 // project's starting point (EarlierLegionIntake), and its native removal step's protocol
 // (NativeRemovalProtocol, migration 20261221105739), below which an insert is refused once the
 // step's turn-on record exists and a live row holds back that record's write
-// (LiveBelowNativeRemovalProtocol). Three registration tables hold
+// (LiveBelowNativeRemovalProtocol), and its configured value of that step, which the step's
+// turn-off reads of every live row (LiveNativeRemovalSettings). Three registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -86,8 +87,9 @@ const heartbeatTimeout = 2 * time.Second
 // registryLock is the transaction advisory lock Register takes before it reads the live rows, so
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
-// meanwhile are serialised the same way (Registration.renew). One caller outside this package takes
-// it, through TakeRegistryLock: the native removal step's turn-on write (api's Latch.TurnOn).
+// meanwhile are serialised the same way (Registration.renew). Two callers outside this package
+// take it, through TakeRegistryLock: the native removal step's turn-on write (api's Latch.TurnOn)
+// and its turn-off command (api.TurnOffNativeRemoval).
 // It is a single 64-bit key, the ASCII of "DPROCREG", which no other fixed key of the server is.
 // The server's other single-key advisory locks are each a fixed key of its own or a hash
 // of a name: a hashtext, which Postgres widens from 32 bits and so never reaches this value, or a
@@ -95,12 +97,13 @@ const heartbeatTimeout = 2 * time.Second
 // two-key form other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
 
-// TakeRegistryLock takes the registry's lock in tx, for api's native removal turn-on write alone
-// (Latch.TurnOn), which must read the live rows below the step's protocol while no registration and
-// no heartbeat can change them: renew judges a row live under this lock and then stamps it with a
-// plain update, which fires no trigger. The caller takes it before the step's gate, in the order an
-// older build's registration takes the two (this lock, then the gate in its trigger), and holds it
-// only within its transaction's one-second bound, inside a heartbeat's heartbeatTimeout.
+// TakeRegistryLock takes the registry's lock in tx, for api's native removal turn-on write
+// (Latch.TurnOn) and turn-off command (TurnOffNativeRemoval) alone, each of which must read the live
+// rows while no registration and no heartbeat can change them: renew judges a row live under this
+// lock and then stamps it with a plain update, which fires no trigger. The caller takes it before
+// the step's gate, in the order an older build's registration takes the two (this lock, then the
+// gate in its trigger), and holds it only within its transaction's one-second bound, inside a
+// heartbeat's heartbeatTimeout.
 func TakeRegistryLock(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return fmt.Errorf("take the registry's lock: %w", err)
@@ -142,6 +145,10 @@ type Instance struct {
 	// MergeableReadSince is this print process's database-clock boot cutoff. Zero registers no
 	// mergeability barrier. It is retained across re-admission but is not a liveness clock.
 	MergeableReadSince time.Time
+	// NativeRemovalStep is the native removal step's configured value
+	// (DISPATCH_NATIVE_REMOVAL_STEP), which every registration and heartbeat writes into the row as
+	// on or off.
+	NativeRemovalStep bool
 	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
 	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
 	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
@@ -250,6 +257,53 @@ func LiveBelowNativeRemovalProtocol(ctx context.Context, db store.Queryer) ([]Pr
 		return nil, fmt.Errorf("read the live server processes below the native removal step's protocol: %w", err)
 	}
 	return below, nil
+}
+
+// nativeRemovalSetting is the native removal step's configured value as a row reports it, on or
+// off.
+func nativeRemovalSetting(step bool) string {
+	if step {
+		return "on"
+	}
+	return "off"
+}
+
+// ProcessSetting is one live process's native removal step value, as its row reports it.
+type ProcessSetting struct {
+	ID          string
+	Commit      string
+	HeartbeatAt time.Time
+	// NativeRemovalSetting is on or off, and nil for a row of a build before the value report,
+	// which writes none.
+	NativeRemovalSetting *string
+}
+
+// selectLiveNativeRemovalSettings reads each row whose heartbeat is within $1 seconds of the
+// database's now(), the live window selectLive reads, with its native removal step value, the
+// oldest process first.
+const selectLiveNativeRemovalSettings = `
+	select instance::text, commit, heartbeat_at, native_removal_setting
+	from server_processes
+	where heartbeat_at > now() - make_interval(secs => $1)
+	order by started_at, instance`
+
+// LiveNativeRemovalSettings returns each live process (one Live counts: its heartbeat within
+// LiveWindow of the database's now()) with its id, commit, heartbeat and native removal step value,
+// the oldest first. The step's turn-off reads it, and refuses beside any value but off.
+func LiveNativeRemovalSettings(ctx context.Context, db store.Queryer) ([]ProcessSetting, error) {
+	rows, err := db.Query(ctx, selectLiveNativeRemovalSettings, LiveWindow.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes' native removal step values: %w", err)
+	}
+	settings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ProcessSetting, error) {
+		var setting ProcessSetting
+		err := row.Scan(&setting.ID, &setting.Commit, &setting.HeartbeatAt, &setting.NativeRemovalSetting)
+		return setting, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes' native removal step values: %w", err)
+	}
+	return settings, nil
 }
 
 // selectEarlierLegionIntake finds a row at legion_state_intake 0 whose heartbeat is within
@@ -600,7 +654,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // legion's startBlocked reads (EarlierLegionIntake). It names this build's native removal
 // protocol, NativeRemovalProtocol, too: that column's default, 0, is an earlier build's, whose
 // registration the table's trigger refuses while the step's turn-on record exists, which a
-// registration of this build must never meet. In the same statement, fed by the registry row, it
+// registration of this build must never meet. It writes the process's configured value of that
+// step, on or off, in the insert and again in its conflict update, so the return of a lapsed row
+// reports it too (LiveNativeRemovalSettings). In the same statement, fed by the registry row, it
 // writes the process's feature rows in server_process_rank_lock_order,
 // server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document and, for a
 // print-enabled Instance, server_process_mergeable_barriers. A process with no rank row records no
@@ -629,9 +685,9 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, native_removal_protocol)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $14)
-			on conflict (instance) do update set heartbeat_at = now()
+				legion_state_intake, native_removal_protocol, native_removal_setting)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $14, $15)
+			on conflict (instance) do update set heartbeat_at = now(), native_removal_setting = excluded.native_removal_setting
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
@@ -652,7 +708,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
 		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder,
-		NativeRemovalProtocol); err != nil {
+		NativeRemovalProtocol, nativeRemovalSetting(instance.NativeRemovalStep)); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -732,14 +788,15 @@ func (r *Registration) beat(ctx context.Context) error {
 	return refusal
 }
 
-// renew is beat's transaction, under registryLock. A row still live is stamped and nothing else is
-// read: the key check was made when it was registered or last rejoined, and every process that
-// registered since has checked its keys against this one. A row that had dropped out of Live -
-// the process frozen, or cut from the database, for longer than LiveWindow - or that is gone,
-// pruned after PruneAge, is a process that any registrant meanwhile counted as gone, so renew
-// makes Register's check again (admit) before it writes the row: against every live process, it
-// rejoins (logged at WARN) when each shares this process's key set, and otherwise records nothing
-// and returns the refusal, the first result. The second is a failure to reach a decision.
+// renew is beat's transaction, under registryLock. A row still live is stamped, with the process's
+// configured native removal step value written again, and nothing else is read: the key check was
+// made when it was registered or last rejoined, and every process that registered since has
+// checked its keys against this one. A row that had dropped out of Live - the process frozen, or
+// cut from the database, for longer than LiveWindow - or that is gone, pruned after PruneAge, is a
+// process that any registrant meanwhile counted as gone, so renew makes Register's check again
+// (admit) before it writes the row: against every live process, it rejoins (logged at WARN) when
+// each shares this process's key set, and otherwise records nothing and returns the refusal, the
+// first result. The second is a failure to reach a decision.
 //
 // Whether the row is live is measured with clock_timestamp() read after the lock is held, not the
 // transaction's now(). A registrant measures liveness with its own transaction's now(), which is
@@ -748,8 +805,8 @@ func (r *Registration) beat(ctx context.Context) error {
 // itself live again past a registrant that did not check its keys against it.
 //
 // It takes the registry pool's one connection, for its transaction, and then r.mu, to read the
-// instance it rejoins with. That is the one order the two are taken in, and RefreshSchema takes
-// them in it as well.
+// instance it writes. That is the one order the two are taken in, and RefreshSchema takes them in
+// it as well.
 func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -763,6 +820,9 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return nil, err
 	}
+	r.mu.Lock()
+	instance := r.instance
+	r.mu.Unlock()
 	var live bool
 	err = tx.QueryRow(ctx, `
 		select heartbeat_at > clock_timestamp() - make_interval(secs => $2)
@@ -772,14 +832,12 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return nil, err
 	}
 	if live {
-		if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, r.ID); err != nil {
+		if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now(), native_removal_setting = $2 where instance = $1`,
+			r.ID, nativeRemovalSetting(instance.NativeRemovalStep)); err != nil {
 			return nil, err
 		}
 		return nil, tx.Commit(ctx)
 	}
-	r.mu.Lock()
-	instance := r.instance
-	r.mu.Unlock()
 	refusal, err = admit(ctx, tx, r.ID, instance)
 	if err != nil {
 		return nil, err

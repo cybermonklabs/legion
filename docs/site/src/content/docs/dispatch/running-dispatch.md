@@ -476,7 +476,7 @@ A group set in part, a kind other than `anthropic`, an http endpoint outside the
 while Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"pending":[],"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}}}}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"pending":[],"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}},"turn_off_record":"absent"}}
 ```
 
 It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
@@ -538,8 +538,11 @@ balancer's or Kubernetes' readiness probe at it.
   span's start is early enough; and `process_below_protocol`, with its `process`, `commit` and
   heartbeat `at`, for each live server process of a build before the step's protocol.
   `read_failed` and `write_failed` name a failed read of the facts or of the record, and a failed
-  write, with the error in the server's log alone. [The native removal
-  step](#the-native-removal-step) says more.
+  write, with the error in the server's log alone. `turn_off_record` is `present` or `absent`, from
+  a read of the turn-off record that the database probe makes after its read of the turn-on record,
+  or `read_failed` when that read or the `schema_version` read failed, with the error in the
+  server's log alone: a server whose value is `off` writes the turn-off record while the turn-on
+  record exists. [The native removal step](#the-native-removal-step) says more.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -669,9 +672,12 @@ counts.
 
 The native follow-removal step is on once its turn-on record exists in Dispatch's database,
 whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. The record holds when the step turned on and the
-commit of the release that wrote it. No write of Dispatch changes or removes it, and the database
-refuses an update, a delete and a truncate of it. Each subscriber `DELETE` reads the record before
-it does anything else, and answers `503 ENVOY_UNAVAILABLE`, writing nothing, when that read fails.
+commit of the release that wrote it. No write of Dispatch changes or removes it but the turn-off
+command's delete ([Turning the native removal step off](#turning-the-native-removal-step-off)),
+and the database refuses an update, a truncate and every other delete of it. Each subscriber
+`DELETE` reads the record before it does anything else, and answers `503 ENVOY_UNAVAILABLE`,
+writing nothing, when that read fails. Each server reports its value of
+`DISPATCH_NATIVE_REMOVAL_STEP` in its registry row at each registration and heartbeat.
 
 Where the record exists, Dispatch refuses to start while `DISPATCH_NATS_DISABLED=1`, naming that
 setting, whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. A server whose value is `off` and that finds
@@ -741,26 +747,36 @@ release does not start: a fix goes forward.
 
 ### Turning the native removal step off
 
-Once the record exists, turning the step off is a hand edit of Dispatch's database that deletes
-data: make it only with a person's approval under the deployment's rule for deleting data.
+Once the record exists, only the turn-off command, `envoy-dispatch native-removal-turn-off`, turns
+the step off. It deletes data, so it acts only on a person's approval under the deployment's rule
+for deleting data, and records that approval where no later turn-on removes it.
 
-1. Roll every Dispatch server of the stack to `DISPATCH_NATIVE_REMOVAL_STEP=off`.
-2. In one transaction, drop the record's row trigger, delete the record, and create the trigger
-   again as its migration, `20261221091602_native_removal_latch`, defines it, so the table is
-   never left without it:
+1. Roll every Dispatch server of the stack to `DISPATCH_NATIVE_REMOVAL_STEP=off`, and wait until
+   each server's `/healthz` reports `native_removal.turn_off_record: "present"`. A server whose
+   value is `off` writes the turn-off record at its start and on each minute tick, and only while
+   the turn-on record exists.
+2. Get a person's approval in Dispatch.
+3. Run the command against the stack's database, with who gave the approval and the link to that
+   person's answer:
 
-   ```sql
-   begin;
-   drop trigger native_removal_latch_kept on native_removal_latch;
-   delete from native_removal_latch;
-   create trigger native_removal_latch_kept
-     before update or delete on native_removal_latch
-     for each row execute function native_removal_latch_kept();
-   commit;
+   ```sh
+   DATABASE_URL=<the stack's database> envoy-dispatch native-removal-turn-off \
+     --approved-by <who> --approval <link to the answer>
    ```
 
-Each server's `/healthz` then reports `record: "absent"` and `step: false`. A stack where the step
-never turned on holds no record, and setting its value to `off` needs no hand edit.
+The command refuses, deleting nothing, unless every live server process reports the value `off`
+in its registry row and the turn-off record exists; a live process of a build from before that
+report reports no value, which counts as not off. It prints each unmet fact, each process that
+fails one with its id and commit, and exits 1. Otherwise, in one transaction under the registry's
+lock and the step's gate, it reads both facts again, appends the approval, with the deleted
+record's time and commit, to `native_removal_turn_offs`, whose rows are never changed or removed,
+and deletes the turn-on record with its trigger in place; it prints what it deleted and recorded,
+and exits 0. The record's trigger admits that delete alone, in that command's transaction, and
+reads both facts again itself. A missing flag or `DATABASE_URL` exits 2.
+
+Each server's `/healthz` then reports `record: "absent"` and `step: false`. The turn-off record
+stays until a later turn-on's write deletes it. A stack where the step never turned on holds no
+record, and setting its value to `off` needs no turn-off command.
 
 ## Metrics
 

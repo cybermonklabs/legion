@@ -194,6 +194,31 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		}
 		answer.require(t, false, nil, "read_failed", false)
 	})
+
+	// Each process reports its configured value in its server_processes row: a process at the
+	// setting off and one at on, each the only process of a database of its own, once healthy.
+	t.Run("reports_its_configured_value", func(t *testing.T) {
+		t.Parallel()
+		_, natsURL := testnats.Start(t)
+		for i, setting := range []string{"off", "on"} {
+			database := storetest.Open(t)
+			process := startLatchProcess(t, database.Pool.Config().ConnString(), setting, natsURL, i > 0, nil)
+			process.waitHealthy(t)
+			rows, err := database.Pool.Query(t.Context(), `select coalesce(native_removal_setting, 'null') from server_processes`)
+			if err != nil {
+				t.Fatalf("read the registry: %v", err)
+			}
+			reported, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("read the registry: %v", err)
+			}
+			if !slices.Equal(reported, []string{setting}) {
+				t.Fatalf("the registry of a process at the setting %s reports %q, want its one row reporting %s", setting, reported, setting)
+			}
+			process.Terminate(t)
+			process.WaitExit(t, "SIGTERM")
+		}
+	})
 }
 
 // recordedTurnOn is the native removal step's turn-on record as its table holds it.
@@ -301,7 +326,8 @@ func (p *dispatchProcess) requireNativeRemoval(t *testing.T, setting bool, turne
 
 // require requires the answer's native_removal object to hold exactly setting, turned_on_at at
 // turnedOnAt, or null where it is nil, record, step and an empty pending list, beside the record of
-// unproven session removals, which unproven_removals_test.go reads.
+// unproven session removals, which unproven_removals_test.go reads, and turn_off_record, whose
+// value differs by row and which the api package's tests read.
 func (a nativeRemovalAnswer) require(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool) {
 	t.Helper()
 	a.requirePending(t, setting, turnedOnAt, record, step)
@@ -329,12 +355,13 @@ func (a nativeRemovalAnswer) requirePending(t *testing.T, setting bool, turnedOn
 	}
 	sameTime := (got.TurnedOnAt == nil) == (turnedOnAt == nil) && (turnedOnAt == nil || got.TurnedOnAt.Equal(*turnedOnAt))
 	_, unproven := a.NativeRemoval["unproven_session_removals"]
+	_, turnOff := a.NativeRemoval["turn_off_record"]
 	listed, hasPending := a.NativeRemoval["pending"]
 	facts := make([]string, 0, len(got.Pending))
 	for _, entry := range got.Pending {
 		facts = append(facts, entry.Fact)
 	}
-	if len(a.NativeRemoval) != 6 || !unproven || !hasPending || string(listed) == "null" ||
+	if len(a.NativeRemoval) != 7 || !unproven || !turnOff || !hasPending || string(listed) == "null" ||
 		got.Setting != setting || !sameTime || got.Record != record || got.Step != step || !slices.Equal(facts, pending) {
 		t.Fatalf("/healthz native_removal = %s, want setting %t, turned_on_at %v, record %s, step %t and pending %q:\n%s",
 			encoded, setting, turnedOnAt, record, step, pending, a.body)

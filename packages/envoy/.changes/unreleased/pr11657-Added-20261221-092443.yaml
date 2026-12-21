@@ -1,15 +1,24 @@
 kind: Added
 body: |-
   Dispatch keeps the native follow-removal step's turn-on record in its database, in the new table
-  `native_removal_latch`, which holds one row at most and whose triggers refuse an update, a delete
-  and a truncate of it. The step is on exactly while the record exists, whatever
-  `DISPATCH_NATIVE_REMOVAL_STEP` says: each subscriber DELETE reads the record before it branches,
-  and answers 503 `ENVOY_UNAVAILABLE`, writing nothing, when that read fails. Where the record
-  exists, the server refuses to start with `DISPATCH_NATS_DISABLED=1`, naming it, and a server whose
-  setting is off logs a warning naming the record's time and commit. `/healthz`'s `native_removal`
-  gains `turned_on_at`, `record` (`present`, `absent` or `read_failed`) and `step`, from a read of
-  the record that its database probe makes on each request; none decides `ok`. Turning the step
-  off is a person's approved hand edit, which `running-dispatch.md` describes.
+  `native_removal_latch`, which holds one row at most and whose triggers refuse an update, a
+  truncate and every delete of it but the turn-off command's. The step is on exactly while the
+  record exists, whatever `DISPATCH_NATIVE_REMOVAL_STEP` says: each subscriber DELETE reads the
+  record before it branches, and answers 503 `ENVOY_UNAVAILABLE`, writing nothing, when that read
+  fails. Where the record exists, the server refuses to start with `DISPATCH_NATS_DISABLED=1`,
+  naming it, and a server whose setting is off logs a warning naming the record's time and commit.
+  `/healthz`'s `native_removal` gains `turned_on_at`, `record` (`present`, `absent` or
+  `read_failed`) and `step`, from a read of the record that its database probe makes on each
+  request, and `turn_off_record`, from a read of the turn-off record beside it; none decides `ok`.
+  Each server process reports its value of `DISPATCH_NATIVE_REMOVAL_STEP` in
+  `server_processes.native_removal_setting` at each registration and heartbeat. A server whose
+  value is off writes the turn-off record, in the new table `native_removal_turn_off`, at its start
+  and on each minute tick while the turn-on record exists, and a new turn-on record's write deletes
+  it; the minute's ticks start at most a minute apart. The command `envoy-dispatch
+  native-removal-turn-off --approved-by <who> --approval <link>` turns the step off: only once every
+  live server process reports the value off and the turn-off record exists, it deletes the turn-on
+  record and records the approval, with the deleted record's time and commit, in the new
+  append-only table `native_removal_turn_offs`.
 time: 2026-12-21T09:24:43Z
 custom:
   Issue: pr11657

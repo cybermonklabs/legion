@@ -1,6 +1,6 @@
--- The native removal step's protocol of each registered server process, and the refusal of a
--- registration below it once the step's turn-on record (native_removal_latch, migration
--- 20261221091602) exists.
+-- The native removal step's protocol of each registered server process and its configured value of
+-- the step, and the refusal of a registration below that protocol once the step's turn-on record
+-- (native_removal_latch, migration 20261221091602) exists.
 --
 -- native_removal_protocol 1 is a build that reads the turn-on record before every follow removal
 -- (processes.NativeRemovalProtocol, which its registration writes). 0, the default, is a row of a
@@ -17,6 +17,13 @@
 -- The column is on server_processes, not in a registration table of its own as the repository
 -- prefers for a process's facts (20261217112819), because the trigger's WHEN clause must read the
 -- protocol from the inserted row itself.
+--
+-- native_removal_setting is the process's DISPATCH_NATIVE_REMOVAL_STEP, on or off, which a build
+-- from this one on writes in every registration and heartbeat (processes.Instance.NativeRemovalStep).
+-- It stands beside heartbeat_at, which the turn-off command and the turn-on record's trigger read
+-- with it, so each heartbeat writes both in one statement. It is nullable with no default, so the
+-- ALTER rewrites no row: a null is the row of a build from before the value report, which the
+-- turn-off command (api.TurnOffNativeRemoval) and the turn-on record's trigger count as not off.
 --
 -- The trigger and the record's write serialize on the step's gate, a transaction advisory lock of
 -- its own: two keys, 0x4E524D47 "NRMG" and 0 (store.NativeRemovalGateNamespace and
@@ -43,7 +50,8 @@ alter table public.server_processes
   -- A protocol number counts the step's protocols, a handful at most, and is of owner_lock_protocol's
   -- and legion_state_intake's type, the columns it stands beside.
   -- squawk-ignore prefer-bigint-over-int
-  add column native_removal_protocol integer not null default 0;
+  add column native_removal_protocol integer not null default 0,
+  add column native_removal_setting text check (native_removal_setting in ('on', 'off'));
 
 create function public.native_removal_registration() returns trigger language plpgsql
 set lock_timeout = '5s' as $$

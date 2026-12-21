@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -240,9 +241,10 @@ func liveProcess(t *testing.T, database *store.Store, id string) Process {
 }
 
 // The fleet columns - the schema version and creatable version the process's documents read and
-// write, its embedder's identity, whether it stores files in a bucket and whether it reads the
-// excerpts a document owes from the document's owed row - read back as the process registered
-// them, and again after a heartbeat writes a pruned row back.
+// write, its embedder's identity, whether it stores files in a bucket, whether it reads the
+// excerpts a document owes from the document's owed row and the native removal step's configured
+// value - read back as the process registered them, and again after a heartbeat writes a pruned
+// row back. A process whose value is off registers off.
 func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.
@@ -251,6 +253,7 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	registration, err := Register(context.Background(), database.Pool, Instance{
 		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K0"),
 		SchemaVersion: 3, SchemaCreatable: 2, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true,
+		NativeRemovalStep: true,
 	})
 	if err != nil {
 		t.Fatalf("register: %v", err)
@@ -262,12 +265,42 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 			!got.FileStore || !got.ExcerptsOwedByDocument || got.KeywordSpecVectors != KeywordSpecVectors || got.PredatesFleetColumns() {
 			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store, excerpts owed by document and keyword spec vectors %d", what, got, KeywordSpecVectors)
 		}
+		requireNativeRemovalSetting(t, database, got.ID, "on", what)
 	}
 	want("the registered row", liveProcess(t, database, registration.ID))
 
 	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, registration.ID) })
 	waitForLive(t, database, registration.ID, "a process whose row was pruned")
 	want("the row written again after a prune", liveProcess(t, database, registration.ID))
+
+	off, err := Register(context.Background(), database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")})
+	if err != nil {
+		t.Fatalf("register a process whose value is off: %v", err)
+	}
+	t.Cleanup(func() { _ = off.Deregister(context.Background()) })
+	requireNativeRemovalSetting(t, database, off.ID, "off", "the registered row of a process whose value is off")
+}
+
+// requireNativeRemovalSetting requires id's row of server_processes to report want, on or off, as
+// its native removal step's configured value, or no value where want is "".
+func requireNativeRemovalSetting(t *testing.T, database *store.Store, id, want, what string) {
+	t.Helper()
+	var got *string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select native_removal_setting from server_processes where instance = $1`, id).Scan(&got); err != nil {
+		t.Fatalf("%s: read the native removal setting of %s: %v", what, id, err)
+	}
+	if (want == "") != (got == nil) || (got != nil && *got != want) {
+		t.Errorf("%s reports the native removal setting %v, want %q", what, stringOrNull(got), want)
+	}
+}
+
+// stringOrNull is s, or null where it is nil.
+func stringOrNull(s *string) string {
+	if s == nil {
+		return "null"
+	}
+	return strconv.Quote(*s)
 }
 
 // A refresh writes the schema numbers the process serves now into its row, where every process's
@@ -373,13 +406,21 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 }
 
 // Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is
-// live, one 16 seconds before it is not, whatever this process's clock says.
+// live, one 16 seconds before it is not, whatever this process's clock says. The live rows'
+// native removal step values are read over the same window, each with its process's id, commit and
+// heartbeat, and a row that reports no value reads as none.
 func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, time.Hour)
 	database := storetest.Open(t)
-	fresh := mustRegister(t, database, "c1", "K0")
+	ctx := context.Background()
+	reportsOn := instanceHolding(t, "c1", "K0", nil)
+	reportsOn.NativeRemovalStep = true
+	fresh, err := registerInstance(t, database, reportsOn)
+	if err != nil {
+		t.Fatalf("register a process whose value is on: %v", err)
+	}
 	stale := mustRegister(t, database, "c1", "K0")
 	ageHeartbeat(t, database, fresh.ID, 14*time.Second)
 	ageHeartbeat(t, database, stale.ID, 16*time.Second)
@@ -387,6 +428,28 @@ func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T
 	if got := liveIDs(t, database); !slices.Equal(got, []string{fresh.ID}) {
 		t.Errorf("live = %v, want only the process whose heartbeat is 14 s old (%s), not the 16 s one (%s)", got, fresh.ID, stale.ID)
 	}
+	var heartbeat time.Time
+	if err := database.Pool.QueryRow(ctx, `select heartbeat_at from server_processes where instance = $1`, fresh.ID).Scan(&heartbeat); err != nil {
+		t.Fatalf("read the fresh process's heartbeat: %v", err)
+	}
+	requireLiveSettings := func(what string, want *string) {
+		t.Helper()
+		settings, err := LiveNativeRemovalSettings(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the live native removal settings: %v", what, err)
+		}
+		if len(settings) != 1 || settings[0].ID != fresh.ID || settings[0].Commit != "c1" || !settings[0].HeartbeatAt.Equal(heartbeat) ||
+			stringOrNull(settings[0].NativeRemovalSetting) != stringOrNull(want) {
+			t.Errorf("%s: live native removal settings = %+v, want only process %s, commit c1, heartbeat %s, value %s",
+				what, settings, fresh.ID, heartbeat.Format(time.RFC3339Nano), stringOrNull(want))
+		}
+	}
+	on := "on"
+	requireLiveSettings("with a row reporting on", &on)
+	if _, err := database.Pool.Exec(ctx, `update server_processes set native_removal_setting = null where instance = $1`, fresh.ID); err != nil {
+		t.Fatalf("clear the fresh process's value: %v", err)
+	}
+	requireLiveSettings("with a row reporting no value", nil)
 }
 
 // The heartbeat keeps a registered process live: a row the database dates past the live window
@@ -406,6 +469,47 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// Every heartbeat writes the process's configured native removal step value into its row: the beat
+// of a live row, renew's update, writes it again into a row that lost it, and so does the beat of a
+// row whose heartbeat lapsed past the live window, which admits the row again. Each row's
+// heartbeat interval is an hour, so the one beat the test drives is the only one before its read.
+func TestEachHeartbeatWritesTheConfiguredNativeRemovalValue(t *testing.T) {
+	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
+	// registration's heartbeat reads.
+	setInterval(t, &HeartbeatInterval, time.Hour)
+	database := storetest.Open(t)
+	ctx := context.Background()
+	reportsOn := instanceHolding(t, "c1", "K0", nil)
+	reportsOn.NativeRemovalStep = true
+	live, err := registerInstance(t, database, reportsOn)
+	if err != nil {
+		t.Fatalf("register a process whose value is on: %v", err)
+	}
+	lapsed := mustRegister(t, database, "c1", "K0")
+	clearSetting := func(id string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `update server_processes set native_removal_setting = null where instance = $1`, id); err != nil {
+			t.Fatalf("clear the value of %s: %v", id, err)
+		}
+	}
+
+	clearSetting(live.ID)
+	if refusal := live.beat(ctx); refusal != nil {
+		t.Fatalf("the live row's beat: %v", refusal)
+	}
+	requireNativeRemovalSetting(t, database, live.ID, "on", "a live row after its beat")
+
+	ageHeartbeat(t, database, lapsed.ID, time.Hour)
+	clearSetting(lapsed.ID)
+	if refusal := lapsed.beat(ctx); refusal != nil {
+		t.Fatalf("the lapsed row's beat: %v", refusal)
+	}
+	if !slices.Contains(liveIDs(t, database), lapsed.ID) {
+		t.Fatal("the lapsed row is not live after its beat")
+	}
+	requireNativeRemovalSetting(t, database, lapsed.ID, "off", "a lapsed row after the beat that admits it again")
 }
 
 // Deregister deletes the row and stops the heartbeat, so the process is neither live nor written

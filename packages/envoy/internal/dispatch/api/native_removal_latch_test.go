@@ -148,7 +148,8 @@ func healthzObject(t *testing.T, o NativeRemovalState) map[string]any {
 // A present turn-on record means the native removal step is on, whatever the setting says: a
 // server whose setting is off, on a database that holds the record, reports the step on, the record
 // present and its time on /healthz, which a test of this package reads as Latch.Healthz given the
-// server's read of the record. Before its minute tick has read the record of unproven session
+// server's read of the record, and, from its read of the turn-off record, which no start of it
+// wrote, the turn-off record absent. Before its minute tick has read the record of unproven session
 // removals, that member reads unread, and nothing is pending.
 func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 	t.Parallel()
@@ -160,9 +161,10 @@ func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the turn-on record: %v", err)
 	}
-	got := healthzObject(t, frame.latch.Healthz(RecordRead{State: state, Read: true}))
+	got := healthzObject(t, frame.latch.Healthz(RecordRead{State: state, Read: true, TurnOffRead: true}))
 	want := map[string]any{
 		"setting": false, "turned_on_at": recorded.TurnedOnAt.UTC().Format(time.RFC3339Nano), "record": "present", "step": true,
+		"turn_off_record": "absent",
 	}
 	unread, _ := got["unproven_session_removals"].(map[string]any)
 	pending, listed := got["pending"].([]any)

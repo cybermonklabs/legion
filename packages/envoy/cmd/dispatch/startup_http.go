@@ -214,9 +214,10 @@ func (state *startupState) serve() {
 	// The registry row carries the document schema numbers this build reads and creates,
 	// which every process's document socket admission reads; the identity of its embedder, "" with
 	// none, the same string the embedding queue compares stored vectors with, from which every
-	// process's queue takes the one identity that embeds and drops (embedqueue, active.go); and
+	// process's queue takes the one identity that embeds and drops (embedqueue, active.go);
 	// whether it stores files in a bucket, which keeps an upload's bytes in its row as well while
-	// any live process has none, and refuses backfill-files meanwhile.
+	// any live process has none, and refuses backfill-files meanwhile; and the native removal
+	// step's configured value, which the step's turn-off command reads of every live row.
 	embedderIdentity := ""
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
@@ -232,6 +233,7 @@ func (state *startupState) serve() {
 		EmbedderIdentity:   embedderIdentity,
 		FileStore:          fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
+		NativeRemovalStep:  boot.NativeRemovalStep,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's

@@ -807,6 +807,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			"record the seed writes exists, so each registration is at this build's protocol",
 		literal: "1",
 	},
+	"server_processes.native_removal_setting": {
+		meets: "server_processes_native_removal_setting_check, a configured value of the native removal step", literal: "'on'",
+	},
 	"server_processes.owner_lock_protocol": {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"spec_check_results.commit_sha":        {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":           {meets: "spec_check_results_verdict_check", literal: "'pass'"},

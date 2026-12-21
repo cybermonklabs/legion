@@ -58,22 +58,32 @@ func ReadTurnOnRecord(ctx context.Context, q store.Queryer) (TurnOnState, error)
 }
 
 // WriteTurnOnRecord writes the turn-on record in tx, the caller's transaction, naming commit, with
-// the setting it saw on. A record already there wins: the insert does nothing on a conflict of the
-// one key, so it never fires the record's trigger, and processes that write at once leave one.
+// the setting it saw on, and where it wrote it deletes the turn-off record in the same
+// transaction. A record already there wins: the insert does nothing on a conflict of the one key,
+// so it never fires the record's trigger, processes that write at once leave one, and a write that
+// found the record leaves the turn-off record that a process whose setting is off wrote beside it.
 func WriteTurnOnRecord(ctx context.Context, tx pgx.Tx, commit string) error {
-	_, err := tx.Exec(ctx, `insert into native_removal_latch (build_commit, setting_seen) values ($1, 'on') on conflict (id) do nothing`, commit)
+	written, err := tx.Exec(ctx, `insert into native_removal_latch (build_commit, setting_seen) values ($1, 'on') on conflict (id) do nothing`, commit)
+	if err != nil || written.RowsAffected() == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `delete from native_removal_turn_off`)
 	return err
 }
 
-// RecordRead is a read of the turn-on record that a caller made for one answer. Read is true only
-// for a read that returned no error, so the zero value is a read that failed or never ran.
+// RecordRead is the reads of the turn-on record and of the turn-off record that a caller made for
+// one answer. Read is true only for a read of the turn-on record that returned no error, and
+// TurnOffRead likewise for the turn-off record's, so the zero value is two reads that failed or
+// never ran.
 type RecordRead struct {
-	State TurnOnState
-	Read  bool
+	State       TurnOnState
+	Read        bool
+	TurnOff     bool
+	TurnOffRead bool
 }
 
-// The classes of NativeRemovalState.Record. turnOnRecordReadFailed names a failed read alone, since
-// /healthz needs no sign-in and its error goes to the log.
+// The classes of NativeRemovalState.Record and TurnOffRecord. turnOnRecordReadFailed names a failed
+// read alone, since /healthz needs no sign-in and its error goes to the log.
 const (
 	turnOnRecordPresent    = "present"
 	turnOnRecordAbsent     = "absent"
@@ -87,7 +97,7 @@ const (
 // write (TurnOn): empty where the setting is off, before the first try, and in every answer whose
 // read found the record, so no answer reports the step on beside a pending fact.
 // UnprovenSessionRemovals is the copy of the record of unproven session removals that the latch's
-// minute tick last read.
+// minute tick last read. TurnOffRecord comes from the caller's read of the turn-off record.
 type NativeRemovalState struct {
 	Setting                 bool                    `json:"setting"`
 	TurnedOnAt              *time.Time              `json:"turned_on_at"`
@@ -95,6 +105,7 @@ type NativeRemovalState struct {
 	Step                    bool                    `json:"step"`
 	Pending                 TurnOnPending           `json:"pending"`
 	UnprovenSessionRemovals UnprovenSessionRemovals `json:"unproven_session_removals"`
+	TurnOffRecord           string                  `json:"turn_off_record"`
 }
 
 // The facts of the native removal step's turn-on, each as TurnOnFact.Fact names it where it does
@@ -125,19 +136,23 @@ type TurnOnFact struct {
 // judges them, or the one class of a try that failed.
 type TurnOnPending []TurnOnFact
 
-// turnOnHooks let a test step the turn-on write's transaction against a registration it races:
-// begun runs once the transaction has begun, before its first lock, with the process id of the
-// backend it runs on; read runs once the transaction has read no live process below the step's
-// protocol, before its insert, and the write waits for it to return. Each is nil in production.
+// turnOnHooks let a test step the turn-on write's transaction against a registration it races, and
+// the minute tick against the latch's clock: begun runs once the transaction has begun, before its
+// first lock, with the process id of the backend it runs on; read runs once the transaction has
+// read no live process below the step's protocol, before its insert, and the write waits for it to
+// return; tickBegun runs first in each tick, after Run has read the tick's start, so a move of the
+// latch's clock it makes counts in the tick's time. Each is nil in production.
 type turnOnHooks struct {
-	begun func(pid uint32)
-	read  func()
+	begun     func(pid uint32)
+	read      func()
+	tickBegun func()
 }
 
 // Latch is one process's latch of the native removal step: the only holder of the setting
 // (DISPATCH_NATIVE_REMOVAL_STEP), the read of the turn-on record at start, and the minute tick,
-// which writes the record once the turn-on's facts hold (TurnOn). A nil *Latch is the latch of a
-// process whose setting is off.
+// which writes the record once the turn-on's facts hold (TurnOn); where the setting is off, the
+// start and each tick write the turn-off record (writeTurnOffRecord). A nil *Latch is the latch of
+// a process whose setting is off.
 type Latch struct {
 	pool           *store.Pool
 	setting        bool
@@ -166,9 +181,17 @@ func NewLatch(pool *store.Pool, setting, inboxPrefixSet bool, commit string, clk
 }
 
 // Start reads the turn-on record at the process's start, once the database is migrated, and
-// writes nothing. Its caller judges from the answer what a start beside the record refuses.
+// answers that read. Where the setting is off it then writes the turn-off record, which it writes
+// only beside the turn-on record (writeTurnOffRecord), and logs a failed write, which refuses no
+// start. Its caller judges from the answer what a start beside the record refuses.
 func (l *Latch) Start(ctx context.Context) (TurnOnState, error) {
-	return ReadTurnOnRecord(ctx, l.pool)
+	state, err := ReadTurnOnRecord(ctx, l.pool)
+	if !l.setting {
+		if err := l.writeTurnOffRecord(ctx); err != nil {
+			l.log().Warn("dispatch: write the native removal step's turn-off record at start", "error", err)
+		}
+	}
+	return state, err
 }
 
 // ReadStep reads the turn-on record through q, as a removal decides its path; a nil latch reads it
@@ -177,11 +200,12 @@ func (l *Latch) ReadStep(ctx context.Context, q store.Queryer) (TurnOnState, err
 	return ReadTurnOnRecord(ctx, q)
 }
 
-// Healthz is the native_removal object of one /healthz answer, built from read, the read of the
-// turn-on record its caller made for that answer. A read that failed or never ran reports
-// read_failed, the step off and no time, never a record absent that it did not read. The record of
-// unproven session removals is the minute tick's copy, unread where it holds none. The pending list
-// is TurnOn's last answer where the setting is on and read found no record, and empty otherwise.
+// Healthz is the native_removal object of one /healthz answer, built from read, the reads of the
+// turn-on record and of the turn-off record its caller made for that answer. A read that failed or
+// never ran reports read_failed, and for the turn-on record the step off and no time, never a
+// record absent that it did not read. The record of unproven session removals is the minute tick's
+// copy, unread where it holds none. The pending list is TurnOn's last answer where the setting is
+// on and read found no record, and empty otherwise.
 func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 	answer := NativeRemovalState{Setting: l != nil && l.setting, Pending: TurnOnPending{},
 		UnprovenSessionRemovals: UnprovenSessionRemovals{State: unprovenRemovalsUnread}}
@@ -192,6 +216,14 @@ func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 		answer.TurnedOnAt, answer.Record, answer.Step = &record.TurnedOnAt, turnOnRecordPresent, true
 	default:
 		answer.Record = turnOnRecordAbsent
+	}
+	switch {
+	case !read.TurnOffRead:
+		answer.TurnOffRecord = turnOnRecordReadFailed
+	case read.TurnOff:
+		answer.TurnOffRecord = turnOnRecordPresent
+	default:
+		answer.TurnOffRecord = turnOnRecordAbsent
 	}
 	if l != nil {
 		if removals := l.unprovenRemovals.Load(); removals != nil {
@@ -205,20 +237,25 @@ func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 }
 
 // Run is the latch's minute tick until ctx ends. It makes no pass before serving closes, once the
-// registry admits the process, and waits before each pass, the first included, up to a minute less
-// a tenth of it, drawn afresh on the latch's clock (duty.JitteredWithin), so no wait passes a
-// minute and the ticks of processes that started together drift apart.
+// registry admits the process. Before each pass it waits a draw of up to a minute less a tenth of
+// it, made afresh on the latch's clock (duty.JitteredWithin), less the time the pass before took on
+// that clock, never below zero: so two passes start at most a minute apart, the turn-off record's
+// write runs at least once in each MaintenanceSweepInterval, and the ticks of processes that
+// started together drift apart.
 func (l *Latch) Run(ctx context.Context, serving <-chan struct{}) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-serving:
 	}
+	var took time.Duration
 	for {
-		if err := l.clock.Sleep(ctx, duty.JitteredWithin(time.Minute)); err != nil {
+		if err := l.clock.Sleep(ctx, max(duty.JitteredWithin(time.Minute)-took, 0)); err != nil {
 			return
 		}
+		began := l.clock.Now()
 		l.tick(ctx)
+		took = l.clock.Now().Sub(began)
 	}
 }
 
@@ -229,15 +266,24 @@ func (l *Latch) Run(ctx context.Context, serving <-chan struct{}) {
 const latchStatementTimeout = 5 * time.Second
 
 // tick is one pass of the minute tick: the heartbeat of the record of unproven session removals
-// (writeUnprovenRemovalsHeartbeat), then a try of the turn-on record's write (TurnOn), which reads
-// that heartbeat's span, then the copy of the record that /healthz reports, read again. A failure
-// of any is logged, and a failed read leaves the copy unread.
+// (writeUnprovenRemovalsHeartbeat), then, where the setting is off, the turn-off record's write
+// (writeTurnOffRecord), then a try of the turn-on record's write (TurnOn), which reads that
+// heartbeat's span, then the copy of the record that /healthz reports, read again. A failure of any
+// is logged, and a failed read leaves the copy unread.
 func (l *Latch) tick(ctx context.Context) {
+	if l.hooks.tickBegun != nil {
+		l.hooks.tickBegun()
+	}
 	heartbeat, cancel := context.WithTimeout(ctx, latchStatementTimeout)
 	err := writeUnprovenRemovalsHeartbeat(heartbeat, l.pool, l.factsAt)
 	cancel()
 	if err != nil {
 		l.log().Warn("dispatch: write the heartbeat of the record of unproven session removals", "error", err)
+	}
+	if !l.setting {
+		if err := l.writeTurnOffRecord(ctx); err != nil {
+			l.log().Warn("dispatch: write the native removal step's turn-off record", "error", err)
+		}
 	}
 	if _, err := l.TurnOn(ctx); err != nil {
 		l.log().Warn("dispatch: try the native removal step's turn-on", "error", err)
@@ -254,9 +300,10 @@ func (l *Latch) tick(ctx context.Context) {
 	l.unprovenRemovals.Store(&removals)
 }
 
-// turnOnWriteBound bounds the turn-on write's transaction, all of it and a test hook's hold
-// included, so it holds the registry's lock well inside each heartbeat's own 2-second bound. It
-// runs on the wall clock, never the latch's, since it bounds the database's waits.
+// turnOnWriteBound bounds the transaction of the turn-on write and of the turn-off command
+// (TurnOffNativeRemoval), all of it and a test hook's hold included, so each holds the registry's
+// lock well inside each heartbeat's own 2-second bound. It runs on the wall clock, never the
+// latch's, since it bounds the database's waits.
 const turnOnWriteBound = time.Second
 
 // spanHeartbeatGap is the age past which the newest heartbeat of the record of unproven session
@@ -416,14 +463,8 @@ func (l *Latch) writeTurnOnRecord(ctx context.Context) (TurnOnPending, error) {
 	if l.hooks.begun != nil {
 		l.hooks.begun(tx.Conn().PgConn().PID())
 	}
-	if _, err := tx.Exec(ctx, `select pg_catalog.set_config('lock_timeout', '500ms', true), pg_catalog.set_config('statement_timeout', '500ms', true)`); err != nil {
+	if err := takeTurnOnLocks(ctx, tx); err != nil {
 		return nil, err
-	}
-	if err := processes.TakeRegistryLock(ctx, tx); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, store.NativeRemovalGateNamespace, store.NativeRemovalGateKey); err != nil {
-		return nil, fmt.Errorf("take the native removal step's gate: %w", err)
 	}
 	below, err := processes.LiveBelowNativeRemovalProtocol(ctx, tx)
 	if err != nil {
@@ -439,6 +480,24 @@ func (l *Latch) writeTurnOnRecord(ctx context.Context) (TurnOnPending, error) {
 		return nil, err
 	}
 	return nil, tx.Commit(ctx)
+}
+
+// takeTurnOnLocks takes, in tx, the registry's lock (processes.TakeRegistryLock) and then the
+// step's gate, the order in which an older build's registration takes them (its insert, then the
+// trigger of migration 20261221105739_native_removal_protocol), with each statement of tx waiting at
+// most 500 ms for a lock: the record's write and the turn-off command each hold the registry's
+// lock, which every heartbeat takes within its 2-second bound.
+func takeTurnOnLocks(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select pg_catalog.set_config('lock_timeout', '500ms', true), pg_catalog.set_config('statement_timeout', '500ms', true)`); err != nil {
+		return err
+	}
+	if err := processes.TakeRegistryLock(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, store.NativeRemovalGateNamespace, store.NativeRemovalGateKey); err != nil {
+		return fmt.Errorf("take the native removal step's gate: %w", err)
+	}
+	return nil
 }
 
 func (l *Latch) log() *slog.Logger {

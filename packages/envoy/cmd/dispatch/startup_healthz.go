@@ -291,11 +291,12 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // latch alone holds, and `record`, `turned_on_at` and `step` come from one read of the turn-on
 // record that this answer's database probe makes, a statement of its own on the probe's connection
 // after the schema read (store.Pool.HealthyOnByThen), so the step is reported on exactly while the
-// record exists, with no lag. A read that fails, or that never ran because the schema read failed,
-// is reported `read_failed` with the step off, and its error goes to the log alone, since
-// `/healthz` needs no sign-in. Nothing of the object decides `db`, `ok` or the status: the
-// readiness probe is a plain read of /healthz, so a 503 for a failed read of the record would
-// take every process out of service.
+// record exists, with no lag. `turn_off_record` comes from a read of the turn-off record, a
+// statement of its own after that one. A read that fails, or that never ran because the schema read
+// failed, is reported `read_failed`, with the step off where it is the turn-on record's, and its
+// error goes to the log alone, since `/healthz` needs no sign-in. Nothing of the object decides
+// `db`, `ok` or the status: the readiness probe is a plain read of /healthz, so a 503 for a failed
+// read of the record would take every process out of service.
 //
 // `decisions_step_owed` is one number: the sum of what the decisions step's last pass found the
 // restore and the conversion still owe (docs.DecisionStepOwed.Total) - the decisions documents
@@ -333,19 +334,23 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 		}
 		databaseOK := database != nil && database.Pool != nil
 		var schemaVersion *int
-		var turnOnRecord api.RecordRead
+		var records api.RecordRead
 		if databaseOK {
 			// A 503 that records no reason works against the point of the probe: a closed
 			// pool, a deadline on a stalled link, an authentication failure and a refused
 			// dial are four incidents with four next steps, and the body distinguishes
 			// none of them. One line per failed poll, for as long as the outage lasts.
 			version, err := database.Pool.HealthyOnByThen(req.Context(), clock.Real(), d, func(ctx context.Context, q store.Queryer) {
-				state, err := api.ReadTurnOnRecord(ctx, q)
-				if err != nil {
+				if state, err := api.ReadTurnOnRecord(ctx, q); err != nil {
 					slog.Warn("dispatch: health probe could not read the native removal step's turn-on record", "error", err)
-					return
+				} else {
+					records.State, records.Read = state, true
 				}
-				turnOnRecord = api.RecordRead{State: state, Read: true}
+				if turnOff, err := api.ReadTurnOffRecord(ctx, q); err != nil {
+					slog.Warn("dispatch: health probe could not read the native removal step's turn-off record", "error", err)
+				} else {
+					records.TurnOff, records.TurnOffRead = turnOff, true
+				}
 			})
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
@@ -403,7 +408,7 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
-			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, NativeRemoval: latch.Healthz(turnOnRecord),
+			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, NativeRemoval: latch.Healthz(records),
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),
 		})
