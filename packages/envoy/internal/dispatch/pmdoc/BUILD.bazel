@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "BENCH_ONCE", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags corpus
+
 # The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
