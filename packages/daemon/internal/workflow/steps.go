@@ -316,6 +316,11 @@ type StepEnd struct {
 // left the workflow, its tree lingered, or its run ended under it.
 var stepStopped = StepEnd{Result: ResultStopped}
 
+func capturesLaunchHeads(s TaskScope, place record.TaskPlace, typ plan.Type) bool {
+	return place.Kind == record.PlaceStep &&
+		(typ == plan.TypeReview && s.workPhase() != phase.Accepting || len(s.plan.AttestedInputs(s.walk.Task, place.Position)) > 0)
+}
+
 // startStep writes the start of the step issue stands in (record.StandsAt), run by agent: the run
 // inserted at its place's next count (record.Store.StartRun), with the entry the start raised,
 // entry (the zero RunEntry for a start that raised none), and a step record row, committed with
@@ -358,7 +363,8 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		}
 	}
 	place := step.place.TaskPlace()
-	if pull.attestationPulls == nil && place.Kind == record.PlaceStep && len(s.plan.AttestedInputs(s.walk.Task, place.Position)) > 0 {
+	// A profile split has no walk and must not invent a snapshot for an older run.
+	if pull.attestationPulls == nil && s.walk.Task != "" && capturesLaunchHeads(*s, place, step.typ) {
 		var linked []record.PullRequest
 		if worksLinks(*s) {
 			pulls, err := e.issuePullRequests(ctx, tx, issue, pull.row)
