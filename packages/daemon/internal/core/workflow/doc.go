@@ -98,9 +98,11 @@
 //     model a registered plan uses. AgentHeldByChildren says the issue's children
 //     wait holds the task's current start (record.StartHeldByChildren). ReadCompared, where
 //     ReadComparedKnown, is the inputs the read of the task's own head compared, in key order: the
-//     loader sets them where the record's read:<task> is the digest of the inputs that read compares
-//     at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs), and to none, not known,
-//     otherwise. Steps stand first on a line;
+//     loader sets them where the record names them under that read's digest (record.ReadCompared:
+//     read:<task>.compared beside read:<task>, or, for a digest-only read, the inputs its answer
+//     found, where their digest is the read's), else where that digest is of the inputs the read
+//     compares at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs), and to none, not
+//     known, otherwise. Steps stand first on a line;
 //     the retro and the merge, where a line holds them, stand
 //     after its last step. A place whose phase is neither retro nor merging is a step place. A step
 //     place and a retro place each wait for their own agent while it is busy, never for another
@@ -756,7 +758,10 @@
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, and on a person's approval only where the row
 // holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
-// is on main is not held for its review.
+// is on main is not held for its review. The whole of this, from the first made done, is one pass,
+// and the attestations settle by repeating the pass until a pass emits no effect and makes no task
+// done, at most one pass more than the tasks: a task one pass's moves made finishable, rejoinable or
+// releasable is settled in the same settle, so one more settle with nothing between moves nothing.
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
