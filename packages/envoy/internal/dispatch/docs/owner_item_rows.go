@@ -87,6 +87,22 @@ func ReadOwnerItems(ctx context.Context, q store.Queryer, issue string) ([]Owner
 	return items, nil
 }
 
+// FirstOwnerItemRequester returns the first person recorded as requesting the item.
+func FirstOwnerItemRequester(ctx context.Context, q store.Queryer, itemID string) (string, error) {
+	var person string
+	if err := q.QueryRow(ctx, `
+		select coalesce((
+			select item->'requested_by'->>'person'
+			from plan_owner_item_history
+			where item_id = $1 and item->'requested_by'->>'person' <> ''
+			order by revision limit 1
+		), '')
+	`, itemID).Scan(&person); err != nil {
+		return "", fmt.Errorf("read first requester of owner item %s: %w", itemID, err)
+	}
+	return person, nil
+}
+
 const ownerItemHistoryInsert = `
 	insert into plan_owner_item_history (item_id, revision, changed_at, actor, item)
 	select item_id, revision, updated_at, updated_by, to_jsonb(changed) from changed`

@@ -299,7 +299,17 @@ func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.A
 		if change.DecidedBy != nil || change.RequestedBy != nil {
 			decision := *next.DecidedBy
 			decision.Confirmed = false
-			if next.RequestedBy != nil && decision.Person == next.RequestedBy.Person {
+			var requester string
+			if previous.RequestedBy != nil {
+				var err error
+				requester, err = docs.FirstOwnerItemRequester(ctx, tx, previous.ItemID)
+				if err != nil {
+					return docs.OwnerItem{}, err
+				}
+			} else if next.RequestedBy != nil {
+				requester = next.RequestedBy.Person
+			}
+			if decision.Person == requester {
 				confirmed, err := s.planDecisionAuthored(ctx, tx, viewer, decision)
 				if err != nil {
 					return docs.OwnerItem{}, err
@@ -434,6 +444,19 @@ func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer mod
 	if !ok {
 		return false, nil
 	}
+	if target.Kind == refs.BlockNodeKind {
+		if ref.Pin != 0 {
+			// The historical block read has text, not provenance for that text.
+			return false, nil
+		}
+		source, found, err := refs.ReadIndexedBlockSource(ctx, tx, viewer, target.ID)
+		if err != nil || !found || source.Project == "" || !viewerReads(visibility, source.Project) ||
+			(ref.IssueKey != "" && (source.IssueKey == nil || *source.IssueKey != ref.IssueKey)) {
+			return false, err
+		}
+		matches, err := s.planDecisionTextMatchesVersion(ctx, tx, source.ArtifactID, source.DocumentVersion)
+		return matches && planDecisionMatchesAuthor(decision.Person, source.Authors), err
+	}
 	node, found, err := refs.Node(ctx, tx, viewer, target.Kind, target.ID, target.Kind == "artifact")
 	if err != nil || !found || node.DeletedAt != nil || node.Project == "" || !viewerReads(visibility, node.Project) ||
 		(ref.IssueKey != "" && (node.IssueKey == nil || *node.IssueKey != ref.IssueKey)) {
@@ -448,36 +471,25 @@ func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer mod
 		return yes, nil
 	}
 	authors := node.ChangedBy
-	switch {
-	case ref.Kind == "artifact":
+	if ref.Kind == "artifact" {
 		version, valid := ref.ArtifactVersion(decision.Link)
 		if !valid || !fitsIntegerColumn(version) || node.Kind != "artifact" {
 			return false, nil
 		}
 		authors, err = s.planArtifactDecisionAuthors(ctx, tx, node.ID, version)
-	case ref.Kind == "block" && ref.Item == "":
-		if ref.Pin != 0 || node.Parent == nil || node.Parent.Kind != "artifact" {
-			// The historical block read has text, not provenance for that text.
-			return false, nil
-		}
-		// A deferred index may still attribute the old text to its author after the rewrite settles.
-		if owing, err := owedDocuments(ctx, tx, []refs.Target{target}); err != nil || len(owing) != 0 {
-			return false, err
-		}
-		// The block index describes settled content, not yet-settled live edits.
-		settledAuthors, err := s.planArtifactDecisionAuthors(ctx, tx, node.Parent.ID, 0)
-		if err != nil || len(settledAuthors) == 0 {
-			return false, err
-		}
 	}
 	if err != nil {
 		return false, err
 	}
+	return planDecisionMatchesAuthor(decision.Person, authors), nil
+}
+
+func planDecisionMatchesAuthor(person string, authors []model.Actor) bool {
 	if len(authors) != 1 {
-		return false, nil
+		return false
 	}
 	author := authors[0]
-	return author.Kind == "user" && author.Proven && model.CanonicalLogin(author.ID) == decision.Person, nil
+	return author.Kind == "user" && author.Proven && model.CanonicalLogin(author.ID) == person
 }
 
 func (s *server) planArtifactDecisionAuthors(ctx context.Context, tx pgx.Tx, id string, version int) ([]model.Actor, error) {
@@ -499,26 +511,30 @@ func (s *server) planArtifactDecisionAuthors(ctx context.Context, tx pgx.Tx, id 
 		return nil, fmt.Errorf("read the decision's version authors: %w", err)
 	}
 	if document {
-		// The check-in already holds the shared connection and issue lock. Read room
-		// text without ask enrichment or waiting for recovery, then match on tx.
-		current, err := s.deps.Docs.Text(docs.WithoutRecoveryWait(ctx), id)
-		if errors.Is(err, docs.ErrServiceUnavailable) || errors.Is(err, docs.ErrDocumentUnloadable) || errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		if err != nil {
+		matches, err := s.planDecisionTextMatchesVersion(ctx, tx, id, version)
+		if err != nil || !matches {
 			return nil, err
-		}
-		var matches bool
-		if err := tx.QueryRow(ctx, `select exists (
-			select 1 from artifact_versions where artifact_id = $1 and number = $2 and markdown = $3
-		)`, id, version, current).Scan(&matches); err != nil {
-			return nil, fmt.Errorf("match live decision text to its version: %w", err)
-		}
-		if !matches {
-			return nil, nil
 		}
 	}
 	return authors, nil
+}
+
+func (s *server) planDecisionTextMatchesVersion(ctx context.Context, tx pgx.Tx, id string, version int) (bool, error) {
+	// The check-in holds its issue lock. Read raw text without waiting for room recovery.
+	current, err := s.deps.Docs.Text(docs.WithoutRecoveryWait(ctx), id)
+	if errors.Is(err, docs.ErrServiceUnavailable) || errors.Is(err, docs.ErrDocumentUnloadable) || errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var matches bool
+	if err := tx.QueryRow(ctx, `select exists (
+		select 1 from artifact_versions where artifact_id = $1 and number = $2 and markdown = $3
+	)`, id, version, current).Scan(&matches); err != nil {
+		return false, fmt.Errorf("match live decision text to its version: %w", err)
+	}
+	return matches, nil
 }
 
 func (s *server) planItemRecordID(ctx context.Context, tx pgx.Tx, viewer model.Actor, visibility model.Viewer, ref text.Ref) (string, error) {

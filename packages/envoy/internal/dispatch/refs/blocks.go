@@ -2132,6 +2132,56 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 	return node, nil
 }
 
+// IndexedBlockSource pairs the block's authors with the document version the index was checked against.
+type IndexedBlockSource struct {
+	ArtifactID      string
+	IssueKey        *string
+	Project         string
+	DocumentVersion int
+	Authors         []model.Actor
+}
+
+// ReadIndexedBlockSource reads the visible block only if its document does not owe an index.
+// Reading both in one statement prevents a newly reconciled index from vouching for old authors.
+func ReadIndexedBlockSource(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (IndexedBlockSource, bool, error) {
+	var source IndexedBlockSource
+	var changedVersion int
+	var changedBy, latestBy []byte
+	err := q.QueryRow(ctx, `
+		select a.id::text, a.issue_key, coalesce(a.project_key, ''), latest.number, d.changed_version,
+		       changed.authors, case when latest.number <> d.changed_version then latest.authors end
+		from document_blocks d
+		join artifacts a on a.id = d.artifact_id
+		`+owedVersionJoin("latest", "a")+`
+		left join artifact_versions changed on changed.artifact_id = a.id and changed.number = d.changed_version
+		where d.node_id = $1
+		  and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
+		  and `+VisibleKind(BlockNodeKind, "d.node_id", "$2")+`
+		  and not (`+blockIndexOwedSQL("a", "latest.number")+`)`,
+		nodeID, VisibilityArg(who)).Scan(&source.ArtifactID, &source.IssueKey, &source.Project, &source.DocumentVersion, &changedVersion, &changedBy, &latestBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return IndexedBlockSource{}, false, nil
+	}
+	if err != nil {
+		return IndexedBlockSource{}, false, fmt.Errorf("read indexed source for block %s: %w", nodeID, err)
+	}
+	source.Authors, err = storedActors(changedBy)
+	if err != nil {
+		return IndexedBlockSource{}, false, fmt.Errorf("decode the last change of block %s: %w", nodeID, err)
+	}
+	// An attributed block does not make an unattributed document version a decision source.
+	if changedVersion != source.DocumentVersion {
+		authors, err := storedActors(latestBy)
+		if err != nil {
+			return IndexedBlockSource{}, false, fmt.Errorf("decode the latest version authors for block %s: %w", nodeID, err)
+		}
+		if len(authors) == 0 {
+			return IndexedBlockSource{}, false, nil
+		}
+	}
+	return source, true, nil
+}
+
 // OwedBlock is a block of a document whose block index is owed, as OwedBlockNode reads it for a
 // reader.
 type OwedBlock struct {
