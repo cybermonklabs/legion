@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A search's record keeps, for each result of a search of the present, its place in the body,
+  title and meaning list the search fused, and that list's own score of it: the BM25 score in the
+  body and title lists and the cosine similarity in the meaning list, each null where the list does
+  not hold the result. GET /api/v1/search-records names them as `lists` on each result the reader
+  may see (`body_place`, `body_score`, `title_place`, `title_score`, `meaning_place`,
+  `meaning_score`), so the meaning list's recall can be read from the records. Migration
+  20261221081321_search_records_result_lists adds the six columns. No search answer, order or score
+  changes.
+time: 2026-12-17T10:09:17Z
+custom:
+  Issue: INFRA-8556

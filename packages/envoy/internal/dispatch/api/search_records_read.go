@@ -219,10 +219,28 @@ type searchRecordOwner struct {
 }
 
 // searchRecordResult is one result of a record: its 1-based rank in the search's results plus the
-// search's offset, as an opened hit names it, and the item where the reader may see it.
+// search's offset, as an opened hit names it, and the item and its lists where the reader may see
+// it. A result the reader may not see names neither, so its lists are left out, not null.
 type searchRecordResult struct {
 	Rank int `json:"rank"`
 	searchRecordShown
+	Lists *searchRecordLists `json:"lists,omitempty"`
+}
+
+// searchRecordLists is where a result stood in each list its search of the present fused, as its
+// record keeps it (searchRecordListArrays): its place in the body, the title and the meaning list,
+// and each list's own score of it, the BM25 score in the body and the title list and its best
+// window's cosine similarity with the query in the meaning list, each null where the list does not
+// hold it (displaymodel.SearchListPlace). Every list is null for a result of a search at a past
+// time, and the meaning list for one of a keyword-only search. A record stored before the build
+// that keeps them names each null.
+type searchRecordLists struct {
+	BodyPlace    *int32   `json:"body_place"`
+	BodyScore    *float32 `json:"body_score"`
+	TitlePlace   *int32   `json:"title_place"`
+	TitleScore   *float32 `json:"title_score"`
+	MeaningPlace *int32   `json:"meaning_place"`
+	MeaningScore *float32 `json:"meaning_score"`
 }
 
 // searchRecordOpening is one hit a person opened from a record's search: its rank, when it was
@@ -389,7 +407,9 @@ func searchRecordsPage(direction string) string {
 		select r.id::text as id, r.searched_at, r.source, r.caller_kind, r.caller_id, r.client, r.words, r.filters,
 		       r.keywords_only, r.page_limit, r.page_offset, r.total, r.broadened, r.shape, r.result_kinds,
 		       r.result_ids, r.fallback_reason, r.embedder, r.text_version, r.steps, r.total_us, r.embed_us,
-		       r.status, r.http_status, r.pipeline_version, r.words_cut, ` + realCallerSQL("r") + ` as real_caller
+		       r.status, r.http_status, r.pipeline_version, r.words_cut, r.result_body_places, r.result_title_places,
+		       r.result_meaning_places, r.result_body_scores, r.result_title_scores, r.result_meaning_scores,
+		       ` + realCallerSQL("r") + ` as real_caller
 		from search_records r
 		where ` + searchRecordsKept + `
 		  and ($10::timestamptz is null or (r.searched_at, r.id) > ($10, $11::uuid))
@@ -455,7 +475,8 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 }
 
 // searchRecordRow is one row of searchRecordsPage past its count, each column nullable, since the
-// row of a page of no record is null in every one of them.
+// row of a page of no record is null in every one of them. The lists' arrays are null too for a
+// record stored before them.
 type searchRecordRow struct {
 	id, source, callerKind, callerID, client, words, shape, status, pipeline *string
 	fallback, embedder                                                       *string
@@ -465,6 +486,8 @@ type searchRecordRow struct {
 	pageLimit, pageOffset, total, textVersion, httpStatus                    *int
 	totalUS, embedUS                                                         *int64
 	kinds, ids                                                               []string
+	bodyPlaces, titlePlaces, meaningPlaces                                   []*int32
+	bodyScores, titleScores, meaningScores                                   []*float32
 }
 
 // targets are the row's columns in the statement's order.
@@ -472,7 +495,8 @@ func (row *searchRecordRow) targets() []any {
 	return []any{&row.id, &row.searchedAt, &row.source, &row.callerKind, &row.callerID, &row.client, &row.words,
 		&row.filters, &row.keywordsOnly, &row.pageLimit, &row.pageOffset, &row.total, &row.broadened, &row.shape,
 		&row.kinds, &row.ids, &row.fallback, &row.embedder, &row.textVersion, &row.steps, &row.totalUS, &row.embedUS,
-		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.realCaller}
+		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.bodyPlaces, &row.titlePlaces,
+		&row.meaningPlaces, &row.bodyScores, &row.titleScores, &row.meaningScores, &row.realCaller}
 }
 
 // read is the record a row of a record holds, its results by rank and no opened hit yet; each
@@ -503,9 +527,25 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 	}
 	for index := range row.kinds {
 		record.Results[index] = searchRecordResult{Rank: record.PageOffset + index + 1,
-			searchRecordShown: searchRecordShown{Kind: row.kinds[index], ID: row.ids[index]}}
+			searchRecordShown: searchRecordShown{Kind: row.kinds[index], ID: row.ids[index]},
+			Lists: &searchRecordLists{
+				BodyPlace: listAt(row.bodyPlaces, index), BodyScore: listAt(row.bodyScores, index),
+				TitlePlace: listAt(row.titlePlaces, index), TitleScore: listAt(row.titleScores, index),
+				MeaningPlace: listAt(row.meaningPlaces, index), MeaningScore: listAt(row.meaningScores, index),
+			}}
 	}
 	return record, nil
+}
+
+// listAt is the element at index of one of a record's lists' arrays, nil past its end and for a
+// record stored before them, whose array is null. The record's insert writes each as long as its
+// kinds, but no check holds that (migration 20261221081321_search_records_result_lists), so a hand
+// repair that sets the kinds alone leaves a record this still reads.
+func listAt[T any](array []*T, index int) *T {
+	if index >= len(array) {
+		return nil
+	}
+	return array[index]
 }
 
 // searchRecordOpenedHits reads the hits opened from the searches records names, oldest first, as
@@ -550,8 +590,11 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	}
 	for index := range records {
 		for result := range records[index].Results {
-			shown := &records[index].Results[result].searchRecordShown
-			*shown = reading.shown(*shown)
+			read := &records[index].Results[result]
+			read.searchRecordShown = reading.shown(read.searchRecordShown)
+			if read.searchRecordShown == (searchRecordShown{}) {
+				read.Lists = nil
+			}
 		}
 		for hit := range records[index].OpenedHits {
 			shown := &records[index].OpenedHits[hit].searchRecordShown

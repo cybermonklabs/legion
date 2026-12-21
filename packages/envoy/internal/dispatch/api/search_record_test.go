@@ -574,7 +574,9 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 // storeSearchRecord), with no statement run; an origin of GET /api/v2/search-results whose client
 // is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id; the
 // first row's filters, with the longest issue status; an answer of 50 results, each with a kind, a
-// uuid id, a long title and a long snippet; and every other column at the largest value it takes
+// uuid id, a long title, a long snippet, and a place and a score in each of its three lists, but
+// for one null in each list's arrays, which makes them their largest; and every other column at
+// the largest value it takes
 // (each step, the longest shape and fallback reason, a vector set, a route's status). Its client
 // and caller id are stored as the access log cuts them, its words whole and marked whole, and its
 // row holds no title and no snippet.
@@ -704,7 +706,10 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
 	parameters := searchParameters{text: exact, projects: projects, numberProject: "NUMBERPROJ", status: longestStatus,
 		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit, viewer: everyProjectViewer}
-	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet.
+	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet, and
+	// a random place and score in every list but one null in each, the first result's body, the
+	// second's title and the third's meaning: an array with a null holds a null bitmap besides its
+	// elements, so it is larger than one with none, and random values compress no better than any.
 	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
 	taskLine, taskTail, held := strings.Cut(string(searchTaskOriginRead(t, "short-unchecked-heading.md")), "\n")
 	if !held {
@@ -727,7 +732,12 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			Owner: model.SearchOwner{Kind: "document",
 				Title: fmt.Sprintf("The harbour lighthouse logbook %02d%s", index, strings.Repeat(" kept by the night keeper through every storm of the long winter", 12))},
 			Snippet:     markSnippet(denseCut.Markdown, markStart, markEnd),
-			SnippetTree: displaymodel.DisplayTree(denseTree), SnippetTreeTaskComments: denseOrdinals}
+			SnippetTree: displaymodel.DisplayTree(denseTree), SnippetTreeTaskComments: denseOrdinals,
+			Lists: displaymodel.SearchLists{
+				Body:    worstRowListPlace(random, index != 0, 40),
+				Title:   worstRowListPlace(random, index != 1, 40),
+				Meaning: worstRowListPlace(random, index != 2, 1),
+			}}
 	}
 	trace := newSearchTrace()
 	trace.take(origin, parameters)
@@ -816,6 +826,16 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if size > 9000 {
 		t.Fatalf("the answerer's record takes %d bytes, past the 9,000 a record may take", size)
 	}
+}
+
+// worstRowListPlace is a list place of the worst row's results: a random place a list can give,
+// at most five kinds of contracts.SearchKindDepth, and a random score below most, or none at all
+// where held is false.
+func worstRowListPlace(random *rand.Rand, held bool, most float64) displaymodel.SearchListPlace {
+	if !held {
+		return displaymodel.SearchListPlace{}
+	}
+	return displaymodel.SearchListPlace{Place: new(int32(1 + random.IntN(5*contracts.SearchKindDepth))), Score: new(random.Float64() * most)}
 }
 
 // Each field of a search's record that the search sends is stored as the request sent it: the

@@ -500,7 +500,7 @@ func windowItemUUIDOf(alias string) string {
 // item's (refs.ParseItemBlockNode). None of those is a finding of a lens, or any other standing
 // kind, so the predicate binds no staleness test (refs.NodeKinds).
 func searchPageAndTailSQL(legsSource string, seen int) string {
-	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen)
+	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen, false)
 }
 
 // searchPresentTexts is the page's lateral join that gives each hit the text its snippet is cut
@@ -531,6 +531,9 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 // character of that text is read as a match. Where src.text holds a character of every pair, or
 // is null, the pair is the first and is_free is false, and scanSearchRows reads the headline
 // alone.
+//
+// The page's own select names each of its columns, so the outer select of searchPageAndTailReading
+// can list them and add two of its own, and nothing of the page's shape is read by position there.
 const (
 	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
@@ -549,6 +552,43 @@ const (
 `
 )
 
+// searchPartsSelectSQL is the second headline and the text it is cut from, selected over the
+// finished page row rather than beside the first headline: a lateral with no from clause is
+// another relation of the page tail's join search, which the planner pays for on every search,
+// while the outer select is planned over one subquery, so the page's own planning stays as it was.
+//
+// headline_parts is cut only where the first headline marks nothing, the pair is free, the text
+// joins two letters or digits with a `.`, `:` or `/`, and the text holds a lexeme of the query
+// (searchPartsGateSQL): Postgres's parser reads such a run as one host, file path or URL token,
+// and ts_headline marks no part of it, so a hit found through a part (the meaning list, or the
+// words the search table adds) has nothing marked. It is cut from text_parts, the text with each
+// such `.`, `:` or `/` written as a space, a text of the same length, and scanSearchRows sets its
+// marks back onto the text as written (pmdoc.PartsHeadline). Both are null on every other row.
+const searchPartsSelectSQL = `case when ` + searchPartsGateSQL + `
+            then ts_headline('english',
+                             regexp_replace(p.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g'),
+                             (select q.tsq from q),
+                             'StartSel=' || p.start_sel || ', StopSel=' || p.stop_sel || ', ' || $5)
+       end as headline_parts,
+       case when ` + searchPartsGateSQL + `
+            then regexp_replace(p.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g')
+       end as text_parts`
+
+// searchPartsGateSQL keeps the second headline off the rows it could mark nothing in: a hit the
+// meaning list found for words its text does not hold, which is most of them, and whose text joins
+// a name, as any URL, version or time does, would otherwise pay a second ts_headline over its
+// window for no mark. A stem is the start of the word it was cut from in most cases (`fallibl` of
+// `fallible`), and where the stemmer wrote a final `y` as `i` (`queri` of `query`, `polici`,
+// `registri`) the word is the stem with that `i` written back as `y`, so the gate tests both as
+// substrings of the text, in lower case. The rare word neither reaches (`die` of `dying`) leaves
+// its part unmarked, as before the second headline.
+const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
+       and p.text ~ '[[:alnum:]][.:/][[:alnum:]]'
+       and exists (select from regexp_matches((select q.tsq from q)::text, '''([^'']+)''', 'g') as lexeme(word)
+                    where strpos(lower(p.text), lexeme.word[1]) > 0
+                       or lexeme.word[1] like '%i'
+                          and strpos(lower(p.text), left(lexeme.word[1], -1) || 'y') > 0)`
+
 // searchPageAndTailReading is searchPageAndTailSQL with texts, the lateral join that gives each
 // hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut
 // searchAsOfTexts. texts, like legsSource, is always this package's own text, never a request's.
@@ -557,7 +597,13 @@ const (
 // is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this text
 // follows with nothing but the select, defines `page` over it, with the columns a hit only shows
 // read for the page's own rows. An empty shown adds nothing to the text.
-func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
+//
+// withLists is true for a statement of the present alone, whose fused carries each hit's place in
+// its three lists and its meaning score (searchBM25FusedSQL): the page carries them through the
+// inner select, and the outer select answers them after the shared column shape, as its last four
+// columns, which scanSearchRows reads where a statement answers them (searchListFragments). Every
+// other statement answers the shared shape alone.
+func searchPageAndTailReading(legsSource, texts, shown string, seen int, withLists bool) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
@@ -565,17 +611,31 @@ func searchPageAndTailReading(legsSource, texts, shown string, seen int) string 
 	if shown != "" {
 		page = searchAsOfRankedPage
 	}
+	var lists searchListFragments
+	if withLists {
+		lists = searchListFragments{page: searchListColumns("f"), inner: searchListColumns("r"), outer: searchListColumns("p")}
+	}
 	return fmt.Sprintf(`%[4]s as (
-  select l.*, f.score, f.own_lead
+  select l.*, f.score, f.own_lead%[11]s
     from %[1]s l join fused f using (kind, id)
    order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
    limit $3 offset $6
 )%[5]s
-select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end,
+select p.total, p.reachable, p.kind, p.owner_kind,
+       p.issue_key, p.issue_title, p.issue_status,
+       p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
+       p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.score::float8,
+       p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
+       p.window_start, p.origin_text, p.origin_pieces,
+       %[10]s, p.capped%[13]s
+  from (
+select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
        r.issue_key, r.issue_title, r.issue_status,
-       r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
-       ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       %[6]s, t.capped
+       r.owner_project, r.owner_slug, r.owner_artifact_id::text as owner_artifact_id, r.owner_name,
+       ar.slug as artifact_slug, ar.name as artifact_name, coalesce(ar.is_primary, false) as artifact_is_primary,
+       r.id, r.block_id, hit.block_id as hit_block_id, r.score,
+       %[6]s, t.capped,
+       r.own_lead, r.updated_at%[12]s
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
 %[2]s  -- The window of the text the headline is cut from: the %[9]d characters from 1500 before the
@@ -621,7 +681,21 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars)
+  ) p
+ -- The page's own order, carried here: the outer select joins nothing, but SQL promises the order
+ -- of a subquery to no reader of it.
+ order by p.score desc, case when p.own_lead then p.id end, p.updated_at desc, p.id
+`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars, searchPartsSelectSQL, lists.page, lists.inner, lists.outer)
+}
+
+// searchListFragments is the list columns searchPageAndTailReading adds to each of its three
+// selects for a statement of the present, empty for every other statement.
+type searchListFragments struct{ page, inner, outer string }
+
+// searchListColumns is the four list columns of relation, each after a comma, in the order
+// scanSearchRows reads them (searchRowListColumns).
+func searchListColumns(relation string) string {
+	return fmt.Sprintf(", %[1]s.body_place, %[1]s.title_place, %[1]s.meaning_place, %[1]s.meaning_score", relation)
 }
 
 // searchQueryBody scores every kind of content on one list, so a page holds the query's best matches
@@ -1130,7 +1204,7 @@ legs as (
          (select count(*) from fused) as reachable,
          false as capped
 ),
-` + searchPageAndTailReading("legs", texts, shown, seen)
+` + searchPageAndTailReading("legs", texts, shown, seen, false)
 }
 
 // searchWindowLimit is the LIMIT a window arm's candidate CTE takes, searchWindowCandidates as
@@ -1892,7 +1966,7 @@ totals as (
          (select count(*) from fused) as reachable,
          false as capped
 ),
-` + searchPageAndTailReading("legs_unique", texts, shown, seen)
+` + searchPageAndTailReading("legs_unique", texts, shown, seen, false)
 }
 
 // searchRankedLegs is the legs CTE of a meaning statement whose every list is an arm of kinds:
@@ -3254,9 +3328,11 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
+	// read is the bm25 read of a search of the present, and none at a cut.
+	var read searchBM25Read
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
-		read, err := readBM25(ctx, tx, parameters, bound)
+		read, err = readBM25(ctx, tx, parameters, bound)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3279,6 +3355,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	// The page's body and title places are the fusion's; their BM25 scores are the read's.
+	read.scoreLists(response.Results)
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
@@ -3371,6 +3449,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	// client leaves during them, still names it (accesslog.NoteSearch); one whose embedding then
 	// fails notes keyword-degraded in its place.
 	parameters.noteShape(ctx, shape)
+	// read is the bm25 read of a search of the present, and none at a cut.
 	var read searchBM25Read
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
@@ -3410,6 +3489,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	// The page's body and title places are the fusion's; their BM25 scores are the read's.
+	read.scoreLists(response.Results)
 	if s.searchScanned != nil {
 		s.searchScanned(response)
 	}
@@ -3651,9 +3732,16 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 // its walk came back short (searchMeaningIssueArm).
 const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
+// searchRowListColumns is how many columns a statement of the present answers after the shared
+// column shape: each hit's body, title and meaning place and its meaning score
+// (searchPageAndTailReading's lists).
+const searchRowListColumns = 4
+
 // scanSearchRows reads the shared keyword/meaning/related/as-of column shape into a response:
 // identity and score, headline/window/sentinels, PostgreSQL's window start and optional
-// statement-owned full source and authored pieces, then whether the total was capped.
+// statement-owned full source and authored pieces, then whether the total was capped, and, where a
+// statement of the present answers them after the cap, each hit's place in its three lists and its
+// meaning score (searchPageAndTailReading's lists), into the result's Lists.
 // q is the original query text for searchHref.
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
@@ -3665,12 +3753,14 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		var windowStart int
 		var originText *string
 		var originPieces []string
+		var headlineParts, textParts *string
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
 		var matchBlockID *string
 		var rank *float64
-		if err := rows.Scan(
+		var lists displaymodel.SearchLists
+		targets := []any{
 			&response.Total,
 			&response.Reachable,
 			&kind,
@@ -3697,15 +3787,25 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&windowStart,
 			&originText,
 			&originPieces,
+			&headlineParts,
+			&textParts,
 			&response.TotalCapped,
-		); err != nil {
+			&lists.Body.Place,
+			&lists.Title.Place,
+			&lists.Meaning.Place,
+			&lists.Meaning.Score,
+		}
+		if len(rows.FieldDescriptions()) < len(targets) {
+			targets = targets[:len(targets)-searchRowListColumns]
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
 		// A page past the last reachable row is one row of totals and no hit.
 		if kind == nil {
 			continue
 		}
-		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
+		result.Kind, result.ID, result.Rank, result.BlockID, result.Lists = *kind, *id, *rank, matchBlockID, lists
 		if *ownerKind == "issue" {
 			// A hit at a cut can name an issue that the issues shadow does not hold then: a row
 			// with no whole-issue event whose updated_at is after the cut (asof.IssueUnchangedAfter),
@@ -3749,6 +3849,15 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		setBackInto := deref(source)
 		if !pairFree {
 			setBackInto = ""
+		}
+		// Where the headline marked nothing and the text joins a name with a `.`, `:` or `/`, the
+		// headline of its parts, set onto the text as written, marks the word the parser kept
+		// inside the name (searchHeadlineSelectSQL); where it marks nothing either, or cannot be
+		// set, the first headline stands.
+		if headlineParts != nil && textParts != nil && pairFree && strings.Contains(*headlineParts, start) {
+			if parts, ok := pmdoc.PartsHeadline(*headlineParts, *textParts, setBackInto, start, stop); ok {
+				headlineText = parts
+			}
 		}
 		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
 		result.Snippet = markSnippet(snippet.Markdown, start, stop)

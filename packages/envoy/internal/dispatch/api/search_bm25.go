@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -277,6 +278,10 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // since the read runs over pgx's simple protocol (searchBM25ReadArguments): bound as a parameter,
 // the same read took 515 ms on each run.
 //
+// Each row also answers the candidate's score in its list, its first order key negated, which the
+// statement of the present does not bind and the search's record keeps for each result the list
+// placed (searchBM25Read, scoreLists).
+//
 // missing is the set of search indexes that are not built. A scan naming a missing bm25 index
 // fails, and a list without its index may scan the whole table (the Search page,
 // docs/site/src/content/docs/dispatch/server/search.md, gives the measured cost). The read uses
@@ -368,7 +373,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		conditions = append([]string{searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)}, conditions...)
 		with = "with " + strings.Join(conditions, ",\n     ") + "\n"
 	}
-	return with + `select list, kind, id, written_at
+	return with + `select list, kind, id, written_at, -first as score
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
  order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
 }
@@ -1015,12 +1020,24 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
 // BM25 weighs the longer issue text below its document. An issue that is a hit scores at least a
 // hair (searchIssueAboveItsDocument) above the best of its own documents that are hits; a hit of
 // any other kind keeps its score.
+//
+// Each hit also carries its place in each list, null in a list that does not hold it (body_place,
+// title_place, meaning_place), and the meaning list's own score of it, its best window's cosine
+// similarity (meaning_score), which the page of a search of the present selects after the shared
+// column shape (searchPageAndTailReading's lists) and the search's record keeps
+// (displaymodel.SearchLists). The body and title lists' r is the place the read gave a candidate,
+// not a score (searchBM25Top), so their BM25 scores come from the read itself
+// (searchBM25Read.scoreLists). Neither changes a score or the order.
 var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
               then %[1]g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))
-              else sum(1.0 / ($8 + place)) end as score
-    from (select kind, id, list, own,
+              else sum(1.0 / ($8 + place)) end as score,
+         min(place) filter (where list = %[3]s)::int as body_place,
+         min(place) filter (where list = %[4]s)::int as title_place,
+         min(place) filter (where list = 'meaning')::int as meaning_place,
+         max(r) filter (where list = 'meaning') as meaning_score
+    from (select kind, id, list, own, r,
                  row_number() over (partition by list order by r desc, updated_at desc, kind, id) as place
             from (select kind, id, list, bool_or(own) as own, max(r) as r, max(updated_at) as updated_at
                     from legs group by kind, id, list) per_list) placed
@@ -1037,11 +1054,12 @@ fused as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
               then greatest(f.score, coalesce(b.score + %[2]g, 0))
-              else f.score end as score
+              else f.score end as score,
+         f.body_place, f.title_place, f.meaning_place, f.meaning_score
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id
 ),
-`, searchOwnKeyLead, searchIssueAboveItsDocument)
+`, searchOwnKeyLead, searchIssueAboveItsDocument, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle))
 
 // searchIssueAboveItsDocument is how far an issue's score stands above the best of its own
 // matching documents: smaller than any difference two places in one list make (1/60 - 1/61 is
@@ -1173,7 +1191,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen, true)
 }
 
 // searchBM25LegsUnique is one row of legs for each hit, whatever lists hold it: the row that names
@@ -1218,7 +1236,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen, true)
 }
 
 // searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: each word
@@ -1354,14 +1372,23 @@ func searchBM25AnyWord(text string) string {
 }
 
 // searchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
-// read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, the
-// query's reading (readSearchEngine), whose ranked words and conditions the statement binds too,
-// and the path the read took. deadline is when the search's bound ends, the read's start and the
-// bound (readBM25), and matched is the capped count's answer (countBM25), which the statement binds
-// after the arrays; it is nil where no count statement ran.
+// read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, each
+// candidate's BM25 score in its list (scores), which no statement binds, the query's reading
+// (readSearchEngine), whose ranked words and conditions the statement binds too, and the path the
+// read took. deadline is when the search's bound ends, the read's start and the bound (readBM25),
+// and matched is the capped count's answer (countBM25), which the statement binds after the arrays;
+// it is nil where no count statement ran.
+//
+// A score is the read's first order key, negated: pg_textsearch answers a BM25 score negated, so
+// that ascending order is best first, and the score here is the BM25 score itself, higher for a
+// better match: in the body list the score the read orders it by (searchBM25ReadSQL and
+// searchBM25BodyScan say how each path scores it), and in the title list the name's. A candidate
+// of the body list of a query of conditions alone, which holds the newest items that meet them,
+// has none.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
+	scores            []*float64
 	engine            searchEngine
 	deadline          time.Time
 	matched           *int64
@@ -1369,6 +1396,41 @@ type searchBM25Read struct {
 	// names on its bm25_read step (searchStepClock.finishBM25), and "" where the read failed before
 	// it chose one.
 	path string
+}
+
+// searchBM25Listed is a candidate of a list as its score is found: its list, kind and id.
+type searchBM25Listed struct{ list, kind, id string }
+
+// scoreLists sets the body and title scores of each of results, a page a statement of the present
+// answered over read (scanSearchRows): the BM25 score the read gave the hit in that list, where the
+// fusion placed the hit in it. It keys the page's placed lists, at most two of each of its results,
+// and walks the read's candidates once against them. A hit the fusion placed in a list where the
+// read holds no score of it keeps no score there: a candidate of the body list of a query of
+// conditions alone, and an issue the query names by key, which the fusion places in the body list
+// alone, whatever lists the read found it in (searchBM25Legs), and which has a body score only
+// where the read found it in the body list.
+func (read searchBM25Read) scoreLists(results []displaymodel.SearchResult) {
+	if len(results) == 0 || len(read.scores) == 0 {
+		return
+	}
+	placed := make(map[searchBM25Listed]*displaymodel.SearchListPlace, 2*len(results))
+	for index := range results {
+		lists := &results[index].Lists
+		if lists.Body.Place != nil {
+			placed[searchBM25Listed{searchListKeyword, results[index].Kind, results[index].ID}] = &lists.Body
+		}
+		if lists.Title.Place != nil {
+			placed[searchBM25Listed{searchListTitle, results[index].Kind, results[index].ID}] = &lists.Title
+		}
+	}
+	if len(placed) == 0 {
+		return
+	}
+	for at, score := range read.scores {
+		if list, found := placed[searchBM25Listed{read.lists[at], read.kinds[at], read.ids[at]}]; found {
+			list.Score = score
+		}
+	}
 }
 
 // searchBM25CountArguments binds the capped count's arguments (searchBM25CountSQL), which the count
@@ -1540,19 +1602,21 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParamete
 }
 
 // scanBM25Read is the bm25 read's answer in rows, a run of its statement: each candidate's list,
-// kind, id and written time, in the read's order, beside engine, the query's reading. It closes
-// rows. readBM25 reads its read through it, and so does a test that runs another text of the read.
+// kind, id, written time and score, in the read's order, beside engine, the query's reading. It
+// closes rows. readBM25 reads its read through it, and so does a test that runs another text of
+// the read.
 func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
 	defer rows.Close()
 	read := searchBM25Read{engine: engine}
 	for rows.Next() {
 		var list, kind, id string
 		var written time.Time
-		if err := rows.Scan(&list, &kind, &id, &written); err != nil {
+		var score *float64
+		if err := rows.Scan(&list, &kind, &id, &written, &score); err != nil {
 			return searchBM25Read{}, err
 		}
 		read.lists, read.kinds, read.ids = append(read.lists, list), append(read.kinds, kind), append(read.ids, id)
-		read.written = append(read.written, written)
+		read.written, read.scores = append(read.written, written), append(read.scores, score)
 	}
 	if err := rows.Err(); err != nil {
 		return searchBM25Read{}, err

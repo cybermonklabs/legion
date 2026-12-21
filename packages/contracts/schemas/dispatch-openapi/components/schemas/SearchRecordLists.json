@@ -1,0 +1,49 @@
+{
+  "properties": {
+    "body_place": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "body_score": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "meaning_place": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "meaning_score": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "title_place": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "title_score": {
+      "type": [
+        "null",
+        "number"
+      ]
+    }
+  },
+  "required": [
+    "body_place",
+    "body_score",
+    "title_place",
+    "title_score",
+    "meaning_place",
+    "meaning_score"
+  ],
+  "type": "object"
+}

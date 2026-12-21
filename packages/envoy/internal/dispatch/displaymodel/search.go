@@ -84,6 +84,31 @@ type SearchResult struct {
 	// api.attachItemAuthors), so a reader of the hit alone can say who said it. It is nil on an
 	// issue hit and a document hit, and on an item removed after the search ran.
 	Author *model.Actor `json:"author,omitempty"`
+	// Lists is where the hit stood in each list its search of the present fused, which the search's
+	// record keeps (SearchLists). It is no part of the wire shape.
+	Lists SearchLists `json:"-"`
+}
+
+// SearchLists is where a hit of a search of the present stood in each of the three lists the
+// search fuses by reciprocal rank (api's searchBM25FusedSQL): the body list and the title list,
+// which rank an item's text and its name by BM25, and the meaning list, which ranks its windows by
+// their cosine similarity with the query. Each is the zero SearchListPlace where its list does not
+// hold the hit: every list of a hit of a search at a past time, which ranks by one weighted score
+// and no place, and the meaning list of a keyword-only search, which runs none.
+type SearchLists struct {
+	Body, Title, Meaning SearchListPlace
+}
+
+// SearchListPlace is a hit's place in one list, 1-based among the list's distinct hits in the
+// list's own order, the place the fusion read, and that list's own score of the hit: its BM25
+// score in the body and the title list, higher for a better match, and its best window's cosine
+// similarity with the query in the meaning list. Place is nil where the list does not hold the hit.
+// Score is nil there too, and where the list holds the hit with no score: the body list of a query
+// of conditions alone, which holds the newest items that meet them, and an issue the query names
+// by key that the body list's read did not find.
+type SearchListPlace struct {
+	Place *int32
+	Score *float64
 }
 
 // SearchResponse is one page of the fused search result list.
