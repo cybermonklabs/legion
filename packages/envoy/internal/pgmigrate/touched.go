@@ -190,7 +190,7 @@ func readMigration(sql string) string {
 			code.WriteByte(' ')
 		case token.kind == sqlString, token.kind == sqlUnicodeEscape && text[2] == '\'':
 			code.WriteString("''")
-		case token.kind == sqlDollarString && statement == "do":
+		case token.kind == sqlDollarString && statement == "DO":
 			open := strings.IndexByte(text[1:], '$') + 2
 			body := readMigration(strings.TrimSuffix(text[open:], text[:open]))
 			code.WriteByte(' ')
