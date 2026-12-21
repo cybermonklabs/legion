@@ -14,6 +14,7 @@ const (
 // The old expiry row must become due on upgrade, while the existing post-retro wake window
 // remains intact. A pending hand-over must not be decoded by the new daemon.
 func TestLingerRemovalExpeditesQueuedClose(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	migrateThrough(t, st, noLingerVersion-1)
@@ -44,6 +45,7 @@ func TestLingerRemovalExpeditesQueuedClose(t *testing.T) {
 }
 
 func TestLingerRemovalWayBackCanRollForwardAgain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	if _, err := st.Migrate(ctx); err != nil {

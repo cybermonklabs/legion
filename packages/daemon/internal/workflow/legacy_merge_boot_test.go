@@ -235,8 +235,8 @@ func TestABootThatDiesBeforeItCommitsConvertsNothingAndTheNextConvertsOnce(t *te
 }
 
 // A legacy row the boot must not convert stays held as it stood, and the boot goes on: the row of a
-// generation the issue has left (a stale generation), and the row of a tree that lingers, as a tree
-// whose root a person parked does. Each stays held, read as a stop of unknown cause, and a
+// generation the issue has left (a stale generation), and the row of an issue out of the workflow,
+// as a root a person parked is. Each stays held, read as a stop of unknown cause, and a
 // re-admission of the tree releases it (ReleaseHeldTasks). Its control is the same seed unfenced,
 // which the boot converts (TestTheBootConvertsAMergeHeldForChildrenOnTodaysLine).
 func TestTheBootLeavesALegacyMergeItMustNotConvert(t *testing.T) {
@@ -245,7 +245,7 @@ func TestTheBootLeavesALegacyMergeItMustNotConvert(t *testing.T) {
 		name, fence string
 	}{
 		{name: "a generation the issue left", fence: `update issues set generation = generation + 1 where key = $1`},
-		{name: "a tree that lingers", fence: `update issues set linger_until = now() + interval '1 hour' where key = $1`},
+		{name: "an issue out of the workflow", fence: `update issues set status = 'backlog' where key = $1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

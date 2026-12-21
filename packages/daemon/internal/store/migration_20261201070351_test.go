@@ -181,6 +181,9 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		t.Fatalf("the rows of LEGION-1 and LEGION-3 after the turns ended = %q, want %q: the tester's raised to 5, the reviewer's left at 4, and LEGION-3's own raised to 5", got, want)
 	}
 
+	// The tree run's way back writes the witness that reads issues.linger_until, which the linger
+	// removal dropped, so a rollback runs the linger removal's way back before it.
+	exec("run the way back of "+noLingerRelease, wayBackOf(t, noLingerVersion, noLingerRelease))
 	exec("run the way back of "+treeRunRelease, wayBackOf(t, treeRunVersion, treeRunRelease))
 	exec("run the way back", wayBackOf(t, designNewsAgentsVersion, designNewsAgentsRelease))
 	// What the way back drops (the last paragraph of the migration's header) is gone: design_news_told's

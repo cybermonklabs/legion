@@ -2475,11 +2475,12 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   if (olderIssue === undefined) {
     throw new Error("state fixture lacks LEGION-207");
   }
-  // A daemon from before the cutover can still send this optional field.
-  olderIssue.lingerUntil = "2126-09-22T10:10:12Z";
+  // A daemon serves a caller below the tree-closes-after-retros entry this optional field on a
+  // root that left the workflow, and the field survives the parse.
+  olderIssue.lingerUntil = "1970-01-01T00:00:00Z";
   expect(state.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
 
-  // Current fields survive the parse and the old field does not prevent it.
+  // Every field survives the parse, the older one with the current ones.
   const parsed = LegionStateResponse.parse(state);
   const parsedWorking = parsed.issues["LEGION-208"]?.workers?.implementer?.claim;
   expect({
@@ -2494,7 +2495,7 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     pendingTask: { phase: "implementing", queuedAt: "2126-09-22T09:16:58Z" },
   });
   expect(parsed.issues["LEGION-210"]?.workers?.implementer?.claim?.pendingCause).toBe("died");
-  expect(parsed.issues["LEGION-207"]).not.toHaveProperty("lingerUntil");
+  expect(parsed.issues["LEGION-207"]?.lingerUntil).toBe("1970-01-01T00:00:00Z");
   expect(parsed.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
   // The pending task is the five facts and the text is not one of them, here or anywhere in the
   // body: the operator routes are the only surface that serves it. Each issue's `pullRequests` are
@@ -4431,6 +4432,16 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       }
       if (kept.architect !== undefined) {
         narrowed.architect = narrowedClaimView(kept.architect);
+      }
+      // A caller below 219 is served no `holdReason` of an owner's stop or of children (the
+      // daemon's value strip `withoutUnadmittedHoldReason`), and a caller below the
+      // tree-closes-after-retros entry is served `lingerUntil`, a moment long past, on a root
+      // that left the workflow (the daemon's stand-in `withLegacyLingerUntil`).
+      if (kept.holdReason === "task-stopped" || kept.holdReason === "children") {
+        delete narrowed.holdReason;
+      }
+      if (kept.tree === key && kept.phase === "done") {
+        narrowed.lingerUntil = "1970-01-01T00:00:00Z";
       }
       // A caller below entry no-round-count is served `rounds`, 0, on every worker (the daemon's
       // `withRounds`).

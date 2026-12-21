@@ -38,11 +38,13 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
 // either; 20261219212515_failed_claim_holds, which clears hold_origin_unknown, a column this one
-// adds; and 20261219223719_children_holds, which drops the columns of an issue's wait on its open
-// children that this one reads. A test of main's order migrates every other embedded migration
-// first, and the upgrade then applies these, as the daemon that merges them does.
+// adds; 20261219223719_children_holds, which drops the columns of an issue's wait on its open
+// children that this one reads; and 20261219224228_no_linger, which drops the
+// issues.linger_until that the legacy reviewer runs read. A test of main's order migrates every
+// other embedded migration first, and the upgrade then applies these, as the daemon that merges
+// them does.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
-	failedClaimHoldsVersion, childrenHoldsVersion}
+	failedClaimHoldsVersion, childrenHoldsVersion, noLingerVersion}
 
 // failedClaimHoldsVersion is the version of 20261219212515_failed_claim_holds, and
 // failedClaimHoldsRelease the release its way back returns to, as a failure to read that block
