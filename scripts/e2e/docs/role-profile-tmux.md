@@ -76,8 +76,6 @@ The clone that each workspace runs contains none of these stand-in files.
 | `the-start-text-and-ask-reads-see-what-a-control-holds` | Ordinary Oh My Pi sessions expose the community start text and native `ask` tool that role launches omit. |
 | `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target; then a fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
 
-`TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs` compares the stand-in's objects with Git's objects for the same files.
-
 Each `--control` removes a behavior that the normal proof requires:
 
 | Control | Change | Required failure |
