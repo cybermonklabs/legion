@@ -1830,8 +1830,8 @@ class EmptyLegs(unittest.TestCase):
         ran = self.ran(document, "test-x86_64", 1, "false", uv="false")
         self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
 
-    # The host Go caches, with the chmod before each restore that follows another, and the families
-    # each test job restores on restores' host-go alone (ci-leg.sh writes false on a pull request).
+    # The host Go caches and the chmod before each restore that follows another. The envoy test
+    # cache has its own output: ci-leg.sh sets it on arm64 only for a leg with core_natslive_test.
     HOST_GO = {"test-arm64": ["go-daemon-", "go-envoy-test-", "go-envoy-race-"],
                "test-x86_64": ["go-daemon-", "go-envoy-test-"]}
     HOST_GO_CHMODS = {"test-arm64": 2, "test-x86_64": 1}
@@ -1843,9 +1843,7 @@ class EmptyLegs(unittest.TestCase):
         return restores, chmods
 
     def host_go_problems(self, document):
-        """Each way the host Go caches' steps of document fail to run on restores' host-go alone:
-        a family or chmod missing, one that does not run where host-go is true on a pull request or
-        a merge group, or one that runs where it is false."""
+        """Check each restore and chmod against the output that gates it on both routes."""
         problems = []
         for job, families in self.HOST_GO.items():
             restores, chmods = self.host_go_steps(document["jobs"][job]["steps"], job)
@@ -1855,18 +1853,38 @@ class EmptyLegs(unittest.TestCase):
             if len(chmods) != self.HOST_GO_CHMODS[job]:
                 problems.append(f"{job} holds {len(chmods)} chmod(s), not {self.HOST_GO_CHMODS[job]}")
             for case_name in ("pull request", "merge group"):
-                wanted = self.ran(document, job, 1, "false", case_name=case_name, host_go="true")
-                unwanted = self.ran(document, job, 1, "false", case_name=case_name, host_go="false")
-                for step in restores + chmods:
-                    what = step.get("name") or step["with"]["key"]
-                    if step not in wanted:
-                        problems.append(f"{job} on a {case_name}: {what} does not run where host-go is true")
-                    if step in unwanted:
-                        problems.append(f"{job} on a {case_name}: {what} runs where host-go is false")
+                for host_go, envoy_test in (("false", "false"), ("true", "true"), ("true", "false")):
+                    if job == "test-x86_64" and (host_go, envoy_test) == ("true", "false"):
+                        continue  # All x86_64 legs with host-go also read go-envoy-test.
+                    ran = self.ran(document, job, 1, "false", case_name=case_name,
+                                   host_go=host_go, go_envoy_test=envoy_test)
+                    for step in restores + chmods:
+                        what = step.get("name") or step["with"]["key"]
+                        if what.startswith("go-envoy-test-") or what == "Make the module cache writable for the go-envoy-test restore":
+                            gate, value = "go-envoy-test", envoy_test
+                        else:
+                            gate, value = "host-go", host_go
+                        if step not in ran and value == "true":
+                            problems.append(f"{job} on a {case_name}: {what} does not run where {gate} is true")
+                        if step in ran and value == "false":
+                            problems.append(f"{job} on a {case_name}: {what} runs where {gate} is false")
         return problems
 
-    def test_the_host_go_caches_restore_only_where_restores_says_host_go(self):
+    def test_the_host_go_caches_restore_only_where_restores_says_they_are_read(self):
         self.assertEqual(self.host_go_problems(load(CI_TEXT)), [])
+
+    def test_an_arm64_envoy_test_restore_gated_on_host_go_alone_is_caught(self):
+        document = load(CI_TEXT)
+        restores, chmods = self.host_go_steps(document["jobs"]["test-arm64"]["steps"], "test-arm64")
+        restore = next(step for step in restores if step["with"]["key"].startswith("go-envoy-test-"))
+        chmod = next(step for step in chmods if step["name"] == "Make the module cache writable for the go-envoy-test restore")
+        for step in (restore, chmod):
+            condition = step["if"]
+            step["if"] = "steps.restores.outputs.host-go == 'true'"
+            what = step.get("name") or step["with"]["key"]
+            self.assertIn(f"test-arm64 on a merge group: {what} runs where go-envoy-test is false",
+                          self.host_go_problems(document))
+            step["if"] = condition
 
     def test_a_host_go_restore_gated_on_empty_alone_is_caught(self):
         document = load(CI_TEXT)
