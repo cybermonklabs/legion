@@ -129,10 +129,13 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
 	// A test double of duty's take pool (internal/dispatch/duty/dutytest), which only tests import:
 	// it fails the unanswered lapse a test chose and sends every other statement on to the pool it
-	// wraps, so each statement it sends is its caller's. The rule resolves an interface's Exec to
-	// the Exec of every type a root's closure holds, so in a test root whose closure holds both api
-	// and dutytest (outbox's), every write a keyed handler sends through such an interface would
-	// reach the double and be judged as sent on its pool. No keyed route is ever handed it.
+	// wraps, so each statement it sends is its caller's. The program resolves an interface's Exec
+	// to the Exec of every type in a root's closure that implements the interface, so in a test
+	// root whose closure holds both api and dutytest (outbox's), each statement a keyed path sends
+	// through an interface the double implements (refs.Execer, store.DefineUseWriter) also runs
+	// this Exec. The rule cannot trace its forward, which is sent on a field, to a caller, so it
+	// would judge that statement bare at every caller; each caller's own statement is already
+	// judged where it is sent. No keyed route is ever handed the double.
 	{Function: Function{"internal/dispatch/duty/dutytest/dutytest.go", "LostAnswers.Exec"}, Reason: "a test double of the take pool, which only tests import and no keyed route is handed"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
