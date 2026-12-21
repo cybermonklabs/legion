@@ -947,6 +947,206 @@ func r4PreparedWithoutNewlyStoredDiagnostics(t *testing.T, left, h *r4Observatio
 	return &view
 }
 
+// r4PreparedLastErrorSent is what one side's pass of a D19 sub sent, payload i where its
+// calibration pass sent probe i, and the cause that calibration pass recorded.
+type r4PreparedLastErrorSent struct {
+	probes, payloads []string
+	calibrationCause string
+}
+
+// cutMarker is the end githubreads.Cause gives the cause of the side's pass, " … (cut from <n>
+// bytes)" with n the storable length of the calibration cause holding the payloads in the probes'
+// places, or "" where Cause keeps that text whole. The cause prints its window bounds in RFC 3339
+// seconds, so they keep their lengths from the calibration pass to the pass.
+func (s r4PreparedLastErrorSent) cutMarker() string {
+	raw := s.calibrationCause
+	for index, probe := range s.probes {
+		raw = strings.Replace(raw, probe, s.payloads[index], 1)
+	}
+	n := len(text.StorableReplacement(raw))
+	if n <= githubreads.CauseLimit {
+		return ""
+	}
+	return " … (cut from " + strconv.Itoa(n) + " bytes)"
+}
+
+// r4PreparedAnsweredWithOwnInputs is w, for its comparison with o, with the cut cause of each sub
+// whose payloads the two sides sized from their own calibrations to different lengths
+// (r4PreparedLastErrorSub.payloads) answered with o's. Each side's cause must end with the marker
+// its own payloads make (r4PreparedLastErrorSent.cutMarker); w's then ends with o's in the sub's
+// rows, its pass window's images and the next sub's calibration window's images, which hold the
+// same cause. bound describes each answered cause, and problems names each side whose cause does
+// not end with its own marker, where w's cause stays.
+func r4PreparedAnsweredWithOwnInputs(w, o *r4Observation, subs []string, wSent, oSent map[string]r4PreparedLastErrorSent) (view *r4Observation, bound, problems []string) {
+	answered := *w
+	answered.Tables = maps.Clone(w.Tables)
+	answered.Answers = maps.Clone(w.Answers)
+	for index, sub := range subs {
+		prefix := sub + "|"
+		wMarker, oMarker := wSent[prefix].cutMarker(), oSent[prefix].cutMarker()
+		if wMarker == oMarker || wMarker == "" || oMarker == "" {
+			continue
+		}
+		own := true
+		for _, side := range []struct {
+			obs    *r4Observation
+			marker string
+		}{{w, wMarker}, {o, oMarker}} {
+			if cause := r4PreparedObservedCause(side.obs, prefix); !strings.HasSuffix(cause, side.marker) {
+				problems = append(problems, fmt.Sprintf("%s's %s cause ends %q, where the payloads %s sent make %q",
+					side.obs.Role, sub, r4PreparedCutMarkerOf(cause), side.obs.Role, side.marker))
+				own = false
+			}
+		}
+		if !own {
+			continue
+		}
+		for table, rows := range w.Tables {
+			if strings.HasPrefix(table, prefix) {
+				answered.Tables[table] = r4PreparedRowsWithSuffix(rows, wMarker, oMarker)
+			}
+		}
+		windows := []string{"window:" + prefix + "pass"}
+		if index+1 < len(subs) {
+			windows = append(windows, "window:"+subs[index+1]+"|calibration pass")
+		}
+		for _, name := range windows {
+			answer, ok := answered.Answers[name]
+			if !ok || answer.RequestEffects == nil {
+				continue
+			}
+			effects := *answer.RequestEffects
+			effects.Tables = maps.Clone(effects.Tables)
+			for table, rows := range effects.Tables {
+				effects.Tables[table] = r4PreparedRowsWithSuffix(rows, wMarker, oMarker)
+			}
+			answer.RequestEffects = &effects
+			answered.Answers[name] = answer
+		}
+		bound = append(bound, fmt.Sprintf("%s: %s's cause is cut from the length its own payloads make (%q), %s's from its own (%q), and %s's is answered with %s's",
+			sub, w.Role, wMarker, o.Role, oMarker, w.Role, o.Role))
+	}
+	return &answered, bound, problems
+}
+
+// r4PreparedObservedCause is the cause obs's pass of the sub at prefix recorded.
+func r4PreparedObservedCause(obs *r4Observation, prefix string) string {
+	for _, row := range obs.Tables[prefix+"github_read_attempts"] {
+		if cause, ok := row.Columns["cause"].(string); ok {
+			return cause
+		}
+	}
+	return ""
+}
+
+// r4PreparedCutMarkerOf is the cut marker cause ends with, "" for a cause with none.
+func r4PreparedCutMarkerOf(cause string) string {
+	if at := strings.LastIndex(cause, " … (cut from "); at >= 0 {
+		return cause[at:]
+	}
+	return ""
+}
+
+// r4PreparedRowsWithSuffix is rows with each string, at any depth of a row's columns, that ends
+// with from ending with to instead.
+func r4PreparedRowsWithSuffix(rows []r4TableRow, from, to string) []r4TableRow {
+	out := slices.Clone(rows)
+	for index, row := range out {
+		if columns, changed := r4PreparedWithSuffix(row.Columns, from, to); changed {
+			out[index].Columns = columns.(map[string]any)
+		}
+	}
+	return out
+}
+
+func r4PreparedWithSuffix(value any, from, to string) (any, bool) {
+	switch value := value.(type) {
+	case string:
+		if strings.HasSuffix(value, from) {
+			return strings.TrimSuffix(value, from) + to, true
+		}
+	case map[string]any:
+		var out map[string]any
+		for key, member := range value {
+			if next, changed := r4PreparedWithSuffix(member, from, to); changed {
+				if out == nil {
+					out = maps.Clone(value)
+				}
+				out[key] = next
+			}
+		}
+		if out != nil {
+			return out, true
+		}
+	}
+	return value, false
+}
+
+// TestR4PreparedLastErrorBindsEachSideToItsOwnInput holds the cut cause of a D19 sub, which each
+// side cuts from the length its own payloads make, to that side's own input before W's is
+// answered with B's: the pair census 21 recorded passes, and a cause one byte off its own side's
+// length, on either side, or a cause with one visible byte changed fails, named.
+func TestR4PreparedLastErrorBindsEachSideToItsOwnInput(t *testing.T) {
+	t.Parallel()
+	const sub, prefix, probe = "repair-shrinks", "repair-shrinks|", "R4P10CAL0REPAIRSHRINKS"
+	calibration := `search merged pull requests: 1 of 1 installations failed: installation 1 (acme): search merged PRs for acme/deploy: page after "": ` + probe
+	// Each side's padding makes the cause census 21 recorded: cut from 3,478 bytes on W, 3,476 on B.
+	sent := func(length int) r4PreparedLastErrorSent {
+		const tag = "R4P10SHRK:"
+		return r4PreparedLastErrorSent{probes: []string{probe}, calibrationCause: calibration,
+			payloads: []string{tag + strings.Repeat("s", length-len(calibration)+len(probe)-len(tag))}}
+	}
+	wSent, bSent := sent(3478), sent(3476)
+	observe := func(role string, s r4PreparedLastErrorSent, edit func(cause string) string) *r4Observation {
+		cause := edit(r4PreparedLegacyCause(strings.Replace(calibration, probe, s.payloads[0], 1)))
+		rows := func(columns map[string]any) []r4TableRow {
+			return []r4TableRow{{Key: "read=delivery_reconcile", Columns: columns}}
+		}
+		return &r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Tables: map[string][]r4TableRow{prefix + "github_read_attempts": rows(map[string]any{"cause": cause}), prefix + "healthz": rows(map[string]any{"cause": cause})},
+			Answers: map[string]identifierObservedAnswer{"window:" + prefix + "pass": {RequestEffects: &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{"github_read_attempts": rows(map[string]any{"after": map[string]any{"cause": cause}})}}}}}
+	}
+	same := func(cause string) string { return cause }
+	compare := func(w, b *r4Observation) (identifierComparisonResult, *r4Observation, string) {
+		view, _, problems := r4PreparedAnsweredWithOwnInputs(w, b, []string{sub}, map[string]r4PreparedLastErrorSent{prefix: wSent}, map[string]r4PreparedLastErrorSent{prefix: bSent})
+		left, right := *view, *b
+		left.Answers, right.Answers = nil, nil
+		return compareR4ObservationsUnrecorded(left, right, r4ComparisonConfig{Mode: compareWToB}), view, strings.Join(problems, "; ")
+	}
+
+	b := observe("B", bSent, same)
+	res, view, problems := compare(observe("W", wSent, same), b)
+	if !res.Equal || problems != "" {
+		t.Errorf("the recorded pair must pass: %v %s", res.Differences, problems)
+	}
+	after := func(o *r4Observation) any {
+		return o.Answers["window:"+prefix+"pass"].RequestEffects.Tables["github_read_attempts"][0].Columns["after"].(map[string]any)["cause"]
+	}
+	if after(view) != after(b) {
+		t.Errorf("W's pass window must hold B's cut cause, not %q", after(view))
+	}
+
+	for _, tc := range []struct {
+		name, want string
+		w, b       *r4Observation
+	}{
+		{"W's cause one byte off its length", `W's repair-shrinks cause ends " … (cut from 3479 bytes)"`,
+			observe("W", wSent, func(cause string) string { return strings.Replace(cause, "3478 bytes", "3479 bytes", 1) }), b},
+		{"B's cause one byte off its length", `B's repair-shrinks cause ends " … (cut from 3475 bytes)"`,
+			observe("W", wSent, same), observe("B", bSent, func(cause string) string { return strings.Replace(cause, "3476 bytes", "3475 bytes", 1) })},
+	} {
+		if _, _, problems := compare(tc.w, tc.b); !strings.Contains(problems, tc.want) {
+			t.Errorf("%s: problems %q, want one naming %q", tc.name, problems, tc.want)
+		}
+	}
+	changed := observe("W", wSent, func(cause string) string { return strings.Replace(cause, "R4P10SHRK:s", "R4P10SHRK:S", 1) })
+	if res, _, problems := compare(changed, b); res.Equal || problems != "" ||
+		!strings.Contains(strings.Join(res.Differences, "; "), "repair-shrinks|github_read_attempts[read=delivery_reconcile].cause") {
+		t.Errorf("one visible byte changed must fail at the cause: %v %s", res.Differences, problems)
+	}
+}
+
 // r4PreparedLastErrorPart is one stand-in endpoint a D19 pass fails, and the answer body that
 // carries its text.
 type r4PreparedLastErrorPart struct {
@@ -1135,12 +1335,14 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 	// head's diagnostics are what each sub's window is held to where it stored one B refused.
 	refused := map[string]map[string]bool{}
 	diagnostics := map[string]r4PreparedStoredDiagnostic{}
+	sent := map[string]map[string]r4PreparedLastErrorSent{}
 	// run holds role's passes to P10's stored text where prepared is set, and otherwise to B's; where
 	// kept is set, each difference from B's is a protection the rehearsal head kept.
 	run := func(role r4PreparedRole, prepared, kept bool) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
 		expected[role.Name] = map[string]string{}
 		refused[role.Name] = map[string]bool{}
+		sent[role.Name] = map[string]r4PreparedLastErrorSent{}
 		gh.clearOverrides()
 		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
@@ -1166,6 +1368,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 				t.Fatalf("%s %s/%s: the calibration pass recorded no last_error", role.Name, label, sub.name)
 			}
 			cal := *calibrated
+			_, _, calibrationCause, _ := r4PreparedReadDeliveryCause(t, stack)
 			offsets := make([]int, len(probes))
 			for index, probe := range probes {
 				if strings.Count(cal, probe) != 1 {
@@ -1174,6 +1377,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 				offsets[index] = strings.Index(cal, probe)
 			}
 			payloads := sub.payloads(cal, offsets)
+			sent[role.Name][prefix] = r4PreparedLastErrorSent{probes: probes, payloads: payloads, calibrationCause: calibrationCause}
 			raw := cal
 			for index, probe := range probes {
 				raw = strings.Replace(raw, probe, payloads[index], 1)
@@ -1351,7 +1555,26 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		d.LeftRejected, d.RightRejected = refused[left.Role][prefix], refused[hObs.Role][prefix]
 		passes["window:"+prefix+"pass"] = d
 	}
-	r4PreparedCompareWitnessedFor(t, h, "last-error/"+label, wObs, nil, bObs, r4PreparedWithoutNewlyStoredDiagnostics(t, left, hObs, passes), wToB, bToH)
+	w := wObs
+	if wObs != nil {
+		other := bObs
+		if other == nil {
+			other = hObs
+		}
+		names := make([]string, len(subs))
+		for index, sub := range subs {
+			names[index] = sub.name
+		}
+		view, bound, problems := r4PreparedAnsweredWithOwnInputs(wObs, other, names, sent[wObs.Role], sent[other.Role])
+		for _, problem := range problems {
+			t.Errorf("last-error/%s: %s", label, problem)
+		}
+		for _, line := range bound {
+			r4PreparedEvidence(t, []string{"D19"}, "last-error/"+label, line)
+		}
+		w = view
+	}
+	r4PreparedCompareWitnessedFor(t, h, "last-error/"+label, w, nil, bObs, r4PreparedWithoutNewlyStoredDiagnostics(t, left, hObs, passes), wToB, bToH)
 }
 
 func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
