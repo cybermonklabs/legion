@@ -313,7 +313,8 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
         rcases rejoin_task x n hxl with h | ⟨h, -⟩ | ⟨-, -, -, h⟩
         · exact h
         · rw [h] at hw; exact absurd hw (by decide)
-        · rw [h] at hw; exact absurd hw (by decide)⟩
+        · rw [h] at hw
+          exact absurd (show WaitVerifying = WaitAttestation from hw) (by decide)⟩
     try dsimp only
     rw [hti]
     try dsimp only
