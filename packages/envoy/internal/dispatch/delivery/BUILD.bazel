@@ -149,6 +149,7 @@ go_test(
         "ci_event_intake_statuses_test.go",
         "ci_event_intake_suites_test.go",
         "ci_event_intake_watch_test.go",
+        "ci_event_replay_owed_test.go",
         "ci_read_whole_test.go",
         "ci_repair_rig_test.go",
         "ci_repair_step_test.go",
