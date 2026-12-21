@@ -8,31 +8,13 @@ import (
 // The words the architect's texts over children carry, which record.StatusNotTakenYet,
 // record.EndChildRule and intake.HeldParentRetroStarts hold for the daemon's other texts.
 const (
-	statusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
-	endChildRule      = "End a child with your own status write in Dispatch. " +
-		"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-		"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-		"For a fold, name the carrier in the reason: the issue that carries the work. " +
-		"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+	statusNotTakenYet = "A Dispatch status change does not count until read_record shows it."
+	endChildRule      = "An architect cannot end, park or fold a child. Legion closes the child when its work is done and its checks pass. " +
+		"To fold it into another issue, park it, restart it or drop work that is no longer needed, ask a person or the project controller with dispatch ask. " +
+		"Name the child, the issue that will carry its work if it is a fold, and the reason. " +
+		"Before a fold, move each issue blocked_by the child onto the carrier: " +
 		"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-		"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-		"Before done on a running child, have its worker push the work that the carrier needs. " +
-		"Done stops workers the close does not keep. " +
-		"It keeps the agent and session of a retro it starts or finds open. " +
-		"A merged child's production-check worker is also kept. " +
-		"The pod stays while an agent it keeps still needs it. " +
-		"A move out of the workflow keeps the running turn of any agent it keeps. " +
-		"The daemon tells a kept phase turn that its phase work stops. " +
-		"For a retro's agent, the notice also says the retro follows. " +
-		"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
-		"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-		"Do this before done, or at once after a done that you wrote first. " +
-		"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-		"A restart is backlog, then rerun_child. " +
-		"Say why in a dispatch comment. " +
-		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-		"After each move, read the child back (dispatch read --issue <KEY>). " +
-		"When the daemon set the move back, write it again."
+		"Close any of the child's open pull requests that should not land with gh pr close. If a pull request is in the merge queue, remove it from the queue first."
 	endChildWords         = statusNotTakenYet + " " + endChildRule
 	heldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
@@ -41,7 +23,7 @@ const (
 	heldBeforeMerge   = "its merge and its retro"
 	otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
-	childrenLeave     = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + endChildRule
+	childrenLeave     = otherProjectChild + " A child you released and a child you did not release leave the same way. " + endChildRule
 	waitingOnChildren = "WAITING_ON_CHILDREN"
 )
 
