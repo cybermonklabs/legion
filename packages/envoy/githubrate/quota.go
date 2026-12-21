@@ -1,9 +1,7 @@
 package githubrate
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"log/slog"
 	"math/bits"
 	"net/http"
@@ -326,7 +324,7 @@ func safeQuotaRequestID(id string) bool {
 	return !empty && colons >= 3 && colons <= 4
 }
 
-// graphQLQuotaRefusal may hold an HTTP candidate until the caller supplies its already-read body.
+// graphQLQuotaRefusal holds an HTTP candidate until the caller supplies the provider's class.
 // It retains only the sanitized identity, response time and status-based classification.
 type graphQLQuotaRefusal struct {
 	observer  *QuotaObserver
@@ -336,40 +334,12 @@ type graphQLQuotaRefusal struct {
 	requestID string
 }
 
-func (r graphQLQuotaRefusal) finish(body []byte) {
+func (r graphQLQuotaRefusal) finish(kind LimitKind) {
 	if r.observer == nil {
 		return
 	}
-	kind := graphQLEnvelopeLimit(body)
 	if kind == NoLimit {
 		kind = r.kind
 	}
 	r.observer.recordRefusal(r.source, kind, r.at, r.requestID)
-}
-
-func graphQLEnvelopeLimit(body []byte) LimitKind {
-	// The last point can deliver data. Only the error envelope can make a 200 a refusal.
-	if !bytes.Contains(body, []byte("RATE_LIMITED")) && !NamesSecondaryLimit(body) {
-		return NoLimit
-	}
-	var envelope struct {
-		Message string
-		Errors  []struct{ Type, Message string }
-	}
-	if json.Unmarshal(body, &envelope) != nil {
-		return NoLimit
-	}
-	if NamesSecondaryLimit([]byte(envelope.Message)) {
-		return SecondaryLimit
-	}
-	kind := NoLimit
-	for _, entry := range envelope.Errors {
-		if NamesSecondaryLimit([]byte(entry.Message)) {
-			return SecondaryLimit
-		}
-		if entry.Type == "RATE_LIMITED" {
-			kind = PrimaryLimit
-		}
-	}
-	return kind
 }

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -57,5 +58,84 @@ func TestGitHubQuotaConcurrentResetWindows(t *testing.T) {
 	}
 	if len(snapshot.Refusals) != 1 || snapshot.Refusals[0].Installation != "" || snapshot.Refusals[0].Class != "primary" {
 		t.Errorf("refusals = %+v, want one actual primary with no invented installation", snapshot.Refusals)
+	}
+}
+
+func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	var entered chan struct{}
+	var once sync.Once
+	var counter *Counter
+	counter = NewCounterWithClock(func() time.Time {
+		if entered != nil {
+			// Start the competing registration from the accounting lock, not the header clock.
+			if counter.mu.TryLock() {
+				counter.mu.Unlock()
+			} else {
+				once.Do(func() { close(entered) })
+			}
+		}
+		return now
+	})
+	quota := counter.EnableQuotaObservation()
+	counter.Register("fixture-first", "101")
+	entered = make(chan struct{})
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/fixture/repo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer fixture-first")
+	header := make(http.Header)
+	header.Set("X-RateLimit-Resource", "core")
+	header.Set("X-RateLimit-Limit", "100")
+	header.Set("X-RateLimit-Used", "25")
+	header.Set("X-RateLimit-Remaining", "75")
+	header.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Minute).Unix(), 10))
+	transport := counter.CountingTransport(nativeTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
+	}))
+
+	replied := make(chan error, 1)
+	func() {
+		quota.mu.Lock()
+		defer quota.mu.Unlock()
+		go func() {
+			_, err := transport.RoundTrip(request)
+			replied <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("response did not reach the counter's clock")
+		}
+		registered := make(chan struct{})
+		go func() {
+			counter.Register("fixture-second", "202")
+			close(registered)
+		}()
+		select {
+		case <-registered:
+		case <-time.After(5 * time.Second):
+			t.Error("registering another token waited for the blocked quota observation")
+		}
+		select {
+		case err := <-replied:
+			t.Fatalf("response returned before the quota lock was released: %v", err)
+		default:
+		}
+	}()
+	select {
+	case err := <-replied:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("response did not finish after the quota lock was released")
+	}
+	windows := quota.Snapshot().Windows
+	if len(windows) != 1 || windows[0].Installation != "101" || windows[0].Used != 25 {
+		t.Fatalf("window after releasing the quota lock = %+v, want installation 101 with 25 used", windows)
 	}
 }

@@ -32,7 +32,7 @@ package main
 //	DISPATCH_TEST_DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 //	  [SERVED_ADDRESSES_E2E_DISPATCH_BIN=<envoy-dispatch>] [SERVED_ADDRESSES_E2E_ISSUER_BIN=<dev-oidc-issuer>] \
 //	  [SERVED_ADDRESSES_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
-//	  go test -tags e2e -count=1 -run '^TestGitHubCountsServer' ./cmd/dispatch/
+//	  go test -tags e2e -count=1 -run '^TestGitHub(CountsServer|QuotaOnRunningDispatch)' ./cmd/dispatch/
 //
 // DISPATCH_TEST_DATABASE_URL names the Postgres server the tests make and drop a database on for
 // each process (storetest.Open). The three optional variables are the rig's (e2eDispatchBinEnv,
@@ -456,8 +456,16 @@ func TestGitHubQuotaOnRunningDispatch(t *testing.T) {
 		}
 		match["window_slot"] = windows[0].labels["window_slot"]
 		for name, value := range map[string]float64{"used": want.used, "remaining": want.remaining, "limit": 5000, "utilization_ratio": want.ratio} {
-			if got := counted(samples, prefix+name, match); got != value {
-				t.Errorf("reset %d: %s = %v, want %v", want.reset, name, got, value)
+			var count int
+			var got float64
+			for _, sample := range samples {
+				if sample.name == prefix+name && maps.Equal(sample.labels, match) {
+					count++
+					got = sample.value
+				}
+			}
+			if count != 1 || got != value {
+				t.Errorf("reset %d: %s = %v on %d samples, want %v on one sample", want.reset, name, got, count, value)
 			}
 		}
 	}

@@ -321,7 +321,11 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	span := &callSpan{quota: t.counter.quota.Load()}
+	counted := Counted(request.Context())
+	span := &callSpan{free: rateLimitPaths[request.URL.Path]}
+	if counted {
+		span.quota = t.counter.quota.Load()
+	}
 	request = request.WithContext(context.WithValue(request.Context(), callSpanKey{}, span))
 	sent := time.Now()
 	response, err := t.base.RoundTrip(request)
@@ -329,25 +333,31 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if !span.answered.IsZero() {
 		took = span.answered.Sub(span.sent)
 	}
-	free := rateLimitPaths[request.URL.Path]
-	counted := Counted(request.Context())
 	if err != nil {
 		// A closed receipt stream sent nothing, so there is no call to count.
-		if counted && !free && !errors.Is(err, errReceiptStreamClosed) {
+		if counted && !span.free && !errors.Is(err, errReceiptStreamClosed) {
 			t.counter.count(request, nil, took, span, true, NoLimit, digestBearer(request.Header))
 		}
 		return response, err
 	}
-	paid := response.StatusCode != http.StatusNotModified && !free
+	paid := response.StatusCode != http.StatusNotModified && !span.free
 	refusal := isRefusalStatus(response.StatusCode)
 	if !refusal && (!paid || !counted) {
 		return response, nil
 	}
-	digest := digestBearer(request.Header)
+	var digest bearerDigest
+	if span.quota == nil {
+		digest = digestBearer(request.Header)
+	} else {
+		if span.answered.IsZero() {
+			t.counter.captureQuotaArrival(span, request)
+		}
+		digest = span.quotaDigest
+	}
 	var kind LimitKind
 	if refusal && digest.present {
 		// The hold uses the registration before the body peek; count resolves it again.
-		kind = t.counter.noteSecondary(digest.sum, response, span.quota != nil && counted)
+		kind = t.counter.noteSecondary(digest.sum, response, span.quota != nil)
 	}
 	if counted && (paid || (span.quota != nil && kind != NoLimit)) {
 		t.counter.count(request, response, took, span, paid, kind, digest)
@@ -360,8 +370,11 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 // reads nor the receipts' own writes count toward the call's duration.
 type callSpan struct {
 	sent, answered time.Time
+	free           bool
 	quota          *QuotaObserver
 	quotaAt        time.Time
+	quotaDigest    bearerDigest
+	installation   string
 }
 
 type callSpanKey struct{}
@@ -383,12 +396,28 @@ func (t receiptTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	response, err := t.base.RoundTrip(request)
 	if span != nil {
 		span.answered = time.Now()
-		if span.quota != nil {
-			span.quotaAt = span.quota.now()
+		if span.quota != nil && err == nil && response != nil && response.StatusCode != http.StatusNotModified &&
+			(!span.free || isRefusalStatus(response.StatusCode)) {
+			t.counter.captureQuotaArrival(span, request)
 		}
 	}
 	attempt.answered(request, response, err)
 	return response, err
+}
+
+func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
+	at := c.now()
+	span.quotaAt = at
+	span.quotaDigest = digestBearer(request.Header)
+	if !span.quotaDigest.present {
+		return
+	}
+	c.mu.Lock()
+	held, registered := c.tokens[span.quotaDigest.sum]
+	c.mu.Unlock()
+	if registered && held.credential == "" && !held.at.After(at) && at.Sub(held.at) <= tokenLife {
+		span.installation = held.installation
+	}
 }
 
 // limitPeek is how much of a refusal's body is read for GitHub's wording of a rate limit: its
@@ -479,21 +508,9 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	c.mu.Lock()
 	now := c.now()
 	held, registered := c.tokens[digest.sum]
-	quotaAt := span.quotaAt
-	if quotaAt.IsZero() {
-		quotaAt = now
-	}
-	var source QuotaSource
-	observe := span.quota != nil && digest.present && response != nil
 	switch {
 	case digest.present && registered && held.credential == "" && now.Sub(held.at) <= tokenLife:
 		call.Installation = held.installation
-		if observe {
-			source = quotaSource(held.installation, call.Resource)
-			if paid {
-				span.quota.observeWindow(source, answer, headers, quotaAt)
-			}
-		}
 		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
 		}
@@ -504,16 +521,21 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	}
 	c.mu.Unlock()
+	var source QuotaSource
+	observe := span.quota != nil && digest.present && response != nil
+	if observe {
+		source = quotaSource(span.installation, call.Resource)
+		if paid {
+			span.quota.observeWindow(source, answer, headers, span.quotaAt)
+		}
+	}
 	if paid {
 		if record := c.recorder.Load(); record != nil {
 			(*record)(call)
 		}
 	}
 	if observe {
-		if source.Resource == "" {
-			source = quotaSource("", call.Resource)
-		}
-		span.quota.observeCounterRefusal(request, response, source, kind, quotaAt)
+		span.quota.observeCounterRefusal(request, response, source, kind, span.quotaAt)
 	}
 }
 

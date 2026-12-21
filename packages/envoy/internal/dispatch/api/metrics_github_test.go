@@ -409,12 +409,51 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	if got, want := counter.SecondaryUntil("101"), arrived.Add(time.Minute); !got.Equal(want) {
 		t.Errorf("secondary hold ends at %v, want %v (based on the live registration before reading)", got, want)
 	}
+	if own, _ := counter.Own("101"); own[githubrate.Other] != 0 {
+		t.Errorf("legacy counter attributed the reply to the expired registration: %v", own)
+	}
 	text := scrapeGitHubQuota(t, registry)
 	requireQuotaLine(t, text,
-		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{resource="core",source="response",class="secondary"} %d`, arrived.Unix()))
-	if strings.Contains(text, `installation="101"`) {
-		t.Errorf("quota scrape attributed the reply to the expired registration:\n%s", text)
+		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="secondary"} %d`, arrived.Unix()))
+	requireQuotaLine(t, text, `github_api_rate_limit_used{installation="101",resource="core",source="response",window_slot="0"} 25`)
+	if strings.Count(text, "\ngithub_api_rate_limit_last_refusal_timestamp_seconds{") != 1 {
+		t.Errorf("want exactly one refusal, attributed to the installation live at header arrival:\n%s", text)
 	}
+}
+
+func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
+	RegisterGitHubCalls(registry, counter)
+	const token = "fixture-expiring-token"
+	counter.Register(token, "101")
+	now = now.Add(2 * time.Hour)
+	arrived := now
+	message := strings.NewReader(`{"message":"You have exceeded a secondary rate limit"}`)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.fixture", PEM: fixtureAppPEM(t)}, "https://example.invalid",
+		githubapp.WithRateCounter(counter),
+		githubapp.WithHTTPClient(&http.Client{Transport: quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     quotaFixtureHeaders("core", 25, 100, arrived.Add(time.Hour)),
+				Body: io.NopCloser(quotaReadFunc(func(p []byte) (int, error) {
+					now = arrived.Add(time.Second)
+					return message.Read(p)
+				})),
+			}, nil
+		})}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status, _, err := client.ReadPastHold(t.Context(), token, "/repos/fixture/private"); err != nil || status != http.StatusForbidden {
+		t.Fatalf("read status = %d, error = %v; want an upstream 403", status, err)
+	}
+	if got := counter.SecondaryUntil("101"); !got.IsZero() {
+		t.Errorf("legacy hold used a registration expired before REST buffering ended: %v", got)
+	}
+	requireQuotaLine(t, scrapeGitHubQuota(t, registry),
+		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="secondary"} %d`, arrived.Unix()))
 }
 
 func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
@@ -428,6 +467,7 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 		lastPoint = `{"data":{"t":"RATE_LIMITED"},"errors":[{"type":"NOT_FOUND","message":"not found"}]}`
 		refusal   = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`
 		secondary = `{"errors":[{"message":"You have exceeded a secondary rate limit"}]}`
+		plain     = `{"data":{"viewer":{"login":"fixture"}}}`
 	)
 	var calls int
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.fixture", PEM: fixtureAppPEM(t)}, "https://example.invalid",
@@ -435,6 +475,7 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 		githubapp.WithHTTPClient(&http.Client{Transport: quotaRoundTrip(func(*http.Request) (*http.Response, error) {
 			calls++
 			var body string
+			header := quotaFixtureHeaders("graphql", 100, 100, now.Add(time.Hour))
 			switch calls {
 			case 1:
 				body = lastPoint
@@ -442,11 +483,14 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 				body = refusal
 			case 3:
 				body = secondary
+			case 4:
+				body = plain
+				header.Set("Retry-After", "30")
 			default:
 				return nil, fmt.Errorf("unexpected upstream query %d", calls)
 			}
 			return &http.Response{StatusCode: http.StatusOK,
-				Header: quotaFixtureHeaders("graphql", 100, 100, now.Add(time.Hour)),
+				Header: header,
 				Body:   io.NopCloser(strings.NewReader(body))}, nil
 		})}))
 	if err != nil {
@@ -479,6 +523,61 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 	send(secondary, false)
 	requireQuotaLine(t, scrapeGitHubQuota(t, registry),
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="secondary"} %d`, now.Unix()))
+	*limits = quotaTestHold{}
+	now = now.Add(time.Second)
+	send(plain, false)
+	text := scrapeGitHubQuota(t, registry)
+	requireQuotaLine(t, text,
+		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="secondary"} %d`, now.Unix()))
+	requireQuotaLine(t, text,
+		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="primary"} %d`, refusedAt.Unix()))
+}
+
+func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body, class string
+		status            int
+		retry             bool
+		interrupted       bool
+	}{
+		{"envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK, false, false},
+		{"retry-after", `{"data":{"viewer":{"login":"fixture"}}}`, "secondary", http.StatusOK, true, false},
+		{"interrupted-refusal", `{"data":null}`, "secondary", http.StatusTooManyRequests, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			now := time.Now().Truncate(time.Second)
+			registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
+			RegisterGitHubCalls(registry, counter)
+			const token = "fixture-graphql-token"
+			counter.Register(token, "101")
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.fixture", PEM: fixtureAppPEM(t)}, "https://example.invalid",
+				githubapp.WithRateCounter(counter),
+				githubapp.WithHTTPClient(&http.Client{Transport: quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+					header := quotaFixtureHeaders("graphql", 25, 100, now.Add(time.Hour))
+					if row.retry {
+						header.Set("Retry-After", "30")
+					}
+					var body io.Reader = strings.NewReader(row.body)
+					if row.interrupted {
+						body = io.MultiReader(body, quotaReadFunc(func([]byte) (int, error) {
+							return 0, io.ErrUnexpectedEOF
+						}))
+					}
+					return &http.Response{StatusCode: row.status, Header: header, Body: io.NopCloser(body)}, nil
+				})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, status, _, err := client.GraphQL(t.Context(), token, "query { viewer { login } }", nil)
+			if (err != nil) != row.interrupted || status != row.status || string(body) != row.body {
+				t.Fatalf("body = %q, status = %d, error = %v; want body %q, status %d, interrupted %v",
+					body, status, err, row.body, row.status, row.interrupted)
+			}
+			requireQuotaLine(t, scrapeGitHubQuota(t, registry),
+				fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="%s"} %d`, row.class, now.Unix()))
+		})
+	}
 }
 
 type quotaRoundTrip func(*http.Request) (*http.Response, error)
