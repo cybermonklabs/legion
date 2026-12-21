@@ -578,6 +578,7 @@ export async function podTrade(
       project_scope: "named",
       projects: [account.project],
       session,
+      valid_for: 8,
       ...(daemon ? { scope: legionStatusScope } : {}),
     }),
     token_type: "DPoP",

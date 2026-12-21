@@ -47,7 +47,7 @@ func newStaleServer(t *testing.T) *staleServer {
 		d.Machine.Chain = requests.NewChainVerifier(d.Machine.Store, d.PublicURL, d.Machine.Skew, cur)
 		d.Machine.GitHubAppFieldRequesters = []string{boxPerson}
 		d.Machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	loader.Store = s.Secrets
 	s.ahead = policytest.Bound(t, loader, s.Store, nil)

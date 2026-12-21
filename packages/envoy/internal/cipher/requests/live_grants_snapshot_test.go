@@ -11,7 +11,7 @@ func TestTheListingJudgesExpiryAfterItsSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	m, enrollment, key, _ := newFixture(t)
-	old, err := m.Create(ctx, enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "")
+	old, err := m.Create(ctx, fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "")
 	if err != nil || old.GrantID == nil {
 		t.Fatalf("initial grant = %+v, %v", old, err)
 	}
@@ -33,7 +33,7 @@ func TestTheListingJudgesExpiryAfterItsSnapshot(t *testing.T) {
 	if !transactionAt.Before(oldEnd) {
 		t.Fatalf("listing transaction started at %s, want before the old grant's end %s", transactionAt, oldEnd)
 	}
-	successor, err := m.Create(ctx, enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "")
+	successor, err := m.Create(ctx, fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "")
 	if err != nil || successor.GrantID == nil || *successor.GrantID == *old.GrantID {
 		t.Fatalf("grant after the old one ended = %+v, %v, want a successor", successor, err)
 	}

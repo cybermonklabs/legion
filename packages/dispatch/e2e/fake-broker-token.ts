@@ -8,7 +8,10 @@
  *  gives a test nothing its fixture routes do not: every token of any other shape is not live. */
 
 /** What a fake token says of itself: the fields of the broker's own answer
- *  (packages/envoy/internal/broker/oauthwire, Introspection) that Dispatch reads. */
+ *  (packages/envoy/internal/cipher/oauthwire, Introspection) that Dispatch reads. A live answer
+ *  says how long it holds, `valid_for`, in whole seconds from 0 to 8, which Dispatch counts from
+ *  its own introspection's send and without which it admits nobody: a token carries the count its
+ *  every introspection answers. */
 export interface FakeIntrospection {
   readonly active: boolean;
   readonly session?: string;
@@ -18,6 +21,7 @@ export interface FakeIntrospection {
   readonly projects?: readonly string[];
   readonly scope?: string;
   readonly exp?: number;
+  readonly valid_for?: number;
   readonly client_id?: string;
   readonly jkt?: string;
 }
