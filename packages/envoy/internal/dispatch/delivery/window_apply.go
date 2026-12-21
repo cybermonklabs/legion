@@ -459,9 +459,7 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log 
 	return nil
 }
 
-// writeWindowSource writes source's effects on tx: what a marker or a merge_conflict owes, or the
-// facts (recordWindowFields), the journal's rows (windowJournal) and what the event shows the
-// window owes beside them (oweWindowOverdue).
+// writeWindowSource writes an event's facts, readiness invalidation and journal.
 func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
@@ -477,10 +475,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.L
 	if err != nil {
 		return err
 	}
-	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields); err != nil {
-		return err
-	}
-	if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
+	if _, err := recordWindowEventFacts(ctx, tx, source); err != nil {
 		return err
 	}
 	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}

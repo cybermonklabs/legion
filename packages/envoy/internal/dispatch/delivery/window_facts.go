@@ -228,17 +228,9 @@ func windowStoredCause(cause string) string {
 	return windowVolatile.ReplaceAllString(cause, "")
 }
 
-// RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
-// kinds pr, review, checks, merge_group and push (the default branch). It answers whether it wrote
-// a row. Intake.route records the payload it has decoded already (recordWindowFields), with the
-// process's approval check, which a settlement asks reads of; this asks none.
-//
-// A pr event that applies, and every review the window records, touches the pull request's facts
-// row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
-// that began before it writes nothing over it (WindowReconcile). A row an event creates has its
-// state unread until an event or a read gives its draft flag: a review says nothing of it. A
-// checks settlement reduces into its head's checks (window_checks.go), which a newer or older
-// read of the same head's CI record reduces into by the same order.
+// RecordWindowEnvelope records ordinary facts and invalidates observations in one
+// transaction. A repository outside repos records nothing. It does not record a
+// delivery or its journal entry.
 func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
@@ -247,7 +239,21 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 		return false, err
 	}
-	return recordWindowFields(ctx, pool, repos, flatPayload(fields), fields)
+	p := flatPayload(fields)
+	repo, ok := windowRepoOf(repos, p["repo"])
+	if !ok {
+		return false, nil
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	wrote, err := recordWindowEventFacts(ctx, tx, windowSource{repo: repo, p: p, fields: fields})
+	if err != nil {
+		return false, err
+	}
+	return wrote, tx.Commit(ctx)
 }
 
 // windowEnvelope is one envelope a repository of the window's sent: the repository as the setting
@@ -268,15 +274,17 @@ func (e windowEnvelope) number() (int, error) {
 	return number, nil
 }
 
-// recordWindowFields applies a decoded event in the caller's transaction. A
-// repository outside repos records nothing.
-func recordWindowFields(ctx context.Context, db windowDB, repos []string, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
-	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
-	if i < 0 {
-		return false, nil
+func recordWindowEventFacts(ctx context.Context, tx pgx.Tx, source windowSource) (bool, error) {
+	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
+	wrote, err := recordWindowFields(ctx, tx, e)
+	if err != nil {
+		return false, err
 	}
-	e := windowEnvelope{repo: repos[i], p: p, fields: fields}
-	switch p["kind"] {
+	return wrote, invalidateWindowReadiness(ctx, tx, source)
+}
+
+func recordWindowFields(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
+	switch e.p["kind"] {
 	case "pr":
 		return recordWindowPullRequestEvent(ctx, db, e)
 	case "review":
