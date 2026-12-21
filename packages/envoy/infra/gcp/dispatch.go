@@ -2565,12 +2565,7 @@ func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 	return match[2], nil
 }
 
-// dispatchDeletionProtection resolves deletionProtection, true when the consumer sets nothing. It
-// guards what the component makes: its own cluster, its own Cloud SQL instance and the database
-// dispatch on it, and the Tailscale Service. A cluster existingCluster names, an instance
-// existingDatabaseInstance names and a network existingNetwork names are not the component's, and
-// it guards none of them. clusterOnly makes
-// its own cluster too, so both resolvers default it the same way.
+// Existing infrastructure keeps its own protection even when deletionProtection is set.
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
 		return true

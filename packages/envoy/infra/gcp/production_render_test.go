@@ -515,6 +515,8 @@ func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.Property
 		out["connectionName"] = resource.NewProperty("example-project:us-central1:example-dispatch")
 	case "random:index/randomPassword:RandomPassword":
 		out["result"] = resource.NewProperty(args.Name + "-result")
+	case dispatchVAPIDKeyType:
+		out["base64"] = resource.MakeSecret(resource.NewProperty(dispatchVAPIDFixtureBase64))
 	case "kubernetes:core/v1:Secret":
 		out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "resourceVersion", args.Name+"-resource-version"))
 	case "kubernetes:core/v1:ServiceAccount":

@@ -38,6 +38,7 @@ pulumi:providers:gcp gcp-example parent=urn:pulumi:s::p::pulumi:pulumi:Stack::p-
 pulumi:providers:kubernetes example-dispatch-kubernetes parent=urn:pulumi:s::p::envoy-infra:gcp:Dispatch::example-dispatch
 pulumi:providers:random random-example parent=urn:pulumi:s::p::pulumi:pulumi:Stack::p-s
 pulumi:providers:tailscale tailscale-example parent=urn:pulumi:s::p::pulumi:pulumi:Stack::p-s
+random:index/randomBytes:RandomBytes example-dispatch-push-vapid-key parent=urn:pulumi:s::p::envoy-infra:gcp:Dispatch::example-dispatch
 random:index/randomPassword:RandomPassword example-dispatch-agent-token parent=urn:pulumi:s::p::envoy-infra:gcp:Dispatch::example-dispatch
 random:index/randomPassword:RandomPassword example-dispatch-listener-token parent=urn:pulumi:s::p::envoy-infra:gcp:Dispatch::example-dispatch
 random:index/randomPassword:RandomPassword example-dispatch-password parent=urn:pulumi:s::p::envoy-infra:gcp:Dispatch::example-dispatch

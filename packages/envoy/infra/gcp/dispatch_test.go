@@ -1,6 +1,9 @@
 package gcp_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -1384,6 +1387,50 @@ func TestDispatchListenerSecretHoldsOnlyItsAPIToken(t *testing.T) {
 	// listener's own token and no other password the component registers.
 	data, _ := pulumitest.Plain(secret.Inputs["stringData"])
 	require.Equal(t, map[string]any{"ENVOY_API_TOKEN": "example-dispatch-listener-token-result"}, normalizedProperty(data))
+}
+
+// The fixture exercises both base64 alphabet changes and the removal of padding.
+const (
+	dispatchVAPIDKeyType       = "random:index/randomBytes:RandomBytes"
+	dispatchVAPIDFixtureBase64 = "+///MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+)
+
+func TestDispatchWiresThePushVAPIDKey(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchSandboxArgs(), true)
+	require.NoError(t, err)
+	const (
+		name       = "example-dispatch-push-vapid-key"
+		setting    = "DISPATCH_PUSH_VAPID_KEY"
+		secretName = "example-dispatch-dispatch"
+	)
+	t.Run("stable key resource", func(t *testing.T) {
+		key := m.One(t, dispatchVAPIDKeyType)
+		require.Equal(t, name, key.Name)
+		require.Equal(t, map[string]any{"length": float64(32)}, normalizedProperty(resource.NewProperty(key.Inputs)),
+			"the key must not have any input that causes it to be regenerated")
+		require.True(t, key.RPC.GetProtect())
+	})
+	t.Run("secret accepted by P-256 parser", func(t *testing.T) {
+		data := m.Named(t, "kubernetes:core/v1:Secret", secretName).Inputs["stringData"]
+		encoded, exists := unwrappedProperty(data).ObjectValue()[setting]
+		require.True(t, exists, "the app's Secret must contain %s", setting)
+		require.True(t, data.ContainsSecrets(), "Pulumi must keep the app's Secret data encrypted")
+		encoded = unwrappedProperty(encoded)
+		require.True(t, encoded.IsString())
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded.StringValue())
+		require.NoError(t, err)
+		_, err = ecdsa.ParseRawPrivateKey(elliptic.P256(), decoded)
+		require.NoError(t, err)
+		want, err := base64.StdEncoding.DecodeString(dispatchVAPIDFixtureBase64)
+		require.NoError(t, err)
+		require.Equal(t, want, decoded)
+	})
+	t.Run("app environment and rollout", func(t *testing.T) {
+		require.Equal(t, map[string]any{"name": secretName, "key": setting}, appEnv(t, m)[setting])
+		pod := deploymentPodTemplate(t, m, "example-dispatch")
+		require.Equal(t, secretName+"-resource-version", dig(t, pod, "metadata", "annotations", "checksum/"+secretName))
+	})
 }
 
 // dispatchSigningKeySets are the four states of a rotation, in the order an operator applies
@@ -2951,7 +2998,7 @@ func TestDispatchHoldsNoBrokerTokenOrAppKeyMaterial(t *testing.T) {
 	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 	for _, registration := range m.Registrations() {
 		if registration.Type != "kubernetes:core/v1:Secret" {
@@ -2977,7 +3024,7 @@ func TestDispatchSecretCarriesNoBrokerOrAppKeyUnset(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 	require.ElementsMatch(t, dispatchSeedAccessors,
 		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
@@ -3333,7 +3380,7 @@ func TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm(t *testing.T) {
 			"%s mounts no Azure key", other)
 	}
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 
 	args = dispatchArgs()

@@ -720,6 +720,15 @@
                             }
                           },
                           {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
                             "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
                             "valueFrom": {
                               "secretKeyRef": {
@@ -2347,6 +2356,7 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -2361,7 +2371,7 @@
               },
               "stringData": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
-                "value": "<secret sha256:20663761654ea5add34a9c2279aae574022ed8279aaf08fbbd9e91c8f46ee924>"
+                "value": "<secret sha256:b642174ceebfe3b772fae31625b601eccc42bc49e3e90c3978a55fc2fc0dc73b>"
               }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
@@ -2371,6 +2381,7 @@
               "metadata": {},
               "stringData": {
                 "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -3342,6 +3353,33 @@
             "acceptSecrets": true,
             "acceptsByteString": true,
             "additionalSecretOutputs": [
+              "base64",
+              "hex"
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-dispatch-push-vapid-key",
+            "object": {
+              "length": 32
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "length": {}
+            },
+            "protect": true,
+            "provider": "urn:pulumi:s::p::pulumi:providers:random::random-example::",
+            "supportsResultReporting": true,
+            "type": "random:index/randomBytes:RandomBytes",
+            "version": "4.21.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "additionalSecretOutputs": [
               "bcryptHash",
               "result"
             ],
@@ -4260,6 +4298,15 @@
                             "valueFrom": {
                               "secretKeyRef": {
                                 "key": "DISPATCH_SIGNING_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
                                 "name": "example-dispatch-dispatch"
                               }
                             }
@@ -5901,6 +5948,7 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -5915,7 +5963,7 @@
               },
               "stringData": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
-                "value": "<secret sha256:20663761654ea5add34a9c2279aae574022ed8279aaf08fbbd9e91c8f46ee924>"
+                "value": "<secret sha256:b642174ceebfe3b772fae31625b601eccc42bc49e3e90c3978a55fc2fc0dc73b>"
               }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
@@ -5925,6 +5973,7 @@
               "metadata": {},
               "stringData": {
                 "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -6889,6 +6938,33 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "additionalSecretOutputs": [
+              "base64",
+              "hex"
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-dispatch-push-vapid-key",
+            "object": {
+              "length": 32
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "length": {}
+            },
+            "protect": true,
+            "provider": "urn:pulumi:s::p::pulumi:providers:random::random-example::",
+            "supportsResultReporting": true,
+            "type": "random:index/randomBytes:RandomBytes",
+            "version": "4.21.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key"
         },
         {
           "register": {
@@ -12392,6 +12468,15 @@
                             }
                           },
                           {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
                             "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
                             "valueFrom": {
                               "secretKeyRef": {
@@ -14012,6 +14097,7 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -14026,7 +14112,7 @@
               },
               "stringData": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
-                "value": "<secret sha256:20663761654ea5add34a9c2279aae574022ed8279aaf08fbbd9e91c8f46ee924>"
+                "value": "<secret sha256:b642174ceebfe3b772fae31625b601eccc42bc49e3e90c3978a55fc2fc0dc73b>"
               }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
@@ -14036,6 +14122,7 @@
               "metadata": {},
               "stringData": {
                 "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -14957,6 +15044,33 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "additionalSecretOutputs": [
+              "base64",
+              "hex"
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-dispatch-push-vapid-key",
+            "object": {
+              "length": 32
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "length": {}
+            },
+            "protect": true,
+            "provider": "urn:pulumi:s::p::pulumi:providers:random::random-example::",
+            "supportsResultReporting": true,
+            "type": "random:index/randomBytes:RandomBytes",
+            "version": "4.21.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key"
         },
         {
           "register": {
