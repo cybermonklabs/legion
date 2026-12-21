@@ -62,7 +62,7 @@ interface InboxOwnSend {
 
 export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
 
-/** Only an ask form inside the Inbox's own row or pane uses the Inbox read hold. */
+/** Only a form in the Inbox's own row or pane, under its send owner, uses its read hold. */
 export function useInboxAskForm() {
   const host = useContext(InboxOwnSendContext);
   const [inInbox, setInInbox] = useState(false);
@@ -70,7 +70,7 @@ export function useInboxAskForm() {
     host,
     inInbox,
     onAttach: (form: HTMLFormElement) =>
-      setInInbox(form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
+      setInInbox(host !== null && form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
   };
 }
 
