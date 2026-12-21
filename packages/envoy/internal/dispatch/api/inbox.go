@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -100,6 +99,8 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	}
 }
 
+const inboxViewer = "(select arg from ask_visibility)"
+
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -111,12 +112,12 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.callerViewer(r)
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reads, err := s.readInboxAsks(r.Context(), caller, viewer, project, assigneeMode, assigneeLogin)
+	reads, err := s.readInboxAsks(r.Context(), caller.ID, credential, project, assigneeMode, assigneeLogin)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -181,7 +182,7 @@ func shapeInboxAsks(reads []inboxAskRead, roster *routeRoster, reader *displayTr
 // readInboxAsks is listInbox's read half: the asks the Inbox lists for project (every project
 // where it is empty) under the assignee filter inboxAssigneeFilter read, in the Inbox's order, each
 // with its details, its approval gate and its card thread's parts.
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, viewer model.Viewer, project, assigneeMode, assigneeLogin string) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, login string, credential []byte, project, assigneeMode, assigneeLogin string) ([]inboxAskRead, error) {
 	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
 	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
@@ -213,23 +214,18 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, viewer m
 	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.
-	//
-	// The caller's login is bound only where the snooze join that reads it is added, and the join
-	// names it by the place it is appended at, so no other argument moves it. The request's viewer
-	// (callerViewer, which the handler reads) is bound last: an ask of a project it does not see is
-	// in no answer (inboxsql.InboxListedAsks).
+	// Bind no snooze login for an as-of read, because it has no snooze join.
 	_, atCut := asof.CutFrom(ctx)
-	args := []any{project, assigneeMode, assigneeLogin}
+	args := []any{project, assigneeMode, assigneeLogin, credential}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
-		args = append(args, model.CanonicalLogin(caller.ID))
+		args = append(args, login)
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
-	args = append(args, access.VisibilityArgument(viewer))
-	listed := inboxsql.InboxListedAsks("$1", "$"+strconv.Itoa(len(args)))
+	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		with recursive subjects as (
+		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key

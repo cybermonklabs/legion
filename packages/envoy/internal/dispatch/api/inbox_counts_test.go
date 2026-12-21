@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // inboxCountsCase is shared with the browser's count-rule tests in
@@ -489,6 +491,14 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 		t.Errorf("a restricted member with no project access saw %d rows and a reply count of %d", len(page.Rows), page.Total)
 	}
 	seedMember(t, database, deps, "bob", "full", "")
+	held := beginGateHold(t, database, "Bob's Inbox marks")
+	if err := lockPersonMarks(t.Context(), held.tx, "bob", marksAlone); err != nil {
+		t.Fatal(err)
+	}
+	answer := serveRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read-by-type", map[string]any{
+		"type": []string{"comment"}, "read_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
+	}, "bob")
+	storetest.WaitForStatementBehind(t, database, held.tx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`)
 	makeInboxFixtureProjectPrivate(t, database, deps)
 	for _, query := range []string{"?limit=1", "?state=inbox"} {
 		page := getMyReplies(t, handler, "bob", query)
@@ -504,9 +514,8 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	if got := readUnifiedInboxAs(t, handler, "bob", "?shape=counts").Counts.ThreadsUnread; got != 1 {
 		t.Errorf("unified Inbox counts returned %d unread threads; want one public thread", got)
 	}
-	marked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read-by-type", map[string]any{
-		"type": []string{"comment"}, "read_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
-	}, "bob")
+	held.commit(t)
+	marked := testwait.Receive(t, "the bulk mark to answer", answer)
 	if marked.Code != http.StatusOK {
 		t.Fatalf("mark comments read: status=%d body=%s", marked.Code, marked.Body.String())
 	}
@@ -515,4 +524,81 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	}
 	checkUnread(public, false)
 	checkUnread(private, true)
+
+	dismiss := func(restore bool) {
+		t.Helper()
+		response := postInboxDismiss(t, handler, "bob", map[string]any{
+			"dismiss_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano), "restore": restore,
+		})
+		if response.Code != http.StatusOK || decodeBody[inboxDismissResponse](t, response).Dismissed != 1 {
+			t.Fatalf("filtered dismissal (restore=%t): status=%d body=%s, want one changed thread", restore, response.Code, response.Body.String())
+		}
+	}
+	checkDismissed := func(thread string, want bool) {
+		t.Helper()
+		var dismissed bool
+		if err := database.Pool.QueryRow(t.Context(), `select dismissed_at is not null from user_threads
+			where login = 'bob' and thread_id = $1`, thread).Scan(&dismissed); err != nil || dismissed != want {
+			t.Errorf("thread %s is dismissed: %t (error %v), want %t", thread, dismissed, err, want)
+		}
+	}
+	dismiss(false)
+	checkDismissed(public, true)
+	checkDismissed(private, false)
+	seedExec(t, database, "a dismissal from when Bob could read the private thread", `
+		update user_threads set dismissed_at = replied_at where login = 'bob' and thread_id = $1`, private)
+	dismiss(true)
+	checkDismissed(public, false)
+	checkDismissed(private, true)
+}
+
+func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		path  string
+		empty []byte
+	}{
+		{"/api/v1/inbox", []byte("[]")},
+		{"/api/v1/me/asks/waiting-count", []byte(`{"count":0}`)},
+		{"/api/v2/asks", nil},
+		{"/api/v1/asks/open?author_session=session-snapshot-ask", nil},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			database := storetest.Open(t)
+			commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
+			handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+			writer, _, deps := newTestServer(t, testServerOptions{store: database})
+			createTestProject(t, writer, countsPrivateProject)
+			issue := requireCreatedIssue(t, dispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": countsPrivateProject, "title": "Release checklist", "assignee": "bob"}, "alice"))
+
+			var askID string
+			commits.Arm(func() {
+				makeInboxFixtureProjectPrivate(t, database, deps)
+				askID = openAskAs(t, writer, issue.Key, "session-snapshot-ask", "Is the checklist ready?")
+			})
+			response := dispatchRequest(t, handler, http.MethodGet, tc.path, nil, "bob")
+			if !commits.Fired() || askID == "" {
+				t.Fatal("no new ask landed while the request read project access")
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("read as Bob: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if tc.empty != nil {
+				if got := strings.TrimSpace(response.Body.String()); got != string(tc.empty) {
+					t.Errorf("read as Bob returned %s, want %s", got, tc.empty)
+				}
+			} else if strings.HasPrefix(tc.path, "/api/v1/asks/") {
+				if page := decodeBody[openAsksResponse](t, response); page.Count != 0 || len(page.Asks) != 0 {
+					t.Errorf("open asks as Bob counted %d and returned %d asks, want none", page.Count, len(page.Asks))
+				}
+			} else if page := decodeBody[askListV2](t, response); page.Count != 0 || len(page.Items) != 0 {
+				t.Errorf("read as Bob counted %d and returned %d asks, want none", page.Count, len(page.Items))
+			}
+			owner := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+			if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), askID) {
+				t.Errorf("the owner cannot read the new ask: status=%d body=%s", owner.Code, owner.Body.String())
+			}
+		})
+	}
 }

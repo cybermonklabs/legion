@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,7 +38,8 @@ import (
 // myRepliesDismissed, with that route's parameters $1 login, $2 issue, $3 document) whose mark -
 // the column that state is ordered by, named by mark - is at or before $4, of the priorities ($5,
 // null for every one, with $6 for a thread whose issue resolves none), the projects ($7, null
-// for every one) and the thread types ($8, null for every one) the request names: only the routes
+// for every one), the thread types ($8, null for every one), and the credential ($9) whose
+// visibility is resolved in this statement after the marks lock. Only the routes
 // by type name any (parseInboxTypedScope). A thread's type is its row's kind for a comment or a
 // message thread and its ask's type for an ask's (askThreadTypeOf, api/replies.go), the type the
 // list draws the row as. It answers each thread's id, the owner this transaction locks before it
@@ -72,7 +74,8 @@ import (
 // (`owned`), so the walk's `subjects` and the answer read them once.
 func inboxReplyMatchQuery(source, mark string) string {
 	return `
-	with recursive matched as materialized (
+	with recursive reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$9") + ` as arg),
+	matched as materialized (
 		select u.thread_id, u.` + mark + `
 		` + source + `
 	), owned as materialized (
@@ -85,7 +88,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 			offset 0
 		) owner on true
 		where m.` + mark + ` <= least($4::text::timestamptz, now())
-		  and ` + inboxsql.ThreadVisible("owner.project_key", "$9") + `
+		  and ` + inboxsql.ThreadVisible("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
 			when 'ask' then (select ` + inboxsql.AskThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
@@ -537,11 +540,13 @@ func (s *server) markInboxReadThreads(
 	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {
 	ctx := r.Context()
-	viewer, err := s.inboxReplyViewer(r, scope.wantsReplyThreads())
-	if err != nil {
-		return 0, nil, err
+	if scope.wantsReplyThreads() {
+		credential, err := s.requestCredentialArgument(r)
+		if err != nil {
+			return 0, nil, err
+		}
+		scope.replyCredential = credential
 	}
-	scope.replyViewer = viewer
 	login := model.CanonicalLogin(actor.ID)
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -637,7 +642,7 @@ func readInboxReadThreads(
 	if scope.wantsReplyThreads() {
 		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
 			login, scope.issue, scope.artifact, mark,
-			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyViewer); err != nil {
+			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyCredential); err != nil {
 			return read, err
 		}
 	}

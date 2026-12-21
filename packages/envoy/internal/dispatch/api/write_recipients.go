@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 const recipientPreference = `return=representation; include="dispatch-recipients"`
@@ -636,10 +637,14 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		// The Inbox retains a thread until dismissal. Its latest reply can change before this
 		// snapshot, so matching only this event's timestamp would lose a receiving person.
 		rows, err := s.deps.Store.Pool.Query(ctx, prefix+`
-			select login from user_threads
-			where thread_id = `+threadID+` and replied_at is not null
-			  and login <> $2 and dismissed_at is null
-			order by login
+			select u.login
+			from user_threads u
+			join projects project on project.key = u.project_key
+			left join people person on person.email = u.login
+			where u.thread_id = `+threadID+` and u.replied_at is not null
+			  and u.login <> $2 and u.dismissed_at is null
+			  and `+accessrule.PersonSeesProjectSQL("u.login", "person.member_kind", "project")+`
+			order by u.login
 		`, thread, writer)
 		if err != nil {
 			return err

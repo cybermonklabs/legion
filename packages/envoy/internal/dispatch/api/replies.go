@@ -70,9 +70,8 @@ var myRepliesVisible = `
 	  and ` + inboxsql.ThreadVisible("u.project_key", "$4")
 
 var (
-	myRepliesCountQuery             = myRepliesCount + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesCountRest
-	myRepliesInboxCountQuery        = myRepliesCount + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesCountRest
-	myRepliesPublicUnreadCountQuery = myRepliesCount + inboxsql.MyRepliesPublicUnread + myRepliesCountRest
+	myRepliesCountQuery      = myRepliesCount + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesCountRest
+	myRepliesInboxCountQuery = myRepliesCount + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesCountRest
 )
 
 // myRepliesPage reads the caller's Reply rows in one state, newest reply first, and what a row
@@ -580,17 +579,8 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		}
 		args := []any{login, read.issue, read.artifact, access.VisibilityArgument(viewer)}
 		if counted {
-			countArgs := args
-			// When no project is private, an open viewer's unscoped unread count needs
-			// only indexed columns. A generic plan still needs the owner columns if
-			// it receives optional owner parameters, even when both are empty.
-			if state != myRepliesStateInbox && read.issue == "" && read.artifact == nil &&
-				viewer.Open && !viewer.AnyPrivate {
-				countQuery = myRepliesPublicUnreadCountQuery
-				countArgs = args[:1]
-			}
 			var total int
-			if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+			if err := tx.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
 				return displaymodel.MyRepliesResponse{}, fmt.Errorf("count my replies: %w", err)
 			}
 			response.Total += total
@@ -728,17 +718,6 @@ func withAfter(args []any, after *myRepliesCursor) []any {
 		return args
 	}
 	return append(args, after.at, after.thread)
-}
-
-func (s *server) inboxReplyViewer(r *http.Request, wanted bool) ([]byte, error) {
-	if !wanted {
-		return nil, nil
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		return nil, err
-	}
-	return access.VisibilityArgument(viewer), nil
 }
 
 // myRepliesQueries is the statements one state reads its Reply rows through: the page itself,

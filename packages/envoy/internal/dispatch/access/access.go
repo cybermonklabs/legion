@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,6 +100,45 @@ var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
 		from viewer
 		left join public.projects p on true
 		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`
+
+// The lateral read uses fields of the request credential instead of four separate SQL parameters.
+// Keep the standalone read's statement directly readable by the keyed-write analyzer.
+var visibleProjectsFromCredential = strings.NewReplacer(
+	"$1", "credential.person",
+	"$2", "credential.broker",
+	"$3", "credential.agent",
+	"$4", "credential.listed",
+).Replace(VisibleProjectsSQL)
+
+// ResolveArgumentSQL computes the visibility argument in the row read's own database snapshot.
+// Bind the authenticated credential with CredentialArgument, not a recorded writer.
+func ResolveArgumentSQL(parameter string) string {
+	return `(select jsonb_build_object(
+		'person', credential.person, 'session', credential.session,
+		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
+		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end)
+		from jsonb_to_record(` + parameter + `::jsonb)
+			as credential(person text, session text, broker boolean, agent boolean, listed text[])
+		cross join lateral (` + visibleProjectsFromCredential + `)
+			as resolved(sees, restricted, private, keep_list))`
+}
+
+type visibilityCredential struct {
+	Person  *string  `json:"person"`
+	Session *string  `json:"session"`
+	Broker  bool     `json:"broker"`
+	Agent   bool     `json:"agent"`
+	Listed  []string `json:"listed"`
+}
+
+// CredentialArgument binds the credential facts that ResolveArgumentSQL needs, without deciding access.
+func CredentialArgument(actor model.Actor) ([]byte, error) {
+	credential, err := visibilityCredentialOf(actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(credential)
+}
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
@@ -505,6 +545,31 @@ func PartyClause(partiesExpr, viewerParam string) string {
 		SessionContentClause("substr(party, 9)", viewerParam)))
 }
 
+func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
+	if actor.Credential == nil {
+		return visibilityCredential{}, ErrUnresolvedActor
+	}
+	credential := visibilityCredential{
+		Broker: actor.Credential.Session != "",
+		Agent:  actor.Kind != "user" || actor.Act != nil,
+		Listed: actor.Credential.Projects,
+	}
+	login := ""
+	switch {
+	case actor.Kind == "user":
+		login = model.CanonicalLogin(actor.ID)
+	case actor.Owner != nil:
+		login = model.CanonicalLogin(*actor.Owner)
+	}
+	if login != "" {
+		credential.Person = &login
+	}
+	if actor.Kind == "session" && actor.ID != "" {
+		credential.Session = &actor.ID
+	}
+	return credential, nil
+}
+
 // Resolve answers what actor may see, in one read of VisibleProjectsSQL. actor is the request's
 // caller as optionalActor resolved it, with its credential: one that carries none is refused with
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
@@ -527,34 +592,24 @@ func PartyClause(partiesExpr, viewerParam string) string {
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
 func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
-	if actor.Credential == nil {
-		return model.Viewer{}, ErrUnresolvedActor
+	credential, err := visibilityCredentialOf(actor)
+	if err != nil {
+		return model.Viewer{}, err
 	}
-	var person *string
-	login := ""
-	switch {
-	case actor.Kind == "user":
-		login = model.CanonicalLogin(actor.ID)
-	case actor.Owner != nil:
-		login = model.CanonicalLogin(*actor.Owner)
+	var viewer model.Viewer
+	if credential.Person != nil {
+		viewer.Person = *credential.Person
 	}
-	if login != "" {
-		person = &login
-	}
-	listed := actor.Credential.Projects
-	broker := actor.Credential.Session != ""
-	agent := actor.Kind != "user" || actor.Act != nil
-	viewer := model.Viewer{Person: login}
-	if actor.Kind == "session" {
-		viewer.Session = actor.ID
+	if credential.Session != nil {
+		viewer.Session = *credential.Session
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
-		viewer.Lists = listed
+		viewer.Lists = credential.Listed
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil

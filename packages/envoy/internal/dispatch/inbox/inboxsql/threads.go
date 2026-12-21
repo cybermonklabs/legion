@@ -5,10 +5,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const myRepliesLogin = `
-	from user_threads u
-	where u.login = $1`
-
 var myRepliesNotOpenAsk = `
 	  and not exists (
 		select 1 from asks a` + AskedOfPersonJoins + `
@@ -38,7 +34,9 @@ var myRepliesNotOpenAsk = `
 //
 // It and the statements built on it are vars, not consts, because AskOpenOf builds its read of
 // the ask's node from graphstore.CurrentTupleRead.
-var MyRepliesOwner = myRepliesLogin + `
+var MyRepliesOwner = `
+	from user_threads u
+	where u.login = $1
 	  and ($2::text = '' or u.issue_key = $2::text)
 	  and ($3::uuid is null or u.artifact_id = $3::uuid)` + myRepliesNotOpenAsk
 
@@ -57,10 +55,6 @@ var (
 	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
 	MyRepliesDismissed = MyRepliesOwner + ` and u.dismissed_at is not null`
 )
-
-// MyRepliesPublicUnread counts unread threads without owner keys, for an open viewer when no
-// project is private. The unread partial index covers each user_threads column this reads.
-var MyRepliesPublicUnread = myRepliesLogin + myRepliesNotOpenAsk + ` and u.unread`
 
 // MyRepliesPageRest is what every state selects over the rows the cut kept. The unread count
 // reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
