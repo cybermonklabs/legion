@@ -47,7 +47,7 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	// (WithSessionRequestWait): each until the test's give-up, not its 10 s default. No row here
 	// judges an age, so the registry sets no TTL that could expire ses_recorded first.
 	client := session.SetupNATS(t, bus.WithRequestWait(session.UntilGiveUp(t)))
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(0), session.WithSessionRequestWait(session.UntilGiveUp(t)))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(0))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
