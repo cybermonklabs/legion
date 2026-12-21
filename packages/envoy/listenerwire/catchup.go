@@ -923,7 +923,18 @@ func catchupRule(what string, v any) error {
 			onlyWhen(what, "named_seq", v.NamedSeq != nil, owner, owner),
 		)
 	case *CatchupPassProject:
-		return onlyWhen(what, "last_succeeded_seq", v.LastSucceededSeq != nil, v.Outcome == CatchupPassFailed, false)
+		if err := onlyWhen(what, "last_succeeded_seq", v.LastSucceededSeq != nil, v.Outcome == CatchupPassFailed, false); err != nil {
+			return err
+		}
+		if (v.Visibility == "") != (v.VisibilityRevision == nil) {
+			return catchupFail(what, "visibility and visibility_revision come together")
+		}
+		if err := onlyWhen(what, "fanout_applied_revision", v.FanoutAppliedRevision != nil, v.VisibilityRevision != nil, false); err != nil {
+			return err
+		}
+		if v.FanoutAppliedRevision != nil && *v.FanoutAppliedRevision > *v.VisibilityRevision {
+			return catchupFail(what, "fanout_applied_revision is above visibility_revision")
+		}
 	case *CatchupRepositoryAuthorityRecord:
 		key, projects := "", 0
 		for _, repository := range v.Repositories {

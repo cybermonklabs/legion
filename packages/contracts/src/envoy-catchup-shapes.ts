@@ -1531,12 +1531,33 @@ export const CATCHUP_SHAPES = {
         optional: true,
         doc: "The project's visibility, public or private, as Dispatch's project record gave it in this pass; absent where that read failed.",
       },
+      {
+        name: "visibility_revision",
+        go: "VisibilityRevision",
+        type: seq(0),
+        optional: true,
+        doc: "The revision of Dispatch's project record that gave visibility, which only rises; present exactly when visibility is.",
+      },
+      {
+        name: "fanout_applied_revision",
+        go: "FanoutAppliedRevision",
+        type: seq(0),
+        optional: true,
+        doc: "The highest visibility revision of the project that every fan-out partition applies, never above visibility_revision; absent until every partition applies one, and on a line with no visibility_revision.",
+      },
+      {
+        name: "refused_added",
+        go: "RefusedAdded",
+        type: { of: "count", min: 0, max: CATCHUP_AUTHORITY_INDEX_KEYS_MAX },
+        optional: true,
+        doc: "How many of the project's added repository keys the pass refused because the authority index would pass CatchupAuthorityIndexKeysMax keys; absent reads as 0.",
+      },
     ],
   },
   CatchupPassRecord: {
     kind: "record",
-    protocol: 4,
-    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass, and its leading copy on notifications.envoy.control.fanout.pass in ENVOY_CONTROL, stored first with the same fields but predecessor_seq, which there names the message before it on that subject of ENVOY_CONTROL. Protocol 2 added authority_index_seq; protocol 3 added predecessor_seq; protocol 4 added control_stream_id, notifications_stream_id, covered_seq and covered_at.",
+    protocol: 5,
+    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass, and its leading copy on notifications.envoy.control.fanout.pass in ENVOY_CONTROL, stored first with the same fields but predecessor_seq, which there names the message before it on that subject of ENVOY_CONTROL. Protocol 2 added authority_index_seq; protocol 3 added predecessor_seq; protocol 4 added control_stream_id, notifications_stream_id, covered_seq and covered_at; protocol 5 added each project line's visibility_revision, fanout_applied_revision and refused_added.",
     fields: [
       {
         name: "predecessor_seq",

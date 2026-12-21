@@ -784,7 +784,8 @@ const ControlIdentity = "control-test"
 // repository. A record that names no identity of ENVOY_NOTIFICATIONS names its identity now
 // (NotificationsIdentity), one that names none of ENVOY_CONTROL names ControlIdentity, and one that
 // names no covered sequence covers ENVOY_NOTIFICATIONS' newest message just before the record's
-// store, with that message's stored time.
+// store, with that message's stored time. A line with a visibility and no visibility revision
+// names the sequence of that newest message as its revision, which rises with each record stored.
 func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 	w.t.Helper()
 	if r.AuthorityIndexSeq == 0 {
@@ -801,9 +802,15 @@ func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 	}
 	r.ControlStreamID = cmp.Or(r.ControlStreamID, ControlIdentity)
 	r.NotificationsStreamID = cmp.Or(r.NotificationsStreamID, w.NotificationsIdentity())
+	state := w.notifications().State
 	if r.CoveredSeq == 0 {
-		state := w.notifications().State
 		r.CoveredSeq, r.CoveredAt = state.LastSeq, state.LastTime
+	}
+	r.Projects = slices.Clone(r.Projects)
+	for i, line := range r.Projects {
+		if line.Visibility != native.ProjectVisibilityUnknown && line.VisibilityRevision == nil {
+			r.Projects[i].VisibilityRevision = &state.LastSeq
+		}
 	}
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
