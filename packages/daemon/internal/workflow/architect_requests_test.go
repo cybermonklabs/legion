@@ -196,19 +196,18 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}
 }
 
-// The same requests on an issue held for its plan's unrecorded needs (record.HoldPlanSinks), whose
-// answer names the plan's tasks and their needs: the record judges each request before the hold
-// does (Engine.apply: requestRefusal, then sinksHeldCall). LEGION-211 is the target above, at
-// implementing, with a second task z beside its task a and no needs recorded for either, written to
-// its rows directly as Legion stored plans before it recorded task needs, so the boot holds it. An
+// The same requests on an issue held for its plan (record.HoldPlanSinks), whose answer names the
+// plan's tasks and their needs: the record judges each request before the hold does (Engine.apply:
+// requestRefusal, then sinksHeldCall), and so does the sign_off route's judgement before it writes
+// (SignOffRefusal). LEGION-211 is the target above, at implementing, with a second task z beside
+// its task a and an empty stored needs array for both (seedSecondSink), so the boot holds it. An
 // adoption that took the sub-architect's own issue out of the tree answers ISSUE_OUTSIDE_TREE, and
 // a fact of the generation before the one the issue stands at answers the request's own
 // STALE_GENERATION, each unspent with nothing changed and none of the hold's words; the control,
 // the owning architect's request of the generation the issue stands at, with the open run its
 // route read (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. Each route's fact is built as
-// the route builds it (api's signOff, phaseBackward, phaseRetry and stopTask). close_root is not
-// among them: its route sends it for a tree's root alone, and its own architect is the only one
-// above a root, but it passes the same two guards in the same order.
+// the route builds it (api's signOff, phaseBackward, phaseRetry and stopTask). close_root, whose
+// route sends it for a tree's root alone, is TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold.
 func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	requests := []struct {
@@ -253,20 +252,7 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 				pool := migratedPool(t)
 				engine := returnEngine()
 				target := subTreeTarget(t, pool, engine, phase.Implementing)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					tag, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
-						select issue, generation, 'z', plan_version, 'Do z.', 'waiting' from plan_tasks
-						where issue = $1 and generation = $2 and task = 'a'`, target.Key, int64(target.Generation))
-					if err != nil {
-						return err
-					}
-					if tag.RowsAffected() != 1 {
-						return fmt.Errorf("the seed of task z beside task a of %s wrote %d rows, want 1", target.Key, tag.RowsAffected())
-					}
-					_, err = tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type)
-						values ($1, $2, 'z', 1, 'implementer', 'implementation')`, target.Key, int64(target.Generation))
-					return err
-				})
+				seedSecondSink(t, pool, target.Key, target.Generation)
 				rebooted(t, pool)
 				joinFactSpent(t, "the boot", applyFacts(t, pool, engine)("boot", intake.DaemonBooted{Boot: 1}))
 				heldForSinks(t, pool, engine, target.Key, "after the boot", "")
@@ -279,28 +265,132 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 				if window.between != nil {
 					window.between(t, pool, engine)
 				}
-				before := heldRecordOf(t, pool, engine, read.Key)
-				result := applyFacts(t, pool, engine)("request", fact)
-				if window.want == nil {
-					if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != sinksHeldCode || !result.Unspent ||
-						!strings.Contains(result.Refusal.Message, sinksVersionWords) {
-						t.Fatalf("the owning architect's %s of the held %s = %+v (unspent %v), want 409 %s unspent with the words that name the version",
-							request.name, read.Key, result.Refusal, result.Unspent, sinksHeldCode)
-					}
-				} else {
-					want := window.want(request.name, read, fact)
-					if !reflect.DeepEqual(result.Refusal, want) || !result.Unspent {
-						t.Fatalf("the %s = %+v (unspent %v), want the refusal %+v, unspent", request.name, result.Refusal, result.Unspent, want)
-					}
-					if strings.Contains(result.Refusal.Message, "no task needs") {
-						t.Fatalf("the refused %s names the held plan: %q", request.name, result.Refusal.Message)
-					}
+				var want *intake.Refusal
+				if window.want != nil {
+					want = window.want(request.name, read, fact)
 				}
+				before := heldRecordOf(t, pool, engine, read.Key)
+				if signOff, ok := fact.(intake.SignOff); ok {
+					judged := judgedReadOnly(t, pool, func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error) {
+						refusal, _, err := engine.SignOffRefusal(ctx, tx, signOff)
+						return refusal, err
+					})
+					refusedAsTheRecordSays(t, "the sign_off route's judgement of "+read.Key, judged, true, want)
+				}
+				result := applyFacts(t, pool, engine)("request", fact)
+				refusedAsTheRecordSays(t, "the "+request.name+" of "+read.Key, result.Refusal, result.Unspent, want)
 				if now := heldRecordOf(t, pool, engine, read.Key); !reflect.DeepEqual(now, before) {
 					t.Fatalf("the refused %s changed %s:\n before %+v\n after  %+v", request.name, read.Key, before, now)
 				}
 			})
 		}
+	}
+}
+
+// The root architect's close_root of a root held for its plan (record.HoldPlanSinks) is judged on
+// the record before the hold, as every architect's request is (Engine.apply: requestRefusal, then
+// sinksHeldCall), and the close_root route's judgement before it writes (CloseRootRefusal) judges
+// it in the same order. LEGION-208, a root at implementing at generation 2, holds the plan of
+// tasks a and z with an empty stored needs array each (seedSecondSink), so the boot holds it. A
+// close of generation 1 answers CLOSE_STALE_GENERATION, unspent with nothing changed and none of the
+// hold's words, where a generation of 0 is a request of an issue its route read unrecorded, which
+// requestRefusal does not judge stale. The control, its architect's close of the generation the
+// root stands at, answers 409 PLAN_SINKS_HELD, before the open pull request #42 of the held root
+// could answer CLOSE_AFTER_PHASE_STARTED. The close has no lost-owner window: an adoption that
+// moves a root moves the root architect's own issue into the adopting tree with it, and an
+// architect of any issue of a tree is an architect of that tree (record.ArchitectOfTree).
+func TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
+	t.Parallel()
+	for _, stale := range []bool{false, true} {
+		name := "control: its architect's close of the generation the root stands at"
+		if stale {
+			name = "the route read the generation before the one the root stands at"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRootAt(t, pool, "LEGION-208", phase.Implementing, 2)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+			seedSecondSink(t, pool, root.Key, root.Generation)
+			rebooted(t, pool)
+			joinFactSpent(t, "the boot", applyFacts(t, pool, engine)("boot", intake.DaemonBooted{Boot: 1}))
+			heldForSinks(t, pool, engine, root.Key, "after the boot", "")
+			read := issueOf(t, pool, engine, root.Key)
+			fact := intake.CloseRoot{Issue: root.Key, Reason: "The person answered: close it.", By: subArchitect(t, root.Key), Generation: read.Generation}
+			var want *intake.Refusal
+			if stale {
+				fact.Generation--
+				want = fact.StaleGeneration(read.Generation)
+			}
+			before := heldRecordOf(t, pool, engine, read.Key)
+			judged := judgedReadOnly(t, pool, func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error) {
+				return engine.CloseRootRefusal(ctx, tx, fact)
+			})
+			refusedAsTheRecordSays(t, "the close_root route's judgement of "+read.Key, judged, true, want)
+			result := applyFacts(t, pool, engine)("close", fact)
+			refusedAsTheRecordSays(t, "the close_root of "+read.Key, result.Refusal, result.Unspent, want)
+			if now := heldRecordOf(t, pool, engine, read.Key); !reflect.DeepEqual(now, before) {
+				t.Fatalf("the refused close_root changed %s:\n before %+v\n after  %+v", read.Key, before, now)
+			}
+		})
+	}
+}
+
+// seedSecondSink writes task z beside task a of key's plan at generation, with one implementer step
+// and, as a has, an empty stored needs array, so the plan is two tasks with no needs
+// (record.NeedsUnrecorded). No writer of this release stores such a plan, since intake holds a plan
+// of two or more tasks to one task that no task needs, so the rows are written directly. The seed
+// fails unless it writes exactly one task.
+func seedSecondSink(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+			select issue, generation, 'z', plan_version, 'Do z.', 'waiting' from plan_tasks
+			where issue = $1 and generation = $2 and task = 'a'`, key, int64(generation))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("the seed of task z beside task a of %s wrote %d rows, want 1", key, tag.RowsAffected())
+		}
+		_, err = tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type)
+			values ($1, $2, 'z', 1, 'implementer', 'implementation')`, key, int64(generation))
+		return err
+	})
+}
+
+// judgedReadOnly runs judge, a route's judgement before it writes, in a read-only transaction of
+// one snapshot, as the route does (api's readAndJudge, refusedBeforeRead).
+func judgedReadOnly(t *testing.T, pool *pgxpool.Pool, judge func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error)) *intake.Refusal {
+	t.Helper()
+	var refusal *intake.Refusal
+	if err := pgx.BeginTxFunc(t.Context(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var err error
+		refusal, err = judge(t.Context(), tx)
+		return err
+	}); err != nil {
+		t.Fatalf("judge read-only: %v", err)
+	}
+	return refusal
+}
+
+// refusedAsTheRecordSays fails t unless refusal, what answered, is want, unspent, and names nothing
+// of the held plan, or, where want is nil, 409 PLAN_SINKS_HELD, unspent, with the words that name
+// the version that ends the hold.
+func refusedAsTheRecordSays(t *testing.T, what string, refusal *intake.Refusal, unspent bool, want *intake.Refusal) {
+	t.Helper()
+	if want == nil {
+		if refusal == nil || refusal.Status != 409 || refusal.Code != sinksHeldCode || !unspent || !strings.Contains(refusal.Message, sinksVersionWords) {
+			t.Fatalf("%s = %+v (unspent %v), want 409 %s unspent with the words that name the version", what, refusal, unspent, sinksHeldCode)
+		}
+		return
+	}
+	if !reflect.DeepEqual(refusal, want) || !unspent {
+		t.Fatalf("%s = %+v (unspent %v), want the refusal %+v, unspent", what, refusal, unspent, want)
+	}
+	if strings.Contains(refusal.Message, "no task needs") || strings.Contains(refusal.Message, sinksVersionWords) {
+		t.Fatalf("%s names the held plan: %q", what, refusal.Message)
 	}
 }
 

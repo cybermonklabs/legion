@@ -725,12 +725,10 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 // (intake.TaskRequired). With none there ok is false: the issue stands at another act, and each
 // call refuses it with the issue's own phase. A run with no plan rows is its issue, which holds no
 // task: a call that names one is refused (intake.TaskOfNoPlan), and one that names none stands at
-// at only where the issue's own states put it there.
-func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+// at only where the issue's own states put it there. stored is the plan of issue's run at its
+// generation, as the caller read it.
+func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
 	switch {
-	case err != nil:
-		return TaskScope{}, false, nil, err
 	case stored == nil && task != "":
 		return TaskScope{}, false, intake.TaskOfNoPlan(issue.Key, task), nil
 	case stored == nil:
@@ -741,7 +739,7 @@ func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, ta
 	if refusal != nil || !ok {
 		return s, ok, refusal, nil
 	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
+	s, err := scopeWithRun(ctx, e.store, tx, s)
 	return s, ok, nil, err
 }
 
@@ -1163,8 +1161,8 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // so a generation with no plan rows and no state of its own stands at admitted, and a copy left
 // stale is written over at the next write. The one writer writes what it answers (putStanding).
 //
-// Over every one of those, an issue whose change has not merged and whose plan's needs were never
-// recorded (two or more tasks, no needs among them) with no one task that merges stands held for it
+// Over every one of those, an issue whose change has not merged and whose plan is two or more
+// tasks with no needs among them, with no one task that merges, stands held for it
 // (record.HoldPlanSinks, sinksHeld), at merging included: no task of such a plan merges, and the
 // workflow core steps none of its work. The hold ends with the version that records the needs of
 // its tasks, as every version intake takes does. Whether the change merged is the issue's record,
@@ -1202,12 +1200,13 @@ func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 	return at, hold
 }
 
-// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan whose needs
-// were never recorded with no one task that merges, the hold of its plan's unrecorded needs
-// (record.SinksHold): two or more walks, none with needs (record.NeedsUnrecorded), and no walk
-// merges, as walksOf marks the one task that merges (Walk.Merges, record.MergingTaskOf: one at its
-// merge with every other done). Never for a run with no plan rows, whose one walk merges, nor for
-// a plan whose needs are recorded, whatever number of its tasks no task needs.
+// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan of two or
+// more tasks with no needs among them and no one task that merges, the hold of its plan's
+// unrecorded needs (record.SinksHold): two or more walks, none with needs
+// (record.NeedsUnrecorded), and no walk merges, as walksOf marks the one task that merges
+// (Walk.Merges, record.MergingTaskOf: one at its merge with every other done). Never for a run
+// with no plan rows, whose one walk merges, nor for a plan whose needs are recorded, whatever
+// number of its tasks no task needs.
 func sinksHeld(tasks []Walk) bool {
 	if len(tasks) == 0 || !tasks[0].Stored || !record.NeedsUnrecorded(tasks, func(w Walk) []string { return w.Needs }) {
 		return false

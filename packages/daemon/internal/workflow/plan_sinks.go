@@ -66,9 +66,45 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 // that route sends where it read the issue unheld: restartPhase; the person's todo, which keeps the
 // hold: releaseHeldRoot), ends the hold (PlanGiven), or is of an issue past its merge, which the
 // hold never holds (CheckReport: record.ChangeMerged). It answers nil for every other fact and an
-// issue the hold does not hold.
+// issue the hold does not hold. A caller that reads the issue's plan for its own judgement reads it
+// once and asks sinksHeldCallOn (SignOffRefusal, CloseRootRefusal).
 func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact) (*intake.Refusal, error) {
-	key, call, instruction := "", "", record.PlanSinksArchitectCallInstruction
+	key, _, _, ok := sinksCallOf(fact)
+	if !ok {
+		return nil, nil
+	}
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	return e.sinksHeldCallOn(ctx, fact, *issue, stored), nil
+}
+
+// sinksHeldCallOn is sinksHeldCall's refusal of fact on issue and stored, its plan in force at its
+// generation, as the caller read them in its transaction: nil where fact is no call the hold
+// refuses up front or the hold does not hold issue.
+func (e *Engine) sinksHeldCallOn(ctx context.Context, fact intake.Fact, issue record.Issue, stored *record.StoredPlan) *intake.Refusal {
+	_, call, instruction, ok := sinksCallOf(fact)
+	if !ok {
+		return nil
+	}
+	sinks, held := record.SinksHold(issue, stored)
+	if !held {
+		return nil
+	}
+	e.logOnCommit(ctx, sinksCallRefusedLine, "call", call, "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version)
+	return &intake.Refusal{Status: 409, Code: record.PlanSinksHeldCode, Message: record.PlanSinksWords(issue.Key, stored, sinks) + " " +
+		instruction}
+}
+
+// sinksCallOf is the issue, the call's name and what its caller is told for fact where it is a call
+// the hold refuses up front (sinksHeldCall), and ok false for any other fact or a fact of no issue.
+func sinksCallOf(fact intake.Fact) (key, call, instruction string, ok bool) {
+	instruction = record.PlanSinksArchitectCallInstruction
 	switch fact := fact.(type) {
 	case intake.BackwardMove:
 		key, call = fact.Issue, "phase_backward"
@@ -92,26 +128,9 @@ func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	case intake.RetryOrEscalate:
 		key, call = fact.Issue, "retry_or_escalate"
 	default:
-		return nil, nil
+		return "", "", "", false
 	}
-	if key == "" {
-		return nil, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return nil, err
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	sinks, held := record.SinksHold(*issue, stored)
-	if !held {
-		return nil, nil
-	}
-	e.logOnCommit(ctx, sinksCallRefusedLine, "call", call, "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version)
-	return &intake.Refusal{Status: 409, Code: record.PlanSinksHeldCode, Message: record.PlanSinksWords(issue.Key, stored, sinks) + " " +
-		instruction}, nil
+	return key, call, instruction, key != ""
 }
 
 // HoldForSinks holds issue, as the record holds it in tx, for the unrecorded needs of its plan in
@@ -280,9 +299,9 @@ func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record
 
 // holdSinksAtBoot holds, at the daemon's boot, each issue of the project whose change has not
 // merged and whose plan in force at its generation records no needs among two or more tasks, with
-// no one task that merges (HoldForSinks), a parked one among them: Legion stored such plans before
-// it recorded task needs, and no load of such an issue may come first. Each issue so held logs its
-// line, so the boot counts them all.
+// no one task that merges (HoldForSinks), a parked one among them: no writer of this release stores
+// such a plan, but nothing checks stored rows again, and no load of such an issue may come first.
+// Each issue so held logs its line, so the boot counts them all.
 func (e *Engine) holdSinksAtBoot(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
