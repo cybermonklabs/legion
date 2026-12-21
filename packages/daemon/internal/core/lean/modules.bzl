@@ -1187,6 +1187,7 @@ MODULES = {
         "Cores.Workflow.DoneKeptStep",
         "Cores.Workflow.MergeDoneWalk",
         "Cores.Workflow.MergedNeverBackStep",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.MergeDoneWalk": [
         "Cores.Workflow.DoneKeptWalk",
@@ -1204,6 +1205,7 @@ MODULES = {
     "Cores.Workflow.MergedNeverBackReport": [
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.MergedNeverBackWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.MergedNeverBackStep": [
         "Cores.Workflow.MergedNeverBackReport",

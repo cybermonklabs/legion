@@ -1,12 +1,15 @@
 import Cores.Workflow.MergedNeverBack
 import Cores.Workflow.MergedNeverBackWalk
+import Cores.Workflow.TestingFrame
 
 /-!
 # The walk from each event's input
 
 Every event of the copy's `step` but the hand-off of a start (`awaitAgent`, `MergedNeverBackStep.lean`, whose case
 split reads `Proofs.lean`): its output is a stepping the walk (`MergedNeverBackWalk.lean`) reached from the input
-(`MOut`). A taken report reaches its move through `MReach`, which keeps the branch it takes.
+(`MOut`). A taken report reaches its move through `MReach`, which keeps the branch it takes. The testing decision, in a
+report and in the `testing` event, moves only a task whose tester's report stands, which runs at a step of testing, and
+sends back no task on main (`testingKeepsMerged`).
 -/
 
 namespace Workflow
@@ -131,6 +134,10 @@ inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
       MReach s t r (settleRound st (Case.index s r) row before at' c n w)
+  /-- A tester's report at testing on a test record that carries a check states serial: the testing decision of the
+  report's own task, whose moves `testingKeepsMerged` reads. -/
+  | testing {st : Stepping} : C5Reach.Pre s t r st →
+      MReach s t r (decideTesting st (Case.index s r) testingCauseReport).2
   | plain {st : Stepping} (f : Effect) : Quiet f → MReach s t r st → MReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : MReach s t r a → MReach s t r b →
       MReach s t r (if p then a else b)
@@ -209,6 +216,8 @@ elab "mreach_step" : tactic => do
     let inner := match x with
       | .proj _ _ e => e
       | _ => x.appArg!
+    if !pre && inner.getAppFn.constName? == some ``Workflow.decideTesting then
+      return ← `(tactic| apply MReach.testing)
     let f ← Term.exprToSyntax inner.appArg!
     if pre then `(tactic| refine C5Reach.Pre.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
     else `(tactic| refine MReach.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
@@ -367,6 +376,36 @@ theorem move_facts {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc 
   · rw [hat, Rows.stepAt_congr hline]; exact hm.2
   · rw [hline]; exact hc.2.2 _ (Rows.getD_mem hti)
 
+/-- The line of a task of a stepping the walk reached, from a reference whose lines are shorter than `2 ^ 62` steps. -/
+theorem line_lt_of_keeps {a q : Stepping} (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) (h : KeepsMerged a q)
+    {ti : Nat} (hlt : ti < q.s.tasks.length) : (q.s.tasks.getD ti default).line.length < 2 ^ 62 := by
+  rw [(core_eq (h.task ti).1.1).2.2]
+  exact hL _ (Rows.getD_mem (by rw [← h.2.1]; exact hlt))
+
+/-- Each write of the testing decision keeps a stepping the walk reached, from a reference whose lines are shorter than
+`2 ^ 62` steps: it moves only a task whose tester's report stands, which runs at a step of testing, and sends back only
+a task not on main. -/
+theorem testingKeepsMerged {a : Stepping} (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) (st : Stepping) (ti : Nat) :
+    TestingFrame.Keeps (KeepsMerged a) st ti where
+  emit := fun _ _ _ h => KeepsMerged.emit h
+  told := fun _ _ h => KeepsMerged.mk h rfl
+  bounds := fun _ _ h => KeepsMerged.mk h rfl
+  evidence := fun q row entry fails _ h => by
+    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+    rw [hE]
+    exact KeepsMerged.mk h rfl
+  movedAt := fun _ _ h => KeepsMerged.mk h rfl
+  moveOn := fun q c n w hq hS _ h => by
+    have hlt := TestingFrame.standing_lt hS
+    obtain ⟨hok, hrun, -⟩ := TestingFrame.standingTester_ok hS
+    rw [← hq] at hlt hok hrun
+    exact KeepsMerged.moveOn h hlt (TaskOK.low_of (h.task ti) (stepsPassed_running hrun)) hok
+      (line_lt_of_keeps hL h hlt)
+  returnWork := fun q rt c reason n w hq hS _ _ hm h => by
+    have hlt := TestingFrame.standing_lt hS
+    rw [← hq] at hlt hm
+    exact KeepsMerged.returnWork h hlt hm
+
 /-- An `MReach` stepping is one the walk reached from the report's input. -/
 theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc : Rows.Contract s)
     (hO : (taskIndex s.tasks (scopeTask s r)).2 = true) (h : MReach s t r st) :
@@ -385,6 +424,10 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | settleRound row before at' c n w hm hp =>
     obtain ⟨hti, hl, hok, hN⟩ := move_facts hc hO hm hp
     exact KeepsMerged.settleRound (pre_keeps hc.1 hp) hti hl hok hN
+  | testing hp =>
+    have hk := pre_keeps hc.1 hp
+    exact TestingFrame.decideTesting_keeps
+      (testingKeepsMerged (a := { s, effects := [], «at» := t }) hc.2.2 _ _) hk _
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMerged.mk ih rfl
@@ -434,6 +477,20 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
   exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
     (KeepsMerged.endOverRuns hk))))
+
+/-- The `testing` event, from a state whose tasks meet the rows' contract: each write of its decisions keeps a
+stepping the walk reached (`testingKeepsMerged`); its settle of the attestations, once, after its decisions, reaches
+one from a reference with some tasks on main rejoined; the drop of a pending bound keeps every task. -/
+theorem mout_testing (s : State) (t : Core.Time) (e : TestingEvent) (hc : Rows.Contract s) :
+    MOut s (testingEvent s t e) :=
+  TestingFrame.testingEvent_settles (KeepsMerged { s, effects := [], «at» := t })
+    (fun X => ∃ r, RejoinRef s.tasks r ∧ KeepsMerged (withTasks { s, effects := [], «at» := t } r) X) (MOut s) s t e
+    (KeepsMerged.refl _ hc.1)
+    (fun st ti _ => testingKeepsMerged (a := { s, effects := [], «at» := t }) hc.2.2 st ti)
+    (fun _ h => KeepsMerged.settleAttestations h hc.2.2)
+    (fun _ h => ⟨s.tasks, RejoinRef.refl _, h.ref rfl⟩)
+    (fun _ _ ⟨r, hr, hk⟩ => ⟨r, hr, KeepsMerged.mk hk rfl⟩)
+    (fun _ ⟨_, hr, hk⟩ => mout_keepsR hr hk)
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMain T = true → stepsPassed T = false := by
