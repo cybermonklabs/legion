@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -36,6 +38,9 @@ func controlV87Overlap(t *testing.T, db earlyV87Databases) {
 	}
 	var log bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &log, &log
+	// A process the probe starts can keep the output pipes open after the probe exits; its
+	// return must not wait on them.
+	cmd.WaitDelay = 30 * time.Second
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +61,7 @@ func controlV87Overlap(t *testing.T, db earlyV87Databases) {
 	if ready.Writer != pausedV87Predecessor || ready.Project != db.project || ready.Dispatch == "" || !v87Health(t, ready.Daemon) {
 		t.Fatal("overlap probe did not observe the v28.13.1 daemon serving its own project")
 	}
+	t.Logf("v87 overlap: v28.13.1 serves %s at %s; reading its rows", ready.Project, ready.Daemon)
 	before := snapshotV87(t, db.daemon, db.project)
 	cfg := workflowConfig(t, os.Getenv(liveNATSURLEnv))
 	cfg.Project, cfg.PostgresDSN, cfg.DispatchURL = db.project, db.daemon, ready.Dispatch
@@ -68,8 +74,15 @@ func controlV87Overlap(t *testing.T, db earlyV87Databases) {
 	o := fakeRuntime(rt, &built{})
 	o.projectLockWait = holdTries(2)
 	o.workflowTokens = &workflowTokenRecorder{}
-	second := startBoot(t, cfg, o, quietLogger())
-	refused := testwait.Receive(t, "the candidate boot to answer beside the earlier daemon", second.answers)
+	bootLog := slog.New(slog.NewJSONHandler(evidenceFile(t, filepath.Join(composedEvidence(t), "v87-overlap-candidate-boot.log")), nil))
+	t.Log("v87 overlap: booting the candidate beside it")
+	second := startBoot(t, cfg, o, bootLog)
+	var refused error
+	select {
+	case refused = <-second.answers:
+	case <-time.After(3 * time.Minute):
+		t.Fatal("v87 overlap: the candidate boot neither refused nor served within 3 minutes; see v87-overlap-candidate-boot.log")
+	}
 	if !errors.Is(refused, store.ErrProjectHeld) {
 		t.Fatalf("overlap probe: candidate did not refuse the real earlier process's project lock: %v", refused)
 	}
@@ -82,7 +95,9 @@ func controlV87Overlap(t *testing.T, db earlyV87Databases) {
 
 func v87Health(t *testing.T, base string) bool {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/healthz", nil)
+	check, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(check, http.MethodGet, base+"/healthz", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
