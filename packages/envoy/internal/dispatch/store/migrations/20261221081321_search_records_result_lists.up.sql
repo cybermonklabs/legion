@@ -1,4 +1,4 @@
--- 20261221014712_search_records_result_lists.up.sql
+-- 20261221081321_search_records_result_lists.up.sql
 --
 -- Where each result of a search stood in each list its search of the present fused
 -- (displaymodel.SearchLists): its place in the body, the title and the meaning list, and each
