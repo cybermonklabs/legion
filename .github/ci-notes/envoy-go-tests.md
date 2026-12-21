@@ -10,7 +10,7 @@ The two targets `//packages/envoy/cmd/cipher:cipher_backend_count_test` and `//p
 ## What the database skip counter tests
 
 The skip reader, `packages/envoy/scripts/database-skips.sh`, judges in CI the database skips of every Go test target of the broker's packages, of the Dispatch API's race targets and of `mergebotgithub_test`, so every line of its `EXPECTED_SKIPS` table has a target that reads it.
-`database-skips-check.sh` is the `check` of `api_test`, `api_group1_test`, `api_group2_test`, `api_dispatch_cli_test` and `api_access_plan_test` (`packages/envoy/internal/dispatch/api/BUILD.bazel`), of every Go test target of `internal/cipher/...`, `cmd/cipherd` and `internal/holdrecord`, and of `mergebotgithub_test` (`internal/dispatch/mergebot/mergebotgithub`).
+`database-skips-check.sh` is the `check` of `api_test`, `api_group1_test`, `api_group2_test`, `api_dispatch_cli_test`, `api_access_plan_test` and `api_round_trips_test` (`packages/envoy/internal/dispatch/api/BUILD.bazel`), of every Go test target of `internal/cipher/...`, `cmd/cipherd` and `internal/holdrecord`, and of `mergebotgithub_test` (`internal/dispatch/mergebot/mergebotgithub`).
 After a target's tests pass it converts the target's own log to test2json events with `//bazel/go:test2json`, the Go SDK's `test2json`, which one Bazel action builds from the SDK that `go.work` selects and the check's target holds in its data.
 It runs the reader's `--report` over those events, naming the target's package with `--package`, so it reads no checkout and runs no `go` command, and runs in the sandbox of a target that starts its own servers.
 `api-no-database-skips.sh`, the `check` of `api_no_database_test`, holds that target's skips to the reader's `EXPECTED_SKIPS` table.

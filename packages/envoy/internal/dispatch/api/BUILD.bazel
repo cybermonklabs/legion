@@ -972,6 +972,15 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+# The two round-trip tests of the ask reads (read_round_trips_test.go), serial and each about three
+# minutes in the race build, which in api_test's group would take most of its 900 s
+# deadline beside the group's other long tests. So they run in api_round_trips_test, a part of their
+# own, which api_test skips; no group of test_groups.bzl names them.
+ROUND_TRIPS = [
+    "TestTheAskReadsInboxAndThreadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheAskReadsInboxAndThreadsSendEachStageInOneRoundTrip",
+]
+
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the declared go builds in the tree of the files its part declares
 # (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
@@ -2104,11 +2113,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the tests
-    # that need no database, the dispatch command's test and the access-plan check, each a part of
-    # its own below.
+    # that need no database, the dispatch command's test, the access-plan check and the round-trip
+    # tests, each a part of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ROUND_TRIPS + CORPUS_MEASUREMENTS),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2377,10 +2386,11 @@ go_test(
     ],
 )
 
-# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
-# which start their own Postgres or take api_test's and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
-# gives these in place of the tags it would inherit.
+# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test, api_round_trips_test and
+# api_dispatch_cli_test, which start their own Postgres or take api_test's and run at or under 600 s
+# uncached (.github/ci/test-times.json, or for a part it has no row of yet, its tests' race times):
+# api_test's without slow, which is only for a test above 600 s. A part gives these in place of the
+# tags it would inherit.
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
@@ -2444,6 +2454,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(ACCESS_PLAN),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    race = "on",
+    tags = _API_PART_TAGS,
+)
+
+# The round-trip tests (ROUND_TRIPS) on api_test's Postgres, apart from its group's long tests.
+# keep
+go_test_part(
+    name = "api_round_trips_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ROUND_TRIPS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
