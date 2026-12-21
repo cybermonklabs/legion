@@ -297,9 +297,10 @@ func actorAcceptDrive(
 }
 
 // actorAcceptLoneCR sends one nonblank lone-CR accept and judges it by its stack. On H every
-// field-refusal and no-effect assertion must hold and the answer must differ from the mutant's. On
-// W and B the answer must be the mutant's, the later 403 after the key claim, stored under the key
-// and writing nothing else, and H's assertions must fail against it.
+// field-refusal and no-effect assertion must hold, the answer must differ from the mutant's, and the
+// answer and its lines must hold neither a side token nor the lone CR the request sent
+// (identifierLeakScan). On W and B the answer must be the mutant's, the later 403 after the key
+// claim, stored under the key and writing nothing else, and H's assertions must fail against it.
 func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id, label, form, mode string, req identifierBuiltRequest, extra []string) actorAcceptOutcome {
 	t.Helper()
 	preKeys := actorReplyReadKeyRows(t, stack)
@@ -326,6 +327,7 @@ func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id
 
 	mutant := actorAcceptMutant(keyed)
 	if kind == "H" {
+		identifierLeakScan(t, label, req, ans, logLines, req.SideTokens)
 		for _, v := range violations {
 			t.Errorf("H fresh %s: %s", label, v)
 		}
