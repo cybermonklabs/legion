@@ -1,4 +1,4 @@
--- 20261217145206_search_items_dotted_words.up.sql — the words of a run joined by dots or colons in
+-- 20261221020310_search_items_dotted_words.up.sql — the words of a run joined by dots or colons in
 -- the text and the vector of each search_items row, a document's name and slug in its vector, and
 -- the refresh that writes the rows stored before them again.
 --

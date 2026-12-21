@@ -12,7 +12,7 @@ import (
 
 // The migration that adds the words of a run joined by dots or colons to search_items, which
 // reopens the refresh's record.
-const searchItemsDottedWordsVersion = 20261217145206
+const searchItemsDottedWordsVersion = 20261221020310
 
 // search_token_words adds, after the words of the parser's slash-joined and URL tokens, the words of
 // each run between white space that holds a letter and a dot or a colon between two letters or
