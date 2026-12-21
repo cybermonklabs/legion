@@ -1,0 +1,367 @@
+package leakguard
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/url"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+)
+
+// ghGraphQLField retains the field before its query is replaced by string literals in the scan records.
+type ghGraphQLField struct {
+	value string
+	typed bool
+}
+
+type ghPrivateGraphQL struct {
+	query, operation string
+	variables        map[string]any
+	// Records already scanned by GhCall are not repeated here.
+	extraRecords []Record
+	// gh can expand a typed value from the working directory after we read it.
+	unreadableVariables bool
+	// Some gh field shapes can be scanned without being able to prove which variable they set.
+	unprovenVariables bool
+}
+
+func unreadablePrivateGraphQL() error {
+	return &SetupFailure{What: WhatGhCall, Why: "cannot read the GraphQL request for the Legion private-name scan (redacted). Supply one query and its variables as fields or a JSON request body"}
+}
+
+// privateGraphQLRequest reads the same files and stdin that GhCall returns for replay. More than
+// one transport for the query or variables is ambiguous: neither body nor URL gets precedence here.
+func privateGraphQLRequest(call ghArgv, sent *GhSent, stdin *string, files map[string]string) (ghPrivateGraphQL, bool) {
+	_, _, rawQuery := ghAPIEndpoint(call.endpoint.text)
+	var fields map[string]any
+	var extra []Record
+	var unreadableVariables, unprovenVariables, usedStdin bool
+	const operationName = "operationName"
+	const label = "the gh call's GraphQL request"
+	switch {
+	case call.graphQLBody != "":
+		if len(call.graphQLFields) != 0 || rawQuery != "" {
+			return ghPrivateGraphQL{}, false
+		}
+		text, ok := privateGraphQLInput(call.graphQLBody, stdin, files)
+		if !ok {
+			return ghPrivateGraphQL{}, false
+		}
+		fields, ok = privateGraphQLJSON(text)
+		if !ok {
+			return ghPrivateGraphQL{}, false
+		}
+	case rawQuery != "":
+		pairs, err := url.ParseQuery(rawQuery)
+		if err != nil || len(call.graphQLFields) != 0 {
+			return ghPrivateGraphQL{}, false
+		}
+		fields = make(map[string]any, len(pairs))
+		for key, values := range pairs {
+			if len(values) != 1 {
+				return ghPrivateGraphQL{}, false
+			}
+			fields[key] = values[0]
+		}
+		if query, ok := fields[graphQLQuery].(string); ok {
+			extra = append(extra, queryRecords(Record{Label: label, Text: query})...)
+		}
+	default:
+		fields = make(map[string]any, len(call.graphQLFields))
+		for _, field := range call.graphQLFields {
+			key, text, valued := strings.Cut(field.value, "=")
+			if !valued && !strings.HasSuffix(key, "[]") {
+				return ghPrivateGraphQL{}, false
+			}
+			if path, fromFile := strings.CutPrefix(text, "@"); field.typed && fromFile {
+				if path == "-" {
+					if usedStdin {
+						return ghPrivateGraphQL{}, false
+					}
+					usedStdin = true
+				}
+				var ok bool
+				if text, ok = privateGraphQLInput(path, stdin, files); !ok {
+					return ghPrivateGraphQL{}, false
+				}
+				if key == graphQLQuery && !privateGraphQLScansQuery(path, sent) {
+					extra = append(extra, queryRecords(Record{Label: label, Text: text})...)
+				}
+			} else if field.typed && ghGraphQLPlaceholder(text) {
+				if key == graphQLQuery || key == operationName {
+					return ghPrivateGraphQL{}, false
+				}
+				unreadableVariables = true
+			}
+			if !putPrivateGraphQLField(fields, key, text, valued) {
+				// An odd bracket form can still set the query or the operation name in gh.
+				root := strings.TrimLeft(key, "[]")
+				if at := strings.IndexAny(root, "[]"); at >= 0 {
+					root = root[:at]
+				}
+				if root == graphQLQuery || root == operationName {
+					return ghPrivateGraphQL{}, false
+				}
+				unprovenVariables = true
+			}
+		}
+	}
+	query, ok := fields[graphQLQuery].(string)
+	if !ok || query == "" || !utf8.ValidString(query) {
+		return ghPrivateGraphQL{}, false
+	}
+	var operation string
+	if name, found := fields[operationName]; found && name != nil {
+		if operation, ok = name.(string); !ok {
+			return ghPrivateGraphQL{}, false
+		}
+	}
+	var variables map[string]any
+	if call.endpoint.text == "graphql" && call.graphQLBody == "" && rawQuery == "" {
+		// Only the exact endpoint name makes gh put all fields except these two under variables.
+		delete(fields, graphQLQuery)
+		delete(fields, operationName)
+		variables = fields
+	} else if value := fields["variables"]; value != nil {
+		switch value := value.(type) {
+		case map[string]any:
+			variables = value
+		case string:
+			// A server can decode JSON carried in a variables string. Scan the decoded strings, too.
+			variables, ok = privateGraphQLJSON(value)
+			if !ok {
+				return ghPrivateGraphQL{}, false
+			}
+			extra = append(extra, jsonBody(Record{Label: label, Text: value}, ghEndpointREST)...)
+		default:
+			return ghPrivateGraphQL{}, false
+		}
+	}
+	return ghPrivateGraphQL{query: query, operation: operation, variables: variables,
+		extraRecords: extra, unreadableVariables: unreadableVariables, unprovenVariables: unprovenVariables}, true
+}
+
+func privateGraphQLInput(path string, stdin *string, files map[string]string) (string, bool) {
+	if path == "-" {
+		if stdin == nil {
+			return "", false
+		}
+		return *stdin, true
+	}
+	text, ok := files[path]
+	return text, ok
+}
+
+func privateGraphQLScansQuery(path string, sent *GhSent) bool {
+	if path == "-" {
+		return sent.stdinUse == StdinField && len(sent.stdinFields) == 1 && sent.stdinFields[0] == graphQLQuery
+	}
+	for _, file := range sent.Files {
+		if file.Path == path {
+			return file.Field == graphQLQuery
+		}
+	}
+	return false
+}
+
+func ghGraphQLPlaceholder(text string) bool {
+	for _, name := range []string{"owner", "repo", "branch"} {
+		if strings.Contains(text, "{"+name+"}") || strings.Contains(text, ":"+name) {
+			return true
+		}
+	}
+	return false
+}
+
+// putPrivateGraphQLField accepts ordinary gh fields, nested object keys and arrays of scalars.
+// Reject duplicate scalars and unrecognized bracket forms instead of guessing how gh merges them.
+func putPrivateGraphQLField(fields map[string]any, key, text string, valued bool) bool {
+	name, tail, nested := strings.Cut(key, "[")
+	if !privateGraphQLName(name) {
+		return false
+	}
+	for depth := 0; nested; depth++ {
+		if depth == privateGraphQLDepth {
+			return false
+		}
+		part, rest, closed := strings.Cut(tail, "]")
+		if !closed {
+			return false
+		}
+		if part == "" && rest == "" {
+			values, ok := fields[name].([]any)
+			if _, found := fields[name]; found && (!ok || !valued) {
+				return false
+			}
+			if valued {
+				values = append(values, text)
+			}
+			fields[name] = values
+			return true
+		}
+		if !privateGraphQLName(part) {
+			return false
+		}
+		child, exists := fields[name]
+		if !exists {
+			child = make(map[string]any)
+			fields[name] = child
+		}
+		var ok bool
+		if fields, ok = child.(map[string]any); !ok {
+			return false
+		}
+		name = part
+		tail, nested = strings.CutPrefix(rest, "[")
+		if !nested && rest != "" {
+			return false
+		}
+	}
+	if _, duplicate := fields[name]; duplicate || !valued {
+		return false
+	}
+	fields[name] = text
+	return true
+}
+
+const privateGraphQLDepth = 128
+
+// privateGraphQLJSON rejects duplicate keys. Keeping one value cannot prove which operation or
+// destination GitHub will read. The scan itself still uses jsonBody to read decoded strings.
+func privateGraphQLJSON(text string) (map[string]any, bool) {
+	if !utf8.ValidString(text) {
+		return nil, false
+	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	value, ok := privateGraphQLJSONValue(dec, 0)
+	fields, object := value.(map[string]any)
+	_, end := dec.Token()
+	return fields, ok && object && end == io.EOF
+}
+
+func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
+	if depth > privateGraphQLDepth {
+		return nil, false
+	}
+	token, err := dec.Token()
+	if err != nil {
+		return nil, false
+	}
+	switch token {
+	case json.Delim('{'):
+		object := make(map[string]any)
+		for dec.More() {
+			key, err := dec.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return nil, false
+			}
+			if _, duplicate := object[name]; duplicate {
+				return nil, false
+			}
+			value, ok := privateGraphQLJSONValue(dec, depth+1)
+			if !ok {
+				return nil, false
+			}
+			object[name] = value
+		}
+		end, err := dec.Token()
+		return object, err == nil && end == json.Delim('}')
+	case json.Delim('['):
+		var array []any
+		for dec.More() {
+			value, ok := privateGraphQLJSONValue(dec, depth+1)
+			if !ok {
+				return nil, false
+			}
+			array = append(array, value)
+		}
+		end, err := dec.Token()
+		return array, err == nil && end == json.Delim(']')
+	case json.Delim('}'), json.Delim(']'):
+		return nil, false
+	default:
+		return token, true
+	}
+}
+
+// privateGraphQLNodeQuery never includes any part of the caller's document, even if that
+// document has no mutation. Only node IDs go in the variables of this fixed read.
+const privateGraphQLNodeQuery = `query PrivateNamesRepositories($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    __typename
+    ... on Repository { nameWithOwner }
+    ... on Issue { repository { nameWithOwner } }
+    ... on IssueComment { repository { nameWithOwner } }
+    ... on PullRequest { repository { nameWithOwner } }
+    ... on PullRequestReview { pullRequest { repository { nameWithOwner } } }
+    ... on PullRequestReviewComment { pullRequest { repository { nameWithOwner } } }
+    ... on PullRequestReviewThread { pullRequest { repository { nameWithOwner } } }
+    ... on Discussion { repository { nameWithOwner } }
+    ... on DiscussionComment { discussion { repository { nameWithOwner } } }
+  }
+}`
+
+func privateGraphQLResolvesOutsideLegion(ctx context.Context, query func(context.Context, []byte) ([]byte, error), ids []string) bool {
+	if len(ids) == 0 || query == nil || ctx.Err() != nil {
+		return false
+	}
+	type variables struct {
+		IDs []string `json:"ids"`
+	}
+	request := struct {
+		Query     string    `json:"query"`
+		Variables variables `json:"variables"`
+	}{privateGraphQLNodeQuery, variables{ids}}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return false
+	}
+	raw, err := query(ctx, body)
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	type repository struct {
+		Name string `json:"nameWithOwner"`
+	}
+	type nested struct {
+		Repository repository `json:"repository"`
+	}
+	type node struct {
+		Type        string     `json:"__typename"`
+		Name        string     `json:"nameWithOwner"`
+		Repository  repository `json:"repository"`
+		PullRequest nested     `json:"pullRequest"`
+		Discussion  nested     `json:"discussion"`
+	}
+	var response struct {
+		Data struct {
+			Nodes []node `json:"nodes"`
+		} `json:"data"`
+		Errors []json.RawMessage `json:"errors"`
+	}
+	if json.Unmarshal(raw, &response) != nil || len(response.Errors) != 0 || len(response.Data.Nodes) != len(ids) {
+		return false
+	}
+	for _, node := range response.Data.Nodes {
+		var repo string
+		switch node.Type {
+		case "Repository":
+			repo = node.Name
+		case "Issue", "IssueComment", "PullRequest", "Discussion":
+			repo = node.Repository.Name
+		case "PullRequestReview", "PullRequestReviewComment", "PullRequestReviewThread":
+			repo = node.PullRequest.Repository.Name
+		case "DiscussionComment":
+			repo = node.Discussion.Repository.Name
+		}
+		if _, err := ghrepo.Parse("", repo); err != nil || strings.EqualFold(repo, "cybermonklabs/legion") || strings.EqualFold(repo, "sjawhar/legion") {
+			return false
+		}
+	}
+	return true
+}

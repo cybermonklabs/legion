@@ -29,8 +29,8 @@ import (
 const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
 
 // runGh is `legion gh`, the gh a pane or pod runs. It reads the repositories the command acts on,
-// and their owners, as gh resolves them (ghroute.TargetOf) and execs the real gh (LEGION_GH_PATH)
-// as gh with its arguments untouched and the token of one routed directory under
+// and their owners, as gh resolves them (ghroute.TargetOf), and runs the real gh (LEGION_GH_PATH)
+// with the token of one routed directory under
 // LEGION_GH_OWNERS_DIR: the one directory that answers for every repository the command names
 // (ghroute.DirFor), which is the owner's own installation-wide token except for a
 // repository a configured rename moved to another owner, which is answered from the directory
@@ -57,10 +57,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // fork-parent lookup (sharedCheckParentLookup), the exact `gh api rate_limit` (ghRateLimitRead)
 // and `gh auth git-credential`.
 //
-// The one call whose arguments gh gets otherwise is a `run watch` that would poll more often than
-// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs). A help call of `run watch`, by
-// `--help` or by `-h`, is not one: gh only prints for it, so it gets its arguments as given and no
-// notice (ghroute.Target.PrintsOnly).
+// runGh sets `--interval 60` for a `run watch` that would otherwise poll more often than once
+// a minute, except for help calls. For protected writes to Legion, it replaces the paths gh
+// would reopen with file descriptors that hold the bytes the guard checked.
 //
 // ghroute.TargetOf reads each command from gh's own help, which gh prints the same way until its
 // binary, its configuration, its extensions or the variables it prints under change: runGh keeps
@@ -71,10 +70,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // Before gh is handed anything, the leak guard reads the call (leakguard.GhCall): a call it
 // refuses, one whose checks could not be made to run, and one whose destination GitHub answers
 // 404 for, are refused here, exit 2, with the guard's own message, and gh never runs. Its
-// private-name pass runs the deployment's rule file, the one LEGION_PRIVATE_NAME_RULES_FILE names;
-// where none is named, the guard runs the shared check alone, where the deployment runs one, and
-// reads no visibility, and this command prints nothing of it, since the daemon's boot has said
-// once that the deployment names no rule file. A call that writes nothing, by the rule ghroute
+// deployment pass runs the rule file LEGION_PRIVATE_NAME_RULES_FILE names, with no visibility
+// read where none is named. Pull request and issue writes to Legion also require the rules at
+// PRIVATE_NAMES_GITLEAKS_CONFIG or its default path. A call that writes nothing, by the rule ghroute
 // holds (ghroute.Target.WritesNothing) and under the shared check that rule was proven against
 // (ghroute.ReadsProvenCheckSHA256), is read by that check alone and gets no read of a
 // repository's visibility and no private-name pass. Four calls pass unchecked: `legion gh auth
@@ -278,8 +276,30 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			return ghroute.ReadGitRemotes(beforeGh, ghChildEnviron(environ, nil))
 		}
 		steps.write(ghStepHelp)
-		target, err = ghroute.TargetOf(args, env, newGhHelpKeep(beforeGh, gh, ghRoleStateBase, env, helpEnv).read, remotes,
-			func(owner, name string) (string, error) { return ghroute.DirFor(ownersDir, owner, name) })
+		help := newGhHelpKeep(beforeGh, gh, ghRoleStateBase, env, helpEnv).read
+		expanded, expandErr := expandGhPrivateNamesAlias(args, env["GH_CONFIG_DIR"], help)
+		if status, ok := signalled(beforeGh); ok {
+			return status
+		}
+		if expandErr != nil {
+			ghroute.PrintRefusal(stderr, expandErr)
+			return 2
+		}
+		target, err = ghroute.TargetOf(expanded, env, help, remotes,
+			func(owner, name string) (string, error) { return ghroute.DirFor(ownersDir, owner, name) }, ghroute.TargetOptions{
+				PrivateNames: true,
+				ReadBranch: func() (string, error) {
+					return ghroute.ReadGitBranch(beforeGh, ghChildEnviron(environ, nil))
+				},
+			})
+		if err == nil && !slices.Equal(args, expanded) && !target.PrivateNames && !target.PrivateNamesGraphQL {
+			err = errors.New("the command is a gh alias that does not expand to a guarded write. Run the command it names instead")
+		}
+		args = expanded
+		if target.ExpandedEndpoint != "" {
+			args = slices.Clone(args)
+			args[target.EndpointIndex] = target.ExpandedEndpoint
+		}
 		if status, ok := signalled(beforeGh); ok {
 			return status
 		}
@@ -329,19 +349,16 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// runs whole. The checker a role is told (leakguard.CheckerVar) plays no part in it. Every
 	// other call is guarded whole, the visibility read and the private-name pass included, where
 	// the deployment names its rule file (LEGION_PRIVATE_NAME_RULES_FILE, leakguard.RulesFileVar).
-	// Where it names none, the guard runs the shared check alone, where one runs, reads no
-	// visibility and no file the call sends, and says so (leakguard.GhReadNoRules): the log line
-	// says no-rules, and standard error holds nothing of it, so that a script reading gh's output
-	// reads gh's alone.
+	// Where it names none and the call does not need Legion's rules, the guard runs the shared
+	// check alone, where one runs, and says so (leakguard.GhReadNoRules): the log line says
+	// no-rules, and standard error holds nothing of it.
 	//
 	// A *leakguard.Refusal, a *leakguard.SetupFailure and a *leakguard.NotFound each refuse the
 	// call: a check that did not run has cleared nothing, and neither has a visibility read GitHub
 	// answered 404. All three exit 2, this command's status for a refusal made before gh runs,
 	// which is what an unreadable command and an unset variable already exit with, and all three
-	// print the guard's own message. A refusal by the private-name rules shows, for each finding,
-	// the record, the rule's description, the text that matched and the line it stands on: the
-	// agent that runs this command wrote that text, so there is nothing in it to hide from the
-	// agent the refusal is shown to.
+	// print the guard's own message. The deployment rule pass reports each match and its line.
+	// The separate rules for writes to Legion do not show the text they match.
 	//
 	// What the call would send goes with it, read out of the parse above, which knew each
 	// option's arity from the leaf's own help (ghroute.Target.Sent), as one answer
@@ -357,6 +374,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// no guard.
 	read := leakguard.GhReadWhole
 	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, target.WritesNothing)
+	var checkedFiles []*os.File
 	switch mode {
 	case ghRateLimitCall:
 		// This read has no repository or body for the guard to inspect.
@@ -393,13 +411,20 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			guardCtx, cancel = context.WithDeadline(beforeGh, deadline)
 			defer cancel()
 		}
+		var privateNodes func(context.Context, []byte) ([]byte, error)
+		if target.PrivateNamesGraphQL {
+			privateNodes = ghPrivateNodes(gh, ghCallDir(env, target), environ, relays)
+		}
 		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{
-			Args:          args,
-			Stdin:         os.Stdin,
-			Repo:          call.repository,
-			Sent:          target.Sent,
-			WritesNothing: mode == ghReadCall,
-			ProvenCheck:   ghProvenCheckSHA256,
+			Args:                args,
+			Stdin:               os.Stdin,
+			Repo:                call.repository,
+			Sent:                target.Sent,
+			WritesNothing:       mode == ghReadCall,
+			PrivateNames:        target.PrivateNames,
+			PrivateNamesGraphQL: target.PrivateNamesGraphQL,
+			QueryPrivateNodes:   privateNodes,
+			ProvenCheck:         ghProvenCheckSHA256,
 		})
 		call.readGuardFile()
 		call.guardRan(answer.Read, err)
@@ -411,6 +436,14 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			return 2
 		}
 		buffered, read = answer.Stdin, answer.Read
+		if len(target.FileArguments) != 0 {
+			args, checkedFiles, err = keepGhFiles(args, target.FileArguments, answer.Files)
+			if err != nil {
+				ghroute.PrintRefusal(stderr, &leakguard.SetupFailure{What: leakguard.WhatGhCall, Why: "could not keep the checked file for gh", Err: err})
+				return 2
+			}
+			defer closeGhFiles(checkedFiles)
+		}
 	}
 	// The guard's own visibility read runs the real gh, the gh directory its repository routes to
 	// and the environment that ghVisibilityReadChild answers, the function the guard of this
@@ -470,9 +503,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if status, ok := signalled(beforeGh); ok {
 		return status
 	}
-	// The guard read the caller's own argv; gh gets it with at most an interval added, which sends
-	// GitHub nothing (ghRunWatchArgs). A help call of `run watch` gets none, since gh only prints
-	// for it, and its Command names the leaf as a call of it does (ghroute.Target.PrintsOnly).
+	// Help calls keep their original arguments and do not get a polling notice.
 	if call.command == "run watch" && !target.PrintsOnly {
 		var raised bool
 		if args, raised = ghRunWatchArgs(args); raised {
@@ -480,12 +511,55 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 	}
 	steps.write(ghStepGh)
-	status = runGhChild(ctx, gh, args, childEnv, buffered, stderr, call)
+	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stderr, call)
 	relays.close()
 	if status != 0 {
 		relays.reportFailures()
 	}
 	return status
+}
+
+// keepGhFiles gives gh the checked bytes through unlinked files rather than paths
+// another command can replace after the scan.
+func keepGhFiles(args []string, operands []ghroute.FileArgument, contents map[string]string) ([]string, []*os.File, error) {
+	held := make([]*os.File, 0, len(contents))
+	paths := make(map[string]string, len(contents))
+	out := slices.Clone(args)
+	for _, operand := range operands {
+		prefix, ok := strings.CutSuffix(out[operand.Index], operand.Path)
+		text, scanned := contents[operand.Path]
+		if !ok || !scanned {
+			closeGhFiles(held)
+			return nil, nil, errors.New("a file argument has no checked contents")
+		}
+		path, alreadyHeld := paths[operand.Path]
+		if !alreadyHeld {
+			file, err := unlinkedTemp("legion-gh-body-*")
+			if err != nil {
+				closeGhFiles(held)
+				return nil, nil, err
+			}
+			path = fmt.Sprintf("/dev/fd/%d", 3+len(held))
+			held = append(held, file)
+			if _, err := file.WriteString(text); err != nil {
+				closeGhFiles(held)
+				return nil, nil, err
+			}
+			if _, err := file.Seek(0, io.SeekStart); err != nil {
+				closeGhFiles(held)
+				return nil, nil, err
+			}
+			paths[operand.Path] = path
+		}
+		out[operand.Index] = prefix + path
+	}
+	return out, held, nil
+}
+
+func closeGhFiles(files []*os.File) {
+	for _, file := range files {
+		file.Close()
+	}
 }
 
 // ghCallMode is what runGh does with a call before gh runs it, decided once per call
@@ -631,9 +705,10 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 //
 // The relay observes requests without changing either output descriptor. The reporter starts
 // with gh, and the child retains the same terminal and signal behavior as an exec'd gh.
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord) int {
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, checkedFiles []*os.File, stderr io.Writer, call *ghCallRecord) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
+	child.ExtraFiles = checkedFiles
 	child.Stdin = os.Stdin
 	if buffered != nil {
 		child.Stdin = bytes.NewReader(buffered)

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The worker’s GitHub CLI checks pull request and issue text for private names before it sends writes to Legion. It refuses the write if the rules file is missing or invalid, or if a rule matches.
+time: 2026-12-21T17:06:09.554168972Z
+custom:
+    Issue: INFRA-3570

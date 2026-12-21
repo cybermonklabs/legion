@@ -108,8 +108,8 @@ var ghChildTestEnviron []string
 //     makes (`gh repo create --source=. --push`) reads, the first through leakguard.Resolve, the
 //     second as the manifest digest its guard holds that check to, the third as the bytecode pair
 //     its guard holds the check to and runs (leakguard.BytecodeCheckerVar), and the fourth as the
-//     rule file its guard runs: without it, that push would run the shared check alone and none of
-//     the role's private-name rules; and LEGION_ROLE and LEGION_ISSUE, which both log.
+//     rule file its guard runs. The private-names pre-push hook reads PRIVATE_NAMES_GITLEAKS_CONFIG.
+//     LEGION_ROLE and LEGION_ISSUE label the call logs.
 //
 // Everything else stays out: the trust stores (but SSL_CERT_FILE and GIT_SSL_CAINFO for the
 // airlock's placeholder, above), GIT_SSL_NO_VERIFY, SSLKEYLOGFILE, GIT_DIR, GIT_WORK_TREE,
@@ -156,7 +156,8 @@ var ghChildNames = map[string]bool{
 	"GIT_AUTHOR_NAME":     true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
 	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true,
 	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
-	"LEGION_ROLE": true, "LEGION_ISSUE": true,
+	leakguard.PrivateNamesConfigVar: true,
+	"LEGION_ROLE":                   true, "LEGION_ISSUE": true,
 	"DISPATCH_HOST": true, "DISPATCH_SESSION_ID": true, "ENVOY_SESSION_ID": true,
 	"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_CHILD_SESSION": true,
 }

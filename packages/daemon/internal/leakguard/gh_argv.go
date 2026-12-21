@@ -21,6 +21,10 @@ type ghArgv struct {
 	// URL's query string instead (cmd/legion/testdata/gh-help/api.txt: "To send the parameters as
 	// a `GET` query string instead, use `--method GET`").
 	fieldsAsBody bool
+	// GraphQL routing needs the original field values and their input modes.
+	holdGraphQL   bool
+	graphQLFields []ghGraphQLField
+	graphQLBody   string
 	// records are the records of the argv, in the order it writes them.
 	records []Record
 	// sent is what the argv's options name for gh to send, in the order the argv writes them
@@ -80,8 +84,8 @@ const (
 // ends gh's options are read as arguments, with no field among them, and name no file: gh's
 // parser takes no option after one, so a `-f` or a `--body-file` there is a word of some other
 // program's, and reading the words costs nothing.
-func readGhArgv(args []string) ghArgv {
-	argv := ghArgv{records: make([]Record, 0, len(args))}
+func readGhArgv(args []string, holdGraphQL ...bool) ghArgv {
+	argv := ghArgv{records: make([]Record, 0, len(args)), holdGraphQL: len(holdGraphQL) != 0 && holdGraphQL[0]}
 	leaf, start := ghLeafOf(args)
 	if leaf == nil {
 		argv.readOther(args)
@@ -317,6 +321,9 @@ read:
 		}
 		if typed, field := ghFieldOptions[option]; field {
 			fields = true
+			if argv.holdGraphQL && leaf == &ghAPILeaf {
+				argv.graphQLFields = append(argv.graphQLFields, ghGraphQLField{value: value, typed: typed})
+			}
 			if query := argv.field(args, at, option, value, typed); query >= 0 {
 				queries = append(queries, query)
 			}
@@ -328,6 +335,9 @@ read:
 		case leaf.bodyOption:
 			argv.sent.Names(option, value, "", StdinRequestBody)
 			body = value != ""
+			if argv.holdGraphQL && leaf == &ghAPILeaf {
+				argv.graphQLBody = value
+			}
 		case leaf.stdinBodyOption:
 			if on, err := strconv.ParseBool(value); err == nil {
 				stdinBody = on
@@ -591,8 +601,10 @@ func (argv *ghArgv) readOther(args []string) {
 // The zero GhSent has named nothing, which is the parse of a call that sends nothing beside its
 // argv.
 type GhSent struct {
-	// Files are the files named, each once, in the order they were named.
+	// Files are the file inputs the call sends.
 	Files []GhFile
+	// AttachedText holds title and body values that the argv scan sees only with their flag prefix.
+	AttachedText []string
 	// stdinUse is the use the call makes of standard input: the first use named, and
 	// StdinUnknown where none is or where a second that differs from it is (UsesStdin).
 	stdinUse StdinUse

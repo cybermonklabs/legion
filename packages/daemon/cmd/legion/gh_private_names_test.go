@@ -1,0 +1,339 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+)
+
+const fakePrivateName = "zebracorn-fixture"
+
+const ghPrivateNamesTestRules = `[[rules]]
+id = "test-private-name"
+regex = '''(?i)zebracorn[-]fixture'''
+`
+
+func TestLegionGhChecksPrivateNamesBeforeWriting(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "override.toml"), ghPrivateNamesTestRules)
+	for _, tc := range []struct {
+		name, stdin string
+		args        []string
+	}{
+		{"pr body", "", []string{"pr", "create", "-R", "cybermonklabs/legion", "--title", "Title", "--body", "Text {fixture}"}},
+		{"pr title", "", []string{"pr", "create", "-R", "cybermonklabs/legion", "--title=Title {fixture}", "--body", "Body"}},
+		{"pr edit file", "", []string{"pr", "edit", "42", "-R", "cybermonklabs/legion", "--body-file", "{file}"}},
+		{"pr comment URL", "", []string{"pr", "comment", "https://github.com/SJAWHAR/Legion/pull/42", "--body", "Text {fixture}"}},
+		{"pr review stdin", "Text {fixture}\n", []string{"pr", "review", "42", "-R", "cybermonklabs/legion", "--comment", "-F", "-"}},
+		{"issue title", "", []string{"issue", "create", "-R", "cybermonklabs/legion", "--title", "Title {fixture}", "--body", "Body"}},
+		{"issue edit file", "", []string{"issue", "edit", "42", "-R", "cybermonklabs/legion", "--body-file={file}"}},
+		{"issue comment stdin", "Text {fixture}\n", []string{"issue", "comment", "42", "-R", "cybermonklabs/legion", "--body-file", "-"}},
+		{"pr close comment", "", []string{"pr", "close", "42", "-R", "cybermonklabs/legion", "--comment", "Text {fixture}"}},
+		{"pr reopen comment", "", []string{"pr", "reopen", "42", "-R", "cybermonklabs/legion", "--comment", "Text {fixture}"}},
+		{"issue close comment", "", []string{"issue", "close", "42", "-R", "cybermonklabs/legion", "--comment", "Text {fixture}"}},
+		{"issue reopen comment", "", []string{"issue", "reopen", "42", "-R", "cybermonklabs/legion", "--comment", "Text {fixture}"}},
+		{"pr merge subject", "", []string{"pr", "merge", "42", "-R", "cybermonklabs/legion", "--squash", "--subject", "Text {fixture}"}},
+		{"pr merge body", "", []string{"pr", "merge", "42", "-R", "cybermonklabs/legion", "--squash", "--body", "Text {fixture}"}},
+		{"pr merge file", "", []string{"pr", "merge", "42", "-R", "cybermonklabs/legion", "--squash", "--body-file", "{file}"}},
+		{"api merge", "", []string{"api", "repos/cybermonklabs/legion/pulls/42/merge", "--method", "PUT", "-f", "commit_message=Text {fixture}"}},
+		{"api review update", "", []string{"api", "repos/cybermonklabs/legion/pulls/42/reviews/17", "--method", "PUT", "-f", "body=Text {fixture}"}},
+		{"api raw field", "", []string{"api", "repos/cybermonklabs/legion/issues/42/comments", "-f", "body=Text {fixture}"}},
+		{"api implicit POST update", "", []string{"api", "repos/cybermonklabs/legion/issues/42", "-f", "body=Text {fixture}"}},
+		{"api composite repository placeholder", "", []string{"api", "repos/{owner}/leg{repo}/issues", "-f", "title=Title {fixture}"}},
+		{"api typed field file", "", []string{"api", "repos/sjawhar/legion/pulls/42", "-X", "PATCH", "-F", "body=@{file}"}},
+		{"api typed field stdin", "Text {fixture}\n", []string{"api", "repos/cybermonklabs/legion/pulls/42/reviews", "-F", "body=@-", "-f", "event=COMMENT"}},
+		{"api encoded path and inline reply", "", []string{"api", "/repos/cybermonklabs/legion/pull%73/42/comments/17/replies", "-f", "body=Text {fixture}"}},
+		{"api decoded JSON", `{"body":"Text {fixture}"}`, []string{"api", "https://api.github.com/repos/cybermonklabs/legion/issues/comments/42", "-X", "PATCH", "--input", "-"}},
+		{"api repository placeholders", "", []string{"api", "repos/{owner}/{repo}/pulls", "-f", "title=Title {fixture}", "-f", "body=Body"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, fixture := range []string{fakePrivateName, "public-example"} {
+				file := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "body.md"), "Text "+fixture+"\n")
+				replacement := fixture
+				if tc.name == "api decoded JSON" && fixture == fakePrivateName {
+					replacement = `zebracorn\u002dfixture`
+				}
+				fill := strings.NewReplacer("{fixture}", replacement, "{file}", file)
+				args := make([]string, len(tc.args))
+				for i, arg := range tc.args {
+					args[i] = fill.Replace(arg)
+				}
+				stdin := fill.Replace(tc.stdin)
+				repo := "cybermonklabs/legion"
+				if tc.name == "api composite repository placeholder" {
+					repo = "cybermonklabs/ion"
+				}
+				code, sent, stderr := run(t, map[string]string{
+					"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_REPO": repo,
+				}, stdin, args...)
+				if fixture == fakePrivateName {
+					if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") {
+						t.Errorf("planted write: exit %d, sent %q, stderr %q; want a refusal before gh runs", code, sent, stderr)
+					}
+					if strings.Contains(stderr, fixture) || strings.Contains(stderr, replacement) {
+						t.Errorf("the refusal echoed the matched text: %q", stderr)
+					}
+				} else {
+					wanted := strings.ReplaceAll(strings.Join(args, " "), file, "/dev/fd/3") + "\n" + stdin
+					if code != 0 || sent != wanted || stderr != "" {
+						t.Errorf("clean write: exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, wanted)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestLegionGhScansTheValueOfAnAttachedTitle(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), `[[rules]]
+id = "test-whole-title"
+regex = '''^zebracorn[-]fixture$'''
+`)
+	for _, arg := range [][]string{{"--title", fakePrivateName}, {"--title=" + fakePrivateName}} {
+		args := append([]string{"pr", "create", "-R", "cybermonklabs/legion", "--body", "Clean body"}, arg...)
+		code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", args...)
+		if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") {
+			t.Errorf("%v: exit %d, sent %q, stderr %q; want a refusal on the title alone", arg, code, sent, stderr)
+		}
+	}
+}
+
+func TestLegionGhScansAFileAsEachInputNamedByTheCall(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	body := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "body.json"), `{"body":"zebracorn\u002dfixture"}`)
+	code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "",
+		"api", "repos/cybermonklabs/legion/pulls/42", "-X", "PATCH", "-F", "extra=@"+body, "--input", body)
+	if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") {
+		t.Errorf("exit %d, sent %q, stderr %q; want a refusal on the decoded body", code, sent, stderr)
+	}
+}
+
+func TestLegionGhHandsGhTheBodyFileBytesItScanned(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	body := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "body.md"), "Clean body\n")
+	code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_REPLACE_BODY": body}, "",
+		"pr", "create", "-R", "cybermonklabs/legion", "--title=Title", "-dF="+body)
+	if code != 0 || sent != "Clean body\n" || stderr != "" {
+		t.Errorf("exit %d, sent %q, stderr %q; want the bytes the guard scanned", code, sent, stderr)
+	}
+	if got, err := os.ReadFile(body); err != nil || string(got) != fakePrivateName+"\n" {
+		t.Errorf("the stand-in did not replace the original body: %q, %v", got, err)
+	}
+}
+
+func TestLegionGhRefusesUnseenPrivateNamesInput(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	for _, flag := range []string{"--fill", "--fill-first", "--fill-verbose"} {
+		code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "",
+			"pr", "create", "-R", "cybermonklabs/legion", "--title", "Clean title", flag)
+		if code != 2 || sent != "" || !strings.Contains(stderr, "Supply --title and --body or --body-file") {
+			t.Errorf("%s: exit %d, sent %q, stderr %q; want a refusal before gh generates the body", flag, code, sent, stderr)
+		}
+	}
+}
+
+func TestLegionGhRequiresPrivateNamesRulesForProtectedWrites(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	for _, tc := range []struct{ name, state string }{
+		{"missing", ""},
+		{"invalid TOML", "[[rules\n"},
+		{"invalid expression", "[[rules]]\nid = 'bad'\nregex = '" + fakePrivateName + "['\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "rules.toml")
+			if tc.state != "" {
+				writeGhPrivateNamesTestFile(t, path, tc.state)
+			}
+			args := []string{"pr", "comment", "42", "-R", "cybermonklabs/legion", "--body", "Clean body"}
+			code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": path}, "", args...)
+			if code != 2 || sent != "" || !strings.Contains(stderr, path) || !strings.Contains(stderr, "Install a valid gitleaks rules file") {
+				t.Errorf("exit %d, sent %q, stderr %q; want a refusal naming %q and how to fix it", code, sent, stderr, path)
+			}
+			if strings.Contains(stderr, fakePrivateName) {
+				t.Errorf("the refusal echoed the contents of the rule file: %q", stderr)
+			}
+		})
+	}
+}
+
+func TestLegionGhFindsDefaultPrivateNamesRules(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	home := t.TempDir()
+	config := t.TempDir()
+	for _, tc := range []struct {
+		name, base string
+		env        map[string]string
+	}{
+		{"XDG config", config, map[string]string{"XDG_CONFIG_HOME": config, "HOME": t.TempDir()}},
+		{"home", filepath.Join(home, ".config"), map[string]string{"HOME": home}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			writeGhPrivateNamesTestFile(t, filepath.Join(tc.base, "gitleaks", "private-names.toml"), ghPrivateNamesTestRules)
+			code, sent, stderr := run(t, tc.env, "", "pr", "comment", "42", "-R", "cybermonklabs/legion", "--body", fakePrivateName)
+			if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") {
+				t.Errorf("exit %d, sent %q, stderr %q; want the default rules to refuse the write", code, sent, stderr)
+			}
+		})
+	}
+}
+
+func TestLegionGhLeavesOtherCallsUnchangedByPrivateNamesRules(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	missing := filepath.Join(t.TempDir(), "missing.toml")
+	for _, args := range [][]string{
+		{"pr", "comment", "42", "-R", "cybermonklabs/other", "--body", fakePrivateName},
+		{"api", "repos/cybermonklabs/legion/issues/42", "-X", "GET"},
+		{"api", "repos/cybermonklabs/legion/labels", "-f", "name=" + fakePrivateName},
+		{"pr", "close", "42", "-R", "cybermonklabs/legion"},
+		{"issue", "reopen", "42", "-R", "cybermonklabs/legion"},
+		{"pr", "merge", "42", "-R", "cybermonklabs/legion", "--squash"},
+	} {
+		code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": missing}, "", args...)
+		if want := strings.Join(args, " ") + "\n"; code != 0 || sent != want || stderr != "" {
+			t.Errorf("%v: exit %d, sent %q, stderr %q; want exit 0 and %q", args, code, sent, stderr, want)
+		}
+	}
+}
+
+func TestLegionGhChecksABranchPlaceholderThatSelectsLegion(t *testing.T) {
+	t.Parallel()
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	for _, branch := range []string{"legion", "other"} {
+		dir := t.TempDir()
+		fixturegit.Isolated(t, t.TempDir()).Run(dir, fixturegit.InitWorkTree("", branch)...)
+		run := privateNamesGh(t, dir)
+		args := []string{"api", "repos/cybermonklabs/{branch}/issues", "-f", "title=" + fakePrivateName}
+		code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", args...)
+		if branch == "legion" {
+			if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") {
+				t.Errorf("Legion branch: exit %d, sent %q, stderr %q; want a refusal before gh runs", code, sent, stderr)
+			}
+		} else if want := strings.Join(args, " ") + "\n"; code != 0 || sent != want || stderr != "" {
+			t.Errorf("other branch: exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
+		}
+	}
+}
+
+func TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	const nodeID = "R_kgDOExampleNode"
+	for _, tc := range []struct {
+		name, response, text string
+		refused, lookup      bool
+	}{
+		{"protected", `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/legion"}]}}`, fakePrivateName, true, true},
+		{"former name", `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"sjawhar/legion"}]}}`, fakePrivateName, true, true},
+		{"other repository", `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/other"}]}}`, fakePrivateName, false, true},
+		{"unresolved", `{"data":{"nodes":[null]}}`, fakePrivateName, true, true},
+		{"clean", "", "Public text", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record := filepath.Join(t.TempDir(), "lookup")
+			env := map[string]string{
+				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RESPONSE": tc.response, "GH_STANDIN_NODE_RECORD": record,
+			}
+			args := []string{"api", "graphql", "-f", `query=mutation($id:ID!,$body:String!){createIssue(input:{repositoryId:$id,title:"Title",body:$body}){issue{id}}}`, "-f", "id=" + nodeID, "-f", "body=" + tc.text}
+			code, sent, stderr := run(t, env, "", args...)
+			if tc.refused {
+				if code != 2 || sent != "" || strings.Contains(stderr, fakePrivateName) || !strings.Contains(stderr, "private-name rules match") {
+					t.Errorf("exit %d, sent %q, stderr %q; want a redacted refusal before the mutation", code, sent, stderr)
+				}
+			} else if want := strings.Join(args, " ") + "\n"; code != 0 || sent != want || stderr != "" {
+				t.Errorf("exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
+			}
+			if got := readRecord(t, record); tc.lookup {
+				if strings.Count(got, nodeID) != 1 || strings.Contains(got, tc.text) || strings.Contains(got, "createIssue") {
+					t.Errorf("lookup %q; want exactly one lookup for the ID alone", got)
+				}
+			} else if got != "" {
+				t.Errorf("clean mutation ran a node lookup: %q", got)
+			}
+		})
+	}
+}
+
+// The stand-in records only the final call, not help or visibility reads.
+func privateNamesGh(t *testing.T, workingDir ...string) func(*testing.T, map[string]string, string, ...string) (int, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	expires := time.Now().Add(time.Hour)
+	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "cybermonklabs", Dirs: map[string]ghconfig.Rendered{
+		"cybermonklabs": ghconfig.Render("fixture", "implement", expires),
+		"sjawhar":       ghconfig.Render("fixture", "implement", expires),
+	}}, paneuser.Modes{}); err != nil {
+		t.Fatal(err)
+	}
+	help, err := filepath.Abs(filepath.Join(ghHelpWalkDir, "2.104.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(t.TempDir(), "gh")
+	const record = `
+if [ -n "${GH_STANDIN_REPLACE_BODY:-}" ]; then
+  printf '%s\n' '` + fakePrivateName + `' >"$GH_STANDIN_REPLACE_BODY"
+  for arg; do
+    case "$arg" in -dF=*) exec cat "${arg#-dF=}";; esac
+  done
+  exit 1
+fi
+if [ "$*" = 'api graphql --input -' ] && [ -n "${GH_STANDIN_NODE_RECORD:-}" ]; then
+  cat >>"$GH_STANDIN_NODE_RECORD"
+  printf '%s\n' "$GH_STANDIN_NODE_RESPONSE"
+  exit 0
+fi
+printf '%s\n' "$*"
+cat
+`
+	if err := execfile.Write(stub, []byte(ghStandInPrefix(help)+record), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check := ghCheckAt(t, ghCheckPasses)
+	return func(t *testing.T, env map[string]string, stdin string, args ...string) (int, string, string) {
+		t.Helper()
+		env["LEGION_GH_PATH"] = stub
+		env["GH_CONFIG_DIR"] = ghconfig.Dir(root, "cybermonklabs")
+		env["LEGION_GH_OWNERS_DIR"] = root
+		env["PUBLIC_LEAK_CHECK"] = check
+		env["LEAK_CHECK_RECORD"] = filepath.Join(t.TempDir(), "check")
+		if len(workingDir) != 0 {
+			return legionGhIn(t, workingDir[0], env, stdin, args...)
+		}
+		return legionGhIn(t, t.TempDir(), env, stdin, args...)
+	}
+}
+
+func writeGhPrivateNamesTestFile(t *testing.T, path, text string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
