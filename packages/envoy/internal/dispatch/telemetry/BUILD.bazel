@@ -54,6 +54,7 @@ CONTAINERS = [
 go_test(
     name = "telemetry_test",
     srcs = [
+        "design_gate_golden_test.go",
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
@@ -68,7 +69,11 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    data = ["REFERENCE.md"],  # keep
+    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden.
+    data = [
+        "REFERENCE.md",
+        "//packages/contracts:fixtures/daemon-api/state-events.json",
+    ],  # keep
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
