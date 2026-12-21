@@ -739,7 +739,7 @@ func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 	client := setupNATS(t)
 	// The pass's status read waits until the test's shared give-up, not the registry's 10 s: a
 	// status read that ended there leaves the minute in place.
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionRequestWait(untilGiveUp(t)))
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
