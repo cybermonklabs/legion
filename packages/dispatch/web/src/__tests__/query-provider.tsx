@@ -8,20 +8,21 @@ import type { ReactElement, ReactNode } from "react";
  * prefix names (`useTextReferences`) - so a body needs a client wherever it is drawn, as it has
  * one everywhere in the app. Each render gets its own, as a fresh page does, and the wrapper is
  * the render's own, so a `rerender` keeps it. A wrapper the caller gives is kept, inside this
- * one; a client it provides there nests inside this one and wins.
+ * one; a client it provides there nests inside this one and wins. The render answers with the
+ * client it made (`client`).
  */
 export function renderWithQueries(
   ui: Parameters<typeof render>[0],
   options?: RenderOptions
-): RenderResult {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+): RenderResult & { client: QueryClient } {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const Given = options?.wrapper;
   const Wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-    <QueryClientProvider client={queryClient}>
+    <QueryClientProvider client={client}>
       {Given === undefined ? children : <Given>{children}</Given>}
     </QueryClientProvider>
   );
-  return render(ui, { ...options, wrapper: Wrapper });
+  return Object.assign(render(ui, { ...options, wrapper: Wrapper }), { client });
 }
 
 /** `useWrite` rendered over one app's queue, with alice signed in. */

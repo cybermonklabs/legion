@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch merge-bot-shadow --help` says a run's membership is unknown when no queue read holds its
+  merge group, or the only reads that hold it have places that repeat or skip.
+time: 2026-12-19T02:04:58Z
+custom:
+  Issue: INFRA-6168

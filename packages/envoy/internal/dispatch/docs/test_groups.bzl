@@ -399,7 +399,6 @@ GROUPS = [
         "TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce",
         "TestSnapshotReusesTheTransactionsRenderedDocument",
         "TestStampingBlockIDsChangesNoDocumentToken",
-        "TestStatementTimings",
         "TestStoredOrderAcceptWithABrowserEditBetweenItsOperations",
         "TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice",
         "TestStoredOrderChecker",

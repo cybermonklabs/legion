@@ -222,9 +222,8 @@ const BlockIndexMarkingRule = 1
 // a higher rule on a document whose stand is at its version is that rule's alone: a pass of a
 // lower rule that listed it would index it, lose the fence's equal-version arm (queueStand) and
 // list it again on every pass, and would count it in a backlog that only grows. The owed listing
-// (docs' owedDocuments), its re-read under the owner's lock (docs' indexOwedDocument), the decisions
-// step's restore (docs' issueRestore.indexHeldVersion), both readers of the backlog
-// (OwedBlockIndexDebts, the count docs' ReconcileBlockIndex logs) and the revision fence at the
+// (docs' owedDocuments), its re-read under the owner's lock (docs' indexOwedDocument), both backlog
+// readers (OwedBlockIndexDebts, the count docs' ReconcileBlockIndex logs) and the revision fence at the
 // version the row stands at (RevisionFenceStatement) read this one condition, so a build counts
 // as its backlog exactly the documents it lists, and a pass wins the fence at that version exactly
 // where a build of its rule lists the document.

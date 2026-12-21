@@ -409,9 +409,7 @@ func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 // (20261109013400_graph_store.up.sql) leads with a tuple's kind, so a read of every tuple of a
 // kind starts from the nodes the kind leaves: the walk takes one probe of graph_tuples_current per
 // node on its leading (from_kind, from_id) for the next from_id past the last one. It reads the
-// nodes off the log rather than off graph_nodes: a writer states these kinds without stating the
-// node they leave (docs' writeFacts states a moved_to out of a heading's address and a removed_by
-// out of an ask's node and writes neither node), so a tuple whose near end has no node is read
+// nodes off the log rather than off graph_nodes so a tuple whose near end has no node is read
 // all the same. The probe states graph_tuples_current's predicate.
 func relationNodes(name string, nearKinds []string) string {
 	relations := `t.to_kind <> '` + graphstore.KindValue + `' and t.kind <> '` + graphstore.TupleDeliveredTo + `'`
