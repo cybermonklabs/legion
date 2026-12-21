@@ -25,6 +25,100 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestARepairedParentStartsNoGeneration(t *testing.T) {
+	t.Parallel()
+	for _, boot := range []bool{false, true} {
+		name := "live event"
+		if boot {
+			name = "repair while the daemon is stopped"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			board := startScratchDispatchOn(t, scratchDispatchOptions{})
+			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{})
+			root, child := r.key, r.childInBacklog()
+			r.givePlan("implementer", "reviewer")
+			r.openGate(phase.Implementing)
+			r.walkSteps([]string{"implementer", "reviewer"})
+			r.waitPhaseOf(root, phase.Verifying)
+			r.doneByPerson()
+			r.waitLingerEnded(1)
+
+			before := recordOf(t, r.st.Pool(), r.records, root)
+			finished := r.storedPlan(root, before.Generation)
+			if before.Phase != phase.Done || finished == nil || len(finished.Tasks) != 1 || finished.Tasks[0].State != record.TaskDone {
+				t.Fatalf("fixture did not complete: root %+v, plan %+v", before, finished)
+			}
+			closed := scratchIssueOf(t, board.base, root)
+			open := scratchIssueOf(t, board.base, child)
+			if closed.Status != "done" || open.Status != "backlog" || open.Parent == nil || *open.Parent != root {
+				t.Fatalf("fixture must have an open child under a closed root: root %+v, child %+v", closed, open)
+			}
+			logStart := len(r.logs.String())
+			launches := r.issueLaunches(root)
+			if boot {
+				r.d.stop()
+			}
+			board.stop()
+			board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+r.cfg.Project)
+			board.start()
+			events := scratchEventsOf(t, board.base, root)
+			index := slices.IndexFunc(events, func(e scratchEvent) bool {
+				return e.Seq > closed.LastSeq && e.Type == "issue.updated" && e.Actor == (scratchActor{Kind: "system", ID: "parent-status-rule"})
+			})
+			if index < 0 {
+				t.Fatalf("Dispatch recorded no boot repair event for %s after sequence %d", root, closed.LastSeq)
+			}
+			repair := events[index]
+			if boot {
+				r.reboot()
+				launches = nil
+			} else {
+				r.relayIssueEvent(root, repair.status(), repair.Type, createdIssue{Key: root, LastSeq: repair.Seq})
+				testwait.Eventually(t, "the daemon to apply the Dispatch repair event "+repair.factID(), func() bool {
+					var applied bool
+					if err := r.st.Pool().QueryRow(ctx, `select exists (
+						select 1 from processed_events where source = 'dispatch' and event_id = $1
+					)`, repair.factID()).Scan(&applied); err != nil {
+						t.Fatal(err)
+					}
+					return applied
+				})
+			}
+
+			after := recordOf(t, r.st.Pool(), r.records, root)
+			if after.LastDispatchSeq < repair.Seq || after.DispatchStatus != repair.status() {
+				t.Fatalf("daemon read %s at %d, want repair to %s at or after %d", after.DispatchStatus, after.LastDispatchSeq, repair.status(), repair.Seq)
+			}
+			if after.Generation != before.Generation || after.Phase != phase.Done {
+				t.Fatalf("repair to %s readmitted %s: generation %d in %s, want generation %d done",
+					repair.status(), root, after.Generation, after.Phase, before.Generation)
+			}
+			admission := r.d.state().Admission
+			if slices.Contains(admission.Active, root) || slices.Contains(admission.Waiting, root) {
+				t.Errorf("repair put %s in admission: active %v, waiting %v", root, admission.Active, admission.Waiting)
+			}
+			if got := r.issueLaunches(root); !slices.Equal(got, launches) {
+				t.Errorf("root launches after repair = %v, want %v", got, launches)
+			}
+			if got := r.storedPlan(root, before.Generation); !reflect.DeepEqual(got, finished) {
+				t.Errorf("completed plan after repair = %+v, want %+v", got, finished)
+			}
+			for _, line := range loggedLines(t, r.logs.String()[logStart:], "admission:") {
+				if line["issue"] == root {
+					switch line["msg"] {
+					case "admission: slot taken", "admission: queued a person's handover", "admission: a request on a merged issue starts its next change":
+						t.Errorf("repair produced an admission for %s: %v", root, line)
+					}
+				}
+			}
+			if repair.status() != "in_progress" {
+				t.Errorf("Dispatch reopened %s to %s, want in_progress", root, repair.status())
+			}
+		})
+	}
+}
+
 // The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
 // recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
 // waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person

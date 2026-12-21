@@ -238,37 +238,6 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			}
 		}
 	})
-	t.Run("agent-cannot-reopen-a-closed-child", func(t *testing.T) {
-		for _, parentStatus := range []string{"in_progress", "done"} {
-			parent := seed(t, "Agent reopen parent "+parentStatus, "in_progress", "")
-			child := seed(t, "Agent reopen child "+parentStatus, "done", parent)
-			if parentStatus == "done" {
-				closed := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "done"})
-				requireTaken(t, "close parent", closed, http.StatusOK)
-			}
-			body := map[string]any{"status": "todo"}
-			for _, request := range []struct{ method, path string }{
-				{http.MethodPatch, "/api/v1/issues/" + child},
-				{http.MethodPatch, "/api/v2/issues/" + child},
-				{http.MethodPost, "/api/v1/issues/" + child + "/status-change"},
-			} {
-				refused := rig.serve(agent.presenting(t, request.method, request.path, brokerToken, body))
-				if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
-					t.Errorf("%s %s under a %s parent: %d %s, want ISSUE_CLOSED", request.method, request.path, parentStatus, refused.Code, refused.Body.String())
-				}
-			}
-			refused := rig.serve(agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, brokerToken, map[string]any{
-				"status": "todo", "include_children": true,
-			}))
-			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
-				t.Errorf("v2 cascade under a %s parent: %d %s, want ISSUE_CLOSED", parentStatus, refused.Code, refused.Body.String())
-			}
-			read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
-			if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "done" {
-				t.Fatalf("child after refused reopen: %d %s, want done", read.Code, read.Body.String())
-			}
-		}
-	})
 	t.Run("reopen", func(t *testing.T) {
 		parent := seed(t, "Reopen parent", "in_progress", "")
 		child := seed(t, "Reopen child", "done", parent)
@@ -370,6 +339,142 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			t.Fatalf("read refused outage end: ended=%t found=%t err=%v", ended, found, err)
 		}
 	})
+}
+
+func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
+	t.Parallel()
+	const unlisted = "OTHR"
+	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRuleProjects: []string{ruleProject}, documentClock: clocktest.Held()})
+	agent := newBrokerCaller(t)
+	for _, project := range []string{ruleProject, unlisted} {
+		createTestProject(t, rig.handler, project)
+		token := liveNamedToken(agent.jkt)
+		token.Projects = []string{project}
+		rig.broker.Says(project, token)
+	}
+	file := func(t *testing.T, project, title, parent string) string {
+		t.Helper()
+		body := map[string]any{"project": project, "title": title, "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", body)
+		requireTaken(t, "file issue", created, http.StatusCreated)
+		return decodeBody[model.Issue](t, created).Key
+	}
+	for _, tree := range []struct {
+		name, parentProject, childProject, parentStatus string
+		refused                                         bool
+	}{
+		{"listed child of an open parent", ruleProject, ruleProject, "in_progress", true},
+		{"listed child of a closed parent", ruleProject, ruleProject, "done", true},
+		{"unlisted child below a closed listed ancestor", ruleProject, unlisted, "done", true},
+		{"entirely unlisted tree", unlisted, unlisted, "done", false},
+	} {
+		t.Run(tree.name, func(t *testing.T) {
+			for _, door := range []struct{ name, method, version, suffix string }{
+				{"v1 patch", http.MethodPatch, "v1", ""},
+				{"v2 patch", http.MethodPatch, "v2", ""},
+				{"v1 marked write", http.MethodPost, "v1", "/status-writes"},
+				{"v2 marked write", http.MethodPost, "v2", "/status-writes"},
+				{"v1 status change", http.MethodPost, "v1", "/status-change"},
+				{"v2 cascade", http.MethodPatch, "v2", ""},
+			} {
+				t.Run(door.name, func(t *testing.T) {
+					label := door.name + " " + tree.name
+					parent := file(t, tree.parentProject, label+" parent", "")
+					under := parent
+					if tree.parentProject != tree.childProject {
+						under = file(t, tree.childProject, label+" middle", parent)
+					}
+					child := file(t, tree.childProject, label+" child", under)
+					setIssueStatus(t, rig.handler, child, "done")
+					if under != parent {
+						setIssueStatus(t, rig.handler, under, "done")
+					}
+					setIssueStatus(t, rig.handler, parent, tree.parentStatus)
+					body := map[string]any{"status": "todo"}
+					if door.suffix == "/status-writes" {
+						body["write_id"] = uuid.NewString()
+						body["expected_sequence"] = issueLastSeq(t, rig.database, child)
+					}
+					if door.name == "v2 cascade" {
+						body["include_children"] = true
+					}
+					path := "/api/" + door.version + "/issues/" + child + door.suffix
+					got := rig.serve(agent.presenting(t, door.method, path, tree.childProject, body))
+					want := "todo"
+					if tree.refused {
+						want = "done"
+						if code, _ := refusalOf(t, got); got.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
+							t.Errorf("%s %s: got %d %s, want 409 ISSUE_CLOSED", door.method, path, got.Code, got.Body.String())
+						}
+					} else {
+						requireTaken(t, "reopen outside listed projects", got, http.StatusOK)
+					}
+					read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
+					requireTaken(t, "read child status", read, http.StatusOK)
+					if status := decodeBody[model.Issue](t, read).Status; status != want {
+						t.Errorf("child after %s: %s, want %s", door.name, status, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, documentClock: clocktest.Held()})
+	agent := newBrokerCaller(t)
+	daemon := liveDaemonToken(agent.jkt)
+	claimed := liveNamedToken(agent.jkt)
+	claimed.Session = daemon.Session
+	rig.broker.Says("proven-daemon", daemon)
+	rig.broker.Says("session-without-daemon-scope", claimed)
+	createTestProject(t, rig.handler, brokerTestProject)
+	issues := ruleRig{handler: rig.handler, database: rig.database}
+	parent := issues.fileIn(t, brokerTestProject, "Tree containing closed issues", "in_progress", "")
+	fenced := func(key, status string) map[string]any {
+		return map[string]any{"status": status, "expected_sequence": issueLastSeq(t, rig.database, key)}
+	}
+	write := func(key, token string, body map[string]any) *httptest.ResponseRecorder {
+		return rig.serve(agent.presenting(t, http.MethodPatch, "/api/v1/issues/"+key, token, body))
+	}
+	refuse := func(key, token string, body map[string]any) {
+		t.Helper()
+		got := write(key, token, body)
+		if code, _ := refusalOf(t, got); got.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
+			t.Errorf("reopen %s: %d %.200s, want 409 ISSUE_CLOSED", key, got.Code, got.Body)
+		}
+		if status, _ := issues.issue(t, key); status != "done" {
+			t.Fatalf("refused reopen left %s %s, want done", key, status)
+		}
+	}
+
+	closedByPerson := issues.fileIn(t, brokerTestProject, "Filed and closed by a person", "done", parent)
+	refuse(closedByPerson, "proven-daemon", fenced(closedByPerson, "in_progress"))
+	ordinaryClose := issues.fileIn(t, brokerTestProject, "Workflow completion close", "in_progress", parent)
+	requireTaken(t, "write an ordinary completion", write(ordinaryClose, "proven-daemon", fenced(ordinaryClose, "done")), http.StatusOK)
+	refuse(ordinaryClose, "proven-daemon", fenced(ordinaryClose, "in_progress"))
+
+	acceptance := issues.fileIn(t, brokerTestProject, "Precondition of an acceptance", "in_progress", parent)
+	close := fenced(acceptance, "done")
+	close["refuse_open_foreign_children"] = true
+	requireTaken(t, "write the daemon's acceptance", write(acceptance, "proven-daemon", close), http.StatusOK)
+	refuse(acceptance, "session-without-daemon-scope", fenced(acceptance, "in_progress"))
+	refuse(acceptance, "proven-daemon", map[string]any{"status": "in_progress"})
+	refuse(acceptance, "proven-daemon", fenced(acceptance, "todo"))
+	mixed := fenced(acceptance, "in_progress")
+	mixed["external_links"] = []any{}
+	refuse(acceptance, "proven-daemon", mixed)
+	requireTaken(t, "restore the daemon's accepted status", write(acceptance, "proven-daemon", fenced(acceptance, "in_progress")), http.StatusOK)
+	if status, _ := issues.issue(t, acceptance); status != "in_progress" {
+		t.Errorf("accepted undo left %s %s, want in_progress", acceptance, status)
+	}
+	// A subsequent person's close is a new closure. Do not use the old acceptance to reopen it.
+	setIssueStatus(t, rig.handler, acceptance, "done")
+	refuse(acceptance, "proven-daemon", fenced(acceptance, "in_progress"))
 }
 
 // requireParentStatusConflict fails t unless response is 409 PARENT_STATUS_CONFLICT and its

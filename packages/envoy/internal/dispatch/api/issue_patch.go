@@ -704,6 +704,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
 	reopenNeedsController := reopening && s.deps.ParentStatusRule.childReopenNeedsController(call.writer, before, chain)
 	if reopenNeedsController {
+		undo, err := call.canUndoAcceptanceClose(ctx, tx, before)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		reopenNeedsController = !undo
+	}
+	if reopenNeedsController {
 		if err := requireChildReopenController(ctx, tx, call.writer, before.Project, false); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1108,6 +1115,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// The marked status write's UUID goes on this payload alone, which only the write's own issue
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID
+	if closing && after.Parent != nil && input.RefuseOpenForeignChildren && call.writer.provesProjectDaemon(before) {
+		payload.AcceptancePreviousStatus = before.Status
+	}
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read

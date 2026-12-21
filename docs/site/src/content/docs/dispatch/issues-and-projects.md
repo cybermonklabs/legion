@@ -74,8 +74,9 @@ it, at any depth and in any project. The deployment lists those projects
 - Dispatch refuses to put an open issue under a closed parent if the parent or a closed ancestor
   belongs to a listed project. Reopen the parent first, choose an open parent, or leave the issue
   without a parent.
-- A person or the child's project controller can reopen a closed child in or below a listed project.
+- A person or the child's project controller can request new work by reopening a closed child in or below a listed project.
   Reopening it also moves each closed ancestor in a listed project to In progress.
+  If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 

@@ -242,6 +242,8 @@ export const issueEventChangesFields = {
    *  other write does. A Dispatch older than the route sends no member, and the bus's reading
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
+  /** The status that a project's proven Legion daemon can restore when it undoes this close. */
+  acceptance_previous_status: issueFields.status.optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
   /** The board move that rewrote this issue's rank without changing its place. */

@@ -137,7 +137,7 @@ func (repair parentStatusRepair) call(ctx context.Context) issueWriteCall {
 		adviceRoute: parentStatusRepairRoute,
 		comment: &issueComment{author: parentStatusRuleActor, words: func(before model.Issue) string {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
-				before.Status, open, statusChangeRuleSentence)
+				before.Status, issueBelowForComment(before.Project, open), statusChangeRuleSentence)
 		}},
 		step: &issueWriteCallStep{leavesUnder: func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {

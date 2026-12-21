@@ -169,8 +169,41 @@ func parentStatusRuleWriter() issueWriter {
 	return issueWriter{actor: parentStatusRuleActor}
 }
 
-const childReopenRuleText = "A closed child in a listed project or below an issue of a listed project can be reopened " +
-	"only by a person or the child's project controller; another writer receives 409 ISSUE_CLOSED. "
+const childReopenRuleText = "In a listed project or below an issue of a listed project, only a person " +
+	"or the child's project controller can request new work by reopening a closed child. Other requests receive 409 ISSUE_CLOSED. "
+
+const acceptanceUndoRuleText = "The issue's proven Legion daemon can use a status-only PATCH with expected_sequence " +
+	"to restore the status that preceded its own current acceptance close. It cannot reopen other closes. "
+
+func (writer issueWriter) provesProjectDaemon(issue model.Issue) bool {
+	return writer.actor.Kind == "session" && writer.actor.Proven && writer.actor.ID == legionDaemonSessionOf(issue.Key) &&
+		writer.callerProject == issue.Project && provesIssueDaemon(writer.credential, issue.Key)
+}
+
+// canUndoAcceptanceClose runs under the issue's owner lock, after the sequence check. The general
+// closed-issue check still refuses changes to other fields. A mark on an older close is no proof
+// about the current close, and newer non-status events do not erase the current close's mark.
+func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue) (bool, error) {
+	input := call.fields
+	if call.step != nil || call.writeID != "" || input.ExpectedSeq == nil ||
+		input.Rank != nil || input.Components != nil || input.ExternalLinks != nil || call.gates != nil ||
+		!call.writer.provesProjectDaemon(before) {
+		return false, nil
+	}
+	var undo bool
+	err := q.QueryRow(ctx, `
+		select coalesce((
+			select payload->>'acceptance_previous_status' = $2 and actor->>'id' = $3
+				and (payload->>'closed_at')::timestamptz = $4
+			from events where issue_key = $1 and type = 'issue.closed'
+			order by seq desc limit 1
+		), false)
+	`, before.Key, *input.Status, call.writer.actor.ID, before.ClosedAt).Scan(&undo)
+	if err != nil {
+		return false, fmt.Errorf("read the current acceptance close of %s: %w", before.Key, err)
+	}
+	return undo, nil
+}
 
 func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
 	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.Holds(model.ScopePerson) {
@@ -817,7 +850,7 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 	return restored
 }
 
-// queueEvents queues, after the reopened issue's own events, what each move writes beside its row:
+// queueReopenAboveEvents queues what each move writes after the reopened issue's own events:
 // its issue.updated, which names the logins of its open asks as a reopen's does, the child.status
 // on its parent, and the comment of Dispatch's system actor. It answers each issue it moved, as
 // the write leaves it, with its last_seq before the write, the events it queued, and each
@@ -860,7 +893,7 @@ func (s *server) queueReopenAboveEvents(
 		}
 		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, parentStatusRuleActor, fmt.Sprintf(
 			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
-			move.before.Status, above.cause, statusChangeRuleSentence))
+			move.before.Status, issueBelowForComment(move.before.Project, above.cause), statusChangeRuleSentence))
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -869,4 +902,12 @@ func (s *server) queueReopenAboveEvents(
 		moved = append(moved, reopenedIssue{issue: after, previousLastSeq: move.before.LastSeq, project: after.Project, private: move.private})
 	}
 	return moved, appended, comments, nil
+}
+
+func issueBelowForComment(commentProject, key string) string {
+	// Readers of this stored comment need not have access to the other project's issues.
+	if legionProjectOf(key) != commentProject {
+		return "an issue"
+	}
+	return key
 }
