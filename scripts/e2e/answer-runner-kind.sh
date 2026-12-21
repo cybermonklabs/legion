@@ -112,7 +112,7 @@ release_resources() (
       k logs "$pod" -c "$name" --previous >"$evidence/$name-previous.log" 2>/dev/null
     done
   fi
-  for name in nats issuer broker listener dispatch model; do
+  for name in nats fixturebuckets issuer broker listener dispatch model; do
     [ ! -f "$work/$name.log" ] || cp "$work/$name.log" "$evidence/$name.log"
   done
   kind_sandbox_teardown "$status" "$evidence"
@@ -304,6 +304,7 @@ missing=$(go_tests_passed "$model_test_log" \
 for service in listener dispatch dev-oidc-issuer cipherd; do
   CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/$service" "./cmd/$service"
 done
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 CGO_ENABLED=0 GOBIN="$work" go -C "$root/packages/envoy" install github.com/nats-io/nats-server/v2@v2.15.1
 note "built the daemon driver and Envoy services; $("$work/nats-server" --version)"
 pass
@@ -314,16 +315,20 @@ begin services
 rig_token() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 RIG_ENVOY_TOKEN=$(rig_token) RIG_DISPATCH_TOKEN=$(rig_token)
 export RIG_ENVOY_TOKEN RIG_DISPATCH_TOKEN
-# Use the workflow's pinned PostgreSQL/pgvector image, on the kind network rather than localhost.
+# Use CI's pinned PostgreSQL image with pgvector and pg_textsearch, on the kind network.
 # It trusts every connection: the server lives only on the run's own kind network and holds
 # nothing but the run's throwaway databases, and a URL with no password is one the leak check
 # passes.
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a
 docker run -d --rm --name "$pg" --network kind --cpus 2 --memory 2g \
   --tmpfs /var/lib/postgresql --shm-size=256m -e POSTGRES_HOST_AUTH_METHOD=trust "$pg_image" >/dev/null
 pg_exec() { docker exec -i "$pg" psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 pg_ready() { docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; }
 await 60 'PostgreSQL TCP' pg_ready
+[[ $(pg_exec -d postgres -Atc "SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector', 'pg_textsearch')") == 2 ]] ||
+  fail 'the proof database must provide vector and pg_textsearch'
+[[ $(pg_exec -d postgres -Atc 'SHOW shared_preload_libraries') == *pg_textsearch* ]] ||
+  fail 'the proof database must preload pg_textsearch'
 for db in legion dispatch sessions broker; do pg_exec -c "CREATE DATABASE $db"; done
 pg_exec -d dispatch -c 'CREATE EXTENSION IF NOT EXISTS vector'
 container_ip() { docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$1"; }

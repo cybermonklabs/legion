@@ -41,8 +41,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
-## [answer-loop.sh](docs/answer-loop.md)
-
 ## [role-profile-tmux.sh](docs/role-profile-tmux.md)
 
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
@@ -84,10 +82,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/live-conversation-send-order.ts](docs/lib/live-conversation-send-order.md)
 
 ## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
-
-## [answer-runner-kind.sh](docs/answer-runner-kind.md)
-
-## [answer-scope-host.sh](docs/answer-scope-host.md)
 
 ## [burstable-kind.sh](docs/burstable-kind.md)
 

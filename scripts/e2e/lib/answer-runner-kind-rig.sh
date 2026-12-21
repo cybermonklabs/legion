@@ -27,6 +27,7 @@ await_log() {
 start nats ./nats-server -js -a 0.0.0.0 -p 4222 -sd /tmp/nats
 await_log nats.log 'Server is ready'
 export NATS_URLS=nats://127.0.0.1:4222
+FIXTUREBUCKETS_URL="$NATS_URLS" ./fixturebuckets >fixturebuckets.log 2>&1
 start issuer ./dev-oidc-issuer \
   --token envoy-listener-e2e=system:serviceaccount:e2e:dispatch=/tmp/dispatch-listener-token \
   --token answer-kind-broker=system:serviceaccount:e2e:dispatch=/tmp/dispatch-broker-account \
