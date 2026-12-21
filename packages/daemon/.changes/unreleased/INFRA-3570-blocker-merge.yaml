@@ -2,6 +2,7 @@ kind: Added
 body: >-
   After recording the removal of deploy-only start holds, a project can enable `blocker_merge_ends_wait` to end code waits when the controller confirms the required merges.
   A started issue keeps its slot if its blocker reopens after meeting the merge conditions.
+  The daemon sends a merge step's pull request to Dispatch even when `blocker_merge_ends_wait` is off.
 time: 2026-12-21T10:48:25Z
 custom:
   Issue: INFRA-3570

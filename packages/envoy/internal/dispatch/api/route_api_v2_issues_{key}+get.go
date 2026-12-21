@@ -37,7 +37,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
-			"It also lists the first step start of each generation, in generation order, every plan version, " +
+			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +
+			"of that generation and its first step start. It lists every plan version, " +
 			"started merge steps with pull requests, and current dependents with their link times. " +
 			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
 			"Each list is empty when it has no entries." +

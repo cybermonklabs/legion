@@ -140,6 +140,47 @@ func TestUnplannedBlockerMergeWaitsForOpenLinkedPull(t *testing.T) {
 	}
 }
 
+func TestUnplannedBlockerMergeWithDeletedFork(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	start := time.Unix(100, 0).UTC()
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	merged := BlockerPull{Repo: repo, Number: 1, HeadRepo: repo, Branch: "feature/one", Base: "main", DefaultBranch: "main",
+		Attributed: true, State: PullRequestMerged, CreatedAt: at(1), MergedAt: at(4), ClosedAt: at(4)}
+	deletedFork := BlockerPull{Repo: repo, Number: 2, Branch: "feature/two", Base: "main", DefaultBranch: "main",
+		Attributed: true, State: PullRequestClosed, CreatedAt: at(2), ClosedAt: at(6)}
+	for _, tc := range []struct {
+		name string
+		edit func(*BlockerPull)
+		want bool
+	}{
+		{name: "closed unmerged", want: true},
+		{name: "closed unmerged without branch details", want: true, edit: func(p *BlockerPull) {
+			p.Branch, p.Base, p.DefaultBranch = "", "", ""
+		}},
+		{name: "still open", edit: func(p *BlockerPull) {
+			p.State, p.ClosedAt = PullRequestOpen, time.Time{}
+		}},
+		{name: "unread state", edit: func(p *BlockerPull) { p.State = "" }},
+		{name: "unread creation time", edit: func(p *BlockerPull) { p.CreatedAt = time.Time{} }},
+		{name: "unread close time", edit: func(p *BlockerPull) { p.ClosedAt = time.Time{} }},
+		{name: "merged without a head repository", edit: func(p *BlockerPull) {
+			p.State, p.MergedAt = PullRequestMerged, p.ClosedAt
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pull := deletedFork
+			if tc.edit != nil {
+				tc.edit(&pull)
+			}
+			merge := BlockerMerge{Known: true, Repo: repo, CreatedAt: start, ReadAt: at(10), Pulls: []BlockerPull{merged, pull}}
+			if got := merge.MergedAt(merge.ReadAt); got != tc.want {
+				t.Errorf("MergedAt = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBlockerMergeWindowChangesWhenABranchPullCloses(t *testing.T) {
 	t.Parallel()
 	const repo, branch = "acme/widgets", "feature/one"

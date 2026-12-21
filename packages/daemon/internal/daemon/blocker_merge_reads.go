@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -62,11 +63,21 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 	observe(issue)
 	read.Seq, read.Repo = issue.LastSeq, issue.ResolvedRepo
 	read.CreatedAt, read.Reopened, read.LegionRun = evidence.CreatedAt, evidence.ReopenedAt, issue.HandedOver
-	if !read.LegionRun {
+	read.Generations = make([]record.BlockerGeneration, len(evidence.Generations))
+	for i, generation := range evidence.Generations {
+		read.Generations[i] = record.BlockerGeneration(generation)
+	}
+	if issue.Project == w.dispatchProject || !read.LegionRun {
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			local, err := w.recordStore.Issue(ctx, tx, key)
-			read.LegionRun = local != nil
-			return err
+			if err != nil || local == nil {
+				return err
+			}
+			read.LegionRun = true
+			read.LocalGeneration = local.Generation
+			// The judgement time must not precede a local generation learned during this read.
+			read.ReadAt = w.clockNow()
+			return readLocalBlockerGeneration(&read, local)
 		}); err != nil {
 			return read, err
 		}
@@ -78,10 +89,6 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 		if _, asked := slices.BinarySearch(dependents, dependent.Key); asked {
 			read.Dependents = append(read.Dependents, record.BlockerDependent(dependent))
 		}
-	}
-	read.Generations = make([]record.BlockerGeneration, len(evidence.Generations))
-	for i, generation := range evidence.Generations {
-		read.Generations[i] = record.BlockerGeneration(generation)
 	}
 	read.Plans = make([]record.BlockerPlan, len(evidence.Plans))
 	for i, version := range evidence.Plans {
@@ -104,6 +111,34 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 	}
 	read.Known = true
 	return read, nil
+}
+
+func readLocalBlockerGeneration(read *record.BlockerMerge, local *record.Issue) error {
+	// The open change's wait keeps its start across later reads and moves.
+	if !record.OnNextChange(*local) || len(local.CloseWait) == 0 {
+		return nil
+	}
+	var wait struct {
+		NextChange *record.WaitChange `json:"nextChange"`
+	}
+	if err := json.Unmarshal(local.CloseWait, &wait); err != nil {
+		return fmt.Errorf("read start of %s generation %d: %w", local.Key, local.Generation, err)
+	}
+	change := wait.NextChange
+	if change == nil || change.Generation != local.Generation || change.Since.IsZero() {
+		return nil
+	}
+	for i := range read.Generations {
+		generation := &read.Generations[i]
+		if generation.Generation == change.Generation {
+			if change.Since.Before(generation.StartedAt) {
+				generation.StartedAt = change.Since
+			}
+			return nil
+		}
+	}
+	read.Generations = append(read.Generations, record.BlockerGeneration{Generation: change.Generation, StartedAt: change.Since})
+	return nil
 }
 
 func (w *workflowRuntime) readBlockerPulls(ctx context.Context, read *record.BlockerMerge, attributedOrLinked []dispatch.BlockerPull) error {

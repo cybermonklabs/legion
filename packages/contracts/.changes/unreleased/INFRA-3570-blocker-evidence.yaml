@@ -1,8 +1,7 @@
 kind: Added
 body: >-
-  The Dispatch issue read can include blocker evidence: each generation's first step start,
-  plan and merge history, and each dependent's link time. It lists attributed pull requests in
-  every state and every linked GitHub pull request, including links without a cached head.
+  The Dispatch issue read can include `blocker_evidence`: generation starts, plan and merge history, and each dependent's link time.
+  It lists attributed pull requests in every state and every linked GitHub pull request, including links without a cached head.
 time: 2026-12-21T10:48:25Z
 custom:
   Issue: INFRA-3570

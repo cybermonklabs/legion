@@ -186,6 +186,71 @@ func TestProvisionalAcceptanceSurvivesUntilACurrentReadDecides(t *testing.T) {
 	}
 }
 
+func TestProvisionalAcceptanceEndsWhenBlockerMirrorRowIsMissing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	const blocker, dependent = "LEGION-1", "LEGION-2"
+	now := time.Unix(100, 0).UTC()
+	store := record.NewStoreWithBlockerMerges(testProject, time.Hour, func() time.Time { return now })
+	issue := record.Issue{Key: dependent, Tree: dependent, Project: testProject, Title: dependent,
+		Status: "in_progress", Phase: phase.Implementing, Generation: 1,
+		HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	issues, slots := []record.Issue{issue}, []record.Slot{{Issue: dependent}}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		load := func() map[string]Row {
+			t.Helper()
+			rows, err := Load(ctx, tx, store, testProject, []string{dependent})
+			check(err)
+			return rows
+		}
+		check(recordtest.WriteIssue(ctx, tx, store, issue))
+		check(store.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: dependent, Project: testProject,
+			Seq: 1, Status: record.Carry(issue.Status), Blockers: record.Carry([]string{blocker})}))
+		check(store.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: testProject,
+			Seq: 1, Status: record.Carry(record.DoneStatus)}))
+		check(AcceptMerges(ctx, tx, store, load(), issue))
+		for _, pass := range []struct {
+			name      string
+			missing   bool
+			wantKind  string
+			wantWaits []string
+		}{
+			{name: "blocker still done", wantKind: "done"},
+			{name: "blocker row missing", missing: true, wantWaits: []string{blocker}},
+		} {
+			if pass.missing {
+				_, err := tx.Exec(ctx, `delete from dispatch_issues where key = $1`, blocker)
+				check(err)
+			}
+			rows := load()
+			if _, present := rows[blocker]; present == pass.missing {
+				t.Fatalf("%s: blocker row present = %t", pass.name, present)
+			}
+			if got := rows[dependent].Accepted[blocker]; got != "done" {
+				t.Fatalf("%s: acceptance before the pass = %q, want done", pass.name, got)
+			}
+			changed, err := AcceptStartedMerges(ctx, tx, store, rows, issues, slots, record.LineFacts{}, now)
+			check(err)
+			if got := UnfinishedStarted(rows, dependent); !slices.Equal(got, pass.wantWaits) {
+				t.Errorf("%s: started waits = %v, want %v", pass.name, got, pass.wantWaits)
+			}
+			if got := load()[dependent].Accepted[blocker]; got != pass.wantKind {
+				t.Errorf("%s: stored acceptance = %q, want %q", pass.name, got, pass.wantKind)
+			}
+			if changed != pass.missing {
+				t.Errorf("%s: acceptance changed = %t, want %t", pass.name, changed, pass.missing)
+			}
+		}
+	})
+}
+
 func TestProvisionalAcceptanceLapsesWhenReadsStayUnread(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

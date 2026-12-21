@@ -222,13 +222,15 @@ const dispatchIssueFrom = ` from dispatch_issues i left join dispatch_claims c o
 
 const dispatchIssueWithoutMerges = dispatchIssueColumns + `, null::jsonb, null::timestamptz, null::jsonb, 0::bigint` + dispatchIssueFrom
 
+// The local generation can advance before the daemon's status write reaches Dispatch.
 const dispatchIssueWithMerges = dispatchIssueColumns + `, m.evidence, m.read_at,
 	(select jsonb_object_agg(a.blocker, a.kind) from blocker_merge_acceptances a
 		where a.dependent = i.key and a.generation = r.generation),
 	coalesce(r.generation, 0)` + dispatchIssueFrom + `
 	left join issues r on r.key = i.key
 	left join blocker_merge_reads m on m.project = $2 and m.issue = i.key
-		and m.dispatch_seq >= i.dispatch_seq and m.read_at >= $3`
+		and m.dispatch_seq >= i.dispatch_seq and m.read_at >= $3
+		and (r.project is distinct from $2 or m.evidence->>'localGeneration' = r.generation::text)`
 
 func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error) {
 	mirrored, err := queryDispatchIssues(ctx, tx, dispatchIssueWithoutMerges+` where i.project = $1 order by i.key`, project)

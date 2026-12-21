@@ -466,6 +466,42 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 	}
 }
 
+func TestIssueBlockerEvidenceReadsObservedGenerationBeforeItsFirstStep(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const project = "PULL"
+	createReferenceAPIProject(t, handler, project)
+	createReferenceAPIProject(t, handler, "OTHER")
+	key := createOutcomeIssue(t, handler, project, "The blocker starts another change")
+	other := createOutcomeIssue(t, handler, project, "Another issue starts another change")
+	first := stepStart.Add(-time.Minute)
+	second := stepStart.Add(time.Minute)
+	seedLegionObservation(t, database, project, key, "generation", "1", stepStart.Add(time.Second))
+	seedLegionObservation(t, database, project, key, "generation", "2", second)
+	seedLegionObservation(t, database, project, key, "generation", "null", second.Add(time.Second))
+	seedLegionObservation(t, database, project, key, "generation", "2", second.Add(2*time.Second))
+	seedLegionObservation(t, database, project, other, "generation", "3", second)
+	seedLegionObservation(t, database, "OTHER", key, "generation", "3", second)
+	putStepOK(t, handler, key, uuid.NewString(), withFields(implementerStart(daemonSessionOf(project)), map[string]any{
+		"started_at": first,
+	}))
+	want := []any{
+		map[string]any{"generation": float64(1), "started_at": first.Format(time.RFC3339Nano)},
+		map[string]any{"generation": float64(2), "started_at": second.Format(time.RFC3339Nano)},
+	}
+	check := func() {
+		t.Helper()
+		if got := readBlockerEvidence(t, handler, key)["generations"]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("generation starts = %v, want %v", got, want)
+		}
+	}
+	check()
+	putStepOK(t, handler, key, uuid.NewString(), withFields(implementerStart(daemonSessionOf(project)), map[string]any{
+		"generation": 2, "started_at": second.Add(time.Minute),
+	}))
+	check()
+}
+
 func TestIssueBlockerEvidenceReadsReopenBeyondEventPageLimit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -2253,6 +2253,7 @@ const legionObservedClaim = z.object({
  * alone. */
 const legionObservedIssue = z.object({
   key: nonEmptyString,
+  generation: z.number().int().positive().optional(),
   phase: z.enum(LEGION_PHASES),
   stepRole: stepRole.optional(),
   tree: issueKey.optional(),
@@ -2289,14 +2290,13 @@ export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
  * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue:
- * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
- * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
- * defines). */
-const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;
+ * its phase, generation, tree, admission slot, what it waits on from a person, one role's claim,
+ * and the role of its running step at `step` or held from it. */
+const LEGION_STATE_FIELDS = [
+  "phase", "tree", "slot", "waitingOn", "claim", "stepRole", "generation",
+] as const;
 
-/** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
- * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, and the
- * running step's role. */
+/** Each field's value as the state route serves it at that issue (`legionIssue`). */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
@@ -2304,11 +2304,11 @@ const legionStateFieldValues = {
   waitingOn: legionWaitingOn,
   claim: z.enum(LEGION_CLAIM_STATES),
   stepRole: stepRole,
+  generation: z.number().int().positive(),
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment — and as
- * `old` on the issue's first write. */
+ * none, and as `old` on the issue's first write. */
 const legionStateValue = z
   .union([
     legionStateFieldValues.phase,
@@ -2317,6 +2317,7 @@ const legionStateValue = z
     legionStateFieldValues.waitingOn,
     legionStateFieldValues.claim,
     legionStateFieldValues.stepRole,
+    legionStateFieldValues.generation,
   ])
   .nullable();
 

@@ -21,7 +21,7 @@ type BlockerEvidence struct {
 	Dependents   []BlockerDependent  `json:"dependents"`
 }
 
-// BlockerGeneration records the first step's start, which may precede the first plan.
+// BlockerGeneration records the earlier of Dispatch's first observation and the first step's start.
 type BlockerGeneration struct {
 	Generation uint64    `json:"generation"`
 	StartedAt  time.Time `json:"started_at"`

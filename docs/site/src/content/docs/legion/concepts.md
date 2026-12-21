@@ -415,6 +415,7 @@ The turn uses the newest Dispatch reading of the blocker's status and links even
 It reads blockers it has never checked first, then those it checked least recently.
 Each merge must come from a branch of the repository it merges into, not from a fork, and land on that repository's default branch.
 The daemon counts only merges since the blocker last left `done`, or since the blocker was created if it never reopened.
+If the daemon cannot read a pull request linked on the blocker, merges do not end the wait.
 
 - For a blocker with a plan, the merges must land in the blocker's own repository.
   The plan in force must list every task's dependencies and at least one task that merges.
@@ -423,6 +424,7 @@ The daemon counts only merges since the blocker last left `done`, or since the b
   No pull request from that source branch in the blocker's repository can remain open.
 
 - A blocker that Legion runs without a plan still holds the wait until `done`.
+  This includes a next change without its own plan: merges from the previous generation do not count for it.
 
 - If the blocker has no plan and Legion does not run it, at least one pull request must meet the merge conditions.
   Dispatch must attribute or link the merged pull request to the blocker.

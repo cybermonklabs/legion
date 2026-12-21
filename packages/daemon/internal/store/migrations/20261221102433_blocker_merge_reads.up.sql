@@ -1,4 +1,9 @@
--- A prior daemon does not consult this cache. This migration carries no way back.
+-- A prior daemon does not consult these tables.
+-- blocker_merge_reads caches evidence.
+-- blocker_merge_acceptances stores durable state: acceptances for each dependent and generation.
+-- It also stores when the daemon first saw a provisional acceptance's blocker open again with incomplete evidence.
+--
+-- This migration carries no way back.
 
 create table blocker_merge_reads (
     project text not null,

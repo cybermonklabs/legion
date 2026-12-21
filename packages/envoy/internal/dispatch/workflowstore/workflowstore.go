@@ -252,7 +252,7 @@ type StepExperiment struct {
 // it, and its number. They are one value, so a run never holds or is written a repository without
 // its number, nor a number without its repository. A write's Repo "" or Number 0 states none of
 // that half, which the write refuses. The Legion daemon names a pull request only for a merge
-// run, using the pull request recorded when that run started.
+// run. It reads the pull request from that run's step start when it publishes the step record.
 type StepPullRequest struct {
 	Repo   string
 	Number int

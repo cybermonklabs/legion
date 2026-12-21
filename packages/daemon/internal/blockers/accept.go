@@ -20,9 +20,9 @@ func AcceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 }
 
 // AcceptStartedMerges records what ended each started issue's link waits. A provisional done
-// acceptance protects the slot until a current read decides it or the evidence age bound
-// passes after an attempted read could not decide an observed reopen. It reports if a new
-// judgement is needed.
+// acceptance protects the slot while the blocker has a mirror row, until a current read decides
+// it or the evidence age bound passes after an attempted read could not decide an observed reopen.
+// It reports if a new judgement is needed.
 func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issues []record.Issue, slots []record.Slot, facts record.LineFacts, now time.Time) (bool, error) {
 	if !store.BlockerMergesEnabled() {
 		return false, nil
@@ -50,7 +50,7 @@ func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 		if kind == "merge" || kind == "done" && !started {
 			continue
 		}
-		blocker := rows[key]
+		blocker, present := rows[key]
 		var merge *record.BlockerMerge
 		var linked, window bool
 		if started {
@@ -66,7 +66,7 @@ func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 				merged = append(merged, key)
 			case blocker.Status == record.DoneStatus:
 				closedAgain = append(closedAgain, key)
-			case linked && merge.Known:
+			case !present || linked && merge.Known:
 				refuted = append(refuted, key)
 			case blocker.Merge != nil:
 				unread = append(unread, key)

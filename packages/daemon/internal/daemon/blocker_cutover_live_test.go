@@ -165,11 +165,31 @@ func TestBlockerMergePublishedMergeStepStartsDependentLive(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("read %s's steps: %d %s", blocker, status, body)
 		}
-		var steps stepRecordsRead
+		var steps struct {
+			Tasks []struct {
+				Steps []struct {
+					ID          string `json:"id"`
+					Repo        string `json:"repo"`
+					PullRequest int    `json:"pull_request"`
+				} `json:"steps"`
+			} `json:"tasks"`
+		}
 		if err := json.Unmarshal(body, &steps); err != nil {
 			t.Fatal(err)
 		}
-		return slices.ContainsFunc(steps.records(), func(read stepRecordRead) bool { return read.ID == step.ID })
+		for _, task := range steps.Tasks {
+			for _, read := range task.Steps {
+				if read.ID != step.ID {
+					continue
+				}
+				if read.Repo != "acme/widgets" || read.PullRequest != number {
+					t.Fatalf("Dispatch step %s: repo=%q pull_request=%d; want repo=%q pull_request=%d",
+						step.ID, read.Repo, read.PullRequest, "acme/widgets", number)
+				}
+				return true
+			}
+		}
+		return false
 	})
 
 	r.github.merge(number, r.dispatchTime(t))
@@ -387,6 +407,10 @@ func (r *blockerCutoverLive) startAtDoneAndReopen(t *testing.T, number int) (blo
 	r.openDesign(t, dependent)
 	reopened := r.patchIssue(t, blocker, map[string]any{"status": "in_progress"})
 	r.awaitMirrored(t, blocker, reopened)
+	// The mirror can commit before its owed pass.
+	// Starting another root proves admission has judged the reopen without a controller tick.
+	witness := r.dependent(t, "admission after reopen", nil)
+	r.wantStarted(t, witness)
 	r.wantSlot(t, dependent)
 	r.wantAcceptance(t, dependent, blocker, "done")
 	return blocker, dependent

@@ -1,12 +1,15 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -14,7 +17,8 @@ type issueBlockerEvidence struct {
 	// CreatedAt provides the lower time bound when the issue has never reopened.
 	CreatedAt time.Time `json:"created_at"`
 	// ReopenedAt lists the moves out of done in event sequence order.
-	ReopenedAt  []time.Time              `json:"reopened_at" nullable:"false"`
+	ReopenedAt []time.Time `json:"reopened_at" nullable:"false"`
+	// Generations keeps the earliest recorded start of each generation, in generation order.
 	Generations []issueBlockerGeneration `json:"generations" nullable:"false"`
 	// Plans includes prior versions of a generation, not just its newest plan.
 	Plans        []issueBlockerPlan      `json:"plans" nullable:"false"`
@@ -101,16 +105,31 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 	if err != nil {
 		return nil, err
 	}
-	generations := []issueBlockerGeneration{}
+	rows, err = pool.Query(ctx, `
+		select observed.value::bigint, min(observed.observed_at)
+		from issues i join legion_observations observed
+			on observed.project = i.project_key and observed.issue_key = i.key
+		where i.key = $1 and observed.field = $2 and observed.value <> 'null'::jsonb
+		group by observed.value`, key, legion.FieldGeneration)
+	if err != nil {
+		return nil, err
+	}
+	starts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[issueBlockerGeneration])
+	if err != nil {
+		return nil, err
+	}
+	byGeneration := make(map[int64]time.Time, len(starts))
+	for _, start := range starts {
+		byGeneration[start.Generation] = start.StartedAt
+	}
 	merges := []issueBlockerMerge{}
 	for _, step := range steps {
 		if step.StartedAt == nil {
 			continue
 		}
 		startedAt := step.StartedAt.UTC()
-		// IssueSteps orders runs by generation and then by start.
-		if len(generations) == 0 || generations[len(generations)-1].Generation != step.Generation {
-			generations = append(generations, issueBlockerGeneration{Generation: step.Generation, StartedAt: startedAt})
+		if first, ok := byGeneration[step.Generation]; !ok || startedAt.Before(first) {
+			byGeneration[step.Generation] = startedAt
 		}
 		if step.Kind == workflowstore.StepKindMerge && step.PullRequest != nil {
 			merges = append(merges, issueBlockerMerge{
@@ -119,6 +138,13 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 			})
 		}
 	}
+	generations := make([]issueBlockerGeneration, 0, len(byGeneration))
+	for generation, startedAt := range byGeneration {
+		generations = append(generations, issueBlockerGeneration{Generation: generation, StartedAt: startedAt.UTC()})
+	}
+	slices.SortFunc(generations, func(a, b issueBlockerGeneration) int {
+		return cmp.Compare(a.Generation, b.Generation)
+	})
 
 	requests, err := s.deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
 	if err != nil {
