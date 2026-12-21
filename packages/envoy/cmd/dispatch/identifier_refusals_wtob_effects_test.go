@@ -3769,11 +3769,13 @@ func wtobFxImages(tables map[string][]r4TableRow, table string) []map[string]any
 }
 
 // wtobFxBOnlyFacts is what WB-18's rows bind to on B's side: its own build, its window and its
-// tables.
+// tables, and each side's rows after the window (identifierWToBCase.LeftAfter and RightAfter), nil
+// where a side kept none.
 type wtobFxBOnlyFacts struct {
-	own    string
-	window identifierTimeWindow
-	tables map[string][]r4TableRow
+	own           string
+	window        identifierTimeWindow
+	tables        map[string][]r4TableRow
+	wAfter, after map[string]identifierSnapshotTable
 }
 
 // wtobFxBOnly takes out each table of WB-18 that B holds and W's schema lacks, every row held to
@@ -3797,7 +3799,7 @@ func wtobFxBOnly(wTables map[string][]r4TableRow, facts wtobFxBOnlyFacts, out *i
 		case "server_process_rank_lock_order":
 			err = wtobFxRankLockOrders(rows, facts.tables)
 		case "artifact_version_counts":
-			err = wtobFxArtifactVersionCounts(rows, facts.tables)
+			err = wtobFxArtifactVersionCounts(rows, facts, wTables)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", table, err)
@@ -3849,37 +3851,98 @@ func wtobFxRankLockOrders(rows []r4TableRow, tables map[string][]r4TableRow) err
 }
 
 // wtobFxArtifactVersionCounts holds each row to the artifact_versions insert trigger that keeps it
-// (store/migrations/20261203071001_artifact_versions_version_count_triggers.up.sql:27 at B): a row
-// added for a document the window created, whose version_count is the number of that document's
-// artifact_versions rows the window added. A count of a document the window did not create, a
-// changed or deleted count, is a gap.
-func wtobFxArtifactVersionCounts(rows []r4TableRow, tables map[string][]r4TableRow) error {
+// (store/migrations/20261203071001_artifact_versions_version_count_triggers.up.sql:27 at B):
+//   - a row added for a document the window created, whose version_count is the number of that
+//     document's artifact_versions rows the window added;
+//   - a row changed for a document the window added versions to, with version_count alone moved,
+//     by exactly those versions, to the number of the document's versions in B's rows after the
+//     window, where W's window added as many versions to the document of the same issue and slug.
+//
+// A count of any other document, another column, or a deleted count is a gap.
+func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTables map[string][]r4TableRow) error {
 	created := map[string]bool{}
-	for _, row := range tables["artifacts"] {
+	for _, row := range facts.tables["artifacts"] {
 		if wtobFxOperation(row) == "added" {
 			created[wtobFxText(wtobFxImage(row, "after")["id"])] = true
 		}
 	}
-	versions := map[string]int64{}
-	for _, row := range tables["artifact_versions"] {
-		if wtobFxOperation(row) == "added" {
-			versions[wtobFxText(wtobFxImage(row, "after")["artifact_id"])]++
+	added := func(tables map[string][]r4TableRow) map[string]int64 {
+		out := map[string]int64{}
+		for _, row := range tables["artifact_versions"] {
+			if wtobFxOperation(row) == "added" {
+				out[wtobFxText(wtobFxImage(row, "after")["artifact_id"])]++
+			}
 		}
+		return out
+	}
+	versions, wVersions := added(facts.tables), added(wTables)
+	stored := map[string]int64{}
+	for _, row := range facts.after["artifact_versions"].Rows {
+		stored[wtobFxSnapshotText(row, "artifact_id")]++
+	}
+	places, wDocuments := wtobFxDocumentPlaces(facts.after), map[string]string{}
+	for id, place := range wtobFxDocumentPlaces(facts.wAfter) {
+		wDocuments[place] = id
 	}
 	for _, row := range rows {
 		after := wtobFxImage(row, "after")
 		artifact := wtobFxText(after["artifact_id"])
 		count, _ := wtobFxInt(after["version_count"])
-		switch {
-		case wtobFxOperation(row) != "added" || len(after) != 2:
-			return fmt.Errorf("a row is not one the window added with artifact_id and version_count alone")
-		case !created[artifact]:
-			return fmt.Errorf("a count names a document the window did not create")
-		case count != versions[artifact]:
-			return fmt.Errorf("a count of %d is not the %d versions the window added to its document", count, versions[artifact])
+		switch op := wtobFxOperation(row); op {
+		case "added":
+			switch {
+			case len(after) != 2:
+				return fmt.Errorf("a row is not one the window added with artifact_id and version_count alone")
+			case !created[artifact]:
+				return fmt.Errorf("a count names a document the window did not create")
+			case count != versions[artifact]:
+				return fmt.Errorf("a count of %d is not the %d versions the window added to its document", count, versions[artifact])
+			}
+		case "changed":
+			before := wtobFxImage(row, "before")
+			prior, _ := wtobFxInt(before["version_count"])
+			place, placed := places[artifact]
+			wDocument, paired := wDocuments[place]
+			switch {
+			case len(after) != 2 || len(before) != 2 || wtobFxText(before["artifact_id"]) != artifact:
+				return fmt.Errorf("a changed count changes a column other than version_count")
+			case versions[artifact] == 0:
+				return fmt.Errorf("a count changed in a window that added no version to its document")
+			case count != prior+versions[artifact]:
+				return fmt.Errorf("a count moved from %d to %d, where the window added %d versions to its document", prior, count, versions[artifact])
+			case facts.after["artifact_versions"].Rows == nil:
+				return fmt.Errorf("B's rows after the window hold no artifact_versions, so nothing shows a count is its document's")
+			case count != stored[artifact]:
+				return fmt.Errorf("a count of %d is not the %d versions of its document in B's rows after the window", count, stored[artifact])
+			case !placed || !paired:
+				return fmt.Errorf("a count's document has no document of the same issue and slug in W's rows after the window")
+			case wVersions[wDocument] != versions[artifact]:
+				return fmt.Errorf("W's window added %d versions to the document, where B's added %d", wVersions[wDocument], versions[artifact])
+			}
+		default:
+			return fmt.Errorf("a row was %s, where the entry permits a count added for a created document or moved by the versions the window added", op)
 		}
 	}
 	return nil
+}
+
+// wtobFxSnapshotText is column of a snapshot row as text, "" where it holds no JSON string.
+func wtobFxSnapshotText(row map[string]json.RawMessage, column string) string {
+	var text string
+	if json.Unmarshal(row[column], &text) != nil {
+		return ""
+	}
+	return text
+}
+
+// wtobFxDocumentPlaces is, by document id, the issue and slug of each document in rows after a
+// window, which pair a document of one side with the other side's.
+func wtobFxDocumentPlaces(after map[string]identifierSnapshotTable) map[string]string {
+	out := map[string]string{}
+	for _, row := range after["artifacts"].Rows {
+		out[wtobFxSnapshotText(row, "id")] = wtobFxSnapshotText(row, "issue_key") + "/" + wtobFxSnapshotText(row, "slug")
+	}
+	return out
 }
 
 // wtobFxTextTreeBuilds holds each row to one of its two writers: RecordBuild, B's own build commit
@@ -4111,7 +4174,7 @@ func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if own == "" {
 		own = b.BuildCommit
 	}
-	return wtobFxBOnly(w.Tables, wtobFxBOnlyFacts{own: own, window: b.Window, tables: b.Tables}, out)
+	return wtobFxBOnly(w.Tables, wtobFxBOnlyFacts{own: own, window: b.Window, tables: b.Tables, wAfter: c.LeftAfter, after: c.RightAfter}, out)
 }
 
 func wtobWB18Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
@@ -4121,7 +4184,7 @@ func wtobWB18Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 			break
 		}
 	}
-	return wtobFxBOnly(c.W.Tables, wtobFxBOnlyFacts{own: own, window: c.B.Window, tables: c.B.Tables}, out)
+	return wtobFxBOnly(c.W.Tables, wtobFxBOnlyFacts{own: own, window: c.B.Window, tables: c.B.Tables, wAfter: c.LeftAfter, after: c.RightAfter}, out)
 }
 
 // wtobFxVersionRule permits a version column that W stamps w and B stamps b; equal values pass on.
