@@ -7,13 +7,18 @@ package api
 // GIN filtered to the documents read there, and tests and ranks on artifact_versions.search at the
 // state's number, the bytes document_search.search holds for that version.
 
-// documentSearchChunkArm is the documents read from their state whose chunks hold a lexeme of words,
-// a tsquery: a chunk is read only through the digest its document's complete state names for its
-// bucket, so a chunk a build in flight wrote is never a candidate.
-func documentSearchChunkArm(words string) string {
+// documentSearchChunkCandidates is the documents whose complete state names a chunk holding a lexeme
+// of words, a tsquery: a chunk is read only through the digest its document's complete state names
+// for its bucket, so a chunk a build in flight wrote is never a candidate.
+func documentSearchChunkCandidates(words string) string {
 	return `select s.artifact_id from document_search_chunks c
   join document_search_state s on s.artifact_id = c.artifact_id and s.buckets = c.buckets and s.digests[c.bucket + 1] = c.digest
- where c.lexemes @@ ` + words + `
+ where c.lexemes @@ ` + words
+}
+
+// documentSearchChunkArm is documentSearchChunkCandidates of the documents read from their state.
+func documentSearchChunkArm(words string) string {
+	return documentSearchChunkCandidates(words) + `
    and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)`
 }
 
@@ -59,7 +64,8 @@ func documentSearchCurrent(withSearch bool) string {
 // its document's lexemes, so the chunk arm takes a document holding any word of the query: its
 // querytree, which reads a negated part as true, with each & and phrase operator made |. A query
 // whose querytree is T has no word an index can answer, and every state is read, as the legacy GIN
-// reads every row for it.
+// reads every row for it. The state arm tests the reading rule once for each document, so its chunk
+// candidates are read without it.
 func documentSearchMatching(tsq string) string {
 	tree := `querytree(` + tsq + `)`
 	words := `regexp_replace(` + tree + `, ' (&|<[0-9]*-?>) ', ' | ', 'g')::tsquery`
@@ -69,7 +75,7 @@ func documentSearchMatching(tsq string) string {
    where not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)`
 	return `(` + state + `
      and ` + tree + ` <> 'T'
-     and s.artifact_id in (` + documentSearchChunkArm(words) + `)
+     and s.artifact_id in (` + documentSearchChunkCandidates(words) + `)
   union all
   ` + state + `
      and ` + tree + ` = 'T'

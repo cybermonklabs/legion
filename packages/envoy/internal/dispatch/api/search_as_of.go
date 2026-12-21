@@ -545,20 +545,34 @@ const searchAsOfAskDocumentSession = `(
 // of the cut: artifact_deletions is the shadow there, whose deleted_at is the mark the document
 // held at the cut (asof.artifactDeletionsShadow), so a document deleted after the cut is found and
 // one deleted at the cut is not.
+//
+// The first arm reads its candidates once into a materialized CTE, and the issues and projects at the
+// cut once for the keys those candidates name: the planner estimates a word's matches through q,
+// which hides the word, at a few rows, and with the shadows joined in the arm's own FROM list a plan
+// can then read the issue and the project at the cut again for every candidate.
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
-	return columns + `
-    from ` + documentSearchMatching("(select q.tsq from q)") + ` v
-    join artifacts a on a.id = v.artifact_id
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
-		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
+	return `  (with cut_document_hits as materialized (
+    select v.artifact_id, v.created_at, v.search, a.issue_key, a.slug, a.name, a.created_by, a.project_key
+      from ` + documentSearchMatching("(select q.tsq from q)") + ` v
+      join artifacts a on a.id = v.artifact_id, q
+     where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+       and v.search @@ q.tsq and v.created_at <= ` + cut + `),
+  cut_document_issues as materialized (
+    select i.* from (select distinct h.issue_key from cut_document_hits h where h.issue_key is not null) k
+    cross join lateral (select * from issues i where i.key = k.issue_key) i),
+  cut_document_projects as materialized (select p.* from projects p where p.key in (select h.project_key from cut_document_hits h))
+` + columns + `
+    from cut_document_hits v
+    cross join lateral (select v.artifact_id as id, v.issue_key, v.slug, v.name, v.created_by) a
+    left join cut_document_issues i on i.key = a.issue_key
+    join cut_document_projects p on p.key = v.project_key, q
+   where ` + searchOneProject.ofReadable("p.key") +
+		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `)
   union all
 ` + columns + `
     from ` + documentSearchCurrent(false) + ` d
