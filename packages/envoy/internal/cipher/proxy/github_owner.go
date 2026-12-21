@@ -188,8 +188,9 @@ func (l githubOwnerLookup) RepositoriesOfNodes(ctx context.Context, secret route
 
 // askNodeRepositories is one read of nodeRepositoriesQuery under token: GitHub's status, and for a
 // 200 the token's account, each node it answered, by id, and pull's head where pull is not nil. An
-// error is a call that did not happen, in upstreamReason's words, or a 200 whose answer is not a
-// list of one node or null per id.
+// error is a call that did not happen, in upstreamReason's words, or a 200 whose answer holds no
+// data (GitHub's answer to a token whose GraphQL budget is spent, which says nothing of the ids or
+// the pull request asked about) or is not a list of one node or null per id.
 func (s *Server) askNodeRepositories(ctx context.Context, ids []string, pull *githubPull, token string) (int, githubNodeRead, error) {
 	variables := map[string]any{"ids": append([]string{}, ids...), "pull": pull != nil, "owner": "", "name": "", "number": 0}
 	if pull != nil {
@@ -218,25 +219,26 @@ func (s *Server) askNodeRepositories(ctx context.Context, ids []string, pull *gi
 	type named struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	}
-	var decoded struct {
-		Data struct {
-			Viewer struct {
-				Login string `json:"login"`
-			} `json:"viewer"`
-			Nodes []*struct {
-				Typename       string `json:"__typename"`
-				NameWithOwner  string `json:"nameWithOwner"`
-				Repository     *named `json:"repository"`
+	type nodesData struct {
+		Viewer struct {
+			Login string `json:"login"`
+		} `json:"viewer"`
+		Nodes []*struct {
+			Typename       string `json:"__typename"`
+			NameWithOwner  string `json:"nameWithOwner"`
+			Repository     *named `json:"repository"`
+			HeadRepository *named `json:"headRepository"`
+		} `json:"nodes"`
+		Pull *struct {
+			PullRequest *struct {
 				HeadRepository *named `json:"headRepository"`
-			} `json:"nodes"`
-			Pull *struct {
-				PullRequest *struct {
-					HeadRepository *named `json:"headRepository"`
-				} `json:"pullRequest"`
-			} `json:"pull"`
-		} `json:"data"`
+			} `json:"pullRequest"`
+		} `json:"pull"`
 	}
-	if json.NewDecoder(read).Decode(&decoded) != nil || len(decoded.Data.Nodes) != len(ids) {
+	var decoded struct {
+		Data *nodesData `json:"data"`
+	}
+	if json.NewDecoder(read).Decode(&decoded) != nil || decoded.Data == nil || len(decoded.Data.Nodes) != len(ids) {
 		return answer.StatusCode, githubNodeRead{}, errors.New("GitHub's answer for the node ids could not be read")
 	}
 	nodes := githubNodeRead{viewer: decoded.Data.Viewer.Login, nodes: map[string]githubNode{}}
