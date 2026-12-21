@@ -1106,10 +1106,14 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 			}
 			rows := rep.rows()
 			if c.verdict == "" {
-				if want := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits over the whole window, and over %s, judged alone", rows, spanWords); verdict != nil || !strings.Contains(text, want) {
+				if want := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits over the whole window, and over %s, judged alone, each value set over the whole window alone", rows, spanWords); verdict != nil || !strings.Contains(text, want) {
 					t.Fatalf("the control's verdict is %v, want %q:\n%s", verdict, want, text)
 				}
 				return
+			}
+			// The last span counts its routes, filters and forms: its value sets are readings.
+			if strings.Contains(c.verdict, spanWords) {
+				rows = rep.Last.rows()
 			}
 			if want := fmt.Sprintf(c.verdict, rows); verdict == nil || verdict.Error() != want {
 				t.Fatalf("the verdict is %v, want %q:\n%s", verdict, want, text)
@@ -1479,19 +1483,40 @@ func TestTheV2FormsJudgeSeparatesValueLatencyAndMissingValues(t *testing.T) {
 			if err := rep.withLastSpan(lines, &mix, end); err != nil {
 				t.Fatal(err)
 			}
-			rep.judgeRows(true)
-			rep.Last.judgeRows(true)
+			whole := rep.judgeRows(true)
+			last := rep.Last.judgeRows(true)
 			if aggregate := rowNamed(t, rep.Forms, "v2-priority"); aggregate.P95Ms != 40 || len(aggregate.Failures) != 0 {
 				t.Fatalf("aggregate should pass while siblings hide the defect: %+v", aggregate)
 			}
-			for _, rows := range [][]issueListRow{rep.Values, rep.Last.Values} {
-				value := rowNamed(t, rows, "v2-priority/none")
-				if got := strings.Join(value.Failures, "; "); (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
-					t.Fatalf("none value failures %q, want %q", got, tc.want)
+			value := rowNamed(t, rep.Values, "v2-priority/none")
+			if got := strings.Join(value.Failures, "; "); (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+				t.Fatalf("none value failures over the whole window %q, want %q", got, tc.want)
+			}
+			// Over the last span a value set is a reading: the same lines there carry no failure.
+			reading := rowNamed(t, rep.Last.Values, "v2-priority/none")
+			if len(reading.Failures) != 0 {
+				t.Fatalf("none value failures over the last span %q, want none: a value set is judged over the whole window alone", reading.Failures)
+			}
+			if !tc.gone && (value.Completed != 100 || value.P50Ms != 40 || reading.Completed != 100) {
+				t.Fatalf("none value did not retain its own count/percentiles: whole %+v, last span %+v", value, reading)
+			}
+			others := func(r *issueListReport) int {
+				n := 0
+				for _, rows := range [][]issueListRow{r.Routes, r.Classes, r.Forms} {
+					for _, row := range rows {
+						if len(row.Failures) > 0 {
+							n++
+						}
+					}
 				}
-				if !tc.gone && (value.Completed != 100 || value.P50Ms != 40) {
-					t.Fatalf("none value did not retain its own count/percentiles: %+v", value)
-				}
+				return n
+			}
+			wantWhole := others(&rep)
+			if tc.want != "" {
+				wantWhole++
+			}
+			if whole != wantWhole || last != others(rep.Last) {
+				t.Errorf("%d rows fail over the whole window and %d over the last span; want %d and %d: a value set counts over the whole window alone", whole, last, wantWhole, others(rep.Last))
 			}
 			var out strings.Builder
 			_ = issueListVerdict(&out, &rep, true, true, false)

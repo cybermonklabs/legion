@@ -425,10 +425,11 @@ var v2CutRoots = `v2_cut_roots as (
 
 // issueChainFilterTermsV2Stored are the stored texts' advances and priority terms, which a plain
 // /api/v2 read sends once the fills of priority_members and issue_resolved read done
-// (answerIssueListV2): `advancing` and `advances_originating`, which the advances arm tests as the
-// walking texts' (issueListAdvancesFilter), and the priority term the stored texts' priority arm
-// tests (issuePlainStoredFilterArmsV2): `priority_keys`, every issue whose priority as the reader
-// resolves it is one the request names, or none where it asks for none, or where drops
+// (answerIssueListV2): `advancing` and `advances_originating`, which the stored texts' advances arm
+// tests (issueListAdvancesFilterV2Stored, whose advances=none probes priority_members by each
+// issue's key over the same arms in place of `advancing`), and the priority term the stored texts'
+// priority arm tests (issuePlainStoredFilterArmsV2): `priority_keys`, every issue whose priority as
+// the reader resolves it is one the request names, or none where it asks for none, or where drops
 // `priority_drop`, every other issue (priorityStoredSideV2). Each is the answer of one of two
 // reads, which the reader decides:
 //
@@ -516,6 +517,29 @@ var issueChainWalksV2Stored = v2CutRoots + `, advances_tainted as (
 		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
 		where c.priority is null and t.depth < ` + parentDepthCapSQL + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
 	)`
+
+// issueListAdvancesFilterV2Stored is issueListAdvancesFilter for a stored text
+// (issuePlainStoredFilterArmsV2), over issueChainWalksV2Stored's terms. Its advances=none arm ($12)
+// probes priority_members by the key of each issue the scan keeps, in advancing's two arms, rather
+// than testing the issue against advancing, which holds every live membership of every project:
+// built and hashed for each read, that term cost about 70% of the read of the largest project's
+// reader on ten times the data. The probe joins no live priority node, since with $12 set
+// issueAdvancesAskedV2 keeps only the live priorities' ids. It tests a membership against
+// advances_tainted by `not in`, which Postgres hashes once for every issue it probes, where a
+// `not exists` there lets the generic plan rescan the walk's rows for each membership; neither
+// side holds a null, so both keep the same rows. The named arm reads advancing only where the
+// request names a priority or asks for all ($11, $13), a test of the arguments alone, which the
+// plan made for advances=none's folds away, so that plan builds no advancing.
+var issueListAdvancesFilterV2Stored = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
+		       or (not $15::boolean and (((cardinality($11::text[]) > 0 or $13::boolean)
+		               and i.key in (select key from advancing where named or $13::boolean))
+		           or ($12::boolean
+		               and not exists (select 1 from priority_members m
+		                   where m.issue_key = i.key and ` + v2ReaderSeesEveryProject + ` and ` + issueAdvancesAskedV2 + `)
+		               and not exists (select 1 from priority_members m
+		                   where m.issue_key = i.key and ` + v2ReaderCuts + ` and ` + issueAdvancesAskedV2 + `
+		                     and (m.issue_key, m.priority_id) not in (select t.key, t.priority from advances_tainted t)))))
+		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
 
 // priorityStoredSideV2 is the stored texts' priority term: priority_keys, the stored rows of the
 // issues whose priority as the reader resolves it the request asks for, or where drops
@@ -642,7 +666,7 @@ func issuePlainStoredFilterArmsOver(drops bool, windows issueListWindows) string
 		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or ` + test + `)
 		  and ` + windows.closed + `
-		  and ` + issueListAdvancesFilter + `
+		  and ` + issueListAdvancesFilterV2Stored + `
 		  and ` + windows.updatedTo + `
 		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
 }

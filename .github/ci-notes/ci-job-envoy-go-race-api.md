@@ -36,6 +36,13 @@ times, or that over 8 where it runs beside others, and the three groups model 35
 that runs alone is still the floor of its leg, and the longest is now that one at 95 s, so three
 legs are far from it.
 
+The `/api/v2` issue list's tests then added a fourth target, `api_group3_test`. On a remote arm64
+runner of four CPUs under the CI config, the three targets took 559.7 to 596.9 s, 493.4 to
+520.9 s and 637.0 to 687.7 s with those tests, so their sum passed three times their base's
+slowest target (`api_test`, 545.8 and 605.2 s), and no spread over three targets kept each at or
+under it. The groups were dealt again over three named groups and the last from two such runs
+(the Times line of `test_groups.bzl`), at 375 modelled seconds a named group.
+
 The groups are `packages/envoy/internal/dispatch/api/test_groups.bzl`, one `go_test_part` target
 per earlier group and the package's own `api_test` skipping them so it runs the last group and any
 test added later, under the rules in
@@ -44,7 +51,7 @@ in one target, held by `.github/scripts/go_name_lists.py` (rules 1, 4 and 5), an
 `-test.run` on each part. Each group is a test target of its own, so the partition of its class
 can place each in a leg of its own.
 
-The package's `EXPECTED_SKIPS` lines name tests of all three targets. Each target runs the
+The package's `EXPECTED_SKIPS` lines name tests of every target. Each target runs the
 database-skip count over its own log after its tests pass, as its
 `check` (bazel/go/defs.bzl): packages/envoy/scripts/database-skips-check.sh feeds the target's own
 `test.log` to `packages/envoy/scripts/database-skips.sh --report` with that target's own

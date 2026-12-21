@@ -2452,7 +2452,8 @@ load_step
 // The reads the harness sends write their lines of Dispatch's log here by their User-Agent, so the
 // report judges the reads v2_gate_reads sent: one read over the bound beside two within it passes,
 // and a median over the bound fails, as do a judged read not answered 200 and a page whose judged
-// reads are not all in the log.
+// reads are not all in the log. A read whose median is over 235 ms is named apart, and one at 235 ms
+// is not.
 func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 	source, err := os.ReadFile(heapOnlyScript)
 	if err != nil {
@@ -2463,12 +2464,13 @@ func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 		t.Fatal("cannot load the harness functions")
 	}
 	for _, tc := range []struct {
-		name, elapsed, status, lost, verdict string
+		name, elapsed, status, lost, verdict, referred string
 	}{
-		{"one read over the bound beside two within it", "400 250 310 260", "200", "", "pass"},
-		{"the median over the bound", "250 250 305 320", "200", "", "fail"},
-		{"a judged read not answered 200", "250 250 260 270", "500", "", "fail"},
-		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", "fail"},
+		{"one read over the bound beside two within it", "400 250 310 260", "200", "", "pass", "1"},
+		{"a median at the referral line", "400 230 235 240", "200", "", "pass", "0"},
+		{"the median over the bound", "250 250 305 320", "200", "", "fail", "1"},
+		{"a judged read not answered 200", "250 250 260 270", "500", "", "fail", "1"},
+		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", "fail", "0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -2513,6 +2515,7 @@ printf '%s\n' '{"table":"issue_resolved_fill","done":false,"cursor":"c","when":"
 printf '{"profile":"tenfold","issues":1,"open":1,"events":1,"largest_project":"P01","projects":[{"issues":1}],"largest_project_reader":"person-11"}' >"$out/issue-list-corpus.json"
 printf 'version: PostgreSQL 18\n' >"$out/database.txt"
 v2_explain_report
+jq -r '[.priority_gate.reads[] | select(.fills == "done" and .referred)] | length' "$out/explain-v2.json"
 jq -r .priority_gate.verdict "$out/explain-v2.json"
 `
 			scriptPath := filepath.Join(work, "run.sh")
@@ -2528,6 +2531,9 @@ jq -r .priority_gate.verdict "$out/explain-v2.json"
 			lines := strings.Split(strings.TrimSpace(string(output)), "\n")
 			if verdict := lines[len(lines)-1]; verdict != tc.verdict {
 				t.Fatalf("the gate's verdict %q, want %q:\n%s", verdict, tc.verdict, output)
+			}
+			if referred := lines[len(lines)-2]; referred != tc.referred {
+				t.Fatalf("the gate named %s reads with the fills done apart over 235 ms, want %s:\n%s", referred, tc.referred, output)
 			}
 		})
 	}
