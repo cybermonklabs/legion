@@ -151,6 +151,9 @@ type Ledger struct {
 	// anchors holds, per document, the anchored ask and comment rows this transaction writes, as
 	// they will stand (RegisterPendingAnchor), in the order they were first registered.
 	anchors map[string][]*PendingAnchor
+	// refreshes are the refreshes that moved the anchor of a row registered with OwnEvent, each
+	// with the event its caller gives (AnchorRefreshes), in the order they ran.
+	refreshes []*AnchorRefresh
 	// approvals holds, per document, its approval request as this transaction's queued writes
 	// leave it (recordPendingApproval): the row its version write moved to that version
 	// (MoveApprovalAsk), edited_at included, and the answered row where its carry answered the
@@ -642,14 +645,12 @@ type PendingAnchor struct {
 	Anchor model.Anchor
 	// Open says whether a refresh refreshes the row: an open ask, an unresolved comment.
 	Open bool
-	// Event prepares the row's anchor-refresh event (ask.anchor_refreshed,
-	// comment.anchor_refreshed). A refresh that moves the row's anchor calls it in the read phase,
-	// in tx, to read what the event needs, and calls the builder it returns while the write phase
-	// builds its batch, with the anchor refreshed to. That is before any queued statement has run,
-	// so the builder uses only what the read phase read and does only the light work of a step.
-	// Nil reads the row from the table in the read phase, as the refresh reads a stored row, which
-	// only a row the table already holds can be.
-	Event func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	// OwnEvent says the caller that registered the row gives its anchor-refresh event itself
+	// (comment.anchor_refreshed): a refresh that moves the row's anchor hands it back
+	// (AnchorRefreshes) rather than read the row by id, since the table holds the row as the
+	// transaction writes it only once Commit has run. A row a refresh registers again after moving
+	// a stored row's anchor, which the table holds, has no OwnEvent and is read from the table.
+	OwnEvent bool
 }
 
 // RegisterPendingAnchor records row, an anchored ask or comment row the caller has queued a write
@@ -679,6 +680,47 @@ func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 		return nil
 	}
 	return ledger.anchors[artifactID]
+}
+
+// AnchorRefresh is a refresh of this transaction that moved the anchor of a row registered with
+// OwnEvent: the row's id and the anchor the refresh writes. The refresh's step appends the row's
+// event in its own place among the refresh's events, the one its caller gives (Give) before
+// Commit; a step whose event no caller gave fails the write phase.
+type AnchorRefresh struct {
+	ID     string
+	Anchor model.Anchor
+	event  *model.Event
+}
+
+// Give is the event the refresh's step appends for the row.
+func (r *AnchorRefresh) Give(event model.Event) {
+	r.event = &event
+}
+
+// AnchorRefreshes are the refreshes of this transaction so far that moved the anchor of id, a row
+// registered with OwnEvent, and whose event no caller has given, in the order they ran.
+func (l *Ledger) AnchorRefreshes(id string) []*AnchorRefresh {
+	var owed []*AnchorRefresh
+	for _, refresh := range l.refreshes {
+		if refresh.ID == id && refresh.event == nil {
+			owed = append(owed, refresh)
+		}
+	}
+	return owed
+}
+
+// handBack records that a refresh moved the anchor of id, a row registered with OwnEvent, to
+// anchor (AnchorRefreshes), and answers what the refresh's step appends in its place: the event
+// the caller gives it.
+func (l *Ledger) handBack(id string, anchor model.Anchor) func() (model.Event, error) {
+	refresh := &AnchorRefresh{ID: id, Anchor: anchor}
+	l.refreshes = append(l.refreshes, refresh)
+	return func() (model.Event, error) {
+		if refresh.event == nil {
+			return model.Event{}, fmt.Errorf("the refresh that moved the anchor of %s was given no event (AnchorRefresh.Give)", id)
+		}
+		return *refresh.event, nil
+	}
 }
 
 // RegisterPendingArtifact records address as the address of artifactID, an artifacts row this
@@ -1558,6 +1600,7 @@ func (l *Ledger) Discard() {
 	l.owedAuthors = nil
 	l.askAuthors = nil
 	l.anchors = nil
+	l.refreshes = nil
 	l.approvals = nil
 	l.reviews = nil
 	l.settledAsks = nil

@@ -288,7 +288,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	// events and the document writes are queued on the ledger and run as one batch at its commit,
 	// in the order made (INFRA-636), as the close and the reopen this stands in for run them.
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	var closed, owesSettlement bool
 	var open, withdrawn int
 	// The issue's owner lock, then its read in a statement of its own (store.LockOwnerAndRead).

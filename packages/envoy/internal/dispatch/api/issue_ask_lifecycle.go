@@ -518,7 +518,7 @@ func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, wi
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	var closed bool
 	// The issue's owner lock, then its read in a statement of its own (store.LockOwnerAndRead). The
 	// sweep's document writes are queued for its commit: it writes nothing else.
