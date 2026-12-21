@@ -814,9 +814,9 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 // answered while every row was whole: status, headers and body, but for the members
 // deltaVolatileMembers names with their reasons. So the text, the size, the single-version sha256,
 // the list sha256 (absent for a document), the as-of search hits, ranks and snippets and the
-// related terms are each the whole row's. The going items'
-// text, read through goingItemText as going_items_test.go reads it, gives each document's newest
-// version and the issue's embedding text as before the change. Last, an approval made after the
+// related terms are each the whole row's. The going items' text, read through goingItemText for a
+// hit that names a block of each document's newest version, gives the passage around that block
+// and the issue's fields as before the change. Last, an approval made after the
 // change pins the hash of the whole text, as bob's approval made before it did.
 func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	t.Parallel()
@@ -845,12 +845,16 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		ids = append(ids, artifact.id)
 	}
 	documentSearch := deltaDocumentSearchRows(t, rig.database, ids)
-	// The going items' text of every document and of the issue, read while every row is whole. An
-	// error is reported in the row of its own below, after the first assertion.
+	// The going items' text of every document and of the issue, read while every row is whole. A
+	// document hit is given its version's text only where it names a block (goingItemTextQuery's
+	// passage), so each names a block of its newest version. An error is reported in the row of its
+	// own below, after the first assertion.
 	goingHits := []going.Hit{{Kind: "issue", ID: world.issue}}
+	goingBlocks := map[string]string{}
 	for _, artifact := range world.artifacts {
 		if !artifact.file {
-			goingHits = append(goingHits, going.Hit{Kind: "document", ID: artifact.id})
+			goingBlocks[artifact.id] = deltaNewestBlock(t, rig.database, artifact)
+			goingHits = append(goingHits, going.Hit{Kind: "document", ID: artifact.id, Block: goingBlocks[artifact.id]})
 		}
 	}
 	goingWhole, goingWholeErr := goingItemText(t.Context(), rig.database.Pool, goingHits, contracts.GoingHitRuneMax)
@@ -1075,20 +1079,24 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		if goingWholeErr != nil {
 			t.Fatalf("goingItemText while every row was whole: %v", goingWholeErr)
 		}
-		// Each document's text is its newest version, which the chain rule keeps whole, cut to
-		// the runes an answer is shown.
+		// A document hit that names a block is given the passage around that block in its newest
+		// version, which the chain rule keeps whole, so the passage is a part of that version's text.
+		named := 0
 		for _, artifact := range world.artifacts {
-			if artifact.file {
+			block := goingBlocks[artifact.id]
+			if block == "" {
 				continue
 			}
+			named++
 			newest := artifact.whole[len(artifact.whole)-1]
-			runes := []rune(deref(newest.text))
-			want := string(runes[:min(len(runes), contracts.GoingHitRuneMax)])
 			key := going.Hit{Kind: "document", ID: artifact.id}.Key()
-			if got, held := goingWhole[key]; !held || got != want {
-				t.Errorf("%s: the going items' text read %q (held: %t) while every row was whole; want its newest version %d, %q",
-					artifact.row, got, held, newest.number, want)
+			if got, held := goingWhole[key]; !held || got.Passage == "" || !strings.Contains(deref(newest.text), got.Passage) {
+				t.Errorf("%s: the going items' passage around block %s read %q (held: %t) while every row was whole; want a part of its newest version %d, %q",
+					artifact.row, block, got.Passage, held, newest.number, deref(newest.text))
 			}
+		}
+		if named == 0 {
+			t.Errorf("no document hit names a block of its newest version, so goingItemText read no version's text")
 		}
 		if _, held := goingWhole[going.Hit{Kind: "issue", ID: world.issue}.Key()]; !held {
 			t.Errorf("the going items' text holds no text of the issue %s while every row was whole: %v", world.issue, goingWhole)
@@ -1151,6 +1159,29 @@ func deltaDocumentSearchRows(t *testing.T, database *store.Store, ids []string) 
 		t.Fatalf("read the document_search rows: %v", err)
 	}
 	return read
+}
+
+// deltaNewestBlock is a block of artifact whose latest stored text (document_block_texts) stands
+// in its newest version's text, which goingItemTextQuery reads a passage around, or "" for none.
+func deltaNewestBlock(t *testing.T, database *store.Store, artifact *deltaArtifact) string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select distinct on (block_id) block_id, coalesce(text, '') from document_block_texts
+		 where artifact_id = $1::uuid order by block_id, version desc`, artifact.id)
+	if err != nil {
+		t.Fatalf("read the block texts of %s: %v", artifact.row, err)
+	}
+	blocks, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, Text string }])
+	if err != nil {
+		t.Fatalf("read the block texts of %s: %v", artifact.row, err)
+	}
+	newest := deref(artifact.whole[len(artifact.whole)-1].text)
+	for _, block := range blocks {
+		if block.Text != "" && strings.Contains(newest, block.Text) {
+			return block.ID
+		}
+	}
+	return ""
 }
 
 // deltaCorruptText is version k of the corrupt row whose word is word: the word, a café (a
