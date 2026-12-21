@@ -82,7 +82,6 @@ go_library(
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/executor",
-        "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
