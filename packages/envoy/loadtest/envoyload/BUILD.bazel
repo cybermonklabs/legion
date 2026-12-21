@@ -201,6 +201,7 @@ go_test(
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
+        "//packages/envoy/topology",
         "@com_github_google_pprof//profile",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",

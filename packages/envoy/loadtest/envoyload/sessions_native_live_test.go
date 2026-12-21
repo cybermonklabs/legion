@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // nativeTestProject is the project of the test's contexts and of the sender's direct mail.
@@ -59,6 +60,22 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 	operators := rig.ConnectOperators(t, 0)
 	if _, err := ApplyNativeSetup(testwait.Context(t), operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20}); err != nil {
 		t.Fatalf("the run's native setup: %v", err)
+	}
+	control, err := operators.JetStream(topology.ControlStream).Stream(testwait.Context(t), topology.ControlStream)
+	if err != nil {
+		t.Fatalf("the setup's control stream before fan-out starts: %v", err)
+	}
+	if identity := control.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]; !native.ValidStreamID(identity) {
+		t.Fatalf("the setup's control stream has no valid identity: %q", identity)
+	}
+	notifications, err := operators.JetStream(bus.Stream).Stream(testwait.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("the setup's notifications stream before fan-out starts: %v", err)
+	}
+	config := notifications.CachedInfo().Config
+	if !config.DenyDelete || !config.DenyPurge || config.AllowMsgTTL {
+		t.Fatalf("the setup must retain notifications until their age: deny_delete=%t, deny_purge=%t, allow_msg_ttl=%t",
+			config.DenyDelete, config.DenyPurge, config.AllowMsgTTL)
 	}
 	for _, bucket := range nativeaccounts.ReaderBuckets {
 		stream := "KV_" + bucket
