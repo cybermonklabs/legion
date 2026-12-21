@@ -21,17 +21,17 @@ import (
 const mentionSupersededText = "not sent: a later attempt of this mention superseded it"
 
 // TestARelayGivesUpAnIntentAfterADay: a mention whose sends fail in the transport is tried again on
-// the outbox's back-off for a day, holding its key meanwhile, and is then given up
-// (dispatch://INFRA-7343, R2's Design, "the relay tries one intent at most 24 h"; plan v9, W1 and the
-// outcome table's transport row). The stand-in answers every send to s-day 503, as a listener that
-// is not up does. s-day holds issue T-1, so a person's later message on it goes to s-day's subject
-// as the claimant's copy, on the mention's key. The outbox runs resting on a timer clock nothing
-// moves but the test. The mention's first try fails and is backed off with its error recorded; the
-// later message reaches the issue's topic family and not s-day, behind the mention; the mention's
-// next try, once its back-off runs out, fails and is backed off again. Then the clock moves: the
-// intent's creation and its first try are put a day back, which is how the database's clock moved
-// a day ahead reads them. The expiry pass records the intent and its attempt failed with the last
-// error, without another send, and the key is released: the later message reaches s-day.
+// the outbox's back-off for a day, holding its key meanwhile, and is then given up: first tried
+// inside its first day, its bound is a day after its commit (model.DeliveryIntent.RetryDeadline).
+// The stand-in answers every send to s-day 503, as a listener that is not up does. s-day holds
+// issue T-1, so a person's later message on it goes to s-day's subject as the claimant's copy, on
+// the mention's key. The outbox runs resting on a timer clock nothing moves but the test. The
+// mention's first try fails and is backed off with its error recorded; the later message reaches
+// the issue's topic family and not s-day, behind the mention; the mention's next try, once its
+// back-off runs out, fails and is backed off again. Then the clock moves: the intent's creation
+// and its first try are put a day back, which is how the database's clock moved a day ahead reads
+// them. The expiry pass records the intent and its attempt failed with the last error, without
+// another send, and the key is released: the later message reaches s-day.
 func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

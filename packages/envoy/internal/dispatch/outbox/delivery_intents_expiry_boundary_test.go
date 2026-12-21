@@ -3,6 +3,8 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +20,11 @@ import (
 // Each path must settle an expired intent without sending, including one a previous relay tried
 // before losing its outcome. A fresh intent in the same scan or pass is the control that proves
 // this listener and that path can actually send. The batch and the pass run separately so neither
-// can conceal the other's result.
+// can conceal the other's result. The failure a person reads on the attempt names the hours of
+// the bound the intent passed (model.DeliveryIntent.RetryDeadline): 24 for one first tried in its
+// first day, and 72 for one whose bound is its window - one no relay tried, and one adopted 50
+// hours after its attempt opened and first tried at its adoption, whose window, from its attempt's
+// creation, ends before its first day does.
 func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"event batch", "intent pass"} {
@@ -26,10 +32,19 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 			name      string
 			tried     bool
 			lastError any
+			// committed is how many hours before the relay the intent was committed and, where
+			// tried, first tried; opened, where not zero, how many hours before it its attempt was.
+			committed, opened int
+			// hours is the bound the failure names, zero where it is the recorded failure.
+			hours int
 		}{
-			{name: "never tried"},
-			{name: "tried without a recorded answer", tried: true},
-			{name: "tried with a recorded failure", tried: true, lastError: "service starting"},
+			{name: "never tried", committed: 73, hours: 72},
+			{name: "tried without a recorded answer", tried: true, committed: 73, hours: 24},
+			{name: "tried with a recorded failure", tried: true, lastError: "service starting", committed: 73},
+			{
+				name:  "adopted 50 hours after its attempt opened, tried at its adoption without a recorded answer",
+				tried: true, committed: 23, opened: 73, hours: 72,
+			},
 		} {
 			t.Run(path+"/"+prior.name, func(t *testing.T) {
 				t.Parallel()
@@ -42,12 +57,20 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				fresh := requireCommittedIntents(t, rig.database, freshPost, 1)[0]
 				if _, err := rig.database.Pool.Exec(t.Context(), `
 					update delivery_intents
-					set created_at = now() - interval '73 hours',
-					    first_tried_at = case when $2 then now() - interval '73 hours' else null end,
+					set created_at = now() - make_interval(hours => $4),
+					    first_tried_at = case when $2 then now() - make_interval(hours => $4) else null end,
 					    last_error = $3
 					where id = $1
-				`, expired.ID, prior.tried, prior.lastError); err != nil {
+				`, expired.ID, prior.tried, prior.lastError, prior.committed); err != nil {
 					t.Fatalf("age the expired intent: %v", err)
+				}
+				if prior.opened != 0 {
+					if _, err := rig.database.Pool.Exec(t.Context(), `
+						update comment_deliveries set created_at = now() - make_interval(hours => $3)
+						where comment_id = $1 and target = $2 and attempt = 1
+					`, expiredPost, "session:"+expiredSession, prior.opened); err != nil {
+						t.Fatalf("open the adopted intent's attempt before its adoption: %v", err)
+					}
 				}
 				if path == "intent pass" {
 					// A fresh first attempt is eligible for the pass only after its event is published.
@@ -96,6 +119,9 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				if prior.lastError != nil && *got.LastError != prior.lastError.(string) {
 					t.Fatalf("the expired intent's last error = %q, want %q verbatim", *got.LastError, prior.lastError)
 				}
+				if hours, named := boundHours(*got.LastError); prior.hours != 0 && (!named || hours != prior.hours) {
+					t.Fatalf("the expired intent's failure = %q, want it to name its bound, %d hours", *got.LastError, prior.hours)
+				}
 				if receipts := commentReceipts(t, rig.database, expiredPost, "session:"+expiredSession, 1); receipts != 1 {
 					t.Fatalf("the expired attempt has %d receipts, want one", receipts)
 				}
@@ -105,11 +131,23 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 }
 
 // A relay that prepared an intent inside its window must check the clock again after its turn
-// opens. The second row leaves the same turn inside the window and must send, as a live control.
+// opens, against the bound the outbox reads: its claim stamped the intent's first try inside its
+// first day, so its bound is a day after its commit (model.DeliveryIntent.RetryDeadline). A turn
+// held across that day, or across its window, settles it failed with no send, and the failure a
+// person reads names those 24 hours. The first row leaves the same turn inside the day and must
+// send, as a live control.
 func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 	t.Parallel()
-	for _, crosses := range []bool{false, true} {
-		t.Run(fmt.Sprintf("crosses boundary: %v", crosses), func(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// held is how far the clock moves while the turn is held, zero for no move.
+		held time.Duration
+	}{
+		{name: "inside its first day"},
+		{name: "held across its first day", held: model.IntentMaxRetryAge + time.Hour},
+		{name: "held past its window", held: model.IntentSendWindow + time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const session = "s-turn-boundary"
 			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
@@ -137,10 +175,7 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
 				t.Fatalf("the listener took %v while the turn was held", sends)
 			}
-			if crosses {
-				// Its first try is this one, past its first day, so its bound is its window.
-				clock.StepWall(model.IntentSendWindow + time.Hour)
-			}
+			clock.StepWall(row.held)
 			before.Release(true)
 			answer := testwait.Receive(t, "the relay after its turn opens", result)
 			if answer.err != nil || !answer.outcome.Settled {
@@ -148,9 +183,15 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 			}
 			sends := listener.sendsUnder(intent.DedupeID)
 			got := intentByID(t, rig.database, intent.ID)
-			if crosses {
+			if row.held != 0 {
 				if len(sends) != 0 || got.State != model.IntentFailed {
 					t.Fatalf("past the boundary sends = %v, intent = %+v; want no send and failed", sends, got)
+				}
+				if got.LastError == nil {
+					t.Fatalf("the failed intent records no failure, want one that names its first day, 24 hours")
+				}
+				if hours, named := boundHours(*got.LastError); !named || hours != 24 {
+					t.Fatalf("the failure reads %q, want it to name its first day, 24 hours", *got.LastError)
 				}
 			} else if len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
 				t.Fatalf("inside the boundary sends = %v, intent = %+v; want one stored send", sends, got)
@@ -226,4 +267,18 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	if receipts != 1 {
 		t.Fatalf("the expired message has %d failed receipts, want one", receipts)
 	}
+}
+
+// boundHoursPattern finds the hours a relay's give-up reason names.
+var boundHoursPattern = regexp.MustCompile(`\b(\d+) hours\b`)
+
+// boundHours is the number of hours failure names, the bound the intent passed; named is false
+// where it names none.
+func boundHours(failure string) (hours int, named bool) {
+	match := boundHoursPattern.FindStringSubmatch(failure)
+	if match == nil {
+		return 0, false
+	}
+	hours, err := strconv.Atoi(match[1])
+	return hours, err == nil
 }

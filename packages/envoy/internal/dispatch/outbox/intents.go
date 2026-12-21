@@ -177,8 +177,9 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 // intentPastBoundOf is whether the database's clock has passed the bound of the delivery_intents
 // row named row: its window bound (intentPastWindowOf), or model.IntentMaxRetryAge after its commit
 // where a relay first tried it inside that span. It is model.DeliveryIntent.RetryDeadline in SQL,
-// which the relay reads before a send and on a retried failure (relayIntent, intentShouldRetry in
-// internal/dispatch/api), each interval written from its constant, so the two cannot differ.
+// which the relay reads before a send, on a retried failure, for the wake of an attempt another
+// sender holds and for the hours its give-up names (relayIntent in internal/dispatch/api), each
+// interval written from its constant, so the two cannot differ.
 func intentPastBoundOf(row string) string {
 	retried := intervalOf(model.IntentMaxRetryAge)
 	return `(` + intentPastWindowOf(row) + `

@@ -119,10 +119,11 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	// The attempt row is locked by the read above, so the claim this statement reads on the
 	// intent and the one it writes on both rows are one act.
 	var renewed time.Time
+	var firstTried *time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries", "",
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 			  and `+intentClaimHeldHere("$4"), "claimed_at", "$4"),
-		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
+		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held comment attempt has no claim time")
@@ -135,7 +136,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
+	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried}
 	switch {
 	case commentDeleted:
 		state.refuseReason = deletedPostDeliveryError
@@ -207,7 +208,7 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
 }
 
-func (c *commentRelay) createdAt() time.Time { return c.recorded.CreatedAt }
+func (c *commentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
 // answer records the session and resolve error the listener's own answer names where it names
 // one: a send to a redirected session the listener refused records the listener's own session
@@ -329,7 +330,8 @@ func (s *server) recordCommentIntentResolution(
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
 		commentDeliveryColumns+", claimed_at", "$7"),
 		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
-		&renewed.claimedAt)
+		// The intent's first try is skipped: the relay's first claim stamped and read it (inspectAndClaim).
+		&renewed.claimedAt, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{
 			CommentID: comment.ID, Target: target.Target, Attempt: claim.attempt,

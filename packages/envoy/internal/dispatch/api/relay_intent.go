@@ -18,25 +18,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// These are the reasons an expired intent records. A prior try may have reached its target even
-// when the relay did not record its answer. An intent no relay tried expires only at its window
-// bound (model.DeliveryIntent.RetryDeadline).
-var (
-	intentPastBoundText = fmt.Sprintf("not sent: the relay could not send it within %d hours of its write",
-		int(model.IntentSendWindow/time.Hour))
-	intentPastBoundUnpublishedText = intentPastBoundText + ", as its event was not published"
+// The reasons an intent with no recorded failure records at its bound, each naming the hours of
+// that bound (settlePastBoundIntent): not sent where no try came before this relay's claim, and
+// possibly delivered where an earlier try may have reached its target though the relay did not
+// record its answer.
+const (
+	intentPastBoundFormat      = "not sent: the relay could not send it within %d hours of its write"
+	intentPastBoundTriedFormat = "delivery may already have been delivered; the relay could not settle it within %d hours of its write"
 )
-
-// intentPastBoundTriedText is the reason a tried intent records at its bound: the day of one first
-// tried inside it, else its window (model.DeliveryIntent.RetryDeadline).
-func intentPastBoundTriedText(intent model.DeliveryIntent) string {
-	bound := model.IntentSendWindow
-	if intent.FirstTriedAt != nil && intent.FirstTriedAt.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
-		bound = model.IntentMaxRetryAge
-	}
-	return fmt.Sprintf("delivery may already have been delivered; the relay could not settle it within %d hours of its write",
-		int(bound/time.Hour))
-}
 
 // relayIntent is the one relay of a delivery intent (model.DeliveryIntent, model.RelayFunc)
 // committed by any of the six delivery writers (comment create, comment edit, message create,
@@ -78,10 +67,12 @@ func intentPastBoundTriedText(intent model.DeliveryIntent) string {
 // have reached had it never started.
 //
 // An intent past its bound (model.DeliveryIntent.RetryDeadline) settles failed without another
-// send, once the attempt's inspection has re-taken its claim. A settled attempt stays as it is, and
-// one another sender holds is left to that sender. The relay checks the database clock again after
-// its turn opens, so an intent that crosses the bound while waiting is settled too. An attempt a
-// later release sends is left with its intent as they are, written by no part of the relay.
+// send, once the attempt's inspection has re-taken its claim. The bound reads the first try that
+// claim stamped, as the outbox's read of it does (relayAttemptState.deadline). A settled attempt
+// stays as it is, and one another sender holds is left to that sender. The relay checks the
+// database clock again after its turn opens, so an intent that crosses the bound while waiting is
+// settled too. An attempt a later release sends is left with its intent as they are, written by no
+// part of the relay.
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
@@ -106,7 +97,7 @@ func (s *server) relayIntent(
 	case state.laterRelease:
 		return model.IntentOutcome{}, nil
 	case state.heldByOther:
-		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
+		return s.deferHeldIntent(ctx, intent, attempt.createdAt(), state.heldUntil, fence)
 	case state.done:
 		return settle(relaySettle{intentState: state.doneState, failure: state.doneError})
 	case state.refuseReason != "":
@@ -116,7 +107,7 @@ func (s *server) relayIntent(
 			failure: &failure, updateAttempt: true,
 		})
 	case intent.GivesUp():
-		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
 	}
 
 	send, instead, err := attempt.prepare(ctx, state.claim)
@@ -146,8 +137,8 @@ func (s *server) relayIntent(
 		}
 		return model.IntentOutcome{}, err
 	}
-	if !now.Before(intent.RetryDeadline(attempt.createdAt(), now)) {
-		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
+	if !now.Before(state.deadline(intent, attempt.createdAt(), now)) {
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
 	fence.Answered()
@@ -158,7 +149,8 @@ func (s *server) relayIntent(
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
-		if s.intentShouldRetry(intent, attempt.createdAt(), outcome, now) {
+		deadline := state.deadline(intent, attempt.createdAt(), now)
+		if s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now) {
 			return s.recordIntentRetry(ctx, intent, outcome.failure, fence)
 		}
 	}
@@ -214,8 +206,9 @@ type relayedAttempt interface {
 	// undoStopped puts back what prepare wrote on the attempt, once the relay's turn stopped it
 	// (model.ErrSendTurnStopped).
 	undoStopped(ctx context.Context) error
-	// createdAt is the attempt's creation, which the role holder wait counts from
-	// (intentShouldRetry).
+	// createdAt is the attempt's creation as inspectAndClaim read it: the role holder wait counts
+	// from it (intentShouldRetry), and the intent's window bound from the earlier of it and the
+	// intent's commit (model.DeliveryIntent.WindowBound).
 	createdAt() time.Time
 	// answer is what the attempt records of the listener's answer to its send (relayAnswer).
 	answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error)
@@ -261,8 +254,18 @@ type relayAttemptState struct {
 	// document gone, or superseded by a later delivered mention attempt).
 	refuseReason string
 	// claim is the renewed claim taken for this send (written to both the attempt row and the
-	// intent row).
-	claim attemptClaim
+	// intent row), and firstTried the intent's first try as that claim left it: the claim itself
+	// where no try came before it, nil where the intent was no longer pending.
+	claim      attemptClaim
+	firstTried *time.Time
+}
+
+// deadline is intent's bound (model.DeliveryIntent.RetryDeadline) from the first try s's claim
+// left on the intent, which the outbox's read of the bound reads once that claim has committed
+// (intentPastBoundOf in internal/dispatch/outbox); from intent's own where the claim left none.
+func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
+	intent.FirstTriedAt = cmp.Or(s.firstTried, intent.FirstTriedAt)
+	return intent.RetryDeadline(attemptCreatedAt, now)
 }
 
 // relayAnswer is what an attempt records of the listener's answer to its send
@@ -527,15 +530,15 @@ func intentStateForOutcome(outcome sendOutcome) string {
 //     Deps.ListenerTakeoverWindow), counted from the relay's first try of the intent
 //     (intent.FirstTriedAt, null on the first try itself, which starts the window now);
 //   - transport failure (unreachable / outage, receipt timeout, maybe_stored, account token):
-//     retried while the next try still starts inside the intent's bound
-//     (model.DeliveryIntent.RetryDeadline, with attemptCreatedAt);
+//     retried while the next try still starts inside deadline, the intent's bound
+//     (relayAttemptState.deadline);
 //   - any other failure (listener not configured, 403 mode refused, does not advertise, 409 stopped,
 //     400, etc.): settled at once.
 //
 // now is the relay's clock (relayNow): the database's, which wrote first_tried_at and created_at,
 // unless a test replaced the server's. It is read for no outcome but those intentMayRetry passes.
 func (s *server) intentShouldRetry(
-	intent model.DeliveryIntent, attemptCreatedAt time.Time, outcome sendOutcome, now time.Time,
+	intent model.DeliveryIntent, attemptCreatedAt, deadline time.Time, outcome sendOutcome, now time.Time,
 ) bool {
 	if !intentMayRetry(outcome) {
 		return false
@@ -553,7 +556,7 @@ func (s *server) intentShouldRetry(
 		return now.Sub(firstTried)+nextDelay <= window
 	}
 	// Transport failure: unreachable/outage, receipt timeout, maybe_stored, account token.
-	return !now.Add(nextDelay).After(intent.RetryDeadline(attemptCreatedAt, now))
+	return !now.Add(nextDelay).After(deadline)
 }
 
 // intentMayRetry reports whether outcome is one intentShouldRetry may retry: a send the listener
@@ -563,11 +566,23 @@ func intentMayRetry(outcome sendOutcome) bool {
 	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
 }
 
-// deferHeldIntent wakes the intent pass when the other sender's claim lapses. It does not
-// count a try or alter the attempt. The publisher fence keeps a former holder from writing.
+// deferHeldIntent wakes the intent pass when the other sender's claim lapses (until), or at the
+// intent's bound (model.DeliveryIntent.RetryDeadline, with attemptCreatedAt) where that is still
+// ahead and comes first. A bound already past wakes nothing sooner: the relay settles nothing of
+// an attempt another sender holds, and a wake in the past would run the pass every
+// retry.BaseDelay until the lapse. It does not count a try or alter the attempt. The publisher
+// fence keeps a former holder from writing.
 func (s *server) deferHeldIntent(
-	ctx context.Context, intent model.DeliveryIntent, until time.Time, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attemptCreatedAt, until time.Time, fence model.Fence,
 ) (model.IntentOutcome, error) {
+	now, err := s.relayNow(ctx)
+	if err != nil {
+		return model.IntentOutcome{}, err
+	}
+	wake := until
+	if bound := intent.RetryDeadline(attemptCreatedAt, now); bound.After(now) && bound.Before(wake) {
+		wake = bound
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
@@ -575,9 +590,9 @@ func (s *server) deferHeldIntent(
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
-		set next_attempt_at = least($2, created_at + make_interval(secs => $3))
+		set next_attempt_at = $2
 		where id = $1 and state = 'pending' and (next_attempt_at is null or next_attempt_at <= now())
-	`, intent.ID, until, model.IntentMaxRetryAge.Seconds()); err != nil {
+	`, intent.ID, wake); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -590,20 +605,30 @@ func (s *server) deferHeldIntent(
 }
 
 // settlePastBoundIntent settles an expired intent and its attempt failed with the same reason and
-// appends the failed receipt under the claim and fence. It records a previous failure verbatim;
-// without an answer to a prior try, it reports that delivery may have occurred.
+// appends the failed receipt under state's claim and fence. It records a previous failure
+// verbatim. Otherwise its reason names the hours of the bound the intent passed
+// (relayAttemptState.deadline): its first day where that bound is the day, else its window; and
+// it says delivery may have occurred where a try before this claim left no answer recorded.
 func (s *server) settlePastBoundIntent(
-	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, claim attemptClaim, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, state relayAttemptState, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	failure := intentPastBoundText
+	var failure string
 	if intent.LastError != nil && *intent.LastError != "" {
 		failure = *intent.LastError
 		if message, ok := attempt.(*messageRelay); ok {
 			message.title = message.resolve(ctx).title
 		}
 	} else {
-		if intent.FirstTriedAt != nil {
-			failure = intentPastBoundTriedText(intent)
+		created := attempt.createdAt()
+		bound := model.IntentSendWindow
+		if state.deadline(intent, created, state.claim.claimedAt).Before(intent.WindowBound(created)) {
+			bound = model.IntentMaxRetryAge
+		}
+		first := cmp.Or(state.firstTried, intent.FirstTriedAt)
+		triedBefore := first != nil && first.Before(state.claim.claimedAt)
+		failure = fmt.Sprintf(intentPastBoundFormat, int(bound/time.Hour))
+		if triedBefore {
+			failure = fmt.Sprintf(intentPastBoundTriedFormat, int(bound/time.Hour))
 		}
 		if intent.Attempt == 1 && intent.EventID != nil {
 			var unpublished bool
@@ -613,16 +638,16 @@ func (s *server) settlePastBoundIntent(
 				return model.IntentOutcome{}, err
 			}
 			if unpublished {
-				if intent.FirstTriedAt == nil {
-					failure = intentPastBoundUnpublishedText
-				} else {
+				if triedBefore {
 					failure += "; its event was not published"
+				} else {
+					failure += ", as its event was not published"
 				}
 			}
 		}
 	}
 	return s.settleRelayIntent(ctx, intent, attempt, relaySettle{
-		claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,
+		claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,
 		failure: &failure, updateAttempt: true,
 	}, fence)
 }
@@ -664,9 +689,11 @@ func (s *server) recordIntentRetry(
 // runs (Decision 1): it writes now() on the attempt row of table under where - setMore is what
 // the caller writes beside the claim, "" for a claim alone - mirrors that same value onto the
 // intent (intentParam holds its id), stamps first_tried_at on the intent's first try, and
-// answers columns from the attempt row, claimed_at among them. A statement whose where matches
-// no row - the claim is another sender's now, or the attempt was settled meanwhile - answers no
-// row and writes neither, so the attempt's claim and the intent's never differ.
+// answers columns from the attempt row, claimed_at among them, and after them the intent's
+// first_tried_at as the statement left it, null where the intent is no longer pending. A
+// statement whose where matches no row - the claim is another sender's now, or the attempt was
+// settled meanwhile - answers no row and writes neither, so the attempt's claim and the intent's
+// never differ.
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {
 	return `
 		with stamp as (select now() as at),
@@ -681,8 +708,9 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 			set claimed_at = (select claimed_at from att),
 			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
+			returning first_tried_at
 		)
-		select ` + columns + ` from att`
+		select ` + columns + `, (select first_tried_at from upd) from att`
 }
 
 // intentClaimHeldHere is the claim condition of a relay's re-take (intentClaimMirrorSQL's where):
@@ -697,9 +725,10 @@ func intentClaimHeldHere(intentParam string) string {
 		intentParam + `) or ` + model.DeliveryClaimFreeSQL + `)`
 }
 
-// relayNow returns the current time for judging intent age bounds (24 h, take-over window, role
-// holder wait): the server's fake clock when a test replaced s.deps.Clock, otherwise the database
-// clock so moving delivery_intents.created_at or comment_deliveries.created_at in SQL matches now().
+// relayNow returns the current time for judging an intent's bound
+// (model.DeliveryIntent.RetryDeadline), its take-over window and its role holder wait: the
+// server's fake clock when a test replaced s.deps.Clock, otherwise the database clock so moving
+// delivery_intents.created_at or comment_deliveries.created_at in SQL matches now().
 func (s *server) relayNow(ctx context.Context) (time.Time, error) {
 	if s.deps.Clock != nil {
 		return s.deps.Clock.Now(), nil

@@ -97,10 +97,11 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	// The attempt row is locked by the read above, so the claim this statement reads on the
 	// intent and the one it writes on both rows are one act.
 	var renewed time.Time
+	var firstTried *time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries", "",
 		`message_id = $1 and attempt = $2 and state = 'pending'
 			  and `+intentClaimHeldHere("$3"), "claimed_at", "$3"),
-		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
+		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held message attempt has no claim time")
@@ -113,7 +114,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
+	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
 	}
@@ -322,12 +323,13 @@ func (s *server) prepareMessageIntentSend(
 // attempt's claim runs - the prepare's, and the re-check before a queue for a session the listener
 // has no record of (intentClaimMirrorSQL, Decision 1): it renews claimed_at on message_deliveries,
 // pins a row still unpinned to $3, mirrors that same claim onto the delivery intent $4 names and
-// stamps its first try, and answers the row's claim and session. $1 is the message and $2 the
-// attempt. The re-check comes after the relay's wait for its turn (model.SendTurn) and its send,
-// which together can last longer than the age at which the outbox renews a pending intent's claim
-// (renewPendingIntentClaims in internal/dispatch/outbox), so it takes the attempt while it carries
-// the intent's own claim, renewed or not, or a claim no sender holds (intentClaimHeldHere), as the
-// relay's first claim does. Another sender's live claim, or a settled attempt, matches no row.
+// stamps its first try, and answers the row's claim and session and the intent's first try. $1 is
+// the message and $2 the attempt. The re-check comes after the relay's wait for its turn
+// (model.SendTurn) and its send, which together can last longer than the age at which the outbox
+// renews a pending intent's claim (renewPendingIntentClaims in internal/dispatch/outbox), so it
+// takes the attempt while it carries the intent's own claim, renewed or not, or a claim no sender
+// holds (intentClaimHeldHere), as the relay's first claim does. Another sender's live claim, or a
+// settled attempt, matches no row.
 var messageIntentClaimSQL = intentClaimMirrorSQL("message_deliveries",
 	`,
 			    session_id = coalesce(nullif(session_id, ''), $3)`,
@@ -348,9 +350,10 @@ func renewMessageIntentClaimTx(
 	}
 	var claimedAt time.Time
 	var sessionID string
+	// The intent's first try is skipped: the relay's first claim stamped and read it (inspectAndClaim).
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
 		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID,
-	).Scan(&claimedAt, &sessionID)
+	).Scan(&claimedAt, &sessionID, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

@@ -60,9 +60,9 @@ type DeliveryIntent struct {
 	ClaimedAt *time.Time
 	// FirstTriedAt is when the relay first tried the intent, written by the try that finds it
 	// null and never again, and nil while no try has run. The listener take-over window is
-	// counted from it (dispatch://INFRA-7343, plan v9's outcome table: "counted from the intent's
-	// first try"), which an intent held behind an earlier event of its owner reaches long after
-	// its creation.
+	// counted from it, which an intent held behind an earlier event of its owner reaches long
+	// after its creation, and it decides whether the intent's bound is its first day
+	// (RetryDeadline).
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
@@ -112,8 +112,7 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 }
 
 // IntentMaxRetryAge is the bound, from its commit, of an intent a relay first tried inside it
-// (dispatch://INFRA-7343, R2's Design: "The relay tries one intent for at most 24 hours";
-// RetryDeadline).
+// (RetryDeadline).
 const IntentMaxRetryAge = 24 * time.Hour
 
 // IntentSendWindow is how long after the earlier of an intent's commit and its attempt's creation
