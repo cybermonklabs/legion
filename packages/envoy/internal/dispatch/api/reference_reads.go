@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -224,7 +225,9 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 		!strings.HasPrefix(target.Path, "/api/v1/") || path.Clean(target.Path) != target.Path {
 		return nil, "", referenceReadRefusal(read)
 	}
-	sub := r.Clone(ctx)
+	// A member's refusal is its single read's answer, a body inside this route's 200, so this
+	// route's declared refusals do not hold it: the single read's own mount holds it where it has one.
+	sub := r.Clone(apirefusal.WithRoutePolicy(ctx, nil))
 	sub.Method = http.MethodGet
 	sub.URL = &url.URL{Path: target.Path, RawPath: target.RawPath, RawQuery: target.RawQuery}
 	sub.RequestURI = read

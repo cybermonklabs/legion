@@ -67,5 +67,12 @@ func (w *answeredWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(writeOnly{w.ResponseWriter}, body)
 }
 
+// writeJSON hands a JSON answer whole to the writer below, as WriteJSON would have handed it, so
+// a layer that adds members to such an answer (writeRecipientWriter) still sees it whole.
+func (w *answeredWriter) writeJSON(status int, body any) {
+	w.wrote = true
+	WriteJSON(w.ResponseWriter, status, body)
+}
+
 // Unwrap is the writer this one wraps (http.ResponseController's convention).
 func (w *answeredWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

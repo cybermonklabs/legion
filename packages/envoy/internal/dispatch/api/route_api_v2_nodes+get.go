@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -29,6 +30,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:       personNodesV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[personNode]{}},
 		OAuthScopes: routeScopeSet{model.ScopePerson},
-		Refusals:    listRefusals(queryProjectMalformedRefusal),
+		Refusals:    listRefusals(queryProjectMalformedRefusal, apicode.Refusal{Condition: apicode.PersonUnnamed, Code: apicode.InvalidQuery}),
 	}
 })

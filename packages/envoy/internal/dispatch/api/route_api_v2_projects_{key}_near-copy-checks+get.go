@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,6 +35,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:      nearCopyChecksV2Query{},
 		Shape:      routeShape{Status: http.StatusOK, Response: page[model.NearCopyCheck]{}},
 		List:       listBounds{Default: nearCopyChecksPageMax, Max: nearCopyChecksPageMax},
-		Refusals:   listRefusals(projectMissingRefusal),
+		Refusals:   listRefusals(projectMissingRefusal, apicode.Refusal{Condition: apicode.NearCopyCheckWindowInvalid, Code: apicode.InvalidQuery}),
 	}
 })
