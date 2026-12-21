@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -23,6 +24,10 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 		t.Cleanup(func() { spec.Arguments = original })
 		fields := append([]toolspec.ToolField{}, original...)
 		spec.Arguments = append(fields, toolspec.ToolField{Name: "planted_field", Kind: toolspec.ToolFieldString})
+		tool, ok := goingtools.Lookup(spec.Name)
+		if !ok || !reflect.DeepEqual(tool.Spec.Arguments, spec.Arguments) || len(tool.Routes) == 0 {
+			t.Fatalf("shared registry lost the live field or its route: %+v", tool)
+		}
 		catalogue, err := buildGoingCatalogue((&server{}).routes(), apiV2)
 		if err != nil {
 			t.Fatal(err)
@@ -73,6 +78,16 @@ func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 			t.Errorf("%s was admitted as a read", name)
 		}
 	}
+	for _, call := range []struct{ name, args string }{
+		{"dispatch_read", `{"ref":"https://untrusted.example/issues/TEST-1"}`},
+		{"dispatch_read", `{"issue":"TEST-1","project":"TEST"}`},
+		{"dispatch_search", `{"query":"harbour","as_of":"2026-01-01T00:00:00Z"}`},
+		{"dispatch_search", `{"query":"harbour","limit":50.5}`},
+	} {
+		if _, err := reader.goingCandidateRead(t.Context(), doer, call.name, json.RawMessage(call.args)); err == nil {
+			t.Errorf("%s admitted %s", call.name, call.args)
+		}
+	}
 	if calls != 0 {
 		t.Fatalf("refused reads reached the doer %d times", calls)
 	}
@@ -116,5 +131,58 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 	got, err := reader.goingPeopleCandidates(t.Context(), doer, "Ada", 2)
 	if err != nil || got.Cut || !strings.Contains(string(got.Body), "ada@example.test") || !strings.Contains(string(got.Body), "byron@example.test") || strings.Contains(string(got.Body), "grace@example.test") || len(want) != 0 {
 		t.Fatalf("people candidates: %+v, %v; remaining reads %v", got, err, want)
+	}
+}
+
+func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
+	reader := candidateReadsForTest(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	const title = "Private candidate title not visible to Bob"
+	issue := createInteractionIssue(t, handler, "VAULT", title, "Private plan target")
+	seedExec(t, database, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	args, err := json.Marshal(map[string]string{"issue": issue.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAs := func(login string) agentwire.CallAnswer {
+		t.Helper()
+		doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
+			return dispatchRequest(t, handler, r.Method, r.URL.RequestURI(), nil, login).Result(), nil
+		})
+		got, err := reader.goingCandidateRead(t.Context(), doer, "dispatch_read", args)
+		if err != nil {
+			t.Fatalf("read as %s: %v", login, err)
+		}
+		return got
+	}
+	if got := readAs("alice"); got.Status != http.StatusOK || !strings.Contains(string(got.Body), title) {
+		t.Fatalf("owner cannot read the seeded issue: status=%d, body=%s", got.Status, got.Body)
+	}
+	if got := readAs("bob"); got.Status != http.StatusNotFound || len(got.Body) != 0 {
+		t.Fatalf("nonmember's candidate read: status=%d, body=%s", got.Status, got.Body)
+	}
+}
+
+func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
+	t.Parallel()
+	mounted := map[string]bool{}
+	for _, route := range (&server{}).routes() {
+		if route.Method == http.MethodGet && route.Read.Writes == readWritesNothing {
+			mounted[route.Pattern] = true
+		}
+	}
+	reads := goingtools.Reads()
+	if len(reads) != 3 || !mounted[goingtools.People] {
+		t.Fatalf("want three candidate tools and the people directory, got %d tools, directory=%t", len(reads), mounted[goingtools.People])
+	}
+	for _, tool := range reads {
+		if len(tool.Routes) == 0 {
+			t.Errorf("%s has no candidate route", tool.Spec.Name)
+		}
+		for _, route := range tool.Routes {
+			if route.Method != http.MethodGet || !mounted[route.Pattern] {
+				t.Errorf("%s binds %s %s, which is not a mounted read", tool.Spec.Name, route.Method, route.Pattern)
+			}
+		}
 	}
 }
