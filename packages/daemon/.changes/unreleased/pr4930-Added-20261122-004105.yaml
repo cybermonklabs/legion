@@ -10,8 +10,8 @@ body: |-
   file.
 
   Each draw records the `plan` of the arm it drew, and the issue keeps that group for its whole
-  run. On an issue of the group `default`, the owner's `register_plan` and `stop_task` answer
-  `409 PLAN_NOT_TAKEN` and record nothing, so the same call sent again gets the same answer; a
+  run. On an issue of the group `default`, the owner's `register_plan` answers
+  `409 PLAN_NOT_TAKEN` and records nothing, so the same call sent again gets the same answer; a
   plan given before the draw is passed over at the issue's first step, and the owner gets one
   `plan-not-taken` notice. The state and the issue record serve each assignment's `plan`; the
   daemon API contract is 220, and a caller below it gets each assignment without the key.

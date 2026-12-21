@@ -1,8 +1,8 @@
 # first-message-revalidate.sh
 
 This proof runs the whole daemon with Kubernetes pause configuration, a local worker runtime, a real listener, scratch Dispatch, PostgreSQL and NATS.
-It queues first-message starts for two issues during a project pause, verifies that neither start is due, and stops one task before resuming.
-The stopped task must not acquire a worker; the still-live task must receive its message.
+It queues first-message starts for two issues during a project pause, verifies that neither start is due, and moves one task to `left` before resuming.
+The task that left must not acquire a worker; the still-live task must receive its message.
 The second task is the positive control for resuming the queue.
 
 ```sh

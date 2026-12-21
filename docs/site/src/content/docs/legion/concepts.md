@@ -728,9 +728,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   the first such completion, which moves nothing, unless that entry was raised before the issue's
   last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
   on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
-  even the first. Two holds are the exception: a parent held for its children and a stopped task
-  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
-  refuses the report of the step its stop ended (`TASK_STOPPED`).
+  even the first. One hold is the exception: a parent held for its children is read at the phase
+  it stands at (`record.StandsAt`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered
@@ -974,20 +973,14 @@ Its task and its skill say where each defect goes.
 For an open issue whose own pull request merged, it reports a missing `before_merge` pass with `report_defect`.
 The checks themselves can still hold the close until their required passes stand.
 
-If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
-This applies when the task keeps its ID or a new task replaces it.
-The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
+A return of a task for a cause that stays, out of its retro or its merge, carries the eligible reports of its generation, and the start of the work it returns to names them.
 Legion records which task carries each report.
-Each later start of that task's first step names those reports, including a start held for open children, a start that waited for the tasks it needs, and a start after the task is stopped and restarted again.
+Each later start of that task's first step names those reports too, including a start held for open children and a start that waited for the tasks it needs.
 No other task's start names them.
-If a later version removes the task that carries reports, those reports are no longer carried.
-Where the version replaces the whole plan of a stopped task and so restarts its new tasks, the first new task carries them.
-Otherwise the next return of the generation carries them.
+If a later version removes the task that carries reports, those reports are no longer carried, and the next return of the generation carries them.
 On an open next change that has not passed its last step, Legion joins them to that change the next time it judges the change, as at the controller's tick or a read of its checks, if no return carried them first.
 It tells the owning architect, and that change's merge resolves them.
 Where neither a return nor such a join carries them, the merge leaves them open, and they start the next change after that merge.
-The restart raises the pass of a task whose work ran, not the issue generation.
-A replacement task starts at pass zero.
 That generation's merge resolves only the reports it carries, leaving unrelated reports open for later work.
 
 A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.
@@ -1133,12 +1126,6 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 The owning architect's `done` on a child whose pull request merged is set back: such a child closes
 by its checks.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
-nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
-checks decide its close.
-Where that cannot be done (a next change of it has merged no pull request of its own, another task
-of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.

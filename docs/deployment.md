@@ -1650,8 +1650,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   An issue of `default` runs the project's `default_steps`.
   Legion takes from its owner only a version that changes nothing but the text of its running
   task `default`.
-  Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
-  owner are answered `409 PLAN_NOT_TAKEN`.
+  Once the daemon records such an issue, every other `register_plan` of its owner is answered
+  `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
   notice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,

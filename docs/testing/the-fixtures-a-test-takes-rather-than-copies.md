@@ -194,7 +194,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Use `releaseKind` to release status writes while close reads remain held.
   Use `releaseRow` to run one queued read while later reads remain held.
   For a task replacement that launches another session, use `stepClaimant.receiveWithin` with `stepClaimant.relaunched` before taking the task.
-  A stopped task's restart keeps the issue generation.
+  A task replacement keeps the issue generation.
   If that generation's retro already completed, the fixture must not wait for another retro prompt.
 
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.

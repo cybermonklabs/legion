@@ -7,4 +7,4 @@ body: |-
   `pending_on_basis` and `basis` on `gatedSteps`). `GET /legion/v1/state` gives each root's
   `treeRuns`, and the gate registration takes `basisArtifactId`, `basisVersion` and `reason`.
   The phase `awaiting_children` and the held word of the same name are new, and
-  `request_backward_move`, `sign_off` and `stop_task` can refuse `WAITING_ON_CHILDREN`.
+  `request_backward_move` and `sign_off` can refuse `WAITING_ON_CHILDREN`.

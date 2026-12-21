@@ -133,7 +133,7 @@ It cannot create `size`, so each version read writes a size the candidate stored
 It publishes version 2, changing only the task's size to 90 through the edit route, and registers it through the daemon's HTTP route.
 It asserts version advancement, that version 2 reads `size="90"` and that every attribute list gives the JSON number 90, and compares task state/counts, plan-step rows, the phase-entry row, worker claim, session, locator, working state, step-start records and Spawn/Resume counts before and after registration and the settle interval (`liveSettle`).
 It also refuses any new task sent to that implementer and records both registration responses and the identity observations.
-Nothing calls `stop_task`, finishes the task or replaces its worker, and no production issue is used.
+Nothing finishes the task or replaces its worker, and no production issue is used.
 
 The wrapper requires the driver's own PASS line; a skip or an unmatched test name is not a successful proof.
 The evidence records observations, not a production deployment result.

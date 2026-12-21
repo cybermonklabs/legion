@@ -13,7 +13,7 @@ body: |-
     run's last `owner-step`, the moment its row left the queue, told or not, so a notice that
     reached no turn, or that the listener refused, is told once more after the bound.
     A child's or a root's own architect that fails at its acceptance is started again at once,
-    each time, until the architect above or the controller stops the task. Each boot, after its
+    each time, until a person or the project controller moves the issue to `backlog`. Each boot, after its
     boot fact, also repairs an acceptance that an earlier release left with no owner at work, and
     tries that repair again until it lands: a run it started under the architect above ends
     `stopped` and starts again under the owner, which is told run 2; and an owner it left failed
