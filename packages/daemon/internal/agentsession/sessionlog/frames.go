@@ -20,11 +20,20 @@ func (l *PG) WriteFramed(ctx context.Context, sid uuid.UUID, epoch int64, ev eve
 		if err != nil {
 			return err
 		}
+		body, err := event.Decode[struct {
+			Frames int `json:"frames"`
+		}](ev.Body)
+		if err != nil {
+			return fmt.Errorf("%w: decode checkpoint frame count: %w", ErrWriter, err)
+		}
+		if body.Frames != len(frames) {
+			return fmt.Errorf("%w: checkpoint names %d frames, got %d", ErrWriter, body.Frames, len(frames))
+		}
 		seq = seqs[0]
 		if len(frames) == 0 {
 			return nil
 		}
-		_, err = tx.Exec(ctx, pg.Write(`insert into checkpoint_frames (session, checkpoint_seq, n, png)
+		_, err = tx.Exec(ctx, pg.Write(`insert into checkpoint_frames (session_id, checkpoint_seq, n, png)
 			select $1, $2, ordinality - 1, png from unnest($3::bytea[]) with ordinality as f(png, ordinality)`, sid, seq, frames))
 		return err
 	})
@@ -39,7 +48,7 @@ func (l *PG) Frames(ctx context.Context, sid uuid.UUID, checkpointSeq int64) ([]
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		frames = nil
 		rows, err := tx.Query(ctx, pg.Read(`select png from checkpoint_frames
-			where session = $1 and checkpoint_seq = $2 order by n`, sid, checkpointSeq))
+			where session_id = $1 and checkpoint_seq = $2 order by n`, sid, checkpointSeq))
 		if err != nil {
 			return err
 		}

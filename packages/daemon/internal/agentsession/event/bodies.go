@@ -164,8 +164,7 @@ type Attempt struct {
 	Detail      string `json:"detail,omitempty"`
 	TokensAfter int    `json:"tokens_after,omitempty"`
 	Usage       *Usage `json:"usage,omitempty"`
-	// Reason belongs to checkpoints without an Outcome.
-	Reason string `json:"reason,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 // CompactRequested is the body of KindCompactRequested: a client asks for a compaction by Method,

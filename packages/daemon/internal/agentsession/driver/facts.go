@@ -63,7 +63,6 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 		if cp.Usage != nil {
 			spent = *cp.Usage
 		}
-		// Older checkpoints stored only the chosen method's spend at the top level.
 		for _, a := range cp.Attempts {
 			if a.Outcome == "" && a.Usage != nil {
 				spent = addUsage(spent, *a.Usage)

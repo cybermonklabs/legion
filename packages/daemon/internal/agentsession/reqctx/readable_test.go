@@ -1,8 +1,11 @@
 package reqctx
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
 	"reflect"
 	"slices"
 	"testing"
@@ -156,13 +159,23 @@ func TestBuildResolvesFrames(t *testing.T) {
 
 func TestEstimateTokensCountsImageInsteadOfBase64(t *testing.T) {
 	t.Parallel()
-	req := modelcall.Request{System: "éé", Input: []agentloop.Message{{Blocks: []agentloop.Block{
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 768, 1024))); err != nil {
+		t.Fatal(err)
+	}
+	data := base64.StdEncoding.EncodeToString(picture.Bytes())
+	req := modelcall.Request{System: "一二三四", Input: []agentloop.Message{{Blocks: []agentloop.Block{
 		{Kind: agentloop.TextBlock, Text: "abcd"},
 		{Kind: agentloop.ToolCallBlock, Name: "echo", Input: []byte(`{"x":1}`)},
-		{Kind: agentloop.ToolResultBlock, Content: []agentloop.Block{{Kind: agentloop.ImageBlock, Data: "YQ=="}}},
+		{Kind: agentloop.ToolResultBlock, Content: []agentloop.Block{{Kind: agentloop.ImageBlock, Data: data}}},
 	}}}}
-	if got := EstimateTokens(req); got != 5029 {
-		t.Fatalf("estimated %d tokens; want 5 for 19 bytes of text and arguments plus 5,024 for the image", got)
+	for _, c := range []struct {
+		api  agentloop.Kind
+		want int
+	}{{agentloop.AnthropicMessages, 1054}, {agentloop.OpenAIResponses, 770}} {
+		if got := EstimateTokens(req, c.api); got != c.want {
+			t.Errorf("%s: estimated %d tokens; want %d (5 for text and arguments, the rest for a 768×1024 image)", c.api, got, c.want)
+		}
 	}
 }
 

@@ -41,6 +41,10 @@ func TestWriteFramedIsAtomic(t *testing.T) {
 		t.Fatalf("writing a NULL frame: seq %d, err %v; want failure with no seq", seq, err)
 	}
 	assertEmpty(1)
+	if seq, err := l.WriteFramed(ctx, sid, epoch, cp, nil); !errors.Is(err, ErrWriter) || seq != 0 {
+		t.Fatalf("writing a checkpoint without its advertised frames: seq %d, err %v; want ErrWriter", seq, err)
+	}
+	assertEmpty(1)
 	if err := l.Release(ctx, sid, epoch); err != nil {
 		t.Fatal(err)
 	}

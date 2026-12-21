@@ -25,7 +25,6 @@ func TestCheckpointFactsPreserveModelAndSpend(t *testing.T) {
 		{Method: event.MethodRemote, Outcome: "failed", Usage: &event.Usage{Input: 2}},
 		{Method: event.MethodSoft, Outcome: "chosen", Usage: &event.Usage{Input: 10}},
 	}})
-	// The earlier format recorded only the chosen method's usage on the checkpoint itself.
 	add(event.KindCheckpoint, event.Checkpoint{Usage: &event.Usage{Input: 4}, Attempts: []event.Attempt{
 		{Method: event.MethodSoft, Reason: "no summary", Usage: &event.Usage{Input: 1}},
 	}})
