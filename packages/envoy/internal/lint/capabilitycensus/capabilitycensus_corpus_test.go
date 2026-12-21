@@ -49,7 +49,7 @@ func (row corpusRow) treeName() string {
 // Each task's last commit takes its own name out; r3-final deletes the list and its skip branch.
 var corpusTaskOrder = []string{"r3-drops", "r3-leaves", "r3-sink", "r3-layers", "r3-closed", "r3-writes"}
 
-var pendingTasks = []string{"r3-layers", "r3-closed", "r3-writes"}
+var pendingTasks = []string{"r3-closed", "r3-writes"}
 
 // The checks a row reports by, as the census names its reports (the first word of each), and
 // ckAdmitted for a row that stays silent.

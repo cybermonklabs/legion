@@ -337,6 +337,8 @@ type reader struct {
 	// declared is each module type a package-level declaration, or a function no summary keeps,
 	// converts, by its package's path.
 	declared map[string][]string
+	// layerTable is routeLayerTable read row by row, with the calls its rows settle (readLayers).
+	layerTable layerTable
 }
 
 func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, table Census) *reader {
@@ -391,6 +393,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 	for _, n := range r.all {
 		r.readCalls(n)
 	}
+	r.readLayers(files)
 	r.readFuncCallees()
 	r.readReplayed(files)
 	r.readForwards()

@@ -423,10 +423,17 @@ func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectP
 	if err != nil {
 		return false, err
 	}
+	return viewerReadsRow(r.Context(), s.deps.Store.Pool, of, r.PathValue("id"), project, viewer)
+}
+
+// viewerReadsRow answers whether viewer may read the row of the kind of whose id is id, of project:
+// one of a project where the viewer reads that project, and one of no project ("") where access's
+// own rule of a conversation admits it (rowOfNoProjectReadable).
+func viewerReadsRow(ctx context.Context, q queryer, of projectPath, id, project string, viewer model.Viewer) (bool, error) {
 	if project != "" {
 		return viewerReads(viewer, project), nil
 	}
-	return rowOfNoProjectReadable(r.Context(), s.deps.Store.Pool, of, r.PathValue("id"), viewer)
+	return rowOfNoProjectReadable(ctx, q, of, id, viewer)
 }
 
 // rowProjectResolver is the resolver of the project that decides who reads a row of the kind of: a
@@ -488,9 +495,18 @@ func readsRowOfNoProject(ctx context.Context, q queryer, read, id string, viewer
 // readsAsItsPerson is held to what its person reads (access.RecordedViewer) instead.
 func (s *server) hiddenRowViewer(r *http.Request, caller model.Actor) (model.Viewer, error) {
 	if readsAsItsPerson(caller.Credential) {
-		return access.RecordedViewer(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+		return personViewer(r.Context(), s.deps.Store.Pool, caller)
 	}
 	return s.requestViewer(requestWithViewer(r, caller).Context())
+}
+
+// personViewer is what caller's person reads today, read on q whatever cut ctx reads at
+// (access.RecordedViewer): the projects the hidden-row check holds a credential that
+// readsAsItsPerson to, in a route's handler (hiddenRowViewer), in the approve-only gate's decision
+// (approveOnlyAskAnswerRefusal) and in the capability judge's read of a step's targets
+// (readStepTargets).
+func personViewer(ctx context.Context, q queryer, caller model.Actor) (model.Viewer, error) {
+	return access.RecordedViewer(asof.WithoutCut(ctx), q, caller)
 }
 
 // readsAsItsPerson is whether the hidden-row check, the handler's and the capability judge's alike,

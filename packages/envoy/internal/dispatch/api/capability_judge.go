@@ -16,9 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 // plannedStep is one binding a call takes, before it is judged: its route, the path the call
@@ -342,7 +340,7 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 	viewer := caller.viewer
 	if hides && readsAsItsPerson(caller.credential) {
 		var err error
-		if viewer, err = access.RecordedViewer(asof.WithoutCut(ctx), q, caller.actor); err != nil {
+		if viewer, err = personViewer(ctx, q, caller.actor); err != nil {
 			return targetUnread, err
 		}
 	}

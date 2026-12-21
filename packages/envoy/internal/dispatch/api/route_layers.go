@@ -383,10 +383,16 @@ func (s *server) judgeClosedOwner(ctx context.Context, q queryer, caller ruleCal
 	return layerJudgement{unreadable: !readable}, nil
 }
 
-// judgeApproveOnlyAskAnswer is gateApproveOnlyAskAnswer's judge. The going call sends no
-// Idempotency-Key (GoingCaller.Do), so the step is judged as the unkeyed request it is.
+// judgeApproveOnlyAskAnswer is gateApproveOnlyAskAnswer's judge: the gate's own decision
+// (approveOnlyAskAnswerRefusal), its read of whether the caller reads the ask among it. The going
+// call sends no Idempotency-Key (GoingCaller.Do), so the step is judged as the unkeyed request it
+// is, which the decision lets through before it reads anything.
 func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	return layerJudgement{refusal: s.approveOnlyAskAnswerRefusal(ctx, q, caller.credential, false, step.route, step.path)}, nil
+	readable, err := s.approveOnlyAskAnswerRefusal(ctx, q, caller.actor, false, step.route, step.path)
+	if err != nil {
+		return layerJudgement{refusal: err}, nil
+	}
+	return layerJudgement{unreadable: !readable}, nil
 }
 
 // judgeV2Upload is readV2Upload's judge: it decodes an upload's body, and judges no other route.

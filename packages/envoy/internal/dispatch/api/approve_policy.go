@@ -337,8 +337,9 @@ func (d *v2Request) stateOutside(allowed []string) (string, bool) {
 // that cannot be reached refuse the request: it is refused for the ask it names or as an error of
 // the server, never let through to a key it cannot judge. An ask of a project the caller does not
 // read is refused first as an id no ask has, each version's own refusal of one, as the route's
-// handler refuses it (requireCallerReads), so its kind tells such a caller nothing. The decision
-// is approveOnlyAskAnswerRefusal's.
+// handler refuses it (requireCallerReads, hiddenRowRefusal), so its kind tells such a caller
+// nothing. The decision, that read among it, is approveOnlyAskAnswerRefusal's, which the step's
+// judge runs too (judgeApproveOnlyAskAnswer).
 func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.ApproveApprovalAsks {
 		return next
@@ -352,18 +353,24 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 			next(w, r)
 			return
 		}
-		// An approve-only credential is resolved by the broker-token check alone, which keeps its
-		// proofs in the store, so a server with no store has refused it before here.
-		missing := error(pgx.ErrNoRows)
-		if mounted.Version == apiV2 {
-			missing = askNotFoundV2(r.PathValue("id"))
-		}
-		if !s.requireCallerReads(w, r, missing, projectPathAsk) {
+		caller, _, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
+		// An approve-only credential is resolved by the broker-token check alone, which keeps its
+		// proofs in the store, so a server with no store has refused it before here.
 		pool, err := s.readyPool()
+		readable := false
 		if err == nil {
-			err = s.approveOnlyAskAnswerRefusal(r.Context(), pool, credential, true, &mounted, r)
+			readable, err = s.approveOnlyAskAnswerRefusal(r.Context(), pool, caller, true, &mounted, r)
+		}
+		if err == nil && !readable {
+			missing := error(pgx.ErrNoRows)
+			if mounted.Version == apiV2 {
+				missing = askNotFoundV2(r.PathValue("id"))
+			}
+			err = s.hiddenRowRefusal(r, missing)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -373,21 +380,36 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	}
 }
 
-// approveOnlyAskAnswerRefusal is gateApproveOnlyAskAnswer's decision for credential on route, of a
-// request that sends an Idempotency-Key or not (keyed), read on q: 403 APPROVE_ONLY_TOKEN for a
-// keyed answer of an approve-only credential to an ask its path names that is no approval request
-// (approveOnlyAnswerRefusal), the route's own refusal of an id no ask has, and nil for every other
-// request, an unkeyed one among them, whose answer the write holds to the same rule inside its
-// transaction. A capability check passes keyed false: the call it judges is the going catalogue's
-// request, which sends no Idempotency-Key (GoingCaller.Do).
-func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, credential *model.Credential, keyed bool, route *apiRoute, path pathValues) error {
+// approveOnlyAskAnswerRefusal is gateApproveOnlyAskAnswer's decision for caller on route, of a
+// request that sends an Idempotency-Key or not (keyed), read on q. For a keyed answer under an
+// approve-only credential it reads first whether the caller reads the ask its path names, as the
+// route's handler reads it (callerReadsRow), the credential read as its person (personViewer):
+// readable is false for an ask it does not read, which the gate answers as an id no ask has. Then
+// err is 403 APPROVE_ONLY_TOKEN for an ask that is no approval request (approveOnlyAnswerRefusal),
+// or the route's own refusal of an id no ask has. Every other request, an unkeyed one among them,
+// is readable with no refusal, and reads nothing: the write holds its answer to the same rule inside
+// its transaction. A capability check passes keyed false: the call it judges is the going
+// catalogue's request, which sends no Idempotency-Key (GoingCaller.Do).
+func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, caller model.Actor, keyed bool, route *apiRoute, path pathValues) (readable bool, err error) {
+	credential := caller.Credential
 	if !route.ApproveApprovalAsks || !keyed || credential == nil || !credential.ApproveOnly {
-		return nil
+		return true, nil
+	}
+	project, _, err := s.rowProjectResolver(projectPathAsk)(ctx, q, path)
+	if err != nil {
+		return false, err
+	}
+	viewer, err := personViewer(ctx, q, caller)
+	if err != nil {
+		return false, err
 	}
 	id := path.PathValue("id")
+	if readable, err := viewerReadsRow(ctx, q, projectPathAsk, id, project, viewer); err != nil || !readable {
+		return false, err
+	}
 	if route.Version != apiV2 {
 		if _, err := uuid.Parse(id); err != nil {
-			return &apiError{code: apicode.AskIDInput, message: idPathProblem("ask")}
+			return true, &apiError{code: apicode.AskIDInput, message: idPathProblem("ask")}
 		}
 	}
 	kind, err := askKind(ctx, q, id)
@@ -395,11 +417,11 @@ func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, cre
 	case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
 		// The route's own 404, as the handler answers it. On /api/v1 writeHandlerError answers
 		// pgx.ErrNoRows as the handler does.
-		return askNotFoundV2(id)
+		return true, askNotFoundV2(id)
 	case err == nil:
-		return approveOnlyAnswerRefusal(true, kind)
+		return true, approveOnlyAnswerRefusal(true, kind)
 	}
-	return err
+	return true, err
 }
 
 // askKind reads the kind of the ask id names on q, and pgx.ErrNoRows where no ask has that id: the
