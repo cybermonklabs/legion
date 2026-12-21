@@ -450,14 +450,14 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check no file names the private deployment repository, company or internal
     # host", over every file git tracks, with the rules the script spells alone
-    # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list. It runs in
-    # //:tracked_tree, as the _TRACKED_CHECKS do.
-    tool_harness_test(
+    # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
+    harness_test(
         name = "check_private_names",
         src = "check-private-names.sh",
         checkout = True,
+        data = ["//:tree"],
         env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
-        tools = ["source_tree_tracked"],
+        tags = ["no-sandbox"],
     )
 
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome

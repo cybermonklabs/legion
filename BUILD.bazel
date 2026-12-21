@@ -45,9 +45,9 @@ gazelle(name = "gazelle")
 # Every file of the tree, //:tree, made a git repository whose index holds the paths the checkout's
 # git index tracks (@tracked_files), by one action (bazel/tracked_tree.bzl). The checks over every
 # file git tracks read it in place through the source_tree_tracked tool (bazel/tools/defs.bzl):
-# //:gazelle_test below and the private-name, plugin-name, kept-for-one-release, quality-class and
-# CI images tree checks of //.github/scripts. They share the one copy, which a change to any file
-# of the tree or to a tracked path makes again.
+# //:gazelle_test below and the plugin-name, kept-for-one-release, quality-class and CI images
+# tree checks of //.github/scripts. They share the one copy, which a change to any file of the
+# tree or to a tracked path makes again.
 # keep
 tracked_tree(
     name = "tracked_tree",
