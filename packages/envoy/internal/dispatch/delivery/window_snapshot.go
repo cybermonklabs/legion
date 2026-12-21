@@ -19,11 +19,11 @@ import (
 // the window and reads the issues of every project.
 func everyProject(string, bool) bool { return true }
 
-// windowPrioritiesQuery reads the priority each issue of $1 resolves to (refs.IssuePriorityTerms),
-// which the snapshot carries for its readers and no rule of the window reads.
-var windowPrioritiesQuery = `
-	with recursive subjects as (select unnest($1::text[]) as key), ` + refs.IssuePriorityTerms + `
-	select i.key, ` + refs.IssuePriorityResolved + `
+// windowIssueFactsQuery reads the status of every linked issue in $1. Only issues whose ranks
+// were read ($2) need their resolved priority, which the window carries for its readers.
+var windowIssueFactsQuery = `
+	with recursive subjects as (select unnest($2::text[]) as key), ` + refs.IssuePriorityTerms + `
+	select i.key, i.status = 'backlog', ` + refs.IssuePriorityResolved + `
 	from issues i
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
@@ -105,32 +105,38 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
+	var ranks deliveryrank.Each
 	if len(keys) > deliveryrank.MaxCandidates {
 		bound := fmt.Sprintf("the pull requests name more than %d issues", deliveryrank.MaxCandidates)
 		for _, key := range keys {
 			in.Issues[key] = mergewindow.IssueFacts{Unread: bound}
 		}
-		return mergewindow.BuildSnapshot(in, now), nil
+	} else {
+		ranks, err = deliveryrank.LoadEach(ctx, tx, keys, everyProject)
+		if err != nil {
+			return mergewindow.Snapshot{}, err
+		}
 	}
-	ranks, err := deliveryrank.LoadEach(ctx, tx, keys, everyProject)
-	if err != nil {
-		return mergewindow.Snapshot{}, err
-	}
-	rows, err := tx.Query(ctx, windowPrioritiesQuery, slices.Collect(maps.Keys(ranks.Ranked)))
+	rows, err := tx.Query(ctx, windowIssueFactsQuery, keys, slices.Collect(maps.Keys(ranks.Ranked)))
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	var key string
+	var backlog bool
 	var priority *int
-	if _, err := pgx.ForEachRow(rows, []any{&key, &priority}, func() error {
-		in.Issues[key] = mergewindow.IssueFacts{Ranked: ranks.Ranked[key], Priority: priority}
+	if _, err := pgx.ForEachRow(rows, []any{&key, &backlog, &priority}, func() error {
+		facts := in.Issues[key]
+		facts.Backlog, facts.Ranked, facts.Priority = backlog, ranks.Ranked[key], priority
+		in.Issues[key] = facts
 		return nil
 	}); err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	for key, unread := range ranks.Unread {
 		if unread.Code != deliveryrank.RankInputMissing {
-			in.Issues[key] = mergewindow.IssueFacts{Unread: unread.Reason}
+			facts := in.Issues[key]
+			facts.Unread = unread.Reason
+			in.Issues[key] = facts
 		}
 	}
 	return mergewindow.BuildSnapshot(in, now), nil

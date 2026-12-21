@@ -24,10 +24,13 @@ const GitHubReadBound = 15 * time.Minute
 // loader reads it (Ranked), or, where the loader could not read that rank, why (Unread, "" where
 // it was read), and the priority it resolves to (its own, else its nearest ancestor's; nil for
 // none), which no rule of the window reads (DeliveryRank.Priority).
+// Backlog is read independently of the rank so a rank bound cannot make a known backlog issue
+// a possible holder.
 type IssueFacts struct {
 	Ranked   deliveryrank.Ranked
 	Unread   string
 	Priority *int
+	Backlog  bool
 }
 
 // SnapshotPullRequest is one pull request as Dispatch read it, with the facts of its issue link:
@@ -96,6 +99,7 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	for i, p := range in.PullRequests {
 		pr := p.PullRequest
 		pr.Rank = rankOf(p, in.Issues)
+		pr.IssueBacklog = !p.LinkReadOwed && in.Issues[p.IssueKey].Backlog
 		s.PullRequests[i] = pr
 		newer = newer || queuedAndRead(pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
 	}

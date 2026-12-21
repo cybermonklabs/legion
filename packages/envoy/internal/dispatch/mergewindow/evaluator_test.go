@@ -145,16 +145,16 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Pass()
 	w.require(t, "1. Q's approval at its head", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 
-	// Q's approval of its earlier head counts at the head a push gives it, so Q still holds P.
+	// The old approval still stands, but Q cannot hold P without an approval at q2.
 	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 	h.Push(2, q2)
 	h.Settle(2, q2)
 	h.Pass()
-	w.require(t, "2. a push to Q", create(q2, "success", freeTitle(2)))
+	w.require(t, "2. a push to Q", create(q2, "success", freeTitle(2)), create(x.p, "success", freeTitle(1)))
 
 	h.Approve(2, q2)
 	h.Pass()
-	w.require(t, "3. Q approved again", patch(x.p), patch(q2))
+	w.require(t, "3. Q approved again", create(x.p, "failure", "Held by #2"), patch(q2))
 
 	// P stays held: its run's summary names Q's place in the queue, so only that patch is written.
 	// Q still passes, so its run takes the queued title as a patch. The queue read that answers

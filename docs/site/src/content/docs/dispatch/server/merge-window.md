@@ -329,6 +329,9 @@ While replicas of two releases share the lease, a pass of one release after a pa
 A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
 
 A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's effective rank in Dispatch's one board-rank order across projects, in which an issue's priority orders nothing (`compareEffective`); two different issues that share an effective rank hold neither the other, and a pull request with no issue ranks lowest.
+To get that priority outside the queue, the pull request must not belong to a Dispatch issue in Backlog, and it must have approval at its current head: a standing approving review of that commit in review mode, or the trusted approval check at that commit in check mode.
+A standing review of an earlier commit can still satisfy GitHub's review rules, but does not give the pull request priority over other work.
+The same priority rule applies when a shared head or a stack uses the ranks of its ready pull requests, and when the queue cap gives ready pull requests the first available places.
 Outside the merge queue, a pull request with `CONFLICTING` at its current head and base is not ready.
 Its approvals do not make it a holder.
 A pull request whose read queue place matches its head stays ready and retains its hold.

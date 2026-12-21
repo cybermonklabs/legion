@@ -402,6 +402,28 @@ func TestQueueCapGivesAPullRequestThatIsNotReadyOnlyAPlaceNoReadyOneTakes(t *tes
 	requireKind(t, room, 61, mergewindow.Free, freeTitle(61))
 }
 
+func TestQueueCapDoesNotGiveBacklogOrOldApprovalPriority(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		setup func(*mergewindow.PullRequest)
+		first int
+		next  int
+	}{
+		{"current approval", func(*mergewindow.PullRequest) {}, 60, 61},
+		{"backlog", func(p *mergewindow.PullRequest) { p.IssueBacklog = true }, 61, 60},
+		{"older approval", func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }, 61, 60},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			high := pull(60, issueAt("ACME", 15), row.setup)
+			low := pull(61, issueAt("ACME", 35))
+			got := evaluate(capped(1, nil, high, low)).Heads
+			requireKind(t, got, row.first, mergewindow.Free, freeTitle(row.first))
+			requireWait(t, got, row.next, 0, 1, 0)
+		})
+	}
+}
+
 // Two ready pull requests at one head share its check, so the head takes a place for each, and
 // waits whole while fewer places are free; a lower-ranked head behind it waits too, though one
 // place is free.
