@@ -11,7 +11,15 @@ import type { RefObject } from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
-import type { Actor, Ask, AskRead, CommentRead, MessageRead } from "../../api/types";
+import type {
+  Actor,
+  Ask,
+  AskRead,
+  CommentRead,
+  MessageRead,
+  MyReplyAgentRow,
+  MyReplyThreadRow,
+} from "../../api/types";
 import type { InboxPressRoute } from "../../lib/browser-timings";
 import { startAgentStatesRead } from "../refs/agent-registry";
 import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
@@ -68,6 +76,16 @@ const askSessions = ({
   replies,
 }: Pick<AskRead, "ask"> & { readonly replies?: AskRead["replies"] }) =>
   postSessions(replies ?? [], [ask.author, ask.resolution?.actor]);
+
+/** The sessions a thread's row names: an Agent row's session, and a Reply row's root and newest
+ *  reply's authors and whoever deleted either. */
+const threadRowSessions = (thread: MyReplyThreadRow | MyReplyAgentRow) =>
+  thread.kind === "agent"
+    ? [thread.session.id]
+    : postSessions(
+        [],
+        [thread.root_author, thread.deleted_by, thread.reply.author, thread.reply.deleted_by]
+      );
 
 /** `answer`, once the registry's read of `sessions`, the ones it names, is out: the open's
  *  completion waits for the registry to settle for the sessions its bylines in view draw
@@ -165,9 +183,10 @@ function startDecisionDocumentReads(
   startPressRead(client, options);
 }
 
-/** The key of the pressed thread's own read (`startInboxRowRead`); undefined for a question, whose
+/** The key of the pressed row's own read (`startInboxRowRead`); undefined for a question, whose
  *  facts come in its row, and for a comment or message thread on no issue and in no document. */
 function rowReadKey(row: InboxListRow | undefined): QueryKey | undefined {
+  if (row?.kind === "answered") return inboxAskQuery(row.answered.id).queryKey;
   if (row?.kind !== "thread") return undefined;
   const thread = inboxThreadRow(row.thread);
   if (thread.kind === "agent") return inboxAgentQuery(thread.session.id).queryKey;
@@ -204,7 +223,7 @@ export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefi
   client.getQueryCache().remove(query);
 }
 
-/** Cancels the pressed thread's own read where a view on the page sent it in the page's reads and
+/** Cancels the pressed row's own read where a view on the page sent it in the page's reads and
  *  it has not answered (`cancelGatheredFetch`): a document in the reading column reads there, held
  *  while its first wave mounts, the threads of its decision blocks' footers and the comments and
  *  messages its links name. An open's own read is never the page's to hold. It runs before the
@@ -216,27 +235,29 @@ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | u
   cancelGatheredFetch(client.getQueryCache().find({ exact: true, queryKey }));
 }
 
-/** Starts the pressed thread's own cold read, and then the registry's read of every session the
- *  row names (an Agent row's session; a Reply row's root and newest reply's authors and whoever
- *  deleted either; a question's asker, resolver and replies' authors), which the open's
- *  completion waits on; its body keeps the queries and their errors. A question comes with its
- *  facts in its row, so no read of it goes out here, and a decision question's document reads go
- *  out from those facts, its readiness read timed for the open. A decision block's ask opens its
- *  document's column, whose reads need the ask's block: they go out, untimed, from the ask's
- *  answer while `selected`, the Inbox's selection as it stands now (`PaneSelection.selectedNow`),
- *  is still the row, timed or not. */
+/** Starts the pressed row's own cold read, a thread's or a Done row's ask's, and then the
+ *  registry's read of every session the row names (an Agent row's session; a Reply row's, or a
+ *  Done row's dismissed thread's, root and newest reply's authors and whoever deleted either; a
+ *  question's asker, resolver and replies' authors), which the open's completion waits on; its
+ *  body keeps the queries and their errors. A question comes with its facts in its row, so no
+ *  read of it goes out here, and a decision question's document reads go out from those facts,
+ *  its readiness read timed for the open. A decision block's ask opens its document's column from
+ *  a Reply row, and from a Done row that carries its dismissed thread (`AnsweredPane`); that
+ *  column's reads need the ask's block: they go out, untimed, from the ask's answer while
+ *  `selected`, the Inbox's selection as it stands now (`PaneSelection.selectedNow`), is still the
+ *  row, timed or not. */
 export function startInboxRowRead(
   client: QueryClient,
   row: InboxListRow | undefined,
   open: InboxOpenTiming | undefined,
   selected: RefObject<string | undefined>
 ): void {
-  if (row?.kind === "ask") {
+  if (row === undefined) return;
+  if (row.kind === "ask") {
     startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
     if (isDecisionAsk(row.ask)) startDecisionDocumentReads(client, row.ask, open);
     return;
   }
-  if (row?.kind !== "thread") return;
   const start = <T extends object, TKey extends QueryKey>(
     route: InboxPressRoute,
     build: (read: InboxOpenReader) => UseQueryOptions<T, Error, T, TKey>
@@ -252,18 +273,29 @@ export function startInboxRowRead(
       }
     });
   };
-  const thread = inboxThreadRow(row.thread);
-  if (thread.kind === "agent") {
-    start(DISPATCH_TIMING_GET_ROUTES.live, (read) => inboxAgentQuery(thread.session.id, read));
-  } else if (thread.kind === "ask") {
+  const startAskRead = (askId: string, opensDocument: boolean) => {
     const id = rowId(row);
     start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
-      inboxAskQuery(thread.thread_id, read, ({ ask }) => {
-        if (selected.current === id && ask.id === thread.thread_id && isDecisionAsk(ask)) {
+      inboxAskQuery(askId, read, ({ ask }) => {
+        if (opensDocument && selected.current === id && ask.id === askId && isDecisionAsk(ask)) {
           startDecisionDocumentReads(client, ask);
         }
       })
     );
+  };
+  if (row.kind === "answered") {
+    const { id, thread: dismissed } = row.answered;
+    startAskRead(id, dismissed !== undefined);
+    if (dismissed !== undefined) {
+      startAgentStatesRead(client, { sessions: threadRowSessions(inboxThreadRow(dismissed)) });
+    }
+    return;
+  }
+  const thread = inboxThreadRow(row.thread);
+  if (thread.kind === "agent") {
+    start(DISPATCH_TIMING_GET_ROUTES.live, (read) => inboxAgentQuery(thread.session.id, read));
+  } else if (thread.kind === "ask") {
+    startAskRead(thread.thread_id, true);
   } else if (thread.kind === "message") {
     const issueKey = thread.issue?.key;
     if (issueKey !== undefined) {
@@ -274,13 +306,5 @@ export function startInboxRowRead(
   } else if (thread.issue !== undefined || thread.document !== undefined) {
     start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
   }
-  startAgentStatesRead(client, {
-    sessions:
-      thread.kind === "agent"
-        ? [thread.session.id]
-        : postSessions(
-            [],
-            [thread.root_author, thread.deleted_by, thread.reply.author, thread.reply.deleted_by]
-          ),
-  });
+  startAgentStatesRead(client, { sessions: threadRowSessions(thread) });
 }
