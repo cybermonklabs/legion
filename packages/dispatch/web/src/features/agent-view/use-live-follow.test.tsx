@@ -834,6 +834,42 @@ test("the reader's own scroll while parts format takes the line where they scrol
   }
 });
 
+test("a part that formats while the reader's wheel may still be moving the page is not corrected, and the line is then held from where their scroll left them", async () => {
+  const queued: FrameRequestCallback[] = [];
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    queued.push(callback);
+    return queued.length;
+  });
+  const frame = () => {
+    for (const callback of queued.splice(0)) callback(performance.now());
+  };
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    live.holdLine();
+    // The reader turns the wheel and their scroll moves on, its middle in `c`; `b` above it formats
+    // 60 px taller meanwhile. An engine that animates the wheel's scroll ends it at a write of the
+    // page's, so none comes while it may still be moving.
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ scrollTop: 130 });
+    await formatIn(live, { b: 60 }, "b");
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "c")).toBe(130);
+
+    // Two frames with no scroll end theirs, and the line is taken where it left them.
+    frame();
+    frame();
+    frame();
+    await formatIn(live, { b: 90 }, "b");
+    expect(live.position()).toBe(160);
+    expect(offsetOf(live, "c")).toBe(130);
+  } finally {
+    live.stop();
+    frames.mockRestore();
+  }
+});
+
 test("a press while parts format takes the line at what the reader pressed, so it stays put", async () => {
   const live = startHarness([...SIX]);
 
