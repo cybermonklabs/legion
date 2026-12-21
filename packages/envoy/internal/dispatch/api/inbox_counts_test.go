@@ -229,6 +229,24 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				t.Errorf("GET /api/v2/asks as %s lists %v, counts %d total and %d on a human; want %v and %d for both counts",
 					login, ids, privateAsks.Count, privateAsks.WaitingOnHuman, wantIDs, len(wantIDs))
 			}
+			for _, target := range []string{
+				"/api/v1/asks/open?author_session=" + privateAsker,
+				"/api/v1/asks/open?project=" + countsPrivateProject,
+			} {
+				var page openAsksResponse
+				if err := json.Unmarshal(read(target), &page); err != nil {
+					t.Fatal(err)
+				}
+				ids := make([]string, len(page.Asks))
+				for i, ask := range page.Asks {
+					ids[i] = ask.ID
+				}
+				slices.Sort(ids)
+				if !slices.Equal(ids, wantIDs) || page.Count != len(wantIDs) || page.WaitingOnHuman != len(wantIDs) {
+					t.Errorf("GET %s as %s lists %v, counts %d total and %d on a human; want %v and %d for both counts",
+						target, login, ids, page.Count, page.WaitingOnHuman, wantIDs, len(wantIDs))
+				}
+			}
 
 			inboxOf := func(target string) []inboxCountRow {
 				t.Helper()

@@ -14,10 +14,9 @@ import (
 // The Inbox's thread read and its count run on every page view and every badge refresh, so each
 // must read only the caller's own rows through the index its state has, never a scan of
 // user_threads, which holds a row for every thread anyone ever wrote in, and never a sort of what
-// it reads, since the index already answers in the state's own order: user_threads_unread
-// (migration 0095) for state=unread, user_threads_inbox (20261105093502) for state=inbox and
-// user_threads_dismissed (20261105093503) for state=dismissed, which is also the cursor the
-// Dismissed view resumes from.
+// it reads, since the index already answers in the state's own order: user_threads_unread_covering
+// for state=unread, user_threads_inbox for state=inbox, and user_threads_dismissed_covering for
+// state=dismissed. The last also serves the Dismissed cursor.
 //
 // The Agent half of each state is here too. Its rows come from the messages themselves, read one
 // root at a time (api/replies_agent.go), and the dismissal it tests is a row of
@@ -80,10 +79,10 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
 		// The Dismissed view has no count: its total is the page it answers on /api/v1
 		// (listMyReplies) and null on /api/v2 (listMyThreadsV2).
-		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed", "user_threads", ""},
+		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed_covering", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
-			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed", "user_threads", "",
+			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed_covering", "user_threads", "",
 		},
 		// The Inbox's own states read the person's dismissal marks as one set rather than asking
 		// the table about one root at a time, so what answers them is the login index, not the

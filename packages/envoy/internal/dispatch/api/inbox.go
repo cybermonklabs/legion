@@ -219,7 +219,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck // Commit owns the success path.
+	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
