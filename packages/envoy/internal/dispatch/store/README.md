@@ -302,7 +302,7 @@ The history readers keep every rule of the payload derivations, so a read at a p
 
 - `projects_history` holds every type of `contracts.DispatchEventTypes`, since every event of a project's own sequence can advance its `last_seq`.
   Its owner predicate also takes each `issue.created` whose payload names a project, whichever issue owns it, since `next_number` counts the issues numbered in the project after the cut.
-  The reader still reads the present row for `next_number`'s starting value, the access columns and each setting that no event at or after the cut decides, and compares the cut with the fixed time Dispatch began to record default assignees and with the `applied_at` of `default_repo`'s migration.
+  The reader still reads the present row for `next_number`'s starting value, the access columns and each setting that no event at the cut or after it decides, and compares the cut with the fixed time Dispatch began to record default assignees and with the `applied_at` of `default_repo`'s migration.
 
 - `asks_history` holds the seven ask state types and the two types that create a comment; `ask_followers_history` holds `ask.opened`, the follows and unfollows and the same two creating types, since a reply's creating event dates a hand-back's reply and a session's follow.
   Each selects an event by the id its payload names, whichever owner the event has, and a follow by the ask's id.
@@ -370,7 +370,7 @@ Each header names the read that it serves and the size of the index on a copy of
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its reader's list.
 `events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
-`asof.TestTheShadowsUseTheirIndexes` checks that each read at a cut it names searches its own index through each definition of the shadows it reads: one of these on `events` through a payload derivation or a shadow of no typed history, and an index of its entity's typed history through a history reader.
+`asof.TestTheShadowsUseTheirIndexes` checks that each read at a cut it names searches, through each definition of the shadows it reads, the index its row names: one on `events` for a payload derivation or a shadow of no typed history, and one of its entity's typed history for a history reader; a row that names none, such as a delivery's attempts through its payload derivation or a document's role, may search any index keyed by its first key.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 
