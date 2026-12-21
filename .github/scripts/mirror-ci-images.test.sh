@@ -45,8 +45,9 @@
 # drops or loosens a flag that restricts which attestation passes, and no case compares an argv.
 #
 # One case follows the ordering case, and it is not the mirror's: it runs the tag step of the
-# publish job of .github/workflows/ci-image-build.yaml, which this test's data holds, with
-# stand-ins of its own.
+# publish job of .github/workflows/ci-image-build.yaml, which this test's data holds, from this
+# repository's own root, with stand-ins of its own that log under $TAG_STATE. What the paragraphs
+# above say of the stand-in crane, $CRANE_STATE and the miniature repositories is not true of it.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
 # CI runs it as the Bazel test //.github/scripts:mirror_ci_images_test.
