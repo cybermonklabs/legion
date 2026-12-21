@@ -1774,6 +1774,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.VerifyingRejoin": [
         "Cores.Workflow.ProgressStalls",
     ],
+    "Cores.Workflow.Witnesses.VerifyingRerunStall": [
+        "Cores.Workflow.ProgressCloseResidue",
+    ],
     "Cores.Workflow.Witnesses.VerifyingWait": [
         "Cores.Workflow.VerifyingStill",
     ],
@@ -2018,6 +2021,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.VerifyingRejoin",
+            "Cores.Workflow.Witnesses.VerifyingRerunStall",
             "Cores.Workflow.Witnesses.VerifyingWait",
             "Cores.Workflow.Witnesses.VerifyingWaitFacts",
             "Cores.Workflow.Witnesses.WindowFull",

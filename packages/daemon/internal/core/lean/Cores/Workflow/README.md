@@ -194,6 +194,16 @@ controls the copy moves, each with the planted fault the rule removes: `Stalls.s
 [Faults/ProgressLinkedRejection.lean](Faults/ProgressLinkedRejection.lean)'s plant at its first fact
 (`planted1_rejoins`), so on this copy that plant does not refute guarantee 1.
 
+While a task verifies, the rerun skips every done attester (`rerunsDone`'s guard), and the close's reading reads
+`Kept.verifyingGuardIdle` there, at the two calls of `ProgressCloseSettle.rerun_back`.
+[Witnesses/VerifyingRerunStall.lean](Witnesses/VerifyingRerunStall.lean) shows that the part cannot be dropped with the
+statements as they are: at each call, a close result that keeps `Inv` and `PassReadHead`, meets `CloseOK` and
+`VerifyingStands`, and holds no stall of `Excluded` has an open task with no next move (`attester_refutes`,
+`gate_refutes`: each refutes `close_progress` with `PassReadHead` in place of `Kept`). At the finished attester's call
+the issue's merge task verifies. At the merge's gate call a task that does not merge verifies, which `Inv` admits and
+the copy never makes. `attester_control` and `gate_control` are the same states with the verifying task done: the close
+reruns the attester and every open task has a next move.
+
 The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
 `treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082
 writes `completed := at`, so the row reads not completed and the run's report stays owed (M3); `report_releases` states
