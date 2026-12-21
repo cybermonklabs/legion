@@ -17,7 +17,6 @@ import {
 import { flushSync } from "react-dom";
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
-import { afterComponents } from "../../components/after-components";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
@@ -2741,8 +2740,7 @@ function InboxBody({
     if (next !== undefined) finishMove(next, event, onFocus);
   };
 
-  // Keep one destination until the browser has had a paint. Repeats walk from that destination
-  // without opening its pane, scrolling it into view, or writing its address.
+  // Repeats can advance the pending destination without opening an intermediate pane.
   const pendingStep = useRef<{
     destination: string;
     from: string | undefined;
@@ -2805,7 +2803,7 @@ function InboxBody({
       pending.event = event;
     } else {
       pendingStep.current = {
-        cancel: afterComponents(commitStep),
+        cancel: postInboxStep(commitStep),
         destination: next,
         event,
         from: paneSelection.id,
@@ -5177,4 +5175,31 @@ function InboxBody({
       {page(list, selectedRow)}
     </>
   );
+}
+
+/** Run the selection outside keydown without first waiting behind a frame and network callbacks. */
+function postInboxStep(commit: () => void): () => void {
+  const scheduler = (
+    window as Window & {
+      scheduler?: {
+        postTask(task: () => void, options: { priority: "user-blocking" }): Promise<void>;
+      };
+    }
+  ).scheduler;
+  if (scheduler === undefined) {
+    const task = window.setTimeout(commit, 0);
+    return () => window.clearTimeout(task);
+  }
+  let cancelled = false;
+  void scheduler
+    .postTask(
+      () => {
+        if (!cancelled) commit();
+      },
+      { priority: "user-blocking" }
+    )
+    .catch(reportError);
+  return () => {
+    cancelled = true;
+  };
 }

@@ -215,6 +215,78 @@ test("a request aborted during a no-route wait rejects at once with the abort an
   expect(stub.requests).toHaveLength(1);
 });
 
+test("a large buffered comments response lets another browser task run before the body drains", async () => {
+  const comments = [{ body: "a".repeat(2 * 1024 * 1024), id: "comment-a" }];
+  const encoded = new TextEncoder().encode(JSON.stringify(comments));
+  const chunkBytes = 64 * 1024;
+  const { promise: otherTask, resolve: recordOtherTask } = Promise.withResolvers<number>();
+  let offset = 0;
+  const stub = scriptedFetch([
+    () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(stream) {
+            // A real task distinguishes yielding the browser from draining only microtasks.
+            if (offset === 0) window.setTimeout(() => recordOtherTask(offset), 0);
+            if (offset === encoded.length) {
+              stream.close();
+              return;
+            }
+            const end = Math.min(encoded.length, offset + chunkBytes);
+            stream.enqueue(encoded.subarray(offset, end));
+            offset = end;
+          },
+        })
+      ),
+  ]);
+  const api = createApiClient(stub.fetch);
+  const [answer, bytesAtOtherTask] = await Promise.all([api.listComments("ACME-1"), otherTask]);
+  expect(answer.map(({ body, id }) => ({ body, id }))).toEqual(comments);
+  expect(bytesAtOtherTask).toBeGreaterThan(0);
+  expect(bytesAtOtherTask).toBeLessThan(encoded.length);
+});
+
+test("a large single fetch chunk reaches the response reader in bounded slices", async () => {
+  const bytes = new Uint8Array(2 * 1024 * 1024);
+  bytes[bytes.length - 1] = 37;
+  const stub = scriptedFetch([
+    () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(bytes);
+            stream.close();
+          },
+        })
+      ),
+  ]);
+  const reader = (await createApiClient(stub.fetch).githubRest("user")).body?.getReader();
+  if (reader === undefined) throw new Error("expected a streaming body");
+  let received = 0;
+  let last = 0;
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    expect(part.value.byteLength).toBeLessThan(bytes.length);
+    received += part.value.byteLength;
+    last = part.value[part.value.byteLength - 1] ?? 0;
+  }
+  expect(received).toBe(bytes.length);
+  expect(last).toBe(37);
+});
+
+test("aborting a read stops forwarding slices already buffered by the browser", async () => {
+  const stub = scriptedFetch([() => new Response(new Uint8Array(2 * 1024 * 1024))]);
+  const abort = new AbortController();
+  const api = createApiClient(stub.fetch);
+  const reader = (await api.githubRest("user", { signal: abort.signal })).body?.getReader();
+  if (reader === undefined) throw new Error("expected a streaming body");
+  expect((await reader.read()).done).toBe(false);
+  const reason = new Error("the reader left this pane");
+  abort.abort(reason);
+  await expect(reader.read()).rejects.toBe(reason);
+});
+
 // Every request the page makes names its build, so Dispatch's request log tells the requests of
 // a tab of one build from another's: a read, a write, a write answered with no route and sent
 // again, and an upload, which goes through the upload transport rather than fetch.

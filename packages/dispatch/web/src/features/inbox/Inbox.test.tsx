@@ -110,6 +110,7 @@ import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
+  mockCommentThreadReads,
   secretRequest,
   withWaitingOnPerson,
 } from "./inbox-fixture";
@@ -3294,7 +3295,7 @@ function heldThreadSend() {
     mockAskReads([next]),
     mockIssueReads(),
     listMyReplies,
-    spyOn(api, "listComments").mockResolvedValue([root]),
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     spyOn(api, "listAgents").mockResolvedValue([]),
     createComment,
   ];
@@ -3594,7 +3595,7 @@ function composerThread(ys: readonly InboxRow[], draft: string) {
   const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
   const mocks = [
     mockAskReads(ys),
-    spyOn(api, "listComments").mockResolvedValue([root]),
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     createComment,
   ];
   return {
@@ -5245,7 +5246,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(asks);
   const getAsk = mockAskReads(asks);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const listMyReplies = spyOn(api, "listMyReplies");
   const listUsers = mockPeople();
   try {
@@ -5320,7 +5321,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
   } finally {
     listUsers.mockRestore();
     listMyReplies.mockRestore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getIssue.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -7043,7 +7044,7 @@ function listThreads(count: number, asks: readonly InboxRow[] = []): () => void 
       total: threads.length,
     }),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockCommentThreadReads([]),
   ];
   return () => {
     for (const mock of mocks) mock.mockRestore();
@@ -7575,7 +7576,7 @@ test("beside the column, a live read that takes the last row away with nothing o
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listMyReplies").mockImplementation(async () => threadsAnswer(threads)),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockCommentThreadReads([]),
   ];
   const { queryClient, unmount } = renderInbox();
   const moves = watchMoves();
@@ -9748,7 +9749,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?item=reply:c1");
 
@@ -9766,7 +9767,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
     unmount();
     narrow();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -9779,7 +9780,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?item=reply:c1");
 
@@ -9803,7 +9804,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
     unmount();
     narrow();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -10168,7 +10169,7 @@ test("a dismiss of the last row beside the column leaves the address naming no r
     rows: threads,
     total: threads.length,
   }));
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const getIssue = mockIssueReads();
   const dismissed = answerInboxDismisses().mockImplementation(async () => {
     threads = [];
@@ -10191,7 +10192,7 @@ test("a dismiss of the last row beside the column leaves the address naming no r
     unmount();
     narrow();
     dismissed.mockRestore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     listMyReplies.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -10425,13 +10426,21 @@ test("a burst of row keys opens only the Inbox row it lands on", async () => {
     await screen.findByTestId("ask-ask-a");
     expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c", "ask-d"]);
     const fromFirstKey = commits.markAt(window, "keydown");
-    act(() => {
-      for (const key of ["j", "j", "j", "k"]) {
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
-      }
-    });
-    await afterFrameAndTasks();
-    expect(selectedIds()).toEqual(["ask-c"]);
+    const releaseFrame = holdFrames();
+    try {
+      act(() => {
+        for (const key of ["j", "j", "j", "k"]) {
+          document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
+        }
+        expect(selectedIds()).toEqual(["ask-a"]);
+      });
+      const { promise, resolve } = Promise.withResolvers<void>();
+      window.setTimeout(resolve, 0);
+      await act(() => promise);
+      expect(selectedIds()).toEqual(["ask-c"]);
+    } finally {
+      await releaseFrame();
+    }
     expect(address()).toBe("/?item=ask-c");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-c")).toBeTruthy();
     expect(document.body).toHaveFocus();
@@ -16381,7 +16390,7 @@ describe("the approval mark", () => {
       ),
       mockAskReads([ask]),
       mockIssueReads(),
-      spyOn(api, "listComments").mockResolvedValue([]),
+      mockCommentThreadReads([]),
     ];
     return () => {
       for (const read of reads) read.mockRestore();
@@ -16591,7 +16600,7 @@ function openDismissed(
   const reads = [
     spyOn(api, "getInbox").mockResolvedValue([]),
     mockIssueReads(),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockCommentThreadReads([]),
   ];
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
