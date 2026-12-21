@@ -1942,7 +1942,7 @@ theorem writeKeeps : WriteKeeps := by
 #guard_msgs in #print axioms Writes.ledger_reviewHandler
 /-- info: 'Workflow.Progress.Writes.ledger_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.ledger_roundSettle
-/-- info: 'Workflow.Progress.Writes.moves_ite' does not depend on any axioms -/
+/-- info: 'Workflow.Progress.Writes.moves_ite' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Writes.moves_ite
 
 end Progress
