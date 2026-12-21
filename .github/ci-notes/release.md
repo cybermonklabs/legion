@@ -189,7 +189,8 @@ restore less.
 `Main`, which a settings change outside this tree can alter. A `ref` job holds no permission
 and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
 bounds a lost runner only. It is a job of its own, since a job's outputs are read when the job ends,
-after every step of it. release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
+after every step of it. release-envoy-listener.yaml, loadtest-image.yaml (which
+release-envoy-listener.yaml calls), release-envoy-infra.yaml, docs-pages.yaml and
 dispatch-grant-backfill.yaml keep their `ref` job.
 
 ## What legion_build releases and why it holds no credential

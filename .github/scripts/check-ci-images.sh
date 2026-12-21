@@ -568,11 +568,6 @@ IMAGE_FROM = {
         "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
         "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
     ),
-    (".github/workflows/release-envoy-listener.yaml", "IMAGE"): (
-        "the local tag the loadtest_docker job's own build loaded (the job's env sets "
-        "LOADTEST_SMOKE_IMAGE to legion-loadtest-smoke:<sha> and the smoke step's IMAGE to it); no "
-        "registry holds it, so the run fetches nothing"
-    ),
 }
 
 NO_CI_JOB = "no CI job runs it"

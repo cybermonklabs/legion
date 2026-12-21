@@ -136,8 +136,8 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 
 # loadgen-build: the loadtest image's static load generator and the fixturebuckets command cluster.sh
 # up provisions the copy's NATS with, alone, on gosrc, so the envoy image's build stage never
-# compiles them and this stage never compiles the listener binaries (dispatch://INFRA-7159). loadgen
-# imports internal/contracts and listenerwire, generated in gosrc.
+# compiles them and this stage never compiles the listener binaries. loadgen imports
+# internal/contracts and listenerwire, generated in gosrc.
 FROM gosrc AS loadgen-build
 RUN mkdir -p /out \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -o /out/loadgen ./loadtest \
@@ -189,14 +189,14 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
 
-# The loadtest image (dispatch://INFRA-7159), a stage of its own on the same runtime base as the
-# listener image below: the Dispatch load test's own image, which the run's Job in dispatch-scratch
+# The loadtest image, a stage of its own on the same runtime base as the listener image below: the
+# Dispatch load test's own image, which the run's Job in dispatch-scratch
 # runs. packages/envoy/loadtest/cluster/cluster.sh's run-job prints that Job, which runs
 # /usr/local/bin/cluster.sh in in-cluster mode from this image. It carries cluster.sh and its
 # manifests, kubectl, jq and the static loadgen and fixturebuckets loadgen-build built, and nothing
 # of the listener.
-# release-envoy-listener.yaml builds and smoke-tests it one leg per platform (loadtest_docker) and
-# publishes it beside envoy as loadtest:<sha>, exactly as the merge window image is published.
+# loadtest-image.yaml, which every run of release-envoy-listener.yaml calls, builds and smoke-tests
+# it one leg per platform (loadtest_docker) and publishes it beside envoy as loadtest:<sha>.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
 

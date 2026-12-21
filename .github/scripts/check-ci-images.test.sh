@@ -185,17 +185,6 @@ jobs:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
 YAML
-  # The loadtest image's smoke step runs its own local build through $IMAGE, which IMAGE_FROM
-  # names for this file; the stale-entry check rejects a fixture that leaves the entry unused.
-  cat > "$root/.github/workflows/release-envoy-listener.yaml" <<YAML
-name: Release Envoy Listener
-on: [workflow_dispatch]
-jobs:
-  loadtest_docker:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: docker run --rm "\$IMAGE" jq --version
-YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
 description: Pull the images the tests start.
