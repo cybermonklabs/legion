@@ -46,6 +46,7 @@ go_test(
         "cache_test.go",
         "callers_loss_recovery_test.go",
         "census_rows_test.go",
+        "census_window_test.go",
         "change_test.go",
         "claim_refresh_one_read_test.go",
         "claim_test.go",
