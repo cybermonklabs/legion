@@ -386,6 +386,16 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	}
 	defer restore()
 	rootVersion := writeNeed(root, rootNeeds)
+	seedExec(t, database, "mark the sibling plan deleted", `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		select id, now(), '{"kind":"user","id":"alice"}', 1 from artifacts where ref_key = $1
+	`, sibling.Key+"/plan-md")
+	expectRefusal(t, "a need into a deleted plan", insertNeed(child, childNeeds),
+		http.StatusBadRequest, "INVALID_OP", taskRef(sibling, "build"), "no document holds")
+	seedExec(t, database, "restore the sibling plan without removing its deletion history", `
+		update artifact_deletions set deleted_at = null, deleted_by = null
+		where artifact_id = (select id from artifacts where ref_key = $1)
+	`, sibling.Key+"/plan-md")
 	childVersion := writeNeed(child, childNeeds)
 	expectRefusal(t, "a need into a separate tree", insertNeed(sibling, taskRef(other, "build")), http.StatusBadRequest, "INVALID_OP", "this issue tree")
 	expectRefusal(t, "a need into a requirement", insertNeed(sibling, taskRef(child, "rule")), http.StatusBadRequest, "INVALID_OP", `"requirement"`)

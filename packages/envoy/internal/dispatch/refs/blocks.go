@@ -2006,7 +2006,7 @@ func BlockTargets(
 			VisibleKind("issue", "i.key", "$4") + ` and ` +
 			VisibleKind("artifact", "a.ref_key", "$4") + ` and ` +
 			VisibleKind("block", "d.node_id", "$4") + `
-					and not exists (select from artifact_deletions where artifact_id = a.id)
+					and not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
 					and not ` + DocumentRetired("a.id") + `))
 			), membership as materialized (
 				select k.issue_key, k.issue_key = any($5) or ` + IssueAncestorsTerm("k.parent_key") + ` && $5::text[] as in_tree
