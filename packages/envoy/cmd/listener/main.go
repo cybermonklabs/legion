@@ -2604,6 +2604,7 @@ func main() {
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
+	_, _ = client.Connection().Request("$JS.API.STREAM.MSG.GET."+topology.CIEventsStream, nil, 5*time.Second)
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	// During a rolling deploy the old task still holds the durable's push binding, and nats.Bind
